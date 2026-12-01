@@ -1,11 +1,11 @@
 # The LlamaIndex recipe in docs/otel-recipes.md, pinned to the versions it was
 # proven against (tests/fixtures/otlp/llamaindex.pb was recorded with these).
 # The last two lines are the end-to-end test's own needs.
-llama-index-core==0.14.25
-llama-index-llms-openai==0.8.3
+llama-index-core==0.14.26
+llama-index-llms-openai==0.9.0
 openai==2.54.0
-openinference-instrumentation-llama-index==4.7.0
-opentelemetry-sdk==1.45.1
-opentelemetry-exporter-otlp-proto-http==1.45.1
-pytest==9.1.1
+openinference-instrumentation-llama-index==4.7.11
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+pytest==9.2.0
 httpx==0.28.1

@@ -1,10 +1,10 @@
 # The OpenAI Agents SDK recipe in docs/otel-recipes.md, pinned to the versions
 # it was proven against (tests/fixtures/otlp/openai-agents.pb was recorded with
 # these). The last two lines are the end-to-end test's own needs.
-openai-agents==0.24.0
+openai-agents==0.26.0
 openai==3.19.2
-openinference-instrumentation-openai-agents==2.6.0
-opentelemetry-sdk==1.45.1
-opentelemetry-exporter-otlp-proto-http==1.45.1
-pytest==9.1.1
+openinference-instrumentation-openai-agents==2.8.7
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+pytest==9.2.0
 httpx==0.28.1
