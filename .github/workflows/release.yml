@@ -190,7 +190,7 @@ jobs:
       # so users and enterprise procurement can verify the supply chain.
       - name: Generate npm package SBOM
         id: sbom
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26  # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           path: .
           format: spdx-json
@@ -613,7 +613,7 @@ jobs:
       # is what enterprise procurement usually asks for.
       - name: Generate Docker image SBOM
         id: sbom-docker
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26  # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
           format: spdx-json
