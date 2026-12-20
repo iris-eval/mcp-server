@@ -307,22 +307,25 @@ This is **fail-open per rule** by design — see [Custom Rules § ReDoS protecti
 
 ### Extending the eval engine
 
-The `EvalEngine.registerRule(evalType, rule)` method allows programmatic registration of additional rules at runtime:
+`EvalEngine.registerRule(evalType, rule)` adds a rule to an engine's bundle while it runs. Deployed custom rules and plugins are registered through it, and a program that imports the engine can call it:
 
 ```typescript
-evalEngine.registerRule('completeness', {
-  name: 'my_custom_check',
-  description: 'Checks for specific output structure',
+import { EvalEngine, type EvalContext, type RuleAnswer } from '@iris-eval/mcp-server/engine';
+
+const engine = new EvalEngine();
+engine.registerRule('completeness', {
+  name: 'is_a_json_object',
+  description: 'The output starts as a JSON object',
   evalType: 'completeness',
   weight: 1,
-  evaluate(context: EvalContext): EvalRuleResult {
+  evaluate(context: EvalContext): RuleAnswer {
     const passed = context.output.startsWith('{');
-    return { ruleName: 'my_custom_check', passed, score: passed ? 1 : 0, message: '...' };
+    return { ruleName: 'is_a_json_object', passed, score: passed ? 1 : 0, message: passed ? 'Starts with {' : 'Does not start with {' };
   },
 });
 ```
 
-Registered rules are appended to the built-in set for that eval type and included in all future evaluations.
+A registered rule runs after the rules Iris ships for that bundle, on every later evaluation by that engine. [Registering Rules Programmatically](./custom-rules.md#registering-rules-programmatically) gives the types and what a rule returns.
 
 ---
 
@@ -721,33 +724,31 @@ Eight rule types are supported (see section 4). Weights control relative importa
 
 ### Programmatic rule registration
 
-If you import Iris as a library (rather than running it as a CLI), you can register rules on the `EvalEngine` instance:
+The server takes a rule written in code as a [plugin](./plugins.md). A program that evaluates in its own process imports the engine, with no server and no database, and registers rules on it:
 
 ```typescript
-import { createIrisServer } from 'iris-eval/server';
-import { createStorage } from 'iris-eval/storage';
+import { EvalEngine } from '@iris-eval/mcp-server/engine';
 
-const storage = createStorage(config);
-const { evalEngine } = createIrisServer(config, storage);
-
-evalEngine.registerRule('safety', {
+const engine = new EvalEngine();
+engine.registerRule('safety', {
   name: 'no_internal_urls',
-  description: 'Output must not contain internal URLs',
+  description: 'The output holds no internal URL',
   evalType: 'safety',
   weight: 2,
+  critical: true,
   evaluate(context) {
     const hasInternal = /https?:\/\/internal\./.test(context.output);
     return {
       ruleName: 'no_internal_urls',
       passed: !hasInternal,
       score: hasInternal ? 0 : 1,
-      message: hasInternal ? 'Internal URL detected' : 'No internal URLs found',
+      message: hasInternal ? 'Internal URL found' : 'No internal URL found',
     };
   },
 });
 ```
 
-These rules persist for the lifetime of the process and are combined with the built-in rules for the specified eval type.
+The rule lasts as long as that engine does, and `critical: true` makes its failure fail the verdict.
 
 ### Storage adapters (future)
 

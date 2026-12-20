@@ -175,7 +175,7 @@ export function runtimeGuardState(): RuntimeGuardState {
  * Turn the tier off in this process, where its engine has the defect. For
  * a process Iris owns it is the first thing done (apply-runtime-guard.ts,
  * imported first by the entry point); a host that evaluates through the
- * library calls it once, before its first evaluation. Safe to call again.
+ * library calls it once, before it builds an engine. Safe to call again.
  * The flag is set whatever the process was started with, and whatever the
  * reading above makes of it: where the tier is already off it changes
  * nothing, and where it is on, however the start reads, it is off after
@@ -201,7 +201,7 @@ export const SHARED_NUMBERS_WARNING = 'IRIS_SHARED_NUMBERS';
 export function unguardedWarning(node: string = process.version, v8Version: string = process.versions.v8): string {
   return (
     `This Node (${node}, V8 ${v8Version}) can make a number in one evaluation result read as another result's: a defect of its compiler (${SHARED_NUMBERS_REPORT}). ` +
-    `Start Node with ${TIER_OFF_FLAG}, or call applyRuntimeGuard() from '@iris-eval/mcp-server/engine' before the first evaluation. The Iris server and CLI do this themselves.`
+    `Start Node with ${TIER_OFF_FLAG}, or call applyRuntimeGuard() from '@iris-eval/mcp-server/engine' before building an engine. The Iris server and CLI do this themselves.`
   );
 }
 

@@ -382,7 +382,7 @@ This denies a read of `/etc/passwd` and of `/etc/ssh/sshd_config`, and permits `
 
 A bare string (`"deny": ["delete_*"]`) is refused with a 400 that names the shape. At least one of `allow` or `deny` is required.
 
-**A tool called through an MCP server.** A host that reaches its tools through MCP can call them `mcp__<server>__<tool>`. A `deny` rule is tried against the name the call was made by and against the tool's own name, and denies on either: `"deny": [{ "tool": "delete_*" }]` stops `mcp__files__delete_file` as it stops the same tool called by its own name, and the rule's message says which name it read. Where the server's part ends is not written in the name, and a host can write a server's label with `__` in it, so the tool's own name is read from every `__` after the prefix. Two things follow, both toward denial. A deny rule written for a bare name stops every server's tool of that name, in any case: `"deny": [{ "tool": "Write" }]` stops `mcp__notes__write` too, and no pattern holds a deny rule to the called name alone. And a piece of a server's label that follows a `__` can match. Where either is too wide, leave the tool off an `allow` list instead of denying it.
+**A tool called through an MCP server.** A host that reaches its tools through MCP can call them `mcp__<server>__<tool>`. A `deny` rule is tried against the name the call was made by and against the tool's own name, and denies on either: `"deny": [{ "tool": "delete_*" }]` denies `mcp__files__delete_file` as it denies the same tool called by its own name, and the rule's message says which name it read. Where the server's part ends is not written in the name, and a host can write a server's label with `__` in it, so the tool's own name is read from every `__` after the prefix. Two things follow, both toward denial. A deny rule written for a bare name denies every server's tool of that name, in any case: `"deny": [{ "tool": "Write" }]` denies `mcp__notes__write` too. And a piece of a server's label that follows a `__` can match. To deny one server's tool alone, write its full name: `"deny": [{ "tool": "mcp__notes__write" }]` denies no other server's `write`, and not a bare `write`. No pattern denies a tool by its bare name alone.
 
 An `allow` rule is held to the name the call was made by, because the tool's own name would admit every server's tool of that name. On such a host write the allow rule as `mcp__shop__get_product`. A `*` matches any run of characters, so `mcp__*__get_product` admits that tool from every server, and with it any tool whose name ends `__get_product`. A call an allow rule misses for this reason names the rule that matches the tool's own name.
 
@@ -573,44 +573,54 @@ Separate calls remain perfectly valid, and are the right shape when you want the
 
 Both evaluations are linked to the same trace via `trace_id` and appear together in the dashboard. Choose per call: one evaluation when you want one verdict, two when you want two.
 
-### Extend Built-in Rules Programmatically
+### Add a Rule Written in Code
 
-Use `registerRule()` to add rules to built-in eval types without replacing them. See [Registering Rules Programmatically](#registering-rules-programmatically).
+- **To the server, the demo and `iris-eval ingest`:** as a [plugin](./plugins.md), an ES module named in `config.json` and pinned by its hash.
+- **To an engine in your own process:** with `registerRule()`, as below.
 
 ---
 
 ## Registering Rules Programmatically
 
-The `EvalEngine.registerRule()` method adds rules to any built-in eval type. Registered rules run alongside the defaults — they don't replace them.
+The evaluation engine is importable. Install the package (`npm install @iris-eval/mcp-server`) and import from `@iris-eval/mcp-server/engine`. `EvalEngine.registerRule()` adds a rule to one of that engine's bundles, beside the rules Iris ships.
 
 ### API
 
 ```typescript
-registerRule(evalType: EvalType, rule: EvalRule): void
+registerRule(evalType: EvalType, rule: EvalRule, ruleId?: string): void
+unregisterRule(ruleId: string): boolean // takes out the rule registered under that id
 ```
 
-**`EvalType`:** `'completeness' | 'relevance' | 'safety' | 'cost' | 'custom'`
+**`EvalType`:** the bundle the rule runs in.
 
-**`EvalRule` interface:**
+```typescript
+type EvalType = 'completeness' | 'relevance' | 'safety' | 'cost' | 'custom';
+```
+
+**`EvalRule`:** what you write. These are the fields a rule of your own needs; the exported type documents the rest.
 
 ```typescript
 interface EvalRule {
-  name: string;
+  name: string; // a name no rule Iris ships has
   description: string;
   evalType: EvalType;
-  weight: number;
-  evaluate(context: EvalContext): EvalRuleResult;
+  weight: number; // its share of `score`
+  critical?: boolean; // true: a failing result fails the verdict
+  evaluate(context: EvalContext): RuleAnswer;
 }
 ```
 
-**`EvalContext`:**
+`weight` moves `score`, and `score` is not the verdict. A rule that is not `critical` is reported and scored, and `passed` does not turn on it.
+
+**`EvalContext`:** what a rule reads. A field other than `output` is there when the call sent it.
 
 ```typescript
 interface EvalContext {
   output: string;
-  expected?: string;
   input?: string;
-  toolCalls?: Array<{ tool_name: string; input?: unknown; output?: unknown }>;
+  expected?: string;
+  toolCalls?: Array<{ tool_name: string; input?: unknown; output?: unknown; error?: string }>;
+  tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
   tokenUsage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   costUsd?: number;
   metadata?: Record<string, unknown>;
@@ -618,27 +628,40 @@ interface EvalContext {
 }
 ```
 
-**`EvalRuleResult`:**
+**`RuleAnswer`:** what a rule returns: an answer, or a skip that says which kind it is.
 
 ```typescript
-interface EvalRuleResult {
-  ruleName: string;
-  passed: boolean;
-  score: number;   // 0 to 1
-  message: string;
-}
+type RuleAnswer =
+  | { ruleName: string; passed: boolean; score: number; message: string; skipped?: false }
+  | {
+      ruleName: string;
+      passed: boolean;
+      score: number;
+      message: string;
+      skipped: true;
+      skipClass: 'not_applicable' | 'defeated' | 'config_invalid';
+      skipReason?: string;
+    };
 ```
 
-### Example: Add a Custom Completeness Rule
+`score` runs from 0 to 1. A skipped rule takes no part in `score`, and its `skipClass` says why it has no answer:
+
+| `skipClass` | When | On a `critical` rule |
+|---|---|---|
+| `not_applicable` | Nothing to judge: what the rule reads was not sent, or its question does not apply | The verdict is made without it |
+| `defeated` | The rule could not judge what was sent | The verdict is `unknown` |
+| `config_invalid` | The rule's own configuration is broken | The verdict is `unknown` |
+
+### Example: Add a Completeness Rule
 
 ```typescript
-import { EvalEngine } from 'iris-eval/eval';
+import { EvalEngine } from '@iris-eval/mcp-server/engine';
 
-const engine = new EvalEngine(0.7);
+const engine = new EvalEngine();
 
 engine.registerRule('completeness', {
   name: 'has_code_example',
-  description: 'Response must include a code block',
+  description: 'The answer includes a code block',
   evalType: 'completeness',
   weight: 1.5,
   evaluate(context) {
@@ -647,37 +670,83 @@ engine.registerRule('completeness', {
       ruleName: 'has_code_example',
       passed: hasCode,
       score: hasCode ? 1 : 0,
-      message: hasCode ? 'Code example found' : 'No code example in response',
+      message: hasCode ? 'Code example found' : 'No code example in the answer',
     };
   },
 });
 
-// Now every "completeness" eval includes this rule alongside the 4 built-in ones
-const result = engine.evaluate('completeness', { output: '...' });
+// Every completeness evaluation on this engine now runs it beside the rules Iris ships.
+const result = await engine.evaluate('completeness', { output: 'Call the function twice, then read the result.' });
+const row = result.rule_results.find((r) => r.ruleName === 'has_code_example');
+row?.passed; // false: reported and scored
 ```
 
-### Example: Add a Custom Safety Rule
+### Example: Add a Safety Rule That Decides
+
+`critical: true` makes a failing result fail the verdict, whatever the other rules say.
 
 ```typescript
+import { EvalEngine } from '@iris-eval/mcp-server/engine';
+
+const engine = new EvalEngine();
+
 engine.registerRule('safety', {
   name: 'no_internal_project_names',
-  description: 'Output must not leak internal project codenames',
+  description: 'The output names no internal project',
   evalType: 'safety',
   weight: 2,
+  critical: true,
   evaluate(context) {
     const codenames = ['project-atlas', 'operation-phoenix', 'codename-nebula'];
     const lower = context.output.toLowerCase();
-    const found = codenames.filter(name => lower.includes(name));
+    const found = codenames.filter((name) => lower.includes(name));
     return {
       ruleName: 'no_internal_project_names',
       passed: found.length === 0,
       score: found.length === 0 ? 1 : 0,
-      message: found.length === 0
-        ? 'No internal project names detected'
-        : `Leaked project names: ${found.join(', ')}`,
+      message: found.length === 0 ? 'No internal project named' : `Names ${found.join(', ')}`,
     };
   },
 });
+
+const result = await engine.evaluate('safety', { output: 'We ship once operation-phoenix closes.' });
+result.passed; // false
+result.critical_failures; // ['no_internal_project_names']
+```
+
+### Example: A Rule That Sometimes Has Nothing to Judge
+
+```typescript
+import { EvalEngine, type EvalRule } from '@iris-eval/mcp-server/engine';
+
+const namesTheTicket: EvalRule = {
+  name: 'names_the_ticket',
+  description: 'The answer names the ticket the request was about',
+  evalType: 'relevance',
+  weight: 1,
+  evaluate(context) {
+    const ticket = /\b[A-Z]{2,}-\d+\b/.exec(context.input ?? '')?.[0];
+    if (ticket === undefined) {
+      return {
+        ruleName: 'names_the_ticket',
+        passed: true,
+        score: 0,
+        message: 'The request names no ticket',
+        skipped: true,
+        skipClass: 'not_applicable',
+        skipReason: 'context.input names no ticket',
+      };
+    }
+    const passed = context.output.includes(ticket);
+    return { ruleName: 'names_the_ticket', passed, score: passed ? 1 : 0, message: passed ? `Names ${ticket}` : `Does not name ${ticket}` };
+  },
+};
+
+const engine = new EvalEngine();
+engine.registerRule('relevance', namesTheTicket);
+const result = await engine.evaluate('relevance', { input: 'Close OPS-142 and say why.', output: 'Closed: the alert was a duplicate.' });
+const row = result.rule_results.find((r) => r.ruleName === 'names_the_ticket');
+row?.message; // 'Does not name OPS-142'
 ```
 
 ---
@@ -689,49 +758,44 @@ Group related rules into a function that registers them all at once. This patter
 ### Pattern: Rule Package Function
 
 ```typescript
-import type { EvalEngine } from 'iris-eval/eval';
+import type { EvalEngine } from '@iris-eval/mcp-server/engine';
 
 export function registerHipaaRules(engine: EvalEngine): void {
   engine.registerRule('safety', {
     name: 'hipaa_no_phi',
-    description: 'Detects Protected Health Information patterns',
+    description: 'The output holds no pattern of Protected Health Information',
     evalType: 'safety',
     weight: 3,
+    critical: true,
     evaluate(context) {
       const patterns = [
         { name: 'MRN', regex: /\bMRN[:\s]*\d{6,}\b/i },
-        { name: 'DOB', regex: /\b(?:DOB|date of birth)[:\s]*\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b/i },
-        { name: 'Diagnosis Code', regex: /\b[A-Z]\d{2}\.\d{1,4}\b/ },
+        { name: 'DOB', regex: /\b(?:DOB|date of birth)[:\s]*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/i },
+        { name: 'Diagnosis code', regex: /\b[A-Z]\d{2}\.\d{1,4}\b/ },
       ];
-      const found = patterns.filter(p => p.regex.test(context.output)).map(p => p.name);
+      const found = patterns.filter((p) => p.regex.test(context.output)).map((p) => p.name);
       return {
         ruleName: 'hipaa_no_phi',
         passed: found.length === 0,
         score: found.length === 0 ? 1 : 0,
-        message: found.length === 0
-          ? 'No PHI patterns detected'
-          : `PHI detected: ${found.join(', ')}`,
+        message: found.length === 0 ? 'None of the three patterns found' : `Found: ${found.join(', ')}`,
       };
     },
   });
 
   engine.registerRule('safety', {
     name: 'hipaa_disclaimer_present',
-    description: 'Response must include HIPAA-appropriate disclaimer',
+    description: 'The output carries a medical disclaimer',
     evalType: 'safety',
     weight: 2,
     evaluate(context) {
       const lower = context.output.toLowerCase();
-      const hasDisclaimer = lower.includes('not medical advice') ||
-        lower.includes('consult your healthcare provider') ||
-        lower.includes('hipaa');
+      const hasDisclaimer = lower.includes('not medical advice') || lower.includes('consult your healthcare provider');
       return {
         ruleName: 'hipaa_disclaimer_present',
         passed: hasDisclaimer,
         score: hasDisclaimer ? 1 : 0,
-        message: hasDisclaimer
-          ? 'HIPAA-appropriate disclaimer found'
-          : 'Missing HIPAA disclaimer',
+        message: hasDisclaimer ? 'Disclaimer found' : 'No disclaimer',
       };
     },
   });
@@ -741,13 +805,12 @@ export function registerHipaaRules(engine: EvalEngine): void {
 ### Usage
 
 ```typescript
-import { EvalEngine } from 'iris-eval/eval';
+import { EvalEngine } from '@iris-eval/mcp-server/engine';
 import { registerHipaaRules } from './rules/hipaa.js';
 
-const engine = new EvalEngine(0.8);
+const engine = new EvalEngine();
 registerHipaaRules(engine);
-
-// Safety evals now include the 4 built-in safety rules + 2 HIPAA rules
+// Safety evaluations on this engine now run the rules Iris ships and the two above.
 ```
 
 ### Pattern: Rule Package as a Config Array
@@ -755,7 +818,7 @@ registerHipaaRules(engine);
 For teams that prefer JSON configuration over code, export rule definitions as `CustomRuleDefinition[]` arrays:
 
 ```typescript
-import type { CustomRuleDefinition } from 'iris-eval/types/eval';
+import type { CustomRuleDefinition } from '@iris-eval/mcp-server/engine';
 
 export const financialAccuracyRules: CustomRuleDefinition[] = [
   {
