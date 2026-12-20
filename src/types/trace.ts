@@ -86,8 +86,8 @@ export type StepSource = 'tool_calls' | 'span';
  * passthrough (which lets a rule reach around the abstraction and become
  * vendor-specific).
  *
- * `truncated`, `tokens` and `costUsd` are carried and read by nothing yet.
- * The risk that an unread field rots is answered by a round-trip test; the
+ * `tokens` and `costUsd` are carried and read by nothing yet. The risk that
+ * an unread field rots is answered by a round-trip test; the
  * alternative is changing the capture schema later, once corpus cases
  * already depend on it.
  */
