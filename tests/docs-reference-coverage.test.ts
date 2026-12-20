@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { TOOL_NAMES } from '../src/tools/index.js';
-import { logTraceInputShape } from '../src/tools/log-trace.js';
+import { logTraceInputShape, toolCallSchema } from '../src/tools/log-trace.js';
 
 /*
  * The API reference must cover what the server actually registers.
@@ -52,6 +52,18 @@ describe('the API reference covers what ships', () => {
     const section = reference.slice(start, end === -1 ? undefined : end);
     const missing = Object.keys(logTraceInputShape).filter((key) => !section.includes(`| \`${key}\` |`));
     expect(missing).toEqual([]);
+  });
+
+  it('the ToolCall table names every field a tool call is accepted with, and says that any other is refused', () => {
+    // Four fields were accepted and not listed from 0.11.0 on, one of which decides whether a rule judges the run.
+    const start = reference.indexOf('**ToolCall**');
+    const section = reference.slice(start, reference.indexOf('**ToolDescriptor**', start));
+    const fields = Object.keys(toolCallSchema.shape);
+    expect(fields.length).toBeGreaterThan(5);
+    expect(fields.filter((key) => !section.includes(`| \`${key}\` |`))).toEqual([]);
+    expect([...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]).sort()).toEqual([...fields].sort());
+    expect(section).toContain('Any other key is refused by name.');
+    expect(toolCallSchema.safeParse({ tool_name: 'search', err: 'timed out' }).success).toBe(false);
   });
 
   it.each([...TOOL_NAMES])('documents the tool %s under its own heading', (name) => {

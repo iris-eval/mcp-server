@@ -96,8 +96,8 @@ describe('the self-test reads the configured database', () => {
 
   it('a file a newer release migrated within this version’s floor opens, and says so', async () => {
     const path = await currentFile();
-    edit(path, `INSERT INTO _iris_migrations (id, writer_version, compat_floor) VALUES ('099-additive', '0.21.0', '0.1.0')`);
-    expect(probeDatabaseSchema(path).detail).toBe(`up to date (schema ${N} of ${N}, with 099-additive from Iris 0.21.0, which this version can use); Iris 0.20.0 and later can open it`);
+    edit(path, `INSERT INTO _iris_migrations (id, writer_version, compat_floor) VALUES ('099-additive', '99.0.0', '0.1.0')`);
+    expect(probeDatabaseSchema(path).detail).toBe(`up to date (schema ${N} of ${N}, with 099-additive from Iris 99.0.0, which this version can use); Iris 0.20.0 and later can open it`);
   });
 });
 

@@ -385,11 +385,9 @@ describe('normalise — combining marks in a row', () => {
 });
 
 describe('the changelog says what the fold keeps', () => {
-  it('word for word, under Security in the release to come', () => {
+  it('word for word', () => {
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
-    const unreleased = changelog.split('\n## [Unreleased]\n')[1]?.split('\n## [')[0] ?? '';
-    const security = unreleased.split('\n### Security\n')[1]?.split('\n### ')[0] ?? '';
-    expect(security).toContain(
+    expect(changelog).toContain(
       '- **Text with a very long run of combining marks no longer holds the rules that fold text.** This runtime\'s normaliser puts combining marks in their canonical order in time that grows with the square of how many stand in a row, and Unicode sets no limit on how many one letter may carry, so text inside the server\'s request limits could hold the rules that fold the text they read, and the server with them, for minutes. The text those rules read now keeps at most 30 combining marks in a row, as many of the marks normalisation reorders as Unicode\'s stream-safe text format allows in a row (UAX #15). A run is counted twice. First among the marks one letter carries, after the format characters and variation selectors the reading drops are taken out of it; the halfwidth katakana sound marks count with them, since normalisation writes them as combining marks. Then again in the text as it is folded, where one character can decompose into several marks and two runs can meet across an invisible character the reading drops. No script writes more than a few marks in a row, and text with no run of more than 30, counted either way, reads exactly as it did. Folding text costs about what it did, measured on a megabyte of each of seven scripts.',
     );
   });

@@ -669,13 +669,13 @@ describe('toIrisError maps what the runtime throws', () => {
     // The changelog says so, and says what the gate answers, word for word.
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8');
     expect(changelog).toContain(
-      "A store busy or locked under one of SQLite's extended codes (a busy snapshot, a busy recovery, a busy timeout, a lock on a shared cache) is `IRIS_STORAGE_ERROR` with `retryable: true`, as a plain busy store is: Node's built-in SQLite numbers them with the primary code in the low byte (517 for a busy snapshot), and better-sqlite3 names them (`SQLITE_BUSY_SNAPSHOT`), or numbers the one it has no name for (`UNKNOWN_SQLITE_ERROR_773`, a busy timeout). The switch of a new database file to WAL, which knew a busy store by SQLite's words for it, reads these codes too.",
+      "**Behaviour change:** a store busy or locked under one of SQLite's extended codes (a busy snapshot, a busy recovery, a busy timeout, a lock on a shared cache) is `IRIS_STORAGE_ERROR` with `retryable: true`, as a plain busy store is: Node's built-in SQLite numbers them with the primary code in the low byte (517 for a busy snapshot), and better-sqlite3 names them (`SQLITE_BUSY_SNAPSHOT`), or numbers the one it has no name for (`UNKNOWN_SQLITE_ERROR_773`, a busy timeout). The switch of a new database file to WAL, which knew a busy store by SQLite's words for it, reads these codes too.",
     );
     expect(changelog).toContain(
-      'The HTTP gate that holds a dashboard or API request while the store is upgraded after the start answers `503` whatever its wait ends with, and its `error` is always text. A wait that ended with nothing, or with a value that throws when read, left the request unanswered.',
+      '**Behaviour change:** the HTTP gate that holds a dashboard or API request while the store is upgraded after the start answers `503` however that wait fails, and its `error` is always text. A wait that failed with nothing, or with a value that throws when read, left the request unanswered.',
     );
     expect(changelog).toContain(
-      "- **A tool's timeout is limited to what a timer can wait, a store busy in any of SQLite's ways is one to retry, and the dashboard's gate answers whatever its wait ends with.**",
+      "- **A tool's timeout is limited to what a timer can wait, a store busy in any of SQLite's ways is one to retry, and the dashboard's gate answers however its wait fails.**",
     );
   });
   it("the mapping reads a value's code and its number without throwing, where reading them throws", () => {

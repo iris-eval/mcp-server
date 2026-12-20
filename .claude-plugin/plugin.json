@@ -1,6 +1,6 @@
 {
   "name": "iris-eval",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost.",
   "author": {
     "name": "Iris",

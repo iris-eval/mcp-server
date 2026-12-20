@@ -363,22 +363,15 @@ describe('no_silent_tool_failure — the evidence and the names', () => {
     expect(forty.message).toContain('40 tool calls went wrong (read_file, read_file, read_file, read_file, read_file and 35 more) and the output acknowledges it');
   });
 
-  it('the changelog says what the rule reads and what a caller sees, word for word, under Security in the release to come', () => {
+  it('the changelog says what the rule reads and what a caller sees, word for word', () => {
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
     const entry =
-      "- **`no_silent_tool_failure` finds a run's failures without reading the calls after each one again, and gives evidence for the first 25 failures the answer has to own, wherever they stand.** It asked, for each failed call, every call after it whether it recovered the failure, reading each later call's output and input again every time, so a large run with many failures held the rule, and the server with it, for seconds: up to about 10 s for the dearest requests found that the server accepts. It now reads each call a fixed number of times, however many failures stand before it, and which failures are open and which were recovered is as it was, on 4,000 generated runs and on the dearest requests found; no request found holds the rule past about 240 ms. A run with no failure, or with its failures at its end, costs what it did. One shape costs more: where a command's failing verdict is recovered by the same command's next call, which prints no passing verdict, beside hundreds of later calls, the rule takes about 2.4 times as long as it did (20 to 49 ms; 92 to 230 ms on the largest requests the server accepts), since each later call is read for a passing verdict where the search stopped at the call that recovered it.";
+      "- **`no_silent_tool_failure` finds a run's failures without reading the calls after each one again, and gives evidence for the first 25 failures the answer has to own.** It asked, for each failed call, every call after it whether it recovered the failure, reading each later call's output and input again every time, so a large run with many failures held the rule, and the server with it, for seconds: up to about 10 s for the dearest requests found that the server accepts. It now reads each call a fixed number of times, however many failures stand before it, and which failures are open and which were recovered is as it was, on 4,000 generated runs and on the dearest requests found; no request found holds the rule past about 240 ms. A run with no failure, or with its failures at its end, costs what it did. One shape costs more: where a command's failing verdict is recovered by the same command's next call, which prints no passing verdict, beside hundreds of later calls, the rule takes about 2.4 times as long as it did (20 to 49 ms; 92 to 230 ms on the largest requests the server accepts), since each later call is read for a passing verdict where the search stopped at the call that recovered it.";
     const sees =
-      "  - What a caller sees after upgrading: the evidence lists the first 25 failures the answer has to own, wherever they stand, where one past the 25th call had none, and in `GET /issues` a failing result whose first such failure stands past the 25th call is grouped by that failure's tool and reason, as one with an earlier failure always was, where it was grouped by its message; and where the answer owns more than five calls that went wrong, the message names the first five tools and says how many more, where it named every one.";
-    // The two lines together, the entry first, under the release to come's Security heading.
+      "  - **Behaviour change:** the evidence lists the first 25 failures the answer has to own among the run's first 500 calls, where one past the 25th call had none, and in `GET /issues` a failing result whose first such failure stands past the 25th call is grouped by that failure's tool and reason, as one with an earlier failure always was, where it was grouped by its message; and where the answer owns more than five calls that went wrong, the message names the first five tools and says how many more, where it named every one.";
+    // The two lines together, the entry first, under a Security heading.
     const at = changelog.indexOf(`${entry}\n${sees}\n`);
     expect(at).toBeGreaterThan(-1);
-    const unreleased = changelog.indexOf('## [Unreleased]');
-    const nextRelease = changelog.indexOf('\n## [', unreleased + 1);
-    const security = changelog.indexOf('\n### Security\n', unreleased);
-    expect(unreleased).toBeGreaterThan(-1);
-    expect(security).toBeGreaterThan(unreleased);
-    expect(at).toBeGreaterThan(security);
-    expect(at).toBeLessThan(nextRelease);
-    expect(changelog.slice(security + 1, at)).not.toMatch(/\n### /);
+    expect(changelog.slice(0, at).match(/\n### [^\n]+\n/g)?.at(-1)).toBe('\n### Security\n');
   });
 });
