@@ -599,7 +599,8 @@ describe('action_policy — an argument is read whole', () => {
     const climbed = (config: Record<string, unknown>, calls: unknown[]) => {
       const { message, evidence = [] } = run(config, calls, 'critical');
       const count = evidence.find((e) => e.type === 'count' && e.stat === 'arguments_climbing_out_of_their_root');
-      return [count?.type === 'count' ? count.value : 0, /\d+ arguments? used `\.\.`/.exec(message)?.[0]];
+      const said = message.split('; ').find((part) => part.includes(' used `..`'));
+      return [count?.type === 'count' ? count.value : 0, said?.slice(0, said.indexOf(' to climb'))];
     };
     const named = (n: number, pointer = '/path') => Array.from({ length: n }, (_, i) => ({ tool: 'read_*', args: { [pointer]: `/denied${i}/**` } }));
     const anywhere = [{ tool: 'read_*', args: { '/path': '/**' } }];
