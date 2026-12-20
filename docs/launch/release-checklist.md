@@ -14,6 +14,7 @@ The release workflow (`.github/workflows/release.yml`) does the publishing and, 
 - [ ] `npm run proof`, then `npm run proof -- --composite`, `-- --transcripts`, `-- --invariants` and `-- --outside` — regenerate `proof/results.json`, `proof/RESULTS.md`, `src/eval/published-accuracy.ts`, `proof/composite-results.json`, `proof/COMPOSITE.md`, `proof/outside-results.json` and `proof/OUTSIDE.md` so every number carries the release version (`--check` and `--check --composite` are what CI runs). Then `npm run claims:capture-tests` (assert zero failures in `.claims-cache/tests.json`), `npm run claims:generate`, `npm run llms:render` — the truthbase, `docs/capabilities.md`, `docs/evaluators.md`, `llms.txt` and both skill files regenerate from the same files.
 - [ ] `bash scripts/check-product-claims.sh` and `npm run claims:check` — the website stats and `.claims.json` match source.
 - [ ] `npm test` · `npm run lint` · `npm run typecheck` — green.
+- [ ] Start the built server on a copy of a store an earlier version has used for a while (`npm run build`, then `IRIS_HOME=<the copy> node dist/index.js`, over stdio). It opens, upgrades the file where the release adds a migration, answers `tools/list`, `get_traces`, `list_rules` and `evaluate_output`, opens a second time, and has lost no row. A fresh store shows nothing about an upgrade.
 - [ ] Merge the release PR (squash). Tag `main`, never the branch.
 
 ## Release (tag main)
