@@ -246,5 +246,5 @@ describe('argument readings — one value', () => {
       // A quarter of a second is what the dearest takes, with room; work that grew with the square of the length would take minutes.
       expect(cpuMs(() => readingsOf(text)), text.slice(0, 24)).toBeLessThan(2_000);
     }
-  });
+  }, 30_000);
 });

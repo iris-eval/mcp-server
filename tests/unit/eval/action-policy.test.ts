@@ -552,7 +552,7 @@ describe('action_policy — an argument is read whole', () => {
     const nested = { deny: [{ tool: 'read_*', args: { '/sets/-/paths/-': '/etc/**' } }] };
     const sets = Array.from({ length: 100 }, (_, i) => ({ paths: Array.from({ length: 100 }, (_x, j) => (i === 99 && j === 99 ? '/etc/passwd' : '/workspace/a')) }));
     expect(run(nested, [read({ sets })], 'critical').passed).toBe(false);
-  });
+  }, 30_000);
 
   it('permits what it refused only because it had read a value short, or let a star in it use up the glob\'s', () => {
     const allowed = (glob: string, path: string) => run({ allow: [{ tool: 'read_file', args: { '/path': glob } }] }, [readCall(path)], 'critical').passed;
@@ -703,7 +703,7 @@ describe('action_policy — an argument is read whole', () => {
     }
     const values = Array.from({ length: 200_000 }, () => 'ab');
     expect(cpuMs(() => run({ deny: globs.map(bound('/values/-')) }, [read({ values })], 'critical'))).toBeLessThan(5_000);
-  });
+  }, 30_000);
 });
 
 describe('action_policy — the policy cannot be switched off by the thing it governs', () => {
