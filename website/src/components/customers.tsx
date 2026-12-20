@@ -16,7 +16,7 @@ const USE_CASES = [
   {
     audience: "Developers shipping MCP agents",
     problem: "You deployed an agent and you have no idea what it's doing.",
-    solution: "Add one config block and every session lists Iris's tools on connect. No SDK. Your agent calls log_trace, a host hook forwards each turn, or iris-eval ingest loads a trace file, and every run Iris receives is scored.",
+    solution: "Add one config block and every session lists Iris's tools on connect. No SDK. Your agent calls log_trace, a host hook forwards each turn, or iris-eval ingest loads a trace file. Log a run and ask for a verdict: Iris answers in that request.",
     metric: String(MCP_TOOL_COUNT),
     metricLabel: "tools your client lists on connect",
     icon: (
@@ -40,7 +40,7 @@ const USE_CASES = [
   {
     audience: "Companies preventing PII leaks",
     problem: "Your agent leaked a Social Security number in its output and nobody noticed for 3 months.",
-    solution: `Iris evaluates every output against ${RULE_COUNT_BUILT_IN} built-in rules including PII detection across ${PII_PATTERN_COUNT} patterns (SSN, credit card, phone, email, IBAN, DOB, medical record number, IP address, API keys and vendor tokens, private key blocks, seed phrases), prompt injection (${INJECTION_PATTERN_COUNT} patterns), stub-output detection, and hallucination markers. Real-time, every trace.`,
+    solution: `Ask for a verdict on a run and Iris judges it with the built-in rules that apply to it, among them PII across ${PII_PATTERN_COUNT} patterns (SSN, credit card, phone, email, IBAN, DOB, medical record number, IP address, API keys and vendor tokens, private key blocks, seed phrases), prompt injection (${INJECTION_PATTERN_COUNT} patterns), stub output, and hallucination markers. The answer names each rule that failed, with its reason.`,
     metric: String(RULE_COUNT_BUILT_IN),
     metricLabel: "built-in eval rules",
     icon: (

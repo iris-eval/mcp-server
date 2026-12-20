@@ -249,6 +249,7 @@
         "categoryName",
         "coinedTerms",
         "dataResidency",
+        "description",
         "discoverySentence",
         "npmPackage",
         "publicRepoUrl",
@@ -266,6 +267,11 @@
           "items": {
             "type": "string"
           }
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "The line a listing prints under the name: npm, the MCP Registry, the bundle, the image label and the site's manifest carry it word for word. The Registry allows 100 characters."
         },
         "npmPackage": {
           "type": "string"

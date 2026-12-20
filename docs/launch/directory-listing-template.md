@@ -6,17 +6,17 @@ Use these when submitting Iris to any MCP directory, awesome list, or marketplac
 
 ---
 
-## Short Description (1 line — Block A, 156 chars)
+## Short Description (1 line — Block A, 145 chars)
 
-Stop shipping agents on vibes. An MCP server that scores every agent run for quality, safety, and cost — 28 deterministic rules, local SQLite, MIT licensed.
+Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost. 28 built-in rules, local SQLite, MIT licensed.
 
 ## Medium Description (short paragraph — Block B)
 
-Stop shipping agents on vibes. Iris is an open-source MCP server that scores every agent run for quality, safety, and cost. 12 tools any MCP-compatible client lists on connect — no SDK, no code changes. 28 built-in rules (21 PII patterns, 38 prompt-injection patterns, 25 hallucination signals, cost thresholds, and 12 that read the agent's tool calls) score deterministically and free; a detected PII leak, injection, or blocklist hit fails the eval outright. Optional LLM judge and citation verification for the semantic questions. Self-hosted on SQLite, MIT-licensed core.
+Stop shipping agents on vibes. Iris is an open-source MCP server: send it a run and ask for a verdict on quality, safety, and cost. 12 tools any MCP-compatible client lists on connect — no SDK, no code changes. 28 built-in rules (21 PII patterns, 38 prompt-injection patterns, 25 hallucination signals, cost thresholds, and 12 that read the agent's tool calls) score deterministically and free; a detected PII leak, injection, or blocklist hit fails the eval outright. Optional LLM judge and citation verification for the semantic questions. Self-hosted on SQLite, MIT-licensed core.
 
 ## Long Description (full paragraph — Block C)
 
-Stop shipping agents on vibes. Iris is an open-source MCP server that scores every agent run for quality, safety, and cost. Any MCP-compatible agent discovers its 12 tools automatically — no SDK, no code changes. 28 built-in rules across completeness, relevance, safety, and cost score deterministically and free: 21 PII patterns, 38 prompt-injection patterns, 25 context-grounded hallucination signals, cost thresholds, and 12 trajectory rules that read the agent's tool calls. A detected PII leak, injection, or blocklist hit fails the eval outright, whatever the weighted score says. An optional LLM judge (7 templates, bring your own key, hard per-eval cost cap) and semantic citation verification handle what heuristics can't. Failure-first dashboard, OpenTelemetry export, self-hosted on SQLite — your traces stay on your machine. MIT-licensed core.
+Stop shipping agents on vibes. Iris is an open-source MCP server: send it a run and ask for a verdict on quality, safety, and cost. Any MCP-compatible agent discovers its 12 tools automatically — no SDK, no code changes. 28 built-in rules across completeness, relevance, safety, and cost score deterministically and free: 21 PII patterns, 38 prompt-injection patterns, 25 context-grounded hallucination signals, cost thresholds, and 12 trajectory rules that read the agent's tool calls. A detected PII leak, injection, or blocklist hit fails the eval outright, whatever the weighted score says. An optional LLM judge (7 templates, bring your own key, hard per-eval cost cap) and semantic citation verification handle what heuristics can't. Failure-first dashboard, OpenTelemetry export, self-hosted on SQLite — your traces stay on your machine. MIT-licensed core.
 
 ## Config Snippet (include in every listing)
 

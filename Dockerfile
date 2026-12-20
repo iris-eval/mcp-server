@@ -44,7 +44,7 @@ FROM node:24-alpine@sha256:8a32c8cf649a49915a66e81e7a609223c708d0adabf288ee3f407
 # so a local build carries them too; version, revision and created are
 # stamped by the release workflow (docker/build-push-action `labels:`),
 # which knows the tag and the commit.
-LABEL org.opencontainers.image.title="Iris"       org.opencontainers.image.description="Stop shipping agents on vibes. Score every agent output for quality, safety, and cost. MCP server, HTTP ingest and dashboard in one image."       org.opencontainers.image.source="https://github.com/iris-eval/mcp-server"       org.opencontainers.image.url="https://iris-eval.com"       org.opencontainers.image.documentation="https://github.com/iris-eval/mcp-server#readme"       org.opencontainers.image.vendor="iris-eval"       org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.title="Iris"       org.opencontainers.image.description="Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost. MCP server, HTTP ingest and dashboard in one image."       org.opencontainers.image.source="https://github.com/iris-eval/mcp-server"       org.opencontainers.image.url="https://iris-eval.com"       org.opencontainers.image.documentation="https://github.com/iris-eval/mcp-server#readme"       org.opencontainers.image.vendor="iris-eval"       org.opencontainers.image.licenses="MIT"
 
 RUN addgroup -g 1001 iris && adduser -u 1001 -G iris -s /bin/sh -D iris
 

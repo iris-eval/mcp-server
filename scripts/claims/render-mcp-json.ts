@@ -85,7 +85,7 @@ export function firstParagraph(text: string | undefined): string {
 
 export async function renderManifest(): Promise<Manifest> {
   const claims = JSON.parse(await readFile(resolve(root, '.claims.json'), 'utf-8')) as {
-    brand: { tagline: string; websiteUrl: string; publicRepoUrl: string; npmPackage: string; discoverySentence: string; dataResidency: string };
+    brand: { tagline: string; description: string; websiteUrl: string; publicRepoUrl: string; npmPackage: string; discoverySentence: string; dataResidency: string };
   };
   const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf-8')) as { version: string; license: string };
   const { brand } = claims;
@@ -129,7 +129,7 @@ export async function renderManifest(): Promise<Manifest> {
     return {
       name: PRODUCT_NAME,
       id: PUBLIC_ID,
-      description: `${brand.tagline}. Score every agent output for quality, safety, and cost.`,
+      description: brand.description,
       homepage: brand.websiteUrl,
       repository: brand.publicRepoUrl,
       npm: brand.npmPackage,

@@ -1,7 +1,7 @@
 {
   "name": "iris-eval",
   "version": "1.0.1",
-  "description": "Runs Iris, the MCP server that scores every agent output for quality, safety and cost. The server is @iris-eval/mcp-server; this package makes `npx iris-eval` start it, at the server's latest release.",
+  "description": "Runs Iris, an MCP server: send it an agent run and ask for a verdict on quality, safety and cost. The server is @iris-eval/mcp-server; this package makes `npx iris-eval` start it, at the server's latest release.",
   "type": "module",
   "bin": {
     "iris-eval": "bin/iris-eval.js"
