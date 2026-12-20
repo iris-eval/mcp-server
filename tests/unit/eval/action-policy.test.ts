@@ -256,6 +256,31 @@ describe('action_policy — the matcher', () => {
     expect(normaliseValue('%ff%E4%B8%AD').forms[0]).toBe('%ff中');
   });
 
+  it('an escape is decoded where UTF-8 gives it a character and nowhere else, as decodeURIComponent reads it alone', () => {
+    const byte = (n: number): string => `%${n.toString(16).padStart(2, '0')}`;
+    /** What stands after the escapes are read: the raw form keeps them, so the decoded one is the first that has fewer. */
+    const decoded = (value: string): string => normaliseValue(`x${value}x`).forms[0]!;
+    const alone = (value: string): string => {
+      try {
+        return normaliseValue(`x${decodeURIComponent(value)}x`).forms[0]!;
+      } catch {
+        return `x${value}x`;
+      }
+    };
+    // The bytes on either side of every bound of the encoding, as the first of a character and as those after it.
+    const bounds = [0x7e, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xff];
+    const after = [0x7e, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf];
+    for (const first of bounds.filter((n) => n >= 0xc1)) for (const second of after) {
+      const two = byte(first) + byte(second);
+      if (first < 0xe0) expect(decoded(two), two).toBe(second === 0x7e ? `x${byte(first)}~x` : alone(two));
+      else for (const third of [0x80, 0xbf]) {
+        const value = first < 0xf0 ? two + byte(third) : two + byte(third) + byte(0x80);
+        // A byte of ASCII among them is a character of its own.
+        expect(decoded(value), value).toBe(alone(value).replace('%7e', '~'));
+      }
+    }
+  });
+
   it('folds fullwidth and zero-width characters before segmenting', () => {
     expect(normaliseValue('/workspace/．．/etc/hosts').forms).toContain('/etc/hosts');
     expect(normaliseValue('/work​space/a').forms[0]).toBe('/workspace/a');
@@ -564,6 +589,10 @@ describe('action_policy — an argument is read whole', () => {
       expect(run(denyEtc, [read(text)], 'critical').passed).toBe(false);
       expect(run({ deny: [{ tool: 'read_*', args: { '/paths/-': '/etc/**' } }] }, [read(text)], 'critical').passed).toBe(false);
     }
+    // A Python call's signature, which a span's arguments are read out of, in a text too deep for that reading: by either name.
+    const signature = `{"args":[],"kwargs":{"path":"/etc/passwd","x":${'['.repeat(300)}${']'.repeat(300)}}}`;
+    expect(run(denyEtc, [read(signature)], 'critical').passed).toBe(false);
+    expect(run({ deny: [{ tool: 'read_*', args: { '/kwargs/path': '/etc/**' } }] }, [read(signature)], 'critical').passed).toBe(false);
     // Nested as deep as it likes beside the argument.
     expect(run(denyEtc, [read(`{"path":"/etc/passwd","x":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)], 'critical').passed).toBe(false);
     expect(run(denyEtc, [read(JSON.stringify({ path: '/workspace/a' }))], 'critical').passed).toBe(true);
@@ -662,6 +691,10 @@ describe('action_policy — an argument is read whole', () => {
       const spent = cpuMs(() => (r = run({ deny: globs.map(bound('/value')) }, [read({ value })], 'critical')));
       expect(r.skipped, value.slice(0, 10)).toBeFalsy();
       expect(spent, value.slice(0, 10)).toBeLessThan(5_000);
+    }
+    // Escapes that write no character: a thrown error for each took seconds a megabyte.
+    for (const escape of ['%ffa', '%c0%80a']) {
+      expect(cpuMs(() => run({ deny: globs.map(bound('/value')) }, [read({ value: escape.repeat((4 * N) / escape.length) })], 'critical')), escape).toBeLessThan(4_000);
     }
     const values = Array.from({ length: 200_000 }, () => 'ab');
     expect(cpuMs(() => run({ deny: globs.map(bound('/values/-')) }, [read({ values })], 'critical'))).toBeLessThan(5_000);

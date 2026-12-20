@@ -96,7 +96,7 @@ const JSON_STRING_ARGUMENT_KEYS = new Set(['gen_ai.tool.call.arguments', 'tool_c
  * keyword arguments; checked as sent, every LlamaIndex tool call failed its
  * schema for a missing `city` and an unexpected `kwargs`.
  */
-function keywordArguments(value: unknown): unknown {
+export function keywordArguments(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const o = value as Record<string, unknown>;
   const keys = Object.keys(o);

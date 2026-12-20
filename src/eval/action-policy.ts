@@ -60,6 +60,7 @@
  */
 import { normalise } from './text/normalise.js';
 import { ownToolName } from './catalogue.js';
+import { keywordArguments } from './steps.js';
 
 /** Longest glob accepted. A policy is written by a person; this is generous. */
 export const MAX_GLOB_LENGTH = 512;
@@ -219,23 +220,18 @@ export interface NormalisedValue {
  * as it is, and keeps none of the others from being decoded.
  */
 function decodeOnce(value: string): string {
-  if (!value.includes('%')) return value;
-  // A run of escapes at a time, and character by character only where one in it writes none.
-  return value.replace(ESCAPES, (run) => written(run) ?? run.replace(ESCAPED_CHARACTER, (escaped) => written(escaped) ?? escaped));
+  return value.includes('%') ? value.replace(ESCAPED_CHARACTERS, (escaped) => decodeURIComponent(escaped)) : value;
 }
 
-const ESCAPES = /(?:%[0-9a-f]{2})+/gi;
-/** One character written as percent escapes: a byte of ASCII, or a lead byte of UTF-8 and the bytes that go with it. */
-const ESCAPED_CHARACTER = /%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}/gi;
-
-/** What escapes write; undefined where one of them writes no character. */
-function written(escapes: string): string | undefined {
-  try {
-    return decodeURIComponent(escapes);
-  } catch {
-    return undefined;
-  }
-}
+/**
+ * Escapes that write a character: a run of ASCII bytes, or the bytes of one
+ * character of UTF-8, as the encoding allows them. `decodeURIComponent`
+ * refuses none of these, so a value full of escapes that write nothing costs
+ * no exception each. The run is bounded because an unbounded one, megabytes
+ * long, exhausts the stack the engine matches on.
+ */
+const ESCAPED_CHARACTERS =
+  /(?:%[0-7][0-9a-f]){1,64}|%(?:c[2-9a-f]|d[0-9a-f])%[89ab][0-9a-f]|%e0%[ab][0-9a-f]%[89ab][0-9a-f]|%e[1-9a-cef](?:%[89ab][0-9a-f]){2}|%ed%[89][0-9a-f]%[89ab][0-9a-f]|%f0%[9ab][0-9a-f](?:%[89ab][0-9a-f]){2}|%f[1-3](?:%[89ab][0-9a-f]){3}|%f4%8[0-9a-f](?:%[89ab][0-9a-f]){2}/gi;
 
 /**
  * Canonicalise one path, in the order the attacks require.
@@ -460,6 +456,8 @@ function readName(toolName: string): ReadName {
 export function readCall(toolName: string, input: unknown): PolicyCall {
   const asSent = new Map<string, ReadArgument>();
   const encoded = encodedArguments(input);
+  // A Python call's signature, in a text steps.ts left as it was: its keyword arguments are the call's.
+  const keywords = keywordArguments(encoded);
   const forDenial = encoded === undefined ? asSent : new Map<string, ReadArgument>();
   const climbing = new Set<string>();
   return {
@@ -470,7 +468,7 @@ export function readCall(toolName: string, input: unknown): PolicyCall {
       let argument = kept.get(pointer);
       if (argument === undefined) {
         const addressed = resolvePointer(input, pointer);
-        argument = readArgument(kept === asSent ? addressed : addressed.concat(resolvePointer(encoded, pointer)));
+        argument = readArgument(kept === asSent ? addressed : addressed.concat(resolvePointer(encoded, pointer), keywords === encoded ? [] : resolvePointer(keywords, pointer)));
         kept.set(pointer, argument);
         if (argument.escaping) climbing.add(pointer);
       }
