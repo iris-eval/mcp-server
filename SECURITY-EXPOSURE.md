@@ -438,6 +438,35 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** `npm audit` at the root reports 0 vulnerabilities, and `node scripts/security/check-exposure-coverage.mjs` exits 0.
 
+### 2026-12-20 — `vite`, `minimatch`, `glob`, `ws`, `semver` and `node-forge` by lockfile bump; `cross-spawn` assessed
+
+**Why.** GitHub published twelve advisories between 2026-12-01 and 2026-12-16 against versions in these lockfiles, eleven of them at moderate or above. None is reachable in what Iris ships. Nine are closed by this change. The three in `cross-spawn` are assessed here, and its update is #1129, #1130, #1131 and #1132. Each is recorded with what it could reach.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) (critical — on Windows, arguments passed to a batch file can run commands), [GHSA-m6qr-m48x-3xhh](https://github.com/advisories/GHSA-m6qr-m48x-3xhh) (high — on Windows, backslashes before a double quote let one argument become several), [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f) (high — on Windows, a command that is not a plain program name or path escapes the batch-file check) | `cross-spawn` | 7.0.6 in the root, `dashboard/`, `website/` and `examples/otel-recipes/js`; 7.1.2 in #1130, #1131, #1132 and #1129 | Root: ← `@modelcontextprotocol/sdk@1.32.2` (`^7.0.5`, a production package) and `eslint` (dev). `dashboard/` and `website/`: ← `eslint` only. The example: ← `@modelcontextprotocol/client`, an optional package of the OpenAI Agents SDK | **Patch** — every consumer's range reaches 7.1.2, so no `overrides` entry; the four pull requests carry it |
+| [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) (critical — a Vite development server that was exposed to the network can be made to run code) | `vite` | 8.3.5 → 8.4.4 in the root and `dashboard/` | Root: a peer of `vitest` (dev). `dashboard/`: a direct devDependency, and a peer of `vitest` and of Storybook's builder | **Patch** |
+| [GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw) (high — compiling a long pattern of wildcards takes quadratic time), [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) (medium — `minimatch.escape()` can return a string that matches more or less than its literal), [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75) (medium — the pattern cache keeps large expansions, so a few patterns can exhaust memory) | `minimatch` | 11.0.4 → 11.0.10 in the root, in `dashboard/` and in the copy nested under `eslint-config-next` in `website/` | ← `eslint`, `@eslint/config-array` and `@typescript-eslint/typescript-estree`, and in `dashboard/` `glob`. Lint and Storybook tooling only. The website's other copy, 3.1.5, is outside all three ranges | **Patch** — under the existing overrides |
+| [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c) (medium — `ignore` patterns are not held to the brace-expansion limit that patterns are), [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) (medium — an absolute `ignore` pattern is skipped when the root path holds braces) | `glob` | `dashboard/` 14.0.3 → 14.0.7 | ← `@joshwooding/vite-plugin-react-docgen-typescript@0.7.0` ← `@storybook/react-vite`. The Storybook build only | **Patch** — the `glob@^13` override admits it |
+| [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high — a peer on an open WebSocket can exhaust memory with a flood of pings) | `ws` | `dashboard/` 8.21.3 → 8.23.2; the example 8.22.0 → 8.23.2 | `dashboard/`: ← `storybook` (dev). The example: ← `openai` and `@openai/agents-realtime` | **Patch** — the `ws` override in `dashboard/` (`^8.21.0`) admits it |
+| [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) (medium — parsing a crafted version range takes quadratic time) | `semver` | 7.7.4 and 7.8.5 → 7.8.6, and 6.3.1 → 6.3.2, in the root, `dashboard/`, `website/` and the example | Root: ← `@typescript-eslint/typescript-estree` (dev) and `node-abi` ← `prebuild-install` ← `better-sqlite3`, the optional native driver, which uses it while it installs. `dashboard/` and `website/`: lint and build tooling, and `sharp` in `website/`. The example: ← `@opentelemetry/instrumentation` | **Patch** |
+| [GHSA-w73w-hhm4-q25p](https://github.com/advisories/GHSA-w73w-hhm4-q25p) (low — a multi-prime RSA private key is read as a two-prime key, and a signature made with it reveals a factor of the modulus) | `node-forge` | root 1.4.3 → 1.4.4 | ← `@anthropic-ai/mcpb@2.1.2`, the exact devDependency recorded under GHSA-86w9-cpqp-85rv above | **Patch** — the tooling's range `^1.3.2` reaches it |
+
+**Exposure.**
+
+- **`cross-spawn` is installed with what ships and never loaded.** The MCP SDK imports it in one file, `client/stdio.js` (the transport a client uses to start a server), in both its ESM and CommonJS builds, and no other file of the SDK imports that one. Iris imports the SDK's `server/mcp.js`, `server/stdio.js`, `server/streamableHttp.js` and `types.js`, and nothing under `client/`. So the copy in the Docker image and in the MCPB bundle is on disk and unused, in v0.21.0 (SDK 1.32.1, read the same way) as on `main`. The image is Linux, and all three faults are in how arguments are escaped for `cmd.exe` on Windows. The npm package ships no lockfile, so an install of it resolves the SDK's `^7.0.5` afresh and takes the fixed release. ESLint is development tooling here and passes the library arguments of its own. The example starts no MCP server.
+- **`vite`, before the fix: nothing that ships starts a Vite server.** The package, the bundle and the image carry the dashboard as built files. `dashboard/vite.config.ts` sets `server.proxy` and no `server.host`, and the `dev` script is `vite` with no `--host`. Storybook's development server listens on 127.0.0.1 unless it is given `--host` (read in `storybook@10.6.5`), and the `storybook` script gives none. The one case was a contributor who chose to expose a development server to a network they did not trust.
+- **`minimatch` and `glob`** compile this repository's own lint and Storybook patterns. No visitor, trace, agent output or tool argument reaches one.
+- **`ws`** is a development server's socket in `dashboard/`, on loopback as above. The example opens no WebSocket: it is one file that runs one agent.
+- **`semver`**: every range these tools parse is written in their own source or in a `package.json` of this repository.
+- **`node-forge`**: no workflow or script here runs `mcpb sign` or `mcpb verify`. The bundle is signed with cosign.
+
+**The example's `@openai/agents` stays at 0.21.0.** Releases 0.22.0 through 0.23.1 depend on `tar` 7.5.22 exactly, a release with open advisories, and 0.21.0 depends on no `tar` at all. The update Dependabot proposed (0.22.0, #1114) is therefore not taken, and the example moves next to a release that depends on a fixed `tar` (0.23.2 or later).
+
+**Lockfile provenance.** The entries are Dependabot's, written on Linux in its pull requests of 2026-12-01 to 2026-12-17 and combined here into one change: `vite` (#1139, #1140), `minimatch` in the root and `dashboard/` (#1118, #1119), `glob` (#1117), `ws` in the example (#1133) and `node-forge` (#1128). Three updates had no pull request. `semver` was moved by `npm audit fix --package-lock-only --ignore-scripts` on Linux (`node:24`, npm 11.19.0) in each of its four folders. `ws` in `dashboard/` and the copy of `minimatch` nested in `website/` were set to the entries Dependabot wrote for the same releases in the example's and the root's lockfiles, and `@isaacs/nonrecursive-glob-match` in `website/` moved from 1.0.3 to 1.1.0 with it, the release `minimatch` 11.0.10 asks for. Run on the result, `npm install --package-lock-only --ignore-scripts` on Linux changes nothing in any of the seven lockfiles, and no entry is older than it was.
+
+**Gate after:** across the seven lockfiles (the root, `dashboard/`, `website/`, `packages/sdk`, `packages/langchain`, `examples/otel-recipes/js` and `tests/real-clients/clients`), `npm audit` reports `cross-spawn` in the four that hold it and nothing else, and `node scripts/security/check-exposure-coverage.mjs`, which from this change audits all seven, exits 0.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a
@@ -455,7 +484,16 @@ The guard ladder is in `src/eval/schema-validator.ts` and every rung has a test 
 2. `$ref` must start with `#`. A remote reference is refused by the walk, and `loadSchema` is never
    configured, so nothing can be fetched even if the walk were bypassed. `$id`, `$dynamicRef`,
    `$dynamicAnchor`, `$recursiveRef` and `$vocabulary` are refused: their validation depth cannot be
-   bounded from the schema alone.
+   bounded from the schema alone. A root `$schema` other than `http://json-schema.org/draft-07/schema`
+   or `http://json-schema.org/schema` (with `#`, `#/` or neither after it) or empty is refused before
+   ajv sees it: ajv reads `$schema` as a reference, and on an instance that held the schema it checked,
+   a pointer named the schema itself or a part of it, which ajv compiled in its check, past the rung
+   that reads a compiled validator; and the instance that checks every schema here keeps whatever a
+   reference resolves to, of which ajv resolves an endless family of spellings into the meta-schema.
+   A schema whose root
+   carries `$async` with a value that reads as true is refused once compiled: its validator answers with
+   a promise, which a check that answers at once would read as a pass, and whose rejection nothing would
+   catch. Below the root, ajv refuses `$async` wherever it would compile it into the check.
 3. Every `pattern` and every `patternProperties` KEY: length cap, then syntax, then safe-regex2 star
    height, then the empirical probe behind the sandbox worker’s hard deadline. Star height sits ahead of
    the probe because the probe has to guess an igniting payload and cannot in general — an exponential
@@ -464,7 +502,12 @@ The guard ladder is in `src/eval/schema-validator.ts` and every rung has a test 
    false`, `$data: false`, and `coerceTypes` / `useDefaults` / `removeAdditional` all false — a validator
    that mutated the instance would change what the repeat detector hashes.
 5. Rejections are cached alongside acceptances, so a hostile catalogue resent a thousand times pays its
-   probe cost once per process.
+   probe cost once per process. Each schema is compiled on an ajv instance of its own, after one shared
+   instance that compiles nothing a caller sends checks it against its meta-schema: an instance keeps
+   every schema it compiles for as long as it lives, so what ajv keeps of a schema goes when the cache of
+   256 lets its validator go, and nothing one schema leaves in ajv reaches another. What is checked and
+   compiled is the schema the cache key describes, its JSON text read back, so two schemas filed under
+   one key answer alike whoever sent them, and an object built in code is read once.
 6. A rung that trips rejects the WHOLE tool’s schema. A partially applied schema reporting a call valid
    is a false all-clear about a security-relevant class.
 7. A local `$ref` may refer to itself, and the validator generated for it calls itself: once for each

@@ -67,13 +67,21 @@ const FIRST_LOAD_KB = {
  * chunk fails the gate, so a renamed or removed page cannot leave a
  * budget nothing checks.
  *
- * At the split the largest chunk is d3, the charting code Health and
- * Drift share (44 KB raw / 16 KB gzip, named by the `d3` group in
+ * The largest chunk is d3, the charting code Health and Drift share
+ * (53 KB raw / 17 KB gzip, named by the `d3` group in
  * dashboard/vite.config.ts); every other chunk is under 22 KB raw / 8 KB
  * gzip. The budgets keep ~15-20% headroom.
+ *
+ * d3 was 44 KB raw / 16 KB gzip until the d3 packages' releases of
+ * 2026-11-03 (d3-array 3.2.5, d3-scale 4.0.3, d3-shape 3.2.1, d3-time
+ * 3.1.1, d3-time-format 4.1.1). Those are the first to be published with
+ * provenance, and each one's module entry is a single file built ahead of
+ * time where it was a file per function, so the bundler keeps more of
+ * each package: 9 KB more raw, 1 KB more over the wire, loaded only when
+ * Health or Drift opens. The budget moved with that measurement.
  */
 const CHUNK_KB = {
-  d3: { raw: 52, gzip: 19 },
+  d3: { raw: 62, gzip: 20 },
 };
 const DEFAULT_CHUNK_KB = { raw: 28, gzip: 10 };
 

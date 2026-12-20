@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { IrisLogo } from "./iris-logo";
 import { COMPARISONS } from "@/lib/compare";
 
@@ -68,7 +69,7 @@ export function Footer(): React.ReactElement {
                   { label: "Roadmap", href: "/#roadmap" },
                 ].map((l) => (
                   <li key={l.label}>
-                    <a href={l.href} className="text-text-secondary transition-colors hover:text-text-primary">{l.label}</a>
+                    <Link href={l.href} className="text-text-secondary transition-colors hover:text-text-primary">{l.label}</Link>
                   </li>
                 ))}
               </ul>

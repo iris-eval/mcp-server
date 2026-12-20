@@ -96,7 +96,7 @@ async function getDocumentedGhsas() {
 // the `via[].url` chain at >=moderate severity. Returns array of
 // {ghsa, severity, package, title}.
 /*
- * Every workspace with its own lockfile.
+ * Every lockfile the repository tracks, read from git.
  *
  * This gate used to audit the ROOT only, while calling itself "the repo's
  * authoritative dependency-security gate" — authoritative for one workspace
@@ -104,8 +104,30 @@ async function getDocumentedGhsas() {
  * the Dependabot dashboard read 0 alerts. `npm audit` resolves against the
  * lockfile in its cwd and does not traverse into nested projects, so each
  * one needs its own run.
+ *
+ * It then named three folders by hand while the repository tracked seven
+ * lockfiles, and an example's advisories were in none of its reports. A
+ * list kept by hand is right on the day it is written; the tracked files
+ * are the list, so a workspace is audited from the commit that adds its
+ * lockfile. `npm audit` reads the lockfile and needs no install there.
  */
-const AUDIT_WORKSPACES = ['.', 'dashboard', 'website'];
+function auditWorkspaces() {
+  const proc = spawnSync('git', ['ls-files', '--', 'package-lock.json', '*/package-lock.json'], {
+    cwd: root,
+    encoding: 'utf-8',
+  });
+  if (proc.status !== 0) {
+    err(`cannot list the tracked lockfiles (git ls-files exit ${proc.status}): ${proc.stderr || proc.error?.message || ''}`);
+  }
+  const workspaces = proc.stdout
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(file => dirname(file))
+    .sort();
+  if (!workspaces.includes('.')) err('git ls-files did not list the root package-lock.json');
+  return workspaces;
+}
 
 function auditWorkspace(workspace) {
   const cwd = resolve(root, workspace);
@@ -137,7 +159,7 @@ function getAuditAdvisories() {
   const seen = new Set();
   const audited = [];
 
-  for (const workspace of AUDIT_WORKSPACES) {
+  for (const workspace of auditWorkspaces()) {
     const parsed = auditWorkspace(workspace);
     if (!parsed) continue;
     audited.push(workspace);
