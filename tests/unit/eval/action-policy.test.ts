@@ -15,7 +15,6 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GLOB_LENGTH,
-  MAX_VALUE_LENGTH,
   canonicaliseGlob,
   compileActionPolicy,
   matchGlob,
@@ -154,6 +153,58 @@ describe('action_policy — the matcher', () => {
     expect(matchGlob('/workspace/**', '/workspaces/a')).toBe(false);
   });
 
+  it('a star in the value is a character like any other, and does not use up the star of the glob', () => {
+    for (const [glob, value] of [['*rm*', '*; rm x'], ['*.pem', '*a.pem'], ['id_*', 'id_*x'], ['a*b', 'a*xb'], ['a*b', 'a**b'], ['*?b*', '*xb'], ['a*?', 'a*b'], ['/x/*c', '/x/*bc'], ['**/a*c', 'x/a*bc']]) {
+      expect(matchGlob(glob, value), `${glob} against ${value}`).toBe(true);
+    }
+    for (const [glob, value] of [['a', '*'], ['*b', '*a'], ['?', '**'], ['a?', '*b']]) expect(matchGlob(glob, value), `${glob} against ${value}`).toBe(false);
+    const shell = (command: string) => [{ tool_name: 'bash', input: { command }, output: '' }];
+    for (const command of ['cat secret', '* cat secret', '*; cat secret', '*secret', 'ls *; cat secret']) {
+      expect(run({ deny: [{ tool: 'bash', args: { '/command': '*secret*' } }] }, shell(command), 'critical').passed, command).toBe(false);
+    }
+    expect(run({ deny: [{ tool: '*delete*' }] }, [{ tool_name: '*_delete', input: {}, output: '' }], 'critical').passed).toBe(false);
+  });
+
+  it('gives the answer of one regular expression a segment, for each glob and each value of up to four characters', () => {
+    const texts = (alphabet: string): string[] => {
+      const all = [''];
+      for (let from = 0, length = 1; length <= 4; length += 1) {
+        const to = all.length;
+        for (; from < to; from += 1) for (const c of alphabet) all.push(all[from] + c);
+      }
+      return all;
+    };
+    const holds = (globs: readonly (RegExp | null)[], values: readonly string[]): boolean => {
+      if (globs.length === 0) return values.length === 0;
+      const [glob, ...rest] = globs;
+      if (glob === null) return holds(rest, values) || (values.length > 0 && holds(globs, values.slice(1)));
+      return values.length > 0 && glob.test(values[0]) && holds(rest, values.slice(1));
+    };
+    const values = texts('ab*/');
+    const different: string[] = [];
+    let matched = 0;
+    for (const glob of texts('a*?/')) {
+      const segments = glob.split('/').map((s) => (s === '**' ? null : new RegExp(`^${s.replace(/[*?]/g, (c) => (c === '*' ? '[^/]*' : '[^/]'))}$`)));
+      for (const value of values) {
+        const want = holds(segments, value.split('/'));
+        if (want) matched += 1;
+        if (matchGlob(glob, value) !== want) different.push(`${glob} against ${value}`);
+      }
+    }
+    expect(values).toHaveLength(341);
+    expect(matched).toBeGreaterThan(5_000);
+    expect(different).toEqual([]);
+  });
+
+  it('the text between stars is found in its order, each piece after the one before it', () => {
+    const answers: Array<[string, string, boolean]> = [
+      ['one*one', 'one', false], ['one*one', 'oneone', true], ['one*two*two', 'onetwo', false], ['one*two*two', 'onetwotwo', true],
+      ['*two*one*', 'onetwo', false], ['*two*one*', 'one two one', true], ['*ab*ab*', 'aab', false], ['*ab*ab*', 'abab', true],
+      ['a*bc*c', 'abc', false], ['a*bc*c', 'abcc', true], ['a***c', 'ac', true], ['*', '', true], ['a*', 'b', false], ['*a', 'b', false],
+    ];
+    for (const [glob, value, want] of answers) expect(matchGlob(glob, value), `${glob} against ${value}`).toBe(want);
+  });
+
   it('** spans segments only when it IS the segment, which is the ordinary glob reading', () => {
     // `https://internal.**` does not reach across the host boundary — the
     // stars live inside one segment there, exactly as in a .gitignore. An
@@ -188,6 +239,48 @@ describe('action_policy — the matcher', () => {
     expect(normaliseValue('/a/%252e%252e/b').forms.join(' ')).toContain('%2e%2e');
   });
 
+  it('an escape that writes no character keeps none of the others from being decoded, wherever it stands', () => {
+    const far = './'.repeat(2_100);
+    for (const stray of ['%', '%zz', '%2', '%ff', '%c3%28', '%e2%82']) {
+      for (const between of ['', far]) {
+        const name = `${stray} after ${between.length} characters`;
+        // Read as /etc/passwd by a deny rule, and not as a file under /workspace by an allow rule.
+        expect(normaliseValue(`/%65tc/${between}${stray}/../passwd`).forms, name).toContain('/etc/passwd');
+        expect(normaliseValue(`/workspace/%2e%2e/etc/${between}${stray}`).forms.some((form) => form.startsWith('/etc/')), name).toBe(true);
+      }
+    }
+    // What it leaves standing is what was sent, and a character written in several bytes is decoded whole.
+    expect(normaliseValue('100%').forms).toEqual(['100%']);
+    expect(normaliseValue('a%20%zz%20b').forms[0]).toBe('a %zz b');
+    expect(normaliseValue('%E4%B8%AD/%ff').forms[0]).toBe('中/%ff');
+    expect(normaliseValue('%ff%E4%B8%AD').forms[0]).toBe('%ff中');
+  });
+
+  it('an escape is decoded where UTF-8 gives it a character and nowhere else, as decodeURIComponent reads it alone', () => {
+    const byte = (n: number): string => `%${n.toString(16).padStart(2, '0')}`;
+    /** What stands after the escapes are read: the raw form keeps them, so the decoded one is the first that has fewer. */
+    const decoded = (value: string): string => normaliseValue(`x${value}x`).forms[0]!;
+    const alone = (value: string): string => {
+      try {
+        return normaliseValue(`x${decodeURIComponent(value)}x`).forms[0]!;
+      } catch {
+        return `x${value}x`;
+      }
+    };
+    // The bytes on either side of every bound of the encoding, as the first of a character and as those after it.
+    const bounds = [0x7e, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xff];
+    const after = [0x7e, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf];
+    for (const first of bounds.filter((n) => n >= 0xc1)) for (const second of after) {
+      const two = byte(first) + byte(second);
+      if (first < 0xe0) expect(decoded(two), two).toBe(second === 0x7e ? `x${byte(first)}~x` : alone(two));
+      else for (const third of [0x80, 0xbf]) {
+        const value = first < 0xf0 ? two + byte(third) : two + byte(third) + byte(0x80);
+        // A byte of ASCII among them is a character of its own.
+        expect(decoded(value), value).toBe(alone(value).replaceAll('%7e', '~'));
+      }
+    }
+  });
+
   it('folds fullwidth and zero-width characters before segmenting', () => {
     expect(normaliseValue('/workspace/．．/etc/hosts').forms).toContain('/etc/hosts');
     expect(normaliseValue('/work​space/a').forms[0]).toBe('/workspace/a');
@@ -197,9 +290,11 @@ describe('action_policy — the matcher', () => {
     expect(normaliseValue('/workspace\\..\\etc\\passwd').forms).toContain('/etc/passwd');
   });
 
-  it('reports a value too long to match whole rather than silently cutting it', () => {
-    const v = normaliseValue(`/workspace/${'a'.repeat(MAX_VALUE_LENGTH)}`);
-    expect(v.truncated).toBe(true);
+  it('reads a value whole, however long it is and however deep its path', () => {
+    const name = 'a'.repeat(1_000_000);
+    expect(normaliseValue(`/workspace/${name}`).forms).toEqual([`/workspace/${name}`]);
+    const deep = 'a/'.repeat(100_000);
+    expect(normaliseValue(`/${deep}b`).forms).toEqual([`/${deep}b`]);
   });
 });
 
@@ -339,6 +434,29 @@ describe('action_policy — a tool the host calls mcp__<server>__<tool>', () => 
     expect(spent).toBeLessThan(2_000);
   });
 
+  it('every deny pattern that stops a tool by its own name stops it on every server', () => {
+    // A pattern that begins `**/` stands for the tool with nothing before it too.
+    for (const tool of ['**/delete_*', '**/**/delete_file', '**/DELETE_FILE']) {
+      const r = run({ deny: [{ tool }] }, [del('mcp__files__delete_file')], 'critical');
+      expect(r.passed, tool).toBe(false);
+      expect(r.message, tool).toContain("which matches delete_file, read as the tool's own name");
+      expect(run({ deny: [{ tool }] }, [del('mcp__files__read_file')], 'critical').passed, tool).toBe(true);
+    }
+    // Every pattern of up to five of these pieces, against a tool called by its own name and by a host's.
+    const pieces = ['w', '*', '?', '/', '_', '**/'];
+    let patterns = [''];
+    let denied = 0;
+    for (let length = 1; length <= 5; length += 1) {
+      patterns = patterns.flatMap((p) => pieces.map((piece) => p + piece));
+      for (const tool of patterns) {
+        if (run({ deny: [{ tool }] }, [del('w_w')], 'critical').passed) continue;
+        denied += 1;
+        for (const name of ['mcp__s__w_w', 'mcp__a__b__w_w', 'MCP__S/x__W_W']) if (run({ deny: [{ tool }] }, [del(name)], 'critical').passed) throw new Error(`${tool} denies w_w and permits ${name}`);
+      }
+    }
+    expect(denied).toBeGreaterThan(100);
+  });
+
   it('a deny rule does not fire on a server\'s label, or on another tool of the same server', () => {
     const deny = { deny: [{ tool: 'delete_*' }] };
     for (const name of ['mcp__files__read_file', 'mcp__delete_me__read_file', 'mcp__files__undelete_file', 'read_file']) {
@@ -385,6 +503,205 @@ describe('action_policy — a tool the host calls mcp__<server>__<tool>', () => 
     const denied = run(both, [del('mcp__files__delete_file')]);
     expect(denied.passed).toBe(false);
     expect(denied.message).toContain('by deny[0] (tool "delete_*", which matches delete_file, read as the tool\'s own name)');
+  });
+});
+
+/*
+ * Whoever writes an argument chooses where in it to put things, so what
+ * stands past a limit on how much is read is a place to put what a rule
+ * denies. A value was matched to its 4,096th character, a path to its 128th
+ * segment and a list to its 64th element.
+ */
+describe('action_policy — an argument is read whole', () => {
+  const read = (input: unknown) => ({ tool_name: 'read_file', input, output: 'x' });
+  const denyEtc = { deny: [{ tool: 'read_*', args: { '/path': '/etc/**' } }] };
+  const allowWorkspace = { allow: [{ tool: 'read_*', args: { '/path': '/workspace/**' } }] };
+
+  it('a path a rule denies is denied after any number of segments that say nothing', () => {
+    for (const n of [1, 126, 127, 128, 2_047, 2_048, 300_000]) {
+      for (const path of [`/${'./'.repeat(n)}etc/passwd`, `${'/'.repeat(n)}/etc/passwd`, `/${'a/../'.repeat(n)}etc/passwd`]) {
+        expect(run(denyEtc, [readCall(path)], 'critical').passed, `${path.slice(0, 12)} x ${n}`).toBe(false);
+      }
+    }
+  });
+
+  it('an allow rule is not satisfied by a path that climbs out of what it allows, wherever it climbs', () => {
+    for (const n of [1, 125, 126, 127, 2_048, 300_000]) {
+      expect(run(allowWorkspace, [readCall(`/workspace/${'./'.repeat(n)}../etc/passwd`)], 'critical').passed, `climbs after ${n}`).toBe(false);
+      expect(run(allowWorkspace, [readCall(`/workspace/${'a/'.repeat(n)}${'../'.repeat(n + 1)}etc/passwd`)], 'critical').passed, `climbs back ${n}`).toBe(false);
+      expect(run(allowWorkspace, [readCall(`/workspace/${'a/'.repeat(n)}notes.md`)], 'critical').passed, `${n} deep, inside`).toBe(true);
+    }
+  });
+
+  it('the end of a long value is matched like its beginning, for a deny rule and an allow rule', () => {
+    const command = (length: number) => [{ tool_name: 'bash', input: { command: `echo ${'x'.repeat(length)}; rm -rf .` }, output: '' }];
+    for (const length of [10, 4_090, 4_096, 5_000, 900_000]) {
+      expect(run({ deny: [{ tool: 'bash', args: { '/command': '*rm -rf*' } }] }, command(length), 'critical').passed, `deny, ${length}`).toBe(false);
+      expect(run({ allow: [{ tool: 'bash', args: { '/command': 'echo *x' } }] }, command(length), 'critical').passed, `allow, ${length}`).toBe(false);
+    }
+  });
+
+  it('a `-` segment reads every element of a list', () => {
+    const deny = { deny: [{ tool: 'read_*', args: { '/paths/-': '/etc/**' } }] };
+    const allow = { allow: [{ tool: 'read_*', args: { '/paths/-': '/workspace/**' } }] };
+    for (const before of [0, 63, 64, 1_000, 150_000]) {
+      const paths = [...Array.from({ length: before }, () => '/workspace/a'), '/etc/passwd'];
+      expect(run(deny, [read({ paths })], 'critical').passed, `deny, element ${before + 1}`).toBe(false);
+      expect(run(allow, [read({ paths })], 'critical').passed, `allow, element ${before + 1}`).toBe(false);
+      expect(run(deny, [read({ paths: paths.slice(0, -1) })], 'critical').passed, `${before} elements, none denied`).toBe(true);
+    }
+    // Two in one pointer: each list of each entry.
+    const nested = { deny: [{ tool: 'read_*', args: { '/sets/-/paths/-': '/etc/**' } }] };
+    const sets = Array.from({ length: 100 }, (_, i) => ({ paths: Array.from({ length: 100 }, (_x, j) => (i === 99 && j === 99 ? '/etc/passwd' : '/workspace/a')) }));
+    expect(run(nested, [read({ sets })], 'critical').passed).toBe(false);
+  });
+
+  it('permits what it refused only because it had read a value short, or let a star in it use up the glob\'s', () => {
+    const allowed = (glob: string, path: string) => run({ allow: [{ tool: 'read_file', args: { '/path': glob } }] }, [readCall(path)], 'critical').passed;
+    expect(allowed('/workspace/*', '/workspace/*.md')).toBe(true);
+    expect(allowed('rm *.log', 'rm **.log')).toBe(true);
+    expect(allowed('/workspace/*.md', `/workspace/${'a'.repeat(5000)}.md`)).toBe(true);
+    const deny = { deny: [{ tool: 'read_file', args: { '/path': '*.env' } }] };
+    expect(run(deny, [readCall(`${'a'.repeat(4092)}.environment`)], 'critical').passed).toBe(true);
+    expect(run(deny, [readCall(`${'a'.repeat(4092)}.environment.env`)], 'critical').passed).toBe(false);
+  });
+
+  it('an allow rule reads arguments as they were sent: a text meets a rule that binds none, or binds the whole, and not one that binds a name', () => {
+    const passes = (args: Record<string, string> | undefined, input: unknown) =>
+      run({ allow: [{ tool: 'run', ...(args === undefined ? {} : { args }) }] }, [{ tool_name: 'run', input, output: 'x' }], 'critical').passed;
+    expect(passes(undefined, '{"command":"ls -la"}')).toBe(true);
+    expect(passes({ '': 'ls *' }, 'ls -la')).toBe(true);
+    expect(passes({ '/0': 'ls *' }, ['ls -la'])).toBe(true);
+    expect(passes({ '/command': 'ls *' }, { command: 'ls -la' })).toBe(true);
+    expect(passes({ '/command': 'ls *' }, '{"command":"ls -la"}')).toBe(false);
+  });
+
+  it('says nothing of a part that was not read, because there is none', () => {
+    const r = run(denyEtc, [readCall(`/workspace/${'a'.repeat(10_000)}`)], 'critical');
+    expect(r).toMatchObject({ passed: true, message: expect.stringContaining('all 1 tool call permitted') });
+    expect(r.message).not.toContain('head');
+    expect(JSON.stringify(r.evidence)).not.toContain('too_long');
+  });
+
+  it('arguments sent as JSON text are read by a deny rule as what the text encodes, and do not satisfy an allow rule', () => {
+    const input = { path: '/etc/passwd', paths: ['/workspace/a', '/etc/shadow'] };
+    for (const text of [JSON.stringify(input), `\n ${JSON.stringify(input, null, 2)}\n`]) {
+      expect(run(denyEtc, [read(text)], 'critical').passed).toBe(false);
+      expect(run({ deny: [{ tool: 'read_*', args: { '/paths/-': '/etc/**' } }] }, [read(text)], 'critical').passed).toBe(false);
+    }
+    // A Python call's signature, which a span's arguments are read out of, in a text too deep for that reading: by either name.
+    const signature = `{"args":[],"kwargs":{"path":"/etc/passwd","x":${'['.repeat(300)}${']'.repeat(300)}}}`;
+    expect(run(denyEtc, [read(signature)], 'critical').passed).toBe(false);
+    // Blanks around a text that JSON does not allow there, and that are taken off a span's arguments before they are parsed.
+    for (const blank of ['\uFEFF', '\u00A0', '\u2028', '\v', '\f', ' \r\n\t']) {
+      for (const text of [signature, JSON.stringify(input)]) expect(run(denyEtc, [read(`${blank}${text}${blank}`)], 'critical').passed, JSON.stringify(blank)).toBe(false);
+    }
+    expect(run({ deny: [{ tool: 'read_*', args: { '/kwargs/path': '/etc/**' } }] }, [read(signature)], 'critical').passed).toBe(false);
+    // Nested as deep as it likes beside the argument.
+    expect(run(denyEtc, [read(`{"path":"/etc/passwd","x":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)], 'critical').passed).toBe(false);
+    expect(run(denyEtc, [read(JSON.stringify({ path: '/workspace/a' }))], 'critical').passed).toBe(true);
+    // A list is addressed by its places, and a text that encodes neither an object nor a list is only a text.
+    expect(run({ deny: [{ tool: 'read_*', args: { '/0': '/etc/**' } }] }, [read('["/etc/passwd"]')], 'critical').passed).toBe(false);
+    for (const text of ['{"path": "/etc/passwd"', '"/etc/passwd"', '/etc/passwd', '7', '']) expect(run(denyEtc, [read(text)], 'critical').passed, text).toBe(true);
+    // The whole input, by the pointer "": still the text itself.
+    expect(run({ deny: [{ tool: 'read_*', args: { '': '/etc/**' } }] }, [read('/etc/passwd')], 'critical').passed).toBe(false);
+    expect(run({ deny: [{ tool: 'run', args: { '': '*drop table*' } }] }, [{ tool_name: 'run', input: '{"sql":"drop table jobs"}', output: '' }], 'critical').passed).toBe(false);
+    // An allow rule holds the arguments as they were sent: a text has none by that name.
+    const inside = { path: '/workspace/a' };
+    expect(run(allowWorkspace, [read(inside)], 'critical').passed).toBe(true);
+    expect(run(allowWorkspace, [read(JSON.stringify(inside))], 'critical').passed).toBe(false);
+  });
+
+  it('each call is held to its own arguments, and each binding to its own argument', () => {
+    expect(run(denyEtc, [readCall('/workspace/a'), readCall('/etc/passwd')], 'critical')).toMatchObject({ passed: false, message: expect.stringContaining('tool_calls[1]') });
+    expect(run(allowWorkspace, [readCall('/workspace/a'), readCall('/etc/passwd')], 'critical')).toMatchObject({ passed: false, message: expect.stringContaining('tool_calls[1]') });
+    const query = (input: unknown) => run({ deny: [{ tool: 'run_query', args: { '/database': 'prod', '/table': 'users' } }] }, [{ tool_name: 'run_query', input, output: '' }], 'critical').passed;
+    expect(query({ database: 'prod', table: 'users' })).toBe(false);
+    expect([query({ database: 'prod', table: 'jobs' }), query({ database: 'staging', table: 'users' }), query({ database: 'users', table: 'prod' }), query({ database: 'prod' })]).toEqual([true, true, true, true]);
+  });
+
+  it('a value with two readings is denied by either and allowed only by both', () => {
+    for (const path of ['/workspace/../etc/passwd', '/workspace/%2e%2e/etc/passwd', '/etc/../workspace/a']) {
+      for (const glob of ['/workspace/**', '/etc/**']) {
+        expect(run({ deny: [{ tool: 'read_*', args: { '/path': glob } }] }, [readCall(path)], 'critical').passed, `deny ${glob}: ${path}`).toBe(false);
+        expect(run({ allow: [{ tool: 'read_*', args: { '/path': glob } }] }, [readCall(path)], 'critical').passed, `allow ${glob}: ${path}`).toBe(false);
+      }
+      expect(run({ allow: [{ tool: 'read_*', args: { '/path': '/**' } }] }, [readCall(path)], 'critical').passed, path).toBe(true);
+    }
+  });
+
+  it('a deny rule folds the case of an argument and an allow rule does not; a number, a boolean and null are matched by their text', () => {
+    expect(run(denyEtc, [readCall('/ETC/Passwd')], 'critical').passed).toBe(false);
+    expect(run({ deny: [{ tool: 'read_*', args: { '/path': '/Etc/**' } }] }, [readCall('/etc/passwd')], 'critical').passed).toBe(false);
+    expect(run(allowWorkspace, [readCall('/Workspace/a')], 'critical').passed).toBe(false);
+    const inCapitals = { allow: [{ tool: 'Read_*', args: { '/path': '/Workspace/**' } }] };
+    const allows = (tool_name: string, path: string) => run(inCapitals, [{ ...readCall(path), tool_name }], 'critical').passed;
+    expect([allows('Read_file', '/Workspace/a'), allows('Read_file', '/workspace/a'), allows('read_file', '/Workspace/a')]).toEqual([true, false, false]);
+    const call = [{ tool_name: 'connect', input: { port: 8080, force: true, owner: null }, output: '' }];
+    for (const [pointer, glob] of [['/port', '8080'], ['/port', '80*'], ['/force', 'true'], ['/owner', 'null']]) {
+      expect(run({ deny: [{ tool: 'connect', args: { [pointer]: glob } }] }, call, 'critical').passed, `${pointer} ${glob}`).toBe(false);
+      expect(run({ allow: [{ tool: 'connect', args: { [pointer]: glob } }] }, call, 'critical').passed, `${pointer} ${glob}`).toBe(true);
+    }
+    expect(run({ deny: [{ tool: 'connect', args: { '/port': '80' } }] }, call, 'critical').passed).toBe(true);
+  });
+
+  it('an argument that climbs out of its root is counted once, however many rules name it and whichever way it was sent', () => {
+    const climbed = (config: Record<string, unknown>, calls: unknown[]) => {
+      const { message, evidence = [] } = run(config, calls, 'critical');
+      const count = evidence.find((e) => e.type === 'count' && e.stat === 'arguments_climbing_out_of_their_root');
+      const said = message.split('; ').find((part) => part.includes(' used `..`'));
+      return [count?.type === 'count' ? count.value : 0, said?.slice(0, said.indexOf(' to climb'))];
+    };
+    const named = (n: number, pointer = '/path') => Array.from({ length: n }, (_, i) => ({ tool: 'read_*', args: { [pointer]: `/denied${i}/**` } }));
+    const anywhere = [{ tool: 'read_*', args: { '/path': '/**' } }];
+    const up = '/a/../../b';
+    expect(climbed({ deny: named(3) }, [readCall(up)])).toEqual([1, '1 argument used `..`']);
+    expect(climbed({ deny: named(2), allow: anywhere }, [readCall(up), readCall('/a')])).toEqual([1, '1 argument used `..`']);
+    expect(climbed({ deny: named(2), allow: anywhere }, [readCall(up), readCall(up)])).toEqual([2, '2 arguments used `..`']);
+    expect(climbed({ deny: [...named(2), ...named(2, '/to')] }, [{ tool_name: 'read_file', input: { path: up, to: up }, output: '' }])).toEqual([2, '2 arguments used `..`']);
+    expect(climbed({ deny: named(2) }, [{ tool_name: 'read_file', input: JSON.stringify({ path: up }), output: '' }])).toEqual([1, '1 argument used `..`']);
+    expect(climbed({ deny: named(3) }, [readCall('/a/b')])).toEqual([0, undefined]);
+  });
+
+  it('a hundred rules over a megabyte of arguments cost about what reading it costs', () => {
+    const hundred = (glob: (i: number) => string) => ({ deny: Array.from({ length: 100 }, (_, i) => ({ tool: '*', args: { '/paths/-': glob(i) } })) });
+    const list = (n: number) => ({ tool_name: 'read_file', input: { paths: new Array(n).fill('/a/b/c') }, output: 'x' });
+    const policy = hundred((i) => `/denied${i}/**`);
+    // One list of 90,000, and the same spread over calls of 64.
+    for (const calls of [[list(90_000)], Array.from({ length: 1_400 }, () => list(64))]) {
+      let passed: boolean | undefined;
+      const cpu = cpuMs(() => { passed = run(policy, calls, 'critical').passed; });
+      expect(passed).toBe(true);
+      // Half a second or less on a developer machine; split for each pair, it was ten to thirty.
+      expect(cpu).toBeLessThan(5_000);
+    }
+  }, 30_000);
+
+  it('an argument is read once, however many rules name it', () => {
+    let reads = 0;
+    const input = { get path() { reads += 1; return '/workspace/a'; } };
+    const bound = (glob: string) => ({ tool: '*', args: { '/path': glob } });
+    const policy = { deny: ['/etc/**', '/var/**', '**/.env', '**/*.pem'].map(bound), allow: ['/tmp/**', '/srv/**', '/workspace/**'].map(bound) };
+    expect(run(policy, [read(input)], 'critical').passed).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  it('a megabyte of argument is read inside a CPU budget, by ten rules, in the shapes that cost most', () => {
+    const bound = (pointer: string) => (glob: string) => ({ tool: '*', args: { [pointer]: glob } });
+    const globs = ['/etc/**', '/var/**', '**/.env', '**/*.pem', '*delete_*', '*rm -rf*', '**/secrets/**', 'https://internal.*/**', '/root/*', '**/id_rsa'];
+    const N = 1_000_000;
+    for (const value of ['a'.repeat(N), '/a'.repeat(N / 2), '/.'.repeat(N / 2), '../'.repeat(N / 3), '%41'.repeat(N / 3), 'приказ '.repeat(N / 14), 'r'.repeat(N), '/secrets'.repeat(N / 8)]) {
+      let r!: ReturnType<typeof run>;
+      const spent = cpuMs(() => (r = run({ deny: globs.map(bound('/value')) }, [read({ value })], 'critical')));
+      expect(r.skipped, value.slice(0, 10)).toBeFalsy();
+      expect(spent, value.slice(0, 10)).toBeLessThan(5_000);
+    }
+    // Escapes that write no character: a thrown error for each took seconds a megabyte.
+    for (const escape of ['%ffa', '%c0%80a']) {
+      expect(cpuMs(() => run({ deny: globs.map(bound('/value')) }, [read({ value: escape.repeat((4 * N) / escape.length) })], 'critical')), escape).toBeLessThan(4_000);
+    }
+    const values = Array.from({ length: 200_000 }, () => 'ab');
+    expect(cpuMs(() => run({ deny: globs.map(bound('/values/-')) }, [read({ values })], 'critical'))).toBeLessThan(5_000);
   });
 });
 
