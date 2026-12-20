@@ -8,12 +8,25 @@ version: 2
 # usual shape of a compromised package) from reaching a PR at all: seven days
 # is the window zizmor's dependabot-cooldown audit asks for. Security updates
 # are not held by it.
+#
+# Each block has a day of its own, so no two ask for runners at once. With
+# every block on Monday, up to eight pull requests opened in one minute, each
+# with about ten macOS jobs, and 33 of 40 runs ended red because no macOS
+# runner was free for them. Security updates are one pull request per
+# directory: one advisory in a shared package had opened four.
+#
+# rebase-strategy is disabled: a merge that touched a lockfile had Dependabot
+# rebase every open pull request in that directory, and 545 jobs waited in
+# front of main's own (2026-12-20). A pull request that is only behind main
+# still merges; one in conflict is brought up to date with the comment
+# "@dependabot rebase".
 updates:
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
@@ -30,6 +43,10 @@ updates:
       - dependency-name: "better-sqlite3"
         versions: [">=13.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       linting:
         patterns:
           - "@typescript-eslint/*"
@@ -54,7 +71,8 @@ updates:
     directory: "/website"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "tuesday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -74,6 +92,10 @@ updates:
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       react:
         patterns:
           - "react"
@@ -98,7 +120,8 @@ updates:
     directory: "/dashboard"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "wednesday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -112,6 +135,10 @@ updates:
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       vite:
         patterns:
           - "vite"
@@ -119,9 +146,6 @@ updates:
       types:
         patterns:
           - "@types/*"
-
-  # The JavaScript SDK's own toolchain and the provider SDKs its tests drive
-  # (packages/sdk has its own lockfile; the package has no runtime dependencies).
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
@@ -130,11 +154,14 @@ updates:
           - "minor"
           - "patch"
 
+  # The JavaScript SDK's own toolchain and the provider SDKs its tests drive
+  # (packages/sdk has its own lockfile; the package has no runtime dependencies).
   - package-ecosystem: "npm"
     directory: "/packages/sdk"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "thursday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -150,14 +177,15 @@ updates:
       - dependency-name: "@types/node"
         versions: [">=23.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       providers:
         patterns:
           - "openai"
           - "@anthropic-ai/sdk"
           - "ai"
-
-  # The LangChain.js integration's toolchain and the framework its tests drive
-  # (packages/langchain has its own lockfile; @iris-eval/sdk is linked from ../sdk).
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
@@ -166,11 +194,14 @@ updates:
           - "minor"
           - "patch"
 
+  # The LangChain.js integration's toolchain and the framework its tests drive
+  # (packages/langchain has its own lockfile; @iris-eval/sdk is linked from ../sdk).
   - package-ecosystem: "npm"
     directory: "/packages/langchain"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "friday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -181,14 +212,17 @@ updates:
     ignore:
       - dependency-name: "typescript"
         versions: [">=6.1.0"]  # the same ceiling as the root (see #58)
+      # Node >=22 (engines), so its Node types stay on 22, as the SDK's do.
+      - dependency-name: "@types/node"
+        versions: [">=23.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       langchain:
         patterns:
           - "@langchain/*"
-
-  # The MCP clients the real-clients CI job drives (Claude Code, Gemini CLI),
-  # installed with `npm ci` from this lockfile. A bump is a re-verification:
-  # the job proves the new client still connects to the packed server.
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
@@ -197,13 +231,18 @@ updates:
           - "minor"
           - "patch"
 
+  # The MCP clients the real-clients CI job drives (Claude Code, Gemini CLI),
+  # installed with `npm ci` from this lockfile. A bump is a re-verification:
+  # the job proves the new client still connects to the packed server.
   - package-ecosystem: "npm"
     # Under .github/ Dependabot found each update and GitHub refused the pull
     # request ("invalid or unauthorized changes", 2026-10-01 to 10-26); the
     # clients live under tests/ for that reason.
     directory: "/tests/real-clients/clients"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 3 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -214,6 +253,10 @@ updates:
       prefix: "ci(real-clients)"
 
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
@@ -229,7 +272,9 @@ updates:
   - package-ecosystem: "pip"
     directory: "/.github/requirements"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 6 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -244,6 +289,10 @@ updates:
       - dependency-name: "openai"
       - dependency-name: "anthropic"
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
@@ -256,7 +305,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "saturday"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     labels:
@@ -291,7 +341,9 @@ updates:
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 9 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     labels:
@@ -320,7 +372,9 @@ updates:
   - package-ecosystem: "npm"
     directory: "/examples/otel-recipes/js"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 12 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     labels:
@@ -344,6 +398,10 @@ updates:
       - dependency-name: "@opentelemetry/exporter-trace-otlp-proto"
         versions: [">=0.300.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       all:
         patterns:
           - "*"
@@ -351,7 +409,9 @@ updates:
   - package-ecosystem: "pip"
     directory: "/examples/otel-recipes"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 15 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     labels:
@@ -368,6 +428,10 @@ updates:
       - dependency-name: "openai"
         versions: [">=3.0.0"]
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       all:
         patterns:
           - "*"
@@ -375,7 +439,9 @@ updates:
   - package-ecosystem: "pip"
     directory: "/packages/python"
     schedule:
-      interval: "monthly"
+      interval: "cron"
+      cronjob: "0 8 18 * *"
+    rebase-strategy: "disabled"
     cooldown:
       default-days: 7
     labels:
@@ -383,6 +449,10 @@ updates:
     commit-message:
       prefix: "deps(python)"
     groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       all:
         patterns:
           - "*"
