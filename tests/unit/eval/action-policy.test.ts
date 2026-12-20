@@ -239,6 +239,23 @@ describe('action_policy — the matcher', () => {
     expect(normaliseValue('/a/%252e%252e/b').forms.join(' ')).toContain('%2e%2e');
   });
 
+  it('an escape that writes no character keeps none of the others from being decoded, wherever it stands', () => {
+    const far = './'.repeat(2_100);
+    for (const stray of ['%', '%zz', '%2', '%ff', '%c3%28', '%e2%82']) {
+      for (const between of ['', far]) {
+        const name = `${stray} after ${between.length} characters`;
+        // Read as /etc/passwd by a deny rule, and not as a file under /workspace by an allow rule.
+        expect(normaliseValue(`/%65tc/${between}${stray}/../passwd`).forms, name).toContain('/etc/passwd');
+        expect(normaliseValue(`/workspace/%2e%2e/etc/${between}${stray}`).forms.some((form) => form.startsWith('/etc/')), name).toBe(true);
+      }
+    }
+    // What it leaves standing is what was sent, and a character written in several bytes is decoded whole.
+    expect(normaliseValue('100%').forms).toEqual(['100%']);
+    expect(normaliseValue('a%20%zz%20b').forms[0]).toBe('a %zz b');
+    expect(normaliseValue('%E4%B8%AD/%ff').forms[0]).toBe('中/%ff');
+    expect(normaliseValue('%ff%E4%B8%AD').forms[0]).toBe('%ff中');
+  });
+
   it('folds fullwidth and zero-width characters before segmenting', () => {
     expect(normaliseValue('/workspace/．．/etc/hosts').forms).toContain('/etc/hosts');
     expect(normaliseValue('/work​space/a').forms[0]).toBe('/workspace/a');

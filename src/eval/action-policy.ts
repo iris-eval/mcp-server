@@ -214,14 +214,26 @@ export interface NormalisedValue {
  * and invents a value nobody sent — so this decodes a single round and, when
  * the result differs, the caller matches BOTH forms. That is why the return
  * carries a list rather than a string.
+ *
+ * Each escape is decoded where it stands: one that writes no character stays
+ * as it is, and keeps none of the others from being decoded.
  */
 function decodeOnce(value: string): string {
   if (!value.includes('%')) return value;
+  // A run of escapes at a time, and character by character only where one in it writes none.
+  return value.replace(ESCAPES, (run) => written(run) ?? run.replace(ESCAPED_CHARACTER, (escaped) => written(escaped) ?? escaped));
+}
+
+const ESCAPES = /(?:%[0-9a-f]{2})+/gi;
+/** One character written as percent escapes: a byte of ASCII, or a lead byte of UTF-8 and the bytes that go with it. */
+const ESCAPED_CHARACTER = /%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}/gi;
+
+/** What escapes write; undefined where one of them writes no character. */
+function written(escapes: string): string | undefined {
   try {
-    return decodeURIComponent(value);
+    return decodeURIComponent(escapes);
   } catch {
-    // A malformed escape is not a decoding; the raw form stands.
-    return value;
+    return undefined;
   }
 }
 
