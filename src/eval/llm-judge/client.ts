@@ -72,9 +72,10 @@ export interface LLMJudgeResponse {
  * `temperature`, and is asked for a low reasoning effort, since its reasoning
  * counts against the same cap as its answer: `low`, which every reasoning
  * model priced takes (GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2
- * Sol refuse `none`). Structured output (a strict `json_schema` response
- * format) is asked of every model that offers it, GPT-4o and later. A model
- * not listed is asked as `gpt-4o` is.
+ * Sol refuse `none`, and GPT-6.3 Astra's page lists no `none`). Structured
+ * output (a strict `json_schema` response format) is asked of every model
+ * that offers it, GPT-4o and later. A model not listed is asked as `gpt-4o`
+ * is.
  *
  * `uncached`: GPT-5.6 and later write a request's prompt to the cache unasked
  * and charge 1.25 times the input for the write. A judge request is never
@@ -85,13 +86,15 @@ export interface LLMJudgeResponse {
  * Its input is then billed at the input rate, the rate the cost cap prices.
  */
 export const OPENAI_MODELS: Readonly<Record<string, { reasoning: boolean; effort?: 'low'; structured: boolean; uncached?: true }>> = {
-  'gpt-6.2-astra': { reasoning: true, effort: 'low', structured: true, uncached: true },
+  'gpt-6.3-astra': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6.2-sol': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6.1-terra': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6-luna': { reasoning: true, effort: 'low', structured: true, uncached: true },
+  'gpt-6.2-astra': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6.1-sol': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6-astra': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-6-sol': { reasoning: true, effort: 'low', structured: true, uncached: true },
+  'gpt-5.6-sol': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-5.6-terra': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-5.6-luna': { reasoning: true, effort: 'low', structured: true, uncached: true },
   'gpt-5.5': { reasoning: true, effort: 'low', structured: true },
@@ -100,15 +103,15 @@ export const OPENAI_MODELS: Readonly<Record<string, { reasoning: boolean; effort
   'gpt-5.4-nano': { reasoning: true, effort: 'low', structured: true },
   'gpt-5.2': { reasoning: true, effort: 'low', structured: true },
   'gpt-5.1': { reasoning: true, effort: 'low', structured: true },
-  'gpt-5': { reasoning: true, effort: 'low', structured: true },
-  'gpt-5-mini': { reasoning: true, effort: 'low', structured: true },
-  'gpt-5-nano': { reasoning: true, effort: 'low', structured: true },
   'gpt-4.1': { reasoning: false, structured: true },
   'gpt-4.1-mini': { reasoning: false, structured: true },
   'gpt-4o': { reasoning: false, structured: true },
   'gpt-4o-mini': { reasoning: false, structured: true },
+  // Shut down by OpenAI, which refuses a request to any of them; asked as their pages gave it.
+  'gpt-5': { reasoning: true, effort: 'low', structured: true },
+  'gpt-5-mini': { reasoning: true, effort: 'low', structured: true },
+  'gpt-5-nano': { reasoning: true, effort: 'low', structured: true },
   'o3': { reasoning: true, effort: 'low', structured: true },
-  // Shut down by OpenAI, which refuses a request to either; asked as their pages gave it.
   'o4-mini': { reasoning: true, effort: 'low', structured: true },
   'o3-mini': { reasoning: true, effort: 'low', structured: true },
   // Retired by OpenAI; it offers neither structured output nor a reasoning effort, and is asked in text.
@@ -149,9 +152,10 @@ export const ANTHROPIC_MODELS: Readonly<Record<string, { temperature: boolean; t
   'claude-opus-4-6': { temperature: true, thinks: false },
   'claude-sonnet-4-6': { temperature: true, thinks: false },
   'claude-opus-4-5': { temperature: true, thinks: false },
-  'claude-sonnet-4-5': { temperature: true, thinks: false },
   'claude-haiku-4-5': { temperature: true, thinks: false },
   'claude-haiku-4-5-20251001': { temperature: true, thinks: false },
+  // Retired by Anthropic on the Claude API, which refuses a request to it; asked as its pages gave it.
+  'claude-sonnet-4-5': { temperature: true, thinks: false },
 };
 const AS_CURRENT_CLAUDE = { temperature: false, thinks: true } as const;
 

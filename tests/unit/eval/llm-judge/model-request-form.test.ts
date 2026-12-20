@@ -245,7 +245,7 @@ describe('an OpenAI model that charges for a cache write is asked for no caching
     const charged = MODEL_PRICING.filter((p) => p.provider === 'openai' && p.cacheWriteUsdPer1M > p.inputUsdPer1M).map((p) => p.model).sort();
     const asked = Object.entries(OPENAI_MODELS).filter(([, how]) => how.uncached === true).map(([model]) => model).sort();
     expect(asked).toEqual(charged);
-    expect(charged).toEqual(['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol']);
+    expect(charged).toEqual(['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra']);
   });
 
   it.each(pricedModels('openai'))('%s: prompt_cache_options with mode "explicit", and no breakpoint, only where a write is charged', async (model) => {

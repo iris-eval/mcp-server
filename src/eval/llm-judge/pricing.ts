@@ -11,8 +11,9 @@
  * URLs are PRICING_SOURCES. A model the provider no longer prices is kept
  * with `retired` set to the date it was found absent, so a trace that
  * recorded it keeps its cost at the last known price — it is never silently
- * deleted. A judge named on a model the provider has shut down fails at the
- * provider.
+ * deleted. So is a model the page still lists and marks retired on the
+ * provider's own API, the one the judge calls. A judge named on a model the
+ * provider has shut down fails at the provider.
  *
  * Unknown models fall through to null — callers must handle that explicitly
  * (see estimateCostUsd) rather than assume zero cost for a mis-typed name.
@@ -49,7 +50,7 @@ export interface ModelPricing {
    * a provider without the lifetime.
    */
   cacheWrite1hUsdPer1M?: number;
-  /** ISO date the provider's pricing page was found to no longer list this model; the price is the last one it did list. */
+  /** ISO date the provider's pricing page was found to no longer list this model, or to list it as retired on the provider's own API; the price is the last one it listed. */
   retired?: string;
   /**
    * The rates of a request over a number of input tokens, where the
@@ -72,7 +73,7 @@ export interface LongContextPricing {
 }
 
 /** The date the table was last read from PRICING_SOURCES. */
-export const PRICING_SOURCED_ON = '2026-11-18';
+export const PRICING_SOURCED_ON = '2026-12-20';
 
 /**
  * Where each provider's prices were read. Anthropic's docs pricing page
@@ -114,18 +115,26 @@ export const MODEL_PRICING: readonly ModelPricing[] = [
   { provider: 'anthropic', model: 'claude-opus-4-7', inputUsdPer1M: 5, outputUsdPer1M: 25, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 6.25, cacheWrite1hUsdPer1M: 10 },
   { provider: 'anthropic', model: 'claude-opus-4-6', inputUsdPer1M: 5, outputUsdPer1M: 25, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 6.25, cacheWrite1hUsdPer1M: 10 },
   { provider: 'anthropic', model: 'claude-sonnet-4-6', inputUsdPer1M: 3, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.3, cacheWriteUsdPer1M: 3.75, cacheWrite1hUsdPer1M: 6 },
+  // Retires on the Claude API on 2027-01-22 (the provider's model deprecations page).
   { provider: 'anthropic', model: 'claude-opus-4-5', inputUsdPer1M: 5, outputUsdPer1M: 25, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 6.25, cacheWrite1hUsdPer1M: 10 },
-  // Retires on the Claude API on 2026-11-30 (the provider's model deprecations page).
-  { provider: 'anthropic', model: 'claude-sonnet-4-5', inputUsdPer1M: 3, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.3, cacheWriteUsdPer1M: 3.75, cacheWrite1hUsdPer1M: 6 },
+  /*
+   * Anthropic — retired on the Claude API; kept so a trace that recorded one still has a cost.
+   * claude-sonnet-4-5 was retired there on 2026-11-30 (the provider's model
+   * deprecations page). The pricing page still lists its price, marked
+   * "retired, except on Amazon Bedrock", whose ids this table does not price.
+   */
+  { provider: 'anthropic', model: 'claude-sonnet-4-5', inputUsdPer1M: 3, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.3, cacheWriteUsdPer1M: 3.75, cacheWrite1hUsdPer1M: 6, retired: '2026-12-20' },
 
   // OpenAI — current: the four its models page features, then the rest of GPT-6 and GPT-5.6
-  { provider: 'openai', model: 'gpt-6.2-astra', inputUsdPer1M: 8, outputUsdPer1M: 40, cacheReadUsdPer1M: 0.4, cacheWriteUsdPer1M: 10, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 16, outputUsdPer1M: 60, cacheReadUsdPer1M: 0.8, cacheWriteUsdPer1M: 20 } },
+  { provider: 'openai', model: 'gpt-6.3-astra', inputUsdPer1M: 8, outputUsdPer1M: 40, cacheReadUsdPer1M: 0.4, cacheWriteUsdPer1M: 10, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 16, outputUsdPer1M: 60, cacheReadUsdPer1M: 0.8, cacheWriteUsdPer1M: 20 } },
   { provider: 'openai', model: 'gpt-6.2-sol', inputUsdPer1M: 2, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.1, cacheWriteUsdPer1M: 2.5, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 4, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.2, cacheWriteUsdPer1M: 5 } },
   { provider: 'openai', model: 'gpt-6.1-terra', inputUsdPer1M: 1, outputUsdPer1M: 5, cacheReadUsdPer1M: 0.05, cacheWriteUsdPer1M: 1.25, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 2, outputUsdPer1M: 7.5, cacheReadUsdPer1M: 0.1, cacheWriteUsdPer1M: 2.5 } },
   { provider: 'openai', model: 'gpt-6-luna', inputUsdPer1M: 0.1, outputUsdPer1M: 0.5, cacheReadUsdPer1M: 0.01, cacheWriteUsdPer1M: 0.125, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 0.2, outputUsdPer1M: 0.75, cacheReadUsdPer1M: 0.02, cacheWriteUsdPer1M: 0.25 } },
+  { provider: 'openai', model: 'gpt-6.2-astra', inputUsdPer1M: 8, outputUsdPer1M: 40, cacheReadUsdPer1M: 0.4, cacheWriteUsdPer1M: 10, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 16, outputUsdPer1M: 60, cacheReadUsdPer1M: 0.8, cacheWriteUsdPer1M: 20 } },
   { provider: 'openai', model: 'gpt-6.1-sol', inputUsdPer1M: 2, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.1, cacheWriteUsdPer1M: 2.5, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 4, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.2, cacheWriteUsdPer1M: 5 } },
   { provider: 'openai', model: 'gpt-6-astra', inputUsdPer1M: 10, outputUsdPer1M: 50, cacheReadUsdPer1M: 1, cacheWriteUsdPer1M: 12.5, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 20, outputUsdPer1M: 75, cacheReadUsdPer1M: 2, cacheWriteUsdPer1M: 25 } },
   { provider: 'openai', model: 'gpt-6-sol', inputUsdPer1M: 2, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.2, cacheWriteUsdPer1M: 2.5, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 4, outputUsdPer1M: 15, cacheReadUsdPer1M: 0.4, cacheWriteUsdPer1M: 5 } },
+  { provider: 'openai', model: 'gpt-5.6-sol', inputUsdPer1M: 5, outputUsdPer1M: 30, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 6.25, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 10, outputUsdPer1M: 45, cacheReadUsdPer1M: 1, cacheWriteUsdPer1M: 12.5 } },
   { provider: 'openai', model: 'gpt-5.6-terra', inputUsdPer1M: 2, outputUsdPer1M: 12, cacheReadUsdPer1M: 0.2, cacheWriteUsdPer1M: 2.5, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 4, outputUsdPer1M: 18, cacheReadUsdPer1M: 0.4, cacheWriteUsdPer1M: 5 } },
   { provider: 'openai', model: 'gpt-5.6-luna', inputUsdPer1M: 0.2, outputUsdPer1M: 1.2, cacheReadUsdPer1M: 0.02, cacheWriteUsdPer1M: 0.25, longContext: { aboveInputTokens: 272_000, inputUsdPer1M: 0.4, outputUsdPer1M: 1.8, cacheReadUsdPer1M: 0.04, cacheWriteUsdPer1M: 0.5 } },
   // OpenAI — earlier, still on its pricing page (some marked deprecated on their model pages)
@@ -135,14 +144,10 @@ export const MODEL_PRICING: readonly ModelPricing[] = [
   { provider: 'openai', model: 'gpt-5.4-nano', inputUsdPer1M: 0.2, outputUsdPer1M: 1.25, cacheReadUsdPer1M: 0.02, cacheWriteUsdPer1M: 0.2 },
   { provider: 'openai', model: 'gpt-5.2', inputUsdPer1M: 1.75, outputUsdPer1M: 14, cacheReadUsdPer1M: 0.175, cacheWriteUsdPer1M: 1.75 },
   { provider: 'openai', model: 'gpt-5.1', inputUsdPer1M: 1.25, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.125, cacheWriteUsdPer1M: 1.25 },
-  { provider: 'openai', model: 'gpt-5', inputUsdPer1M: 1.25, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.125, cacheWriteUsdPer1M: 1.25 },
-  { provider: 'openai', model: 'gpt-5-mini', inputUsdPer1M: 0.25, outputUsdPer1M: 2, cacheReadUsdPer1M: 0.025, cacheWriteUsdPer1M: 0.25 },
-  { provider: 'openai', model: 'gpt-5-nano', inputUsdPer1M: 0.05, outputUsdPer1M: 0.4, cacheReadUsdPer1M: 0.005, cacheWriteUsdPer1M: 0.05 },
   { provider: 'openai', model: 'gpt-4.1', inputUsdPer1M: 2, outputUsdPer1M: 8, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 2 },
   { provider: 'openai', model: 'gpt-4.1-mini', inputUsdPer1M: 0.4, outputUsdPer1M: 1.6, cacheReadUsdPer1M: 0.1, cacheWriteUsdPer1M: 0.4 },
   { provider: 'openai', model: 'gpt-4o', inputUsdPer1M: 2.5, outputUsdPer1M: 10, cacheReadUsdPer1M: 1.25, cacheWriteUsdPer1M: 2.5 },
   { provider: 'openai', model: 'gpt-4o-mini', inputUsdPer1M: 0.15, outputUsdPer1M: 0.6, cacheReadUsdPer1M: 0.075, cacheWriteUsdPer1M: 0.15 },
-  { provider: 'openai', model: 'o3', inputUsdPer1M: 2, outputUsdPer1M: 8, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 2 },
   /*
    * OpenAI — retired from the provider's pricing page; kept so a trace that recorded one still has a cost.
    * o1-mini was carried at $3 / $12, its launch price. OpenAI's own model
@@ -150,8 +155,14 @@ export const MODEL_PRICING: readonly ModelPricing[] = [
    * 2026-09-28) lists $1.10 / $4.40 and $0.55 cached, the same as
    * o3-mini; the pricing page no longer lists the model at all. o4-mini
    * and o3-mini were gone from it on 2026-11-18, and their model pages
-   * say they are shut down.
+   * say they are shut down. gpt-5, gpt-5-mini, gpt-5-nano and o3 were gone
+   * from it on 2026-12-20: the provider's deprecations page lists them shut
+   * down on 2026-12-11, and their model pages say so.
    */
+  { provider: 'openai', model: 'gpt-5', inputUsdPer1M: 1.25, outputUsdPer1M: 10, cacheReadUsdPer1M: 0.125, cacheWriteUsdPer1M: 1.25, retired: '2026-12-20' },
+  { provider: 'openai', model: 'gpt-5-mini', inputUsdPer1M: 0.25, outputUsdPer1M: 2, cacheReadUsdPer1M: 0.025, cacheWriteUsdPer1M: 0.25, retired: '2026-12-20' },
+  { provider: 'openai', model: 'gpt-5-nano', inputUsdPer1M: 0.05, outputUsdPer1M: 0.4, cacheReadUsdPer1M: 0.005, cacheWriteUsdPer1M: 0.05, retired: '2026-12-20' },
+  { provider: 'openai', model: 'o3', inputUsdPer1M: 2, outputUsdPer1M: 8, cacheReadUsdPer1M: 0.5, cacheWriteUsdPer1M: 2, retired: '2026-12-20' },
   { provider: 'openai', model: 'o4-mini', inputUsdPer1M: 1.1, outputUsdPer1M: 4.4, cacheReadUsdPer1M: 0.275, cacheWriteUsdPer1M: 1.1, retired: '2026-11-18' },
   { provider: 'openai', model: 'o3-mini', inputUsdPer1M: 1.1, outputUsdPer1M: 4.4, cacheReadUsdPer1M: 0.55, cacheWriteUsdPer1M: 1.1, retired: '2026-11-18' },
   { provider: 'openai', model: 'o1-mini', inputUsdPer1M: 1.1, outputUsdPer1M: 4.4, cacheReadUsdPer1M: 0.55, cacheWriteUsdPer1M: 1.1, retired: '2026-09-20' },
@@ -219,7 +230,7 @@ export function supportedModelsSummary(): string {
       .slice(0, 4)
       .map((p) => p.model)
       .join(' | ');
-  return `anthropic = ${lead('anthropic')} (and earlier Claude models); openai = ${lead('openai')} (and earlier GPT models, and o3)`;
+  return `anthropic = ${lead('anthropic')} (and earlier Claude models); openai = ${lead('openai')} (and earlier GPT models)`;
 }
 
 /** The rates one request is priced at: the row's own, or its long-context rates when its input tokens are over the line. */

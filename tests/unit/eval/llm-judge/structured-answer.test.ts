@@ -131,6 +131,9 @@ describe('the answer each provider is asked for', () => {
 
   /** How each OpenAI model Iris prices is asked, as its page at OpenAI gives it: a reasoning model takes no temperature, and structured output where the page lists it. */
   const OPENAI_FORMS: Record<string, { reasoning: boolean; effort?: 'low'; structured: boolean }> = {
+    // Read 2026-12-20: each page lists reasoning tokens, Chat Completions and structured_outputs, and `low` among its efforts (GPT-6.3 Astra's from `low` to `max`, GPT-5.6 Sol's from `none` to `max`).
+    'gpt-6.3-astra': { reasoning: true, effort: 'low', structured: true },
+    'gpt-5.6-sol': { reasoning: true, effort: 'low', structured: true },
     // Read 2026-11-18: each page lists reasoning tokens, Chat Completions and structured_outputs; none refuses `low`.
     'gpt-6.2-astra': { reasoning: true, effort: 'low', structured: true },
     'gpt-6.2-sol': { reasoning: true, effort: 'low', structured: true },
