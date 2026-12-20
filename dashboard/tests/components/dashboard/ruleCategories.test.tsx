@@ -14,21 +14,9 @@ import {
 } from '../../../src/components/dashboard/ruleCategories';
 import { TopFailingRulesBars } from '../../../src/components/dashboard/charts/TopFailingRulesBars';
 import { PerRuleMeterGrid } from '../../../src/components/dashboard/charts/PerRuleMeterGrid';
-import type { DecisionMoment } from '../../../src/api/types';
+import type { RuleBreakdown } from '../../../src/api/types';
 
-function momentFailing(failed: string[]): DecisionMoment {
-  return {
-    id: `m-${failed.join('-')}`,
-    traceId: 't',
-    agentName: 'report-writer',
-    timestamp: '2026-09-01T12:00:00Z',
-    verdict: 'partial',
-    overallScore: 0.5,
-    evalCount: 1,
-    ruleSnapshot: { failed, skipped: [], passed: [], passedCount: 2, totalCount: 2 + failed.length },
-    significance: { kind: 'safety-violation', score: 1, label: 'Safety', reason: 'fixture' },
-  };
-}
+const failedOnce: RuleBreakdown[] = [{ rule: 'no_hallucination_markers', totalRun: 3, failCount: 1, passRate: 2 / 3 }];
 
 function hrefs(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href') ?? '');
@@ -58,7 +46,7 @@ describe('charts drill hallucination failures to the safety filter', () => {
     const { container } = render(
       <MemoryRouter>
         <TopFailingRulesBars
-          moments={[momentFailing(['no_hallucination_markers'])]}
+          rules={failedOnce}
           periodStartIso="2026-08-25T00:00:00.000Z"
           periodLabel="7d"
         />
@@ -73,8 +61,8 @@ describe('charts drill hallucination failures to the safety filter', () => {
     const { container } = render(
       <MemoryRouter>
         <PerRuleMeterGrid
-          currentMoments={[momentFailing(['no_hallucination_markers'])]}
-          priorMoments={[]}
+          rules={failedOnce}
+          evaluated={3}
           periodStartIso="2026-08-25T00:00:00.000Z"
           periodLabel="7d"
         />

@@ -84,7 +84,7 @@ function view(result: CompareRunsResult) {
 }
 
 describe('ComparisonView', () => {
-  it('a worse candidate: the word, the method, the difference, the p, the smallest detectable, the runs, the rules', () => {
+  it('a worse candidate: the word, the method, the difference, the p, the runs, the rules', () => {
     const { container } = view(worse);
     expect(container.querySelector('[data-comparison-verdict]')?.textContent).toBe('WORSE');
     expect(container.querySelector('[data-method]')?.textContent).toBe('paired-mcnemar');
@@ -92,7 +92,8 @@ describe('ComparisonView', () => {
     expect(container.querySelector('[data-difference]')?.textContent).toBe('-20.0 pts');
     expect(container.querySelector('[data-paired-p]')?.textContent).toBe('9 of 10 changed cases fell [60.6%, 99.5%]');
     expect(container.querySelector('[data-paired-p]')?.getAttribute('data-paired-fell')).toBe('0.900');
-    expect(container.querySelector('[data-smallest-detectable]')?.textContent).toBe('detects ≥ 12.0 pts');
+    // Worked out for two independent samples, so it is not printed beside a paired test.
+    expect(container.querySelector('[data-smallest-detectable]')).toBeNull();
     expect(container.querySelector('[data-compare-run="before"]')?.textContent).toContain('38 of 40 passed');
     expect(container.querySelector('[data-compare-run="after"]')?.textContent).toContain('30 of 40 passed');
     expect(container.querySelector('[data-summary]')?.textContent).toContain('8 more failures');
@@ -132,7 +133,12 @@ describe('ComparisonView', () => {
     expect(container.querySelector('[data-comparison-verdict]')?.textContent).toBe('WORSE');
   });
 
-  it('every rule row carries its one-sided p and its corrected q, and only a surviving rule is marked worse', () => {
+  it('two independent samples say the smallest change they would have detected', () => {
+    const { container } = view({ ...worse, worse: false, paired: null, method: 'unpaired-newcombe', call: 'undetermined' });
+    expect(container.querySelector('[data-smallest-detectable]')?.textContent).toBe('detects ≥ 12.0 pts');
+  });
+
+  it('a rule that failed more often carries its one-sided p and its corrected q, and only a surviving rule is marked worse', () => {
     const { container } = view(worse);
     const stub = container.querySelector('[data-rule-row="no_stub_output"]');
     expect(stub?.getAttribute('data-rule-worse')).toBe('true');
@@ -141,10 +147,13 @@ describe('ComparisonView', () => {
     expect(length?.getAttribute('data-rule-worse')).toBe('false');
     expect(length?.textContent).not.toContain('worse');
     const ps = [...container.querySelectorAll('[data-rule-p]')].map((el) => el.textContent);
-    expect(ps).toEqual(['p = 0.004', 'p = 0.750']);
+    expect(ps).toEqual(['p = 0.004']);
     const qs = [...container.querySelectorAll('[data-rule-q]')].map((el) => el.textContent);
-    expect(qs).toEqual(['q = 0.008', 'q = 0.750']);
-    expect(container.querySelector('[data-rules-tested]')?.textContent).toBe('2 tested · corrected together');
+    expect(qs).toEqual(['q = 0.008']);
+    // The test asks whether a rule failed more often: the one that failed less often has no answer from it, in p or in q.
+    expect(container.querySelectorAll('[data-rule-untested]')).toHaveLength(2);
+    expect([...container.querySelectorAll('th')].map((th) => th.textContent)).toEqual(expect.arrayContaining(['p (worse)', 'q (worse, corrected)']));
+    expect(container.querySelector('[data-rules-tested]')?.textContent).toBe('2 tested for failing more often · corrected together');
   });
 
   it('the equivalence finding is its own chip — not equivalent here, equivalent when the 90% interval sits inside the margin', () => {

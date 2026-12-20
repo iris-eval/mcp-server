@@ -23,7 +23,7 @@ export const NoRulesDeployed: Story = {
   args: {
     icon: Sparkles,
     title: 'No custom rules deployed yet',
-    body: 'Workflow inversion: rules are born from observed Decision Moments, not authored from scratch.',
+    body: 'A rule starts from a run you saw, not from a blank form.',
   },
 };
 

@@ -5,8 +5,10 @@
  * be "what's flowing through right now?" — the on-call view.
  *
  * Renders the most recent N traces as a tail-f-style log. Each row is a
- * compact line: time + agent + cost + input snippet. Polls 5s via the
- * underlying useTraces hook. New traces appear at the top; the user
+ * compact line: time + verdict + agent + cost + input snippet. Read from
+ * the moments endpoint, which carries each trace's verdict: a trace logged
+ * without asking for an evaluation has none, and a row that did not say so
+ * looked the same as a judged one. New traces appear at the top; the user
  * watches activity flow without taking action.
  *
  * Click a row → /traces/{trace_id} for the full execution detail.
@@ -14,16 +16,18 @@
  * Empty state: skeleton rows with the explanation that traces will
  * stream here once an MCP-compatible agent posts.
  */
-import { useTraces } from '../../../api/hooks';
+import { CADENCE, useMoments } from '../../../api/hooks';
 import { Link } from 'react-router';
 import { Activity, ChevronRight } from 'lucide-react';
 import { Icon } from '../../shared/Icon';
 import { Tooltip } from '../../shared/Tooltip';
-import { formatTimeAgo, formatCost } from '../../../utils/formatters';
-import type { Trace } from '../../../api/types';
+import { formatCadence, formatTimeAgo, formatCost } from '../../../utils/formatters';
+import type { DecisionMoment } from '../../../api/types';
+import { STATE_TEXT } from '../../evals/verdictText';
+import { getVerdictVisual } from '../../moments/significance';
 import { EstimatedMark } from '../../shared/CostDisplay';
 
-const TAIL_LIMIT = 12;
+export const TAIL_LIMIT = 12;
 
 const styles = {
   card: {
@@ -83,7 +87,7 @@ const styles = {
   /* Compact tail rows — designed for density, monospace, clickable. */
   row: {
     display: 'grid',
-    gridTemplateColumns: '64px 140px 64px 1fr',
+    gridTemplateColumns: '64px 104px 140px 64px 1fr',
     gap: 'var(--space-3)',
     alignItems: 'center',
     padding: 'var(--space-1_5) var(--space-4)',
@@ -98,6 +102,11 @@ const styles = {
   time: {
     color: 'var(--text-muted)',
     fontSize: 'var(--text-caption)',
+  } as const,
+  verdict: {
+    fontSize: 'var(--text-caption-xs)',
+    fontWeight: 600,
+    whiteSpace: 'nowrap',
   } as const,
   agent: {
     fontWeight: 500,
@@ -135,11 +144,19 @@ function snippet(trace: { input?: string; output?: string }): string {
   return src.replace(/\s+/g, ' ').slice(0, 120);
 }
 
+/** What a row says about its trace's verdict. No evaluation, and one that reached no verdict, are two different things. */
+export function tailVerdict(m: Pick<DecisionMoment, 'verdict' | 'evalCount' | 'significance'>): { label: string; color: string; tooltip: string } {
+  if (m.evalCount === 0) {
+    return { label: 'NOT EVALUATED', color: 'var(--text-muted)', tooltip: 'Logged without an evaluation, so it has no verdict. Ask for one when you log the run, or evaluate it later.' };
+  }
+  const visual = getVerdictVisual(m.verdict, { significanceKind: m.significance.kind });
+  return m.verdict === 'unevaluated' ? { ...visual, label: STATE_TEXT.unknown.label } : visual;
+}
+
 export function LiveTraceTail() {
-  const { data, loading } = useTraces({
-    limit: String(TAIL_LIMIT),
-  });
-  const traces = data?.traces ?? [];
+  const { data, loading } = useMoments({ limit: String(TAIL_LIMIT) }, CADENCE.FAST);
+  const traces = data?.moments ?? [];
+  const every = formatCadence(CADENCE.FAST);
 
   return (
     <div style={styles.card} role="region" aria-label="Live trace tail">
@@ -147,10 +164,10 @@ export function LiveTraceTail() {
         <span style={styles.titleRow}>
           <Icon as={Activity} size={14} />
           Live trace tail
-          <Tooltip content="Most recent traces logged into Iris. Refreshes every 5 seconds.">
+          <Tooltip content={`Most recent traces logged into Iris. Refreshes every ${every}.`}>
             <span style={styles.livePill} tabIndex={0} aria-label="Live, auto-refreshing">
               <span style={styles.liveDot} aria-hidden="true" />
-              live · 5s
+              live · {every}
             </span>
           </Tooltip>
         </span>
@@ -169,6 +186,7 @@ export function LiveTraceTail() {
             {[0, 1, 2].map((i) => (
               <div key={i} style={styles.row}>
                 <span style={styles.time}>—</span>
+                <span style={styles.verdict}>—</span>
                 <span style={styles.agent}>—</span>
                 <span style={styles.cost}>—</span>
                 <span style={styles.snippet}>—</span>
@@ -181,25 +199,31 @@ export function LiveTraceTail() {
         </>
       )}
 
-      {traces.map((t: Trace) => (
-        <Link
-          key={t.trace_id}
-          to={`/traces/${t.trace_id}`}
-          style={styles.row}
-          title={`Trace ${t.trace_id.slice(0, 8)}`}
-        >
-          <Tooltip content={new Date(t.timestamp).toLocaleString()}>
-            <span style={styles.time} tabIndex={0}>{formatTimeAgo(t.timestamp)}</span>
-          </Tooltip>
-          <span style={styles.agent}>{t.agent_name}</span>
-          <span style={styles.cost} data-tail-cost={t.trace_id}>
-            {/* `!= null`: the API serializes a missing cost as null, not undefined (one null once took the whole Stream view down). */}
-            {t.cost_usd != null ? formatCost(t.cost_usd) : '—'}
-            {t.cost_usd != null && t.cost_source === 'estimated' && <EstimatedMark estimate={t.cost_estimate} />}
-          </span>
-          <span style={styles.snippet}>{snippet(t)}</span>
-        </Link>
-      ))}
+      {traces.map((t) => {
+        const verdict = tailVerdict(t);
+        return (
+          <Link
+            key={t.traceId}
+            to={`/traces/${t.traceId}`}
+            style={styles.row}
+            title={`Trace ${t.traceId.slice(0, 8)}`}
+          >
+            <Tooltip content={new Date(t.timestamp).toLocaleString()}>
+              <span style={styles.time} tabIndex={0}>{formatTimeAgo(t.timestamp)}</span>
+            </Tooltip>
+            <Tooltip content={verdict.tooltip}>
+              <span style={{ ...styles.verdict, color: verdict.color }} tabIndex={0} data-tail-verdict={t.traceId}>{verdict.label}</span>
+            </Tooltip>
+            <span style={styles.agent}>{t.agentName}</span>
+            <span style={styles.cost} data-tail-cost={t.traceId}>
+              {/* `!= null`: the API serializes a missing cost as null, not undefined (one null once took the whole Stream view down). */}
+              {t.costUsd != null ? formatCost(t.costUsd) : '—'}
+              {t.costUsd != null && t.costSource === 'estimated' && <EstimatedMark />}
+            </span>
+            <span style={styles.snippet}>{snippet(t)}</span>
+          </Link>
+        );
+      })}
     </div>
   );
 }

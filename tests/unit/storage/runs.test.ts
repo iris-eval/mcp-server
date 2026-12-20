@@ -72,6 +72,26 @@ describe('the runs registry', () => {
     expect(r?.reevaluationOf).toBe('base');
   });
 
+  it('a run started at its first trace, whenever its label was written or its baseline pinned', async () => {
+    await store.insertTrace(LOCAL_TENANT, trace('t1', { run_id: 'old', timestamp: '2026-09-01T10:00:00Z' }));
+    await store.insertTrace(LOCAL_TENANT, trace('t2', { run_id: 'old', timestamp: '2026-09-01T11:00:00Z' }));
+    await store.insertTrace(LOCAL_TENANT, trace('t3', { run_id: 'new', timestamp: '2026-09-02T10:00:00Z' }));
+    await store.setRunBaseline(LOCAL_TENANT, 'old', true);
+
+    const runs = await store.listRuns(LOCAL_TENANT);
+    expect(runs.map((r) => [r.runId, r.startedAt])).toEqual([
+      ['new', '2026-09-02T10:00:00Z'],
+      ['old', '2026-09-01T10:00:00Z'],
+    ]);
+  });
+
+  it('a run with no traces of its own started when it was registered, written as every other time is', async () => {
+    await store.upsertRun(LOCAL_TENANT, { runId: 're-evaluated', reevaluationOf: 'old' });
+    const startedAt = (await store.getRun(LOCAL_TENANT, 're-evaluated'))!.startedAt!;
+    expect(startedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    expect(Math.abs(Date.now() - new Date(startedAt).getTime())).toBeLessThan(60_000);
+  });
+
   it('returns null for a run nothing mentions', async () => {
     expect(await store.getRun(LOCAL_TENANT, 'never-existed')).toBeNull();
   });

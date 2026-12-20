@@ -21,16 +21,19 @@ test.describe('runs and cases', () => {
     await expect(cmp.locator('[data-compare-run="before"]')).toContainText('8 of 10 passed');
     await expect(cmp.locator('[data-compare-run="after"]')).toContainText('9 of 10 passed');
     await expect(cmp.locator('[data-comparison-verdict]')).toHaveText('NOT DISTINGUISHABLE');
-    await expect(cmp.locator('[data-smallest-detectable]')).toBeVisible();
+    // The smallest detectable change is for two independent samples, and these runs are paired.
+    await expect(cmp.locator('[data-smallest-detectable]')).toHaveCount(0);
+    await expect(cmp.locator('[data-summary]')).toContainText('a paired test reads only the cases that changed');
     // The per-rule table carries p and the corrected q. Two rules moved: the
-    // seeded min_output_length failures, tested over the cases it ran on in
-    // both runs, and the $1.33 trace's cost rule, which ran on that one trace
+    // seeded min_output_length failures, which fell, so the test for a rule
+    // failing more often says nothing of it; and the $1.33 trace's cost rule, which ran on that one trace
     // in the candidate and on none in the baseline. A rule that ran in only
     // one run is "not run" on the other side and has no test.
-    await expect(cmp.locator('[data-rules-tested]')).toHaveText('1 tested · corrected together');
+    await expect(cmp.locator('[data-rules-tested]')).toHaveText('1 tested for failing more often · corrected together');
     await expect(cmp.locator('[data-rule-row="min_output_length"]')).toHaveAttribute('data-rule-worse', 'false');
-    await expect(cmp.locator('[data-rule-p]')).toHaveCount(2);
-    await expect(cmp.locator('[data-rule-q]')).toHaveCount(2);
+    await expect(cmp.locator('[data-rule-untested]')).toHaveCount(2);
+    await expect(cmp.locator('[data-rule-p]')).toHaveCount(1);
+    await expect(cmp.locator('[data-rule-q]')).toHaveCount(1);
     await expect(cmp.locator('[data-rule-p="null"]')).toHaveCount(1);
     await expect(cmp.locator('[data-rule-judged-before="0"]')).toHaveText('not run');
     // Paired: the interval the test read is on the share of changed cases that fell.

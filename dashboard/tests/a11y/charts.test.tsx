@@ -32,7 +32,7 @@ import { PassRateAreaChart } from '../../src/components/dashboard/charts/PassRat
 import { HorizontalBarChart } from '../../src/components/dashboard/charts/HorizontalBarChart';
 import { StackedBarByDay } from '../../src/components/dashboard/charts/StackedBarByDay';
 import { BiggestMoversTable } from '../../src/components/dashboard/charts/BiggestMoversTable';
-import type { DecisionMoment, EvalTrendPoint, AuditLogEntry } from '../../src/api/types';
+import type { EvalTrendPoint, AuditLogEntry } from '../../src/api/types';
 
 /**
  * Assertion helper. Equivalent to jest-axe's toHaveNoViolations
@@ -57,9 +57,9 @@ async function runAxe(container: HTMLElement, options?: Parameters<typeof axe>[1
 
 /** Minimal fixture factories so tests stay focused on a11y, not data. */
 const sampleTrend: EvalTrendPoint[] = [
-  { timestamp: '2026-04-16T00:00:00Z', passRate: 0.88, avgScore: 0.87, evalCount: 12 },
-  { timestamp: '2026-04-17T00:00:00Z', passRate: 0.91, avgScore: 0.9, evalCount: 15 },
-  { timestamp: '2026-04-18T00:00:00Z', passRate: 0.93, avgScore: 0.92, evalCount: 18 },
+  { timestamp: '2026-04-16T00:00:00Z', passRate: 0.83, avgScore: 0.87, evalCount: 12, passed: 10, notChecked: 0 },
+  { timestamp: '2026-04-17T00:00:00Z', passRate: 0.93, avgScore: 0.9, evalCount: 15, passed: 14, notChecked: 0 },
+  { timestamp: '2026-04-18T00:00:00Z', passRate: 0.94, avgScore: 0.92, evalCount: 18, passed: 17, notChecked: 1 },
 ];
 
 const sampleAudit: AuditLogEntry[] = [
@@ -67,28 +67,17 @@ const sampleAudit: AuditLogEntry[] = [
 ];
 
 /*
- * Factory — returns a moment dated N days ago at noon UTC. Tests against
- * components with rolling windows (StackedBarByDay's 7-day bucketing)
- * must use relative dates; a hardcoded fixture date silently falls out
- * of the window as time passes and the component renders its empty state
- * — a time-flake we hit when CI ran 15 days after the fixture date.
+ * One day's bucket, `daysAgo` days back. Tests against components with
+ * rolling windows (StackedBarByDay) must use relative dates; a hardcoded
+ * fixture date silently falls out of the window as time passes and the
+ * component renders its empty state — a time-flake we hit when CI ran 15
+ * days after the fixture date.
  */
-function makeSampleMoment(daysAgo: number = 1): DecisionMoment {
-  const ts = new Date();
-  ts.setUTCHours(12, 0, 0, 0);
-  ts.setUTCDate(ts.getUTCDate() - daysAgo);
-  return {
-    id: `m-${daysAgo}`,
-    traceId: `t-${daysAgo}`,
-    agentName: 'agent-alpha',
-    timestamp: ts.toISOString(),
-    verdict: 'pass',
-    overallScore: 0.9,
-    evalCount: 3,
-    ruleSnapshot: { failed: [], skipped: [], passed: [], passedCount: 3, totalCount: 3 },
-    significance: { kind: 'normal-pass', score: 0.1, label: 'Pass', reason: 'all rules passed' },
-  };
+function dayBucket(daysAgo: number): EvalTrendPoint {
+  return { timestamp: new Date(Date.now() - daysAgo * 86_400_000).toISOString(), passRate: 2 / 3, avgScore: 0.9, evalCount: 3, passed: 2, notChecked: 0 };
 }
+const sampleDays = [dayBucket(3), dayBucket(2), dayBucket(1)];
+const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
 
 function renderWithRouter(ui: React.ReactElement): HTMLElement {
   const { container } = render(<MemoryRouter>{ui}</MemoryRouter>);
@@ -225,7 +214,7 @@ describe('a11y · chart primitives', () => {
   describe('StackedBarByDay', () => {
     it('populated state has no violations', async () => {
       const container = renderWithRouter(
-        <StackedBarByDay moments={[makeSampleMoment(1), makeSampleMoment(2), makeSampleMoment(3)]} days={7} periodLabel="7d" />,
+        <StackedBarByDay trend={sampleDays} since={weekAgo} periodLabel="7d" />,
       );
       const results = await runAxe(container);
       expect(results.violations).toEqual([]);
@@ -233,27 +222,27 @@ describe('a11y · chart primitives', () => {
 
     it('populated state exposes data summary in <desc>', () => {
       const container = renderWithRouter(
-        <StackedBarByDay moments={[makeSampleMoment(1), makeSampleMoment(2), makeSampleMoment(3)]} days={7} periodLabel="7d" />,
+        <StackedBarByDay trend={sampleDays} since={weekAgo} periodLabel="7d" />,
       );
       const desc = container.querySelector('desc');
       expect(desc).not.toBeNull();
       expect(desc!.textContent).toMatch(/Verdicts per day/);
-      expect(desc!.textContent).toMatch(/pass|partial|fail/);
+      expect(desc!.textContent).toMatch(/pass|fail|not checked/);
     });
 
     it('populated state exposes hidden drill-through list with day links', () => {
       const container = renderWithRouter(
-        <StackedBarByDay moments={[makeSampleMoment(1), makeSampleMoment(2), makeSampleMoment(3)]} days={7} periodLabel="7d" />,
+        <StackedBarByDay trend={sampleDays} since={weekAgo} periodLabel="7d" />,
       );
       const hiddenList = container.querySelector('ol[aria-label="Per-day drill-through"]');
       expect(hiddenList).not.toBeNull();
       const links = hiddenList!.querySelectorAll('a[href*="/moments"]');
-      expect(links.length).toBe(7); // one per day in the window
+      expect(links.length).toBe(8); // seven days back from now touch eight calendar days
     });
 
     it('drill-through list uses the focus-within reveal class', () => {
       const container = renderWithRouter(
-        <StackedBarByDay moments={[makeSampleMoment(1), makeSampleMoment(2), makeSampleMoment(3)]} days={7} periodLabel="7d" />,
+        <StackedBarByDay trend={sampleDays} since={weekAgo} periodLabel="7d" />,
       );
       const hiddenList = container.querySelector('ol[aria-label="Per-day drill-through"]');
       expect(hiddenList).not.toBeNull();
@@ -262,7 +251,7 @@ describe('a11y · chart primitives', () => {
 
     it('empty state has no violations', async () => {
       const container = renderWithRouter(
-        <StackedBarByDay moments={[]} days={7} periodLabel="7d" />,
+        <StackedBarByDay trend={[]} since={weekAgo} periodLabel="7d" />,
       );
       const results = await runAxe(container);
       expect(results.violations).toEqual([]);
@@ -272,7 +261,7 @@ describe('a11y · chart primitives', () => {
   describe('BiggestMoversTable', () => {
     it('empty state (skeleton rows) has no violations', async () => {
       const container = renderWithRouter(
-        <BiggestMoversTable currentMoments={[]} priorMoments={[]} periodDays={7} periodLabel="7d" />,
+        <BiggestMoversTable currentMoments={[]} priorMoments={[]} since={weekAgo} periodLabel="7d" />,
       );
       const results = await runAxe(container);
       expect(results.violations).toEqual([]);

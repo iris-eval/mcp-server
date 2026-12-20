@@ -10,18 +10,22 @@
  * Compact density — fits all 13 rules in ~3 columns × 5 rows on desktop.
  * Each rule is a drill-through to /moments?kind={inferredKind}&since=…
  *
- * Data: counted from the moments of each window. A rule's rate is over the
- * moments it RAN on: each moment names the rules that failed, the rules
- * that passed and the rules that skipped. A rule that did not run on a
- * moment is not a pass there. The grid used to take "not in the failed
- * list" for a pass, so a rule that skipped on every evaluation was drawn
- * as a full green bar titled "84 firings, 100% pass". It now reads
- * "not run (84)" with an empty bar.
+ * Data: the server's count per rule over every evaluation in the period
+ * (GET /eval-stats/rules), so a rate here covers what the tiles cover. A
+ * rule's rate is over the evaluations it RAN on; one that skipped, or whose
+ * bundle was not asked for, is not a pass there. The grid used to take "not
+ * in the failed list" for a pass, so a rule that skipped on every evaluation
+ * was drawn as a full green bar titled "84 firings, 100% pass". It now reads
+ * "not run (84)" with an empty bar. Only the line is drawn from the moments,
+ * which carry the times.
  */
 import { useMemo } from 'react';
 import { Link } from 'react-router';
 import { Sparkline } from '../Sparkline';
+import { drawChange, pointsChange } from '../../../utils/delta';
 import { drillToMoments } from '../../../utils/drillThrough';
+import { priorRuleCounts } from '../../../utils/periodComparison';
+import { EVALS_PER_POINT } from '../trendPoints';
 import {
   BUILT_IN_RULES,
   CATEGORY_META,
@@ -30,7 +34,7 @@ import {
   ruleToSignificanceKind,
   type RuleCategory,
 } from '../ruleCategories';
-import type { DecisionMoment } from '../../../api/types';
+import type { DecisionMoment, RuleBreakdown } from '../../../api/types';
 
 const styles = {
   card: {
@@ -143,11 +147,12 @@ const styles = {
 interface RuleStat {
   rule: string;
   passRate: number;
-  /** Moments the rule ran on: passed or failed. */
+  /** Evaluations the rule ran on: passed or failed. */
   total: number;
-  /** Evaluated moments the rule did not run on: it skipped, or its bundle was not asked for. */
+  /** Evaluations the rule did not run on: it skipped, or its bundle was not asked for. */
   notRun: number;
-  drift?: number; // delta vs prior period
+  /** Change vs the prior period; undefined below EVALS_PER_POINT runs on either side. */
+  drift?: number;
   series: number[];
 }
 
@@ -156,23 +161,6 @@ export function ruleOutcome(m: DecisionMoment, rule: string): 'failed' | 'passed
   if (m.ruleSnapshot.failed.includes(rule)) return 'failed';
   if ((m.ruleSnapshot.passed ?? []).includes(rule)) return 'passed';
   return null;
-}
-
-/** Pass, ran and not-run counts for one rule over a window of moments. */
-export function tallyRule(moments: DecisionMoment[], rule: string): { pass: number; total: number; notRun: number } {
-  let pass = 0;
-  let total = 0;
-  let notRun = 0;
-  for (const m of moments) {
-    const outcome = ruleOutcome(m, rule);
-    if (outcome === null) {
-      if (m.evalCount > 0) notRun += 1;
-      continue;
-    }
-    total += 1;
-    if (outcome === 'passed') pass += 1;
-  }
-  return { pass, total, notRun };
 }
 
 function thresholdAccent(rate: number): string {
@@ -199,31 +187,40 @@ function bucketPassByRule(moments: DecisionMoment[], rule: string, buckets: numb
   return buckets_.filter((b) => b.total > 0).map((b) => b.pass / b.total);
 }
 
-function computeRuleStats(
-  current: DecisionMoment[],
-  prior: DecisionMoment[],
-): Map<string, RuleStat> {
-  const out = new Map<string, RuleStat>();
-  for (const { name } of BUILT_IN_RULES) {
-    const { pass: curPass, total: curTotal, notRun } = tallyRule(current, name);
-    const { pass: priPass, total: priTotal } = tallyRule(prior, name);
-    const cur = curTotal > 0 ? curPass / curTotal : 0;
-    const pri = priTotal > 0 ? priPass / priTotal : 0;
-    out.set(name, {
-      rule: name,
-      passRate: cur,
-      total: curTotal,
-      notRun,
-      drift: priTotal > 0 && curTotal > 0 ? cur - pri : undefined,
-      series: bucketPassByRule(current, name, 6),
-    });
-  }
-  return out;
+/** Every built-in rule's counts in the period, whether or not it ran in it. */
+export function ruleStatsOf(rules: RuleBreakdown[], doubledRules: RuleBreakdown[], evaluated: number, moments: DecisionMoment[]): Map<string, RuleStat> {
+  const now = new Map(rules.map((r) => [r.rule, r]));
+  const before = priorRuleCounts(rules, doubledRules);
+  return new Map(
+    BUILT_IN_RULES.map(({ name }) => {
+      const ran = now.get(name)?.totalRun ?? 0;
+      const failed = now.get(name)?.failCount ?? 0;
+      const passRate = ran > 0 ? (ran - failed) / ran : 0;
+      const prior = before.get(name) ?? { ran: 0, failed: 0 };
+      const comparable = ran >= EVALS_PER_POINT && prior.ran >= EVALS_PER_POINT;
+      return [
+        name,
+        {
+          rule: name,
+          passRate,
+          total: ran,
+          notRun: Math.max(0, evaluated - ran),
+          drift: comparable ? passRate - (prior.ran - prior.failed) / prior.ran : undefined,
+          series: bucketPassByRule(moments, name, 6),
+        },
+      ];
+    }),
+  );
 }
 
 export interface PerRuleMeterGridProps {
-  currentMoments?: DecisionMoment[];
-  priorMoments?: DecisionMoment[];
+  /** Counts per rule over the period, and over the doubled one that holds the period before. */
+  rules?: RuleBreakdown[];
+  doubledRules?: RuleBreakdown[];
+  /** Evaluations in the period: what "ran on" is out of. */
+  evaluated: number;
+  /** The period's moments, for the shape of each line. */
+  moments?: DecisionMoment[];
   periodStartIso: string;
   periodLabel: string;
   /**
@@ -234,15 +231,17 @@ export interface PerRuleMeterGridProps {
 }
 
 export function PerRuleMeterGrid({
-  currentMoments,
-  priorMoments,
+  rules,
+  doubledRules,
+  evaluated,
+  moments,
   periodStartIso,
   periodLabel,
   ruleCategories = BUILT_IN_RULE_CATEGORY,
 }: PerRuleMeterGridProps) {
   const ruleStats = useMemo(
-    () => computeRuleStats(currentMoments ?? [], priorMoments ?? []),
-    [currentMoments, priorMoments],
+    () => ruleStatsOf(rules ?? [], doubledRules ?? [], evaluated, moments ?? []),
+    [rules, doubledRules, evaluated, moments],
   );
 
   const totalEvalsAcrossRules = Array.from(ruleStats.values()).reduce(
@@ -280,17 +279,7 @@ export function PerRuleMeterGrid({
                   if (!stat) return null;
                   const ratePct = Math.round(stat.passRate * 100);
                   const accent = thresholdAccent(stat.passRate);
-                  const driftPct =
-                    stat.drift !== undefined ? Math.round(stat.drift * 100) : undefined;
-                  const driftSign = driftPct !== undefined && driftPct > 0 ? '+' : '';
-                  const driftColor =
-                    driftPct === undefined
-                      ? 'var(--text-muted)'
-                      : driftPct > 0
-                        ? 'var(--eval-pass)'
-                        : driftPct < 0
-                          ? 'var(--eval-fail)'
-                          : 'var(--text-muted)';
+                  const change = pointsChange(stat.drift);
                   return (
                     <Link
                       key={r.name}
@@ -298,8 +287,8 @@ export function PerRuleMeterGrid({
                       style={styles.ruleRow}
                       title={
                         stat.total > 0
-                          ? `${r.name}: ran on ${stat.total} of ${stat.total + stat.notRun} evaluated traces, ${ratePct}% passed`
-                          : `${r.name}: not run on any of ${stat.notRun} evaluated traces`
+                          ? `${r.name}: ran on ${stat.total} of ${stat.total + stat.notRun} evals, ${ratePct}% passed`
+                          : `${r.name}: not run on any of ${stat.notRun} evals`
                       }
                       data-rule-meter={r.name}
                       data-rule-ran={stat.total}
@@ -323,10 +312,10 @@ export function PerRuleMeterGrid({
                         </div>
                       </div>
                       <span style={styles.spark}>
-                        {stat.series.length > 1 && <Sparkline values={stat.series} height={20} label={`${r.name} pass rate over the period`} />}
+                        {stat.series.length > 1 && <Sparkline values={stat.series} min={0} max={1} height={20} label={`${r.name} pass rate over the period`} />}
                       </span>
-                      <span style={{ ...styles.driftBadge, color: driftColor }}>
-                        {driftPct === undefined ? '—' : `${driftSign}${driftPct}%`}
+                      <span style={{ ...styles.driftBadge, color: drawChange(change, 'good').fg }} data-rule-drift={r.name}>
+                        {change.label}
                       </span>
                     </Link>
                   );

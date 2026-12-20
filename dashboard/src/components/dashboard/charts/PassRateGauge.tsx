@@ -21,9 +21,8 @@
  * run their first agent — empty in Iris is almost always an onboarding
  * moment, not an error.
  */
-import type { LucideIcon } from 'lucide-react';
-import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { Icon } from '../../shared/Icon';
+import { drawChange, pointsChange } from '../../../utils/delta';
 
 const styles = {
   card: {
@@ -116,39 +115,10 @@ function thresholdAccent(rate: number): {
   return { color: 'var(--eval-fail)', label: 'fail' };
 }
 
-function deltaPresentation(delta?: number): {
-  icon: LucideIcon;
-  bg: string;
-  fg: string;
-  label: string;
-} {
-  if (delta === undefined || Number.isNaN(delta)) {
-    return { icon: Minus, bg: 'var(--bg-surface)', fg: 'var(--text-muted)', label: '—' };
-  }
-  const pct = Math.round(delta * 100);
-  if (pct > 0) {
-    return {
-      icon: TrendingUp,
-      bg: 'rgba(34, 197, 94, 0.12)',
-      fg: 'var(--eval-pass)',
-      label: `+${pct}%`,
-    };
-  }
-  if (pct < 0) {
-    return {
-      icon: TrendingDown,
-      bg: 'rgba(239, 68, 68, 0.12)',
-      fg: 'var(--eval-fail)',
-      label: `${pct}%`,
-    };
-  }
-  return { icon: Minus, bg: 'var(--bg-surface)', fg: 'var(--text-muted)', label: '0%' };
-}
-
 export interface PassRateGaugeProps {
   /** Current pass rate in [0, 1]. */
   value?: number;
-  /** Delta vs prior period in absolute pass-rate points (-0.05 = down 5%). */
+  /** Difference in pass rate vs the prior period, in [-1, 1] (-0.05 is five points down). */
   delta?: number;
   /** Total evals in the period — drives the sublabel. */
   totalEvals?: number;
@@ -180,7 +150,9 @@ export function PassRateGauge({
   }
 
   const accent = thresholdAccent(value);
-  const delta_ = deltaPresentation(delta);
+  // No colour: whether the difference is more than chance is Drift's answer, which tests it.
+  const change = pointsChange(delta);
+  const drawn = drawChange(change, 'unjudged');
   const pct = Math.round(value * 100);
 
   // Geometry — semicircle 200x110, 16px stroke.
@@ -220,9 +192,7 @@ export function PassRateGauge({
           Pass rate gauge for {periodLabel}: {pct}% ({accent.label} threshold)
           {totalEvals !== undefined ? `, from ${totalEvals.toLocaleString()} evals` : ''}
           {agentCount !== undefined ? ` across ${agentCount} agents` : ''}
-          {delta !== undefined && !Number.isNaN(delta)
-            ? `. Change vs prior ${periodLabel}: ${delta >= 0 ? '+' : ''}${Math.round(delta * 100)} points.`
-            : '.'}
+          {change.direction !== null ? `. Change vs prior ${periodLabel}: ${change.label}.` : '.'}
         </desc>
         <path
           d={trackPath}
@@ -257,9 +227,9 @@ export function PassRateGauge({
         </text>
       </svg>
       <div style={styles.metaRow}>
-        <span style={{ ...styles.delta, background: delta_.bg, color: delta_.fg }}>
-          <Icon as={delta_.icon} size={14} />
-          {delta_.label}
+        <span style={{ ...styles.delta, background: drawn.bg, color: drawn.fg }}>
+          <Icon as={drawn.icon} size={14} />
+          {change.label}
         </span>
         <span>vs prior {periodLabel}</span>
         {agentCount !== undefined && <span>· {agentCount} agents</span>}

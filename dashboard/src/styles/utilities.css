@@ -186,7 +186,7 @@
 
 .iris-grid-split {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: var(--space-3);
 }
 
@@ -199,7 +199,22 @@
 
 @media (max-width: 960px) {
   .iris-grid-gauge {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* One row of Biggest movers: who and the two counts, the line, the change. */
+.iris-mover-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 86px;
+}
+
+@media (max-width: 767px) {
+  .iris-mover-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .iris-mover-row__spark {
+    display: none;
   }
 }
 

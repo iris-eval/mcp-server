@@ -4,13 +4,12 @@
  * Distinct from `CustomRuleDefinition` (which is the per-evaluate-call
  * shape). A DeployedCustomRule wraps a definition with metadata: id,
  * provenance (source moment), version, enabled toggle, timestamps. Loaded
- * at startup and registered with the eval engine so it auto-fires on
- * every evaluate_output call of the matching eval_type.
+ * at startup and registered with the eval engine so it runs on every
+ * evaluation that runs its eval_type, whichever door asked for it.
  *
- * Workflow inversion (the system-design move): rules are born from
- * observed Decision Moments, not authored in isolation. The composer in
- * MomentDetailPage prefills from the source moment; the rule's
- * `sourceMomentId` keeps the provenance for audit + later analysis.
+ * The composer in MomentDetailPage prefills a rule from the moment it was
+ * opened on; the rule's `sourceMomentId` keeps that for audit + later
+ * analysis.
  */
 import type { CustomRuleDefinition, EvalType } from './eval.js';
 
@@ -35,7 +34,7 @@ export interface DeployedCustomRule {
   createdAt: string;
   /** ISO timestamp of most recent edit. */
   updatedAt: string;
-  /** Optional moment ID the rule was extracted from (workflow inversion provenance). */
+  /** Optional moment ID the rule was extracted from (where the composer was opened). */
   sourceMomentId?: string;
   /** Version counter — incremented on edit. Starts at 1. */
   version: number;
@@ -73,6 +72,8 @@ export interface AuditLogEntry {
 export interface RulePreviewResult {
   /** Number of historical traces evaluated. */
   tracesEvaluated: number;
+  /** Traces the window holds. Above tracesEvaluated when the replay stopped at maxTraces, newest first. */
+  tracesInWindow: number;
   /** How many traces would have FAILED this proposed rule. */
   wouldFail: number;
   /** How many would have PASSED. */

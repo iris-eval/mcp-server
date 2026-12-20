@@ -33,7 +33,7 @@ interface Props {
   /** Selection state (B8.5). Undefined = not selectable; boolean = selectable. */
   selected?: boolean;
   onToggleSelected?: (id: string) => void;
-  /** True when the user hasn't looked at this failure yet. Renders a NEW tag. */
+  /** True when this browser has not opened this failure yet. Renders an UNREAD tag. */
   unseen?: boolean;
   /** Fires when the user clicks through to the detail view. */
   onOpen?: (id: string) => void;
@@ -102,7 +102,7 @@ export function MomentCard({
         onClick={onOpen ? () => onOpen(moment.id) : undefined}
       >
         <div className="moment-card__header">
-          {unseen && <span className="moment-card__tag moment-card__tag--new">NEW</span>}
+          {unseen && <span className="moment-card__tag moment-card__tag--new">UNREAD</span>}
           <span className="moment-card__agent">{moment.agentName}</span>
           <Tooltip content={verdict.tooltip}>
             <span className="moment-card__verdict" style={{ color: verdict.color }} tabIndex={0}>
@@ -145,7 +145,7 @@ export function MomentCard({
             <span tabIndex={0}>{formatLatency(moment.latencyMs)}</span>
           </Tooltip>
         )}
-        <Tooltip content={`${moment.ruleSnapshot.passedCount} of ${moment.ruleSnapshot.totalCount - moment.ruleSnapshot.skipped.length} fired rules passed.${moment.ruleSnapshot.skipped.length > 0 ? ` ${moment.ruleSnapshot.skipped.length} skipped.` : ''}`}>
+        <Tooltip content={`${moment.ruleSnapshot.passedCount} of ${moment.ruleSnapshot.totalCount - moment.ruleSnapshot.skipped.length} rules that ran passed.${moment.ruleSnapshot.skipped.length > 0 ? ` ${moment.ruleSnapshot.skipped.length} skipped.` : ''}`}>
           <span tabIndex={0}>
             {moment.ruleSnapshot.passedCount}/
             {moment.ruleSnapshot.totalCount - moment.ruleSnapshot.skipped.length} pass

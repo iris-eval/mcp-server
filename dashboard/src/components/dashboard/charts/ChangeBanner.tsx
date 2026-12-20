@@ -7,10 +7,12 @@
  * the headline they would have written themselves.
  *
  * Tone:
- *   - Neutral & factual ("Pass rate +3% · Cost +12% · 2 new failure
+ *   - Neutral & factual ("Pass rate +3 pts · Cost +12% · 2 new failure
  *     categories")
  *   - No editorializing ("things look great!" — the user decides)
- *   - Color-coded per-delta so the eye picks up severity at a glance
+ *   - A colour only where a direction is good or bad: a pass rate the test
+ *     has called, a new failure category. Cost rises with traffic, so its
+ *     arrow has none.
  *
  * Empty / first-period state: shows a "no comparison yet" placeholder
  * banner — Drift is meaningless without a prior window to compare to.
@@ -23,9 +25,10 @@
  * minimum per window it returns no direction at all. This component renders
  * that answer and never computes its own.
  */
-import { TrendingUp, TrendingDown, Minus, AlertTriangle, Sparkles } from 'lucide-react';
+import { AlertTriangle, Sparkles } from 'lucide-react';
 import { Icon } from '../../shared/Icon';
 import type { DecisionMoment, DriftComparison } from '../../../api/types';
+import { countChange, drawChange, percentChange, pointsChange, type Change } from '../../../utils/delta';
 import { LOW_SIGNAL_KINDS } from '../../moments/significance';
 
 const styles = {
@@ -73,33 +76,14 @@ const styles = {
   } as const,
 };
 
-function presentDelta(delta?: number, asPct = true): {
-  icon: typeof TrendingUp;
-  label: string;
-  fg: string;
-  bg: string;
-} {
-  if (delta === undefined || Number.isNaN(delta)) {
-    return { icon: Minus, label: '—', fg: 'var(--text-muted)', bg: 'var(--bg-surface)' };
-  }
-  const v = asPct ? Math.round(delta * 100) : Math.round(delta);
-  if (v > 0) {
-    return {
-      icon: TrendingUp,
-      label: `+${v}${asPct ? '%' : ''}`,
-      fg: 'var(--eval-pass)',
-      bg: 'rgba(34, 197, 94, 0.12)',
-    };
-  }
-  if (v < 0) {
-    return {
-      icon: TrendingDown,
-      label: `${v}${asPct ? '%' : ''}`,
-      fg: 'var(--eval-fail)',
-      bg: 'rgba(239, 68, 68, 0.12)',
-    };
-  }
-  return { icon: Minus, label: `0${asPct ? '%' : ''}`, fg: 'var(--text-muted)', bg: 'var(--bg-surface)' };
+function ChangePill({ change, rise, what }: { change: Change; rise: 'good' | 'bad' | 'unjudged'; what: string }) {
+  const drawn = drawChange(change, rise);
+  return (
+    <span style={{ ...styles.delta, color: drawn.fg, background: drawn.bg }} data-change={what}>
+      <Icon as={drawn.icon} size={14} />
+      {change.label}
+    </span>
+  );
 }
 
 /*
@@ -108,14 +92,10 @@ function presentDelta(delta?: number, asPct = true): {
  * invite exactly the fallback this change exists to remove.
  */
 
-function totalCost(moments: DecisionMoment[]): number {
-  return moments.reduce((acc, m) => acc + (m.costUsd ?? 0), 0);
-}
-
 function failureCategoryCount(moments: DecisionMoment[]): number {
   const kinds = new Set<string>();
   for (const m of moments) {
-    if (m.verdict !== 'pass' && !LOW_SIGNAL_KINDS.has(m.significance.kind)) {
+    if ((m.verdict === 'fail' || m.verdict === 'partial') && !LOW_SIGNAL_KINDS.has(m.significance.kind)) {
       kinds.add(m.significance.kind);
     }
   }
@@ -128,9 +108,13 @@ export interface ChangeBannerProps {
   periodLabel: string;
   /** The server's tested pass-rate comparison. Absent while loading. */
   drift?: DriftComparison;
+  /** Relative change in cost over the same two windows (comparePeriods); undefined with no cost before. */
+  costChange?: number;
+  /** What the categories were counted from when it is not every trace in the two periods. */
+  note?: string;
 }
 
-export function ChangeBanner({ currentMoments, priorMoments, periodLabel, drift }: ChangeBannerProps) {
+export function ChangeBanner({ currentMoments, priorMoments, periodLabel, drift, costChange, note }: ChangeBannerProps) {
   /*
    * Undefined means a window is still loading; an empty array means it
    * loaded and holds nothing. The two used to render the same empty state,
@@ -170,38 +154,29 @@ export function ChangeBanner({ currentMoments, priorMoments, periodLabel, drift 
     );
   }
 
-  const costDelta = pri.length > 0 && totalCost(pri) > 0 ? (totalCost(cur) - totalCost(pri)) / totalCost(pri) : undefined;
-  const newCategories = failureCategoryCount(cur) - failureCategoryCount(pri);
-
   /*
    * The pass rate is the server's answer or nothing. Falling back to a
    * locally computed delta when the server withholds one would put the
    * untested number back on screen in exactly the situation the test exists
    * to catch — too little data — which is worse than showing none.
    */
-  const passPres = drift?.difference ? presentDelta(drift.difference.delta, true) : undefined;
-  const costPres = presentDelta(costDelta, true);
-  const catPres = presentDelta(newCategories, false);
-  const pct = (v: number): string => `${(v * 100).toFixed(1)}%`;
+  const points = (v: number): string => (v * 100).toFixed(1);
 
   return (
     <div style={styles.banner} role="status">
       <Icon as={Sparkles} size={20} style={styles.icon} />
       <p style={styles.prose}>
         Compared to the prior {periodLabel}: pass rate{' '}
-        {passPres && drift?.difference ? (
+        {drift?.difference ? (
           <>
-            <span style={{ ...styles.delta, color: passPres.fg, background: passPres.bg }}>
-              <Icon as={passPres.icon} size={14} />
-              {passPres.label}
-            </span>
+            <ChangePill change={pointsChange(drift.difference.delta)} rise={drift.difference.significant ? 'good' : 'unjudged'} what="pass-rate" />
             <span style={styles.qualifier}>
               {' '}
-              (95% interval {pct(drift.difference.lo)} to {pct(drift.difference.hi)}, n={drift.current.evaluated} vs{' '}
+              (95% interval {points(drift.difference.lo)} to {points(drift.difference.hi)} pts, n={drift.current.evaluated} vs{' '}
               {drift.prior.evaluated}
               {drift.difference.significant
                 ? ''
-                : `; not enough to call — a change smaller than ${drift.smallestDetectable === null ? 'this' : pct(drift.smallestDetectable)} would be missed more often than one time in five`}
+                : `; not enough to call — a change smaller than ${drift.smallestDetectable === null ? 'this' : `${points(drift.smallestDetectable)} pts`} would be missed more often than one time in five`}
               )
             </span>
           </>
@@ -210,17 +185,9 @@ export function ChangeBanner({ currentMoments, priorMoments, periodLabel, drift 
             not compared — {drift ? `${drift.current.evaluated} and ${drift.prior.evaluated} evaluations, below the ${drift.minimumPerWindow} each side needs` : 'still loading'}
           </span>
         )}
-        , cost{' '}
-        <span style={{ ...styles.delta, color: costPres.fg, background: costPres.bg }}>
-          <Icon as={costPres.icon} size={14} />
-          {costPres.label}
-        </span>
-        , failure categories{' '}
-        <span style={{ ...styles.delta, color: catPres.fg, background: catPres.bg }}>
-          <Icon as={catPres.icon} size={14} />
-          {catPres.label}
-        </span>
-        .
+        , cost <ChangePill change={percentChange(costChange)} rise="unjudged" what="cost" />
+        , failure categories <ChangePill change={countChange(failureCategoryCount(cur) - failureCategoryCount(pri))} rise="bad" what="categories" />
+        .{note && <span style={styles.qualifier}> {note}</span>}
       </p>
     </div>
   );

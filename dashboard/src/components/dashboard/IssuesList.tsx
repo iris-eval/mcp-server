@@ -64,7 +64,7 @@ export function IssuesList() {
 
   return (
     <section aria-label="Recurring issues" data-issues="true" className="iris-stack">
-      <SectionHeader title="Recurring issues" question={TT.issues} trailing={<span style={styles.muted}>over your last {data.window} evaluations</span>} />
+      <SectionHeader title="Recurring issues" question={TT.issues} trailing={<span style={styles.muted}>over the newest evaluations, up to {data.window.toLocaleString()}</span>} />
       <DataTable columns={columns} data={data.issues} emptyMessage="No recurring issues" />
     </section>
   );

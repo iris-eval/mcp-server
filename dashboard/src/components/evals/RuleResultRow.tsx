@@ -17,6 +17,7 @@ import { Badge } from '../shared/Badge';
 import { ScoreBadge } from '../shared/ScoreBadge';
 import { Tooltip } from '../shared/Tooltip';
 import { TT } from '../shared/tooltipText';
+import { plainInputs } from './verdictText';
 import {
   CRITICAL_SOURCE_TEXT,
   KIND_TEXT,
@@ -249,7 +250,7 @@ export function RuleResultRow({ result, meta = null, proof = null, callHref, tex
 
           {state === 'skipped' && (
             <span data-skip-reason="true">
-              {result.skipReason ?? 'Skipped without a reason recorded.'}
+              {result.skipReason ? plainInputs(result.skipReason) : 'Skipped without a reason recorded.'}
               {result.skipClass && ` — ${SKIP_CLASS_TEXT[result.skipClass]}`}
             </span>
           )}

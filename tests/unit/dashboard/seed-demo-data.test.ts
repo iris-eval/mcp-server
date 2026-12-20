@@ -20,6 +20,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'no
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { compareRuns } from '../../../src/eval/compare.js';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import {
@@ -107,7 +108,7 @@ describe('seedDemoData', () => {
 
   it('every evaluation is the engine\'s: a verdict with a basis, provenance, dated when its trace happened', async () => {
     const summary = await seedDemoData({ count: 60 });
-    expect(summary.runs.map((r) => r.runId)).toEqual(['release-0.14', 'release-0.15']);
+    expect(summary.runs.map((r) => r.runId)).toEqual(['deploy-212', 'deploy-213']);
     expect(summary.runs.every((r) => r.traceCount === 12)).toBe(true);
     expect(summary.datasetLabel).toBe('release-gate');
     expect(summary.customRuleCount).toBe(2);
@@ -143,15 +144,23 @@ describe('seedDemoData', () => {
 
       // The two runs share their twelve questions, and the earlier one is worse.
       const runs = await adapter.listRuns(LOCAL_TENANT);
-      expect(runs.map((r) => r.runId).sort()).toEqual(['release-0.14', 'release-0.15']);
-      const before = await adapter.getRunResults(LOCAL_TENANT, 'release-0.14');
-      const after = await adapter.getRunResults(LOCAL_TENANT, 'release-0.15');
+      expect(runs.map((r) => r.runId).sort()).toEqual(['deploy-212', 'deploy-213']);
+      const before = await adapter.getRunResults(LOCAL_TENANT, 'deploy-212');
+      const after = await adapter.getRunResults(LOCAL_TENANT, 'deploy-213');
       expect(before.length).toBe(12);
       expect(after.length).toBe(12);
       const beforeKeys = new Set(before.map((r) => r.caseKey));
       expect(after.every((r) => beforeKeys.has(r.caseKey))).toBe(true);
       const passedCount = (rows: typeof before) => rows.filter((r) => r.passed === true).length;
       expect(passedCount(before)).toBeLessThan(passedCount(after));
+      // The pair is there to show an improvement, so the comparison has to be able to call one.
+      const comparison = compareRuns('deploy-212', before, 'deploy-213', after);
+      expect(comparison.method).toBe('paired-mcnemar');
+      expect(comparison.call).toBe('better');
+      // The bad deployment is days old, not "just now".
+      const started = new Map(runs.map((r) => [r.runId, new Date(r.startedAt!).getTime()]));
+      expect(Date.now() - started.get('deploy-212')!).toBeGreaterThan(2 * 86_400_000);
+      expect(started.get('deploy-213')!).toBeGreaterThan(started.get('deploy-212')!);
 
       // The dataset carries the same twelve keys.
       const dataset = await adapter.getDataset(LOCAL_TENANT, 'release-gate');

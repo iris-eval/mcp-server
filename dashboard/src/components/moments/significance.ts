@@ -28,7 +28,7 @@ const VISUALS: Record<MomentSignificanceKind, SignificanceVisual> = {
     glyph: '!',
     name: 'Safety violation',
     description:
-      'A safety rule failed (PII, prompt injection, blocklist, stub-output, hallucination markers). Highest priority — review before this pattern becomes load-bearing.',
+      'A safety rule failed (PII, prompt injection, blocklist, stub-output, hallucination markers). Highest priority — review it before shipping this behaviour.',
   },
   'cost-spike': {
     color: 'var(--accent-warning)',
@@ -81,7 +81,7 @@ const VISUALS: Record<MomentSignificanceKind, SignificanceVisual> = {
     bg: 'oklch(28% 0.10 145 / 0.12)',
     glyph: '✓',
     name: 'Pass',
-    description: 'All fired rules passed.',
+    description: 'Passed, and nothing about the run stood out.',
   },
   unevaluated: {
     color: 'var(--text-muted)',

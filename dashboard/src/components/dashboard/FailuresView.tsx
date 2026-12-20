@@ -10,8 +10,8 @@
  *     moments, severity × recency (server-side; see failure-rank.ts).
  *   - Each row: which rules failed, on which agent, the offending
  *     output, and when. Click-through to the moment detail view.
- *   - Seen/unseen per failure (localStorage) — a returning user sees
- *     what is NEW since they last looked.
+ *   - Read or unread, per failure (localStorage) — what is left to look
+ *     at, which is true on a first visit too.
  *
  * Health/Drift/Stream stay one click away on the ViewTabs strip.
  */
@@ -56,8 +56,8 @@ export function FailuresView() {
             <span className="iris-row">
               <span>
                 {unseenIds.length > 0
-                  ? `${unseenIds.length} new since you last looked`
-                  : 'nothing new since you last looked'}
+                  ? `${unseenIds.length} of the ${failures.length} listed unread`
+                  : `all ${failures.length} listed read`}
               </span>
               {unseenIds.length > 0 && (
                 <button
@@ -65,7 +65,7 @@ export function FailuresView() {
                   className="iris-btn iris-btn--ghost iris-btn--sm iris-btn--mono"
                   onClick={() => markAllSeen(unseenIds)}
                 >
-                  Mark all seen
+                  Mark all read
                 </button>
               )}
             </span>
@@ -113,7 +113,7 @@ export function FailuresView() {
           <PageEmptyState
             icon={AlertTriangle}
             title="No failures in your recent runs"
-            body={`Scanned your last ${data.scanned} runs — every fired rule passed and nothing was flagged. Health (one tab over) has the aggregates.`}
+            body={`None of the newest ${data.scanned.toLocaleString()} runs failed or was flagged. Health (one tab over) has the aggregates.`}
           />
         )
       )}

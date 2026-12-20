@@ -23,6 +23,19 @@ export const SEVERITY_WEIGHT_ONLY =
 export const SEVERITY_HARD_FAIL =
   'a failing evaluation of this rule forces the overall passed=false regardless of the weighted score';
 
+/*
+ * The same two facts as a sentence for a person choosing a severity. The
+ * constants above name API fields (passed, critical_failures), which is what
+ * somebody reading the JSON needs and nobody filling in a form does.
+ */
+export const VETO_SENTENCE = 'A run that fails this rule gets the verdict FAIL, whatever else passed.';
+export const SCORE_ONLY_SENTENCE = 'A failure lowers the score and is shown on the run. By default it does not decide the verdict.';
+
+/** When a deployed rule runs: one sentence for the composer, the rules page and the toast. */
+export function whenRuleRuns(category: string): string {
+  return `on every future evaluation that runs the ${category} rules. An evaluation runs every category unless it names one, however it was asked for: evaluate_output, log_trace, HTTP or OpenTelemetry.`;
+}
+
 export const TT = {
   // Eval verdicts
   verdictPass:
@@ -32,13 +45,13 @@ export const TT = {
   verdictPartial: 'The evaluations on this trace disagree: at least one passed and at least one failed.',
   verdictUnevaluated: 'No verdict: no evaluation was recorded, nothing was judged, a check that had to answer could not, or evidence somebody asked for was not sent. Not checked, which is not a pass.',
   verdictSafetyFail:
-    'A safety rule failed. This is a hard fail: passed=false regardless of the weighted score — the other rules passing does not offset it.',
+    'A safety rule failed. The verdict is FAIL whatever the weighted score: the other rules passing does not offset it.',
   verdictVetoed:
-    `A high/critical rule failed, so this evaluation is a hard fail — ${SEVERITY_HARD_FAIL}. Passing rules do not offset a veto.`,
+    'A high or critical rule failed, so the verdict is FAIL whatever the weighted score. Passing rules do not offset a veto.',
 
   // Significance kinds (Decision Moments)
   sigSafetyViolation:
-    'A safety rule (PII, prompt injection, blocklist, stub-output, or hallucination markers) failed. Highest priority — review before this pattern becomes load-bearing.',
+    'A safety rule (PII, prompt injection, blocklist, stub-output, or hallucination markers) failed. Highest priority — review it before shipping this behaviour.',
   sigCostSpike: 'Trace cost is far above this agent’s own baseline — more than 3.5 robust standard deviations (MADs) over the median of its recent traces. Investigate prompt size and model tier.',
   sigRegressionAlarm: 'This agent’s own stream shifted: a rule’s fail rate crossed its CUSUM line at this evaluation, about ten points over the baseline set on the agent’s earlier evaluations. Reports, never gates.',
 
@@ -55,7 +68,7 @@ export const TT = {
   issues: 'Fires grouped by rule and by what the rule found — the same pattern, the same tool, the same measured stat — so ten fires of one pattern read as one issue with a count.',
   sigRuleCollision: 'Failures span multiple eval categories — output failed in more than one dimension.',
   sigNormalFail: 'A rule failed; the failure does not elevate to a higher significance category.',
-  sigNormalPass: 'All fired rules passed — operational data, not a moment requiring review.',
+  sigNormalPass: 'Passed, and nothing about the run stood out. A rule that does not decide the verdict may still have failed: the rows say which.',
   sigUnevaluated: 'No verdict: nothing was judged. No evaluation was recorded, every rule skipped, or a rule that had to judge could not — unknown, not clean.',
   sigFirstFailure: 'First time this rule has failed for this agent recently.',
   sigNovelPattern: 'Failure-rule combination has not been seen for this agent before.',
@@ -63,7 +76,7 @@ export const TT = {
   // Dashboard stats
   passRate: 'Share of evaluations the composer passed: no gate failed, no veto fired, the risk stayed under the loss threshold.',
   avgScore: 'Weighted average eval score across this period (0–1). A quality gradient only; the composer never consults it.',
-  totalEvals: 'Number of distinct evaluations recorded — one per evaluate_output call.',
+  totalEvals: 'Evaluations recorded in this period, however each was asked for. A trace can have more than one, or none.',
   agentsMonitored: 'Distinct agents that have logged at least one trace this period.',
   totalCost: 'Sum of trace-level USD cost for this period: the costs traces reported, plus the ones Iris estimated (token counts × list price) for traces that reported none. The estimated part is shown as est.',
   costPerTrace: 'Cost in USD of this single trace: the one it reported, or, marked est., the one Iris estimated from its token counts at list price.',
@@ -82,5 +95,5 @@ export const TT = {
   ruleVersion:
     'Rule version, incremented on each edit. Versioning supports rollback and audit.',
   ruleEnabled:
-    'Enabled rules fire on every evaluate_output call of their category. Disabled rules are kept for audit but do not fire.',
+    'An enabled rule runs on every evaluation that runs its category, and an evaluation runs every category unless it names one. A disabled rule is kept and does not run.',
 };

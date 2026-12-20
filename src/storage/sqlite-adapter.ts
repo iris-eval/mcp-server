@@ -2361,8 +2361,10 @@ export class SqliteAdapter implements IStorageAdapter {
                   r.reevaluation_of                                                                     AS reevaluation_of,
                   COALESCE(r.baseline, 0)                                                               AS baseline,
                   (SELECT COUNT(*) FROM traces t WHERE t.tenant_id = ? AND t.run_id = i.run_id)         AS traces,
-                  COALESCE(r.started_at,
-                           (SELECT MIN(t.timestamp) FROM traces t WHERE t.tenant_id = ? AND t.run_id = i.run_id)) AS started_at,
+                  -- A run started at its first trace. Its own row is written later, when a label or a pinned baseline
+                  -- registers it, so that date stands only for a run with no traces: a re-evaluation.
+                  COALESCE((SELECT MIN(t.timestamp) FROM traces t WHERE t.tenant_id = ? AND t.run_id = i.run_id),
+                           strftime('%Y-%m-%dT%H:%M:%fZ', r.started_at)) AS started_at,
                   (SELECT MAX(t.timestamp) FROM traces t WHERE t.tenant_id = ? AND t.run_id = i.run_id) AS last_trace_at
              FROM ids i
              LEFT JOIN runs r ON r.run_id = i.run_id AND r.tenant_id = ?
@@ -2928,6 +2930,7 @@ export class SqliteAdapter implements IStorageAdapter {
         CASE WHEN COUNT(*) > 0
           THEN CAST(SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END) AS REAL) / COUNT(*)
           ELSE 0 END                                   AS pass_rate,
+        SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END)  AS passed,
         COUNT(*)                                       AS eval_count
       FROM eval_results e
       LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
@@ -2939,14 +2942,28 @@ export class SqliteAdapter implements IStorageAdapter {
       cohort: string | null;
       avg_score: number;
       pass_rate: number;
+      passed: number;
       eval_count: number;
     }>;
+
+    // Read on their own from the index that holds only those rows, as notCheckedSince reads them: the scan above never opens verdict_state.
+    const unknowns = this.db.prepare(`
+      SELECT ${bucketExpr} AS bucket, ${cohortExpr} AS cohort, COUNT(*) AS n
+      FROM eval_results e INDEXED BY idx_eval_results_not_checked
+      LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
+      WHERE e.tenant_id = ? AND e.created_at >= ? AND e.verdict_state = 'unknown'
+      GROUP BY bucket, cohort
+    `).all(tenantId, since) as Array<{ bucket: string; cohort: string | null; n: number }>;
+    const keyOf = (bucket: string, cohort: string | null): string => JSON.stringify([bucket, cohort]);
+    const notChecked = new Map(unknowns.map((u) => [keyOf(u.bucket, u.cohort), u.n]));
 
     return rows.map((r) => ({
       timestamp: r.bucket,
       avgScore: Math.round(r.avg_score * 1000) / 1000,
       passRate: Math.round(r.pass_rate * 1000) / 1000,
       evalCount: r.eval_count,
+      passed: r.passed,
+      notChecked: notChecked.get(keyOf(r.bucket, r.cohort)) ?? 0,
       ...(cohortBy === undefined ? {} : { cohort: r.cohort }),
     }));
   }

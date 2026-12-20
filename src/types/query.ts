@@ -144,6 +144,10 @@ export interface EvalStatsTrendBucket {
   avgScore: number;
   passRate: number;
   evalCount: number;
+  /** Of `evalCount`, the evaluations that passed. */
+  passed: number;
+  /** Of `evalCount`, the verdicts that were not checked. `evalCount - passed - notChecked` failed. */
+  notChecked: number;
   /**
    * Which cohort this bucket belongs to, when the caller asked for a split.
    * Null in the ungrouped view and for evaluations that belong to no run.
