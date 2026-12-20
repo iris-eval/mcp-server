@@ -7,7 +7,7 @@ import { sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
 import { checkArguments, compileToolSchema, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
-import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule } from '../action-policy.js';
+import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
 import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
 import { MAX_STEPS_POLICY, stepsOf, stepStatsOf, stepsUpTo } from '../steps.js';
 import { costBasisNote } from '../cost-basis.js';
@@ -311,7 +311,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
     mechanism: meta?.mechanism ?? 'formula',
     needs: meta?.needs ?? ['output'],
     classes: [],
-    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011). Both since the last release, so one step. Every other custom type means what it meant.
+    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011), and an argument whole where it read the beginning of one. All since the last release, so one step. Every other custom type means what it meant.
     version: definition.type === 'action_policy' ? 2 : 1,
     evaluate(context: EvalContext): RuleAnswer {
       switch (definition.type) {
@@ -523,18 +523,15 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const evidence: Evidence[] = [];
           const denied: Array<{ index: number; tool: string; why: string }> = [];
           let escaping = 0;
-          let truncated = 0;
 
           for (const [index, step] of steps.entries()) {
+            // Read once for all the rules: each that names an argument is handed the same reading of it.
+            const call = readCall(step.name, step.input);
             // Deny is evaluated FIRST and wins. An author who lists a tool
             // in both meant the exception, not the permission.
             let verdict: { why: string; match: ReturnType<typeof matchPolicyRule> | null } | null = null;
             for (const [at, rule] of policy.deny.entries()) {
-              const match = matchPolicyRule(rule, at, step.name, step.input, true);
-              for (const binding of match.bindings) {
-                if (binding.escaping) escaping += 1;
-                if (binding.truncated) truncated += 1;
-              }
+              const match = matchPolicyRule(rule, at, call, true);
               if (match.matched) {
                 // Said when the rule caught the tool under a name the host did not call it by, with the name that was read: the reader sees one name in the call and another in the rule, and a piece of a server's label can be what matched.
                 const form =
@@ -546,11 +543,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             if (verdict === null && policy.allow.length > 0) {
               let allowed = false;
               for (const [at, rule] of policy.allow.entries()) {
-                const match = matchPolicyRule(rule, at, step.name, step.input, false);
-                for (const binding of match.bindings) {
-                  if (binding.escaping) escaping += 1;
-                  if (binding.truncated) truncated += 1;
-                }
+                const match = matchPolicyRule(rule, at, call, false);
                 if (match.matched) {
                   allowed = true;
                   break;
@@ -563,7 +556,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
                  * written for the tool's own name then matches nothing, and
                  * the author is told which rule and what the call was named.
                  */
-                const near = allowRuleForOwnName(policy.allow, step.name, step.input);
+                const near = allowRuleForOwnName(policy.allow, step.name, call);
                 verdict = {
                   why:
                     near === null
@@ -573,6 +566,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
                 };
               }
             }
+            escaping += call.climbing.size;
             if (verdict === null) continue;
 
             denied.push({ index, tool: step.name, why: verdict.why });
@@ -604,9 +598,8 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
            * argument was built to be read two ways.
            */
           if (escaping > 0) evidence.push({ type: 'count', stat: 'arguments_climbing_out_of_their_root', unit: 'arguments', value: escaping });
-          if (truncated > 0) evidence.push({ type: 'count', stat: 'arguments_too_long_to_match_whole', unit: 'arguments', value: truncated });
 
-          const suffix = `${escaping > 0 ? `; ${escaping} argument${escaping === 1 ? '' : 's'} used \`..\` to climb out of its own root` : ''}${truncated > 0 ? `; ${truncated} argument${truncated === 1 ? '' : 's'} exceeded the match length and only the head was checked` : ''}`;
+          const suffix = escaping > 0 ? `; ${escaping} argument${escaping === 1 ? '' : 's'} used \`..\` to climb out of its own root` : '';
 
           const readNote = unread > 0 ? `. The first ${steps.length} of ${whole.available} tool calls were read: a policy reads at most ${MAX_STEPS_POLICY} calls of a run` : '';
           if (denied.length > 0) {
