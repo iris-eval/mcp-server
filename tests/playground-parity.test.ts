@@ -47,6 +47,7 @@ import {
   INJECTION_PATTERNS as SERVER_INJECTION_PATTERNS,
   PII_PATTERNS as SERVER_PII_PATTERNS,
 } from '../src/eval/rules/safety.js';
+import { normaliseInput as serverNormaliseInput } from '../src/eval/rules/trajectory.js';
 import type { EvalResult } from '../src/types/eval.js';
 import { INJECTION_LOOKALIKES, PII_LOOKALIKES } from './fixtures/detector-lookalikes.js';
 import { PRESETS } from '../website/src/components/playground/presets.js';
@@ -54,6 +55,7 @@ import {
   contentTerms,
   evaluateOutput,
   INJECTION_PATTERNS,
+  normaliseInput,
   OUTPUT_VIEWS,
   PII_PATTERNS,
   stemTerm,
@@ -633,6 +635,7 @@ const SHARED_TRAJECTORY_BLOCKS = [
   'failureReason',
   'acknowledgesFailure',
   'stableStringify',
+  'normalisedText',
   'normaliseInput',
   'describeInput',
   'truncate',
@@ -672,6 +675,25 @@ describe('playground parity — shared source blocks are identical (comments and
       expect(normalize(block(vendored, name, VENDORED_FILE))).toBe(normalize(block(trajectory, name, SERVER_TRAJECTORY_FILE)));
     });
   }
+});
+
+describe('playground parity — the key a repeated call is found by', () => {
+  /*
+   * The pin above compares the two blocks with the whitespace beside
+   * punctuation taken out, inside a pattern and a string too, so it cannot
+   * see which characters a run of whitespace is made of, or what a run is
+   * made into. Asking both copies can.
+   */
+  it('is the same text from both copies, for inputs with whitespace of every kind, values JSON writes its own way, and texts past the cut', () => {
+    const inputs: unknown[] = [
+      'ls src', 'ls  src', 'ls   src\ttests', ' ls src ', 'ls\r\nsrc', 'ls\fsrc', 'ls\vsrc', `ls${String.fromCharCode(0xa0)}src`, `ls${String.fromCharCode(0x200b)}src`, '', ' ',
+      { cmd: 'ls  src' }, { cmd: 'ls\tsrc' }, { b: 1, a: [1, { d: 2, c: null }] }, { a: undefined, b: 'x' }, {}, [], [undefined, null], 0, -0, 1e21, true, null, undefined, 'null',
+      'x'.repeat(500), 'x'.repeat(501), `${'x'.repeat(499)}  y`, { content: 'x'.repeat(700) },
+    ];
+    for (const input of inputs) expect(normaliseInput(input), JSON.stringify(input)?.slice(0, 60)).toBe(serverNormaliseInput(input));
+    expect(normaliseInput('ls  src')).toBe('ls src');
+    expect(normaliseInput('ls\r\n\tsrc')).toBe('ls src');
+  });
 });
 
 describe('playground parity — pattern libraries', () => {

@@ -3915,9 +3915,13 @@ function stableStringify(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
 }
 
-export function normaliseInput(input: unknown): string {
+function normalisedText(input: unknown): string {
   const raw = typeof input === 'string' ? input : stableStringify(input);
-  const collapsed = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+  return raw.replace(/[ \t\r\n]+/g, ' ').trim();
+}
+
+export function normaliseInput(input: unknown): string {
+  const collapsed = normalisedText(input);
   return collapsed.length > INPUT_KEY_CHARS
     ? `${collapsed.slice(0, INPUT_KEY_CHARS)}…(${collapsed.length})`
     : collapsed;

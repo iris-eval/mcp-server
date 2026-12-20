@@ -8,19 +8,22 @@
  * they stand, to the first place they differ. An object is read as it
  * always was: an expected object's keys and values are listed, and the
  * call's object is asked whether it holds each key and then for the value.
- * The questions themselves, and `exact`, are as they were.
+ * Under `exact` the two inputs are still compared as text, the whole of
+ * each; an input is written out once for a comparison, not at every
+ * question. The questions themselves are as they were.
  *
  * The answers have to be the same ones, to the letter: the family for
  * tool_sequence is labelled against them, and a caller's gate reads them.
- * This file keeps the comparison as it was written, holds the two together
+ * This file keeps the comparison as it was written (under `exact`, with both
+ * texts whole: through 0.21.0 they were cut to a key), holds the two together
  * on generated runs in every mode and on generated values, and counts what
  * the new one reads, asks and writes.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compareSequence, isSubset, SEQUENCE_MODES, writtenAlike, type SequenceOutcome } from '../../../src/eval/rules/expected-trajectory.js';
-import { describeInput, normaliseInput, stableStringify } from '../../../src/eval/rules/trajectory.js';
+import { callMatches, compareSequence, isSubset, MAX_KEPT_INPUT_CHARS, SEQUENCE_MODES, writtenAlike, type SequenceOutcome } from '../../../src/eval/rules/expected-trajectory.js';
+import { describeInput, normalisedText, stableStringify } from '../../../src/eval/rules/trajectory.js';
 import { toSteps } from '../../../src/eval/steps.js';
 import { MAX_EVALUATED_DEPTH } from '../../../src/utils/element-count.js';
 import type { ExpectedArgsMode, ExpectedToolCall, ExpectedTrajectoryMode } from '../../../src/types/eval.js';
@@ -36,7 +39,7 @@ function isSubsetAsWritten(want: unknown, have: unknown): boolean {
 function matchesAsWritten(step: Step, expected: ExpectedToolCall, args: ExpectedArgsMode): boolean {
   if (step.name !== expected.tool_name) return false;
   if (expected.input === undefined) return true;
-  return args === 'exact' ? normaliseInput(step.input) === normaliseInput(expected.input) : isSubsetAsWritten(expected.input, step.input);
+  return args === 'exact' ? normalisedText(step.input) === normalisedText(expected.input) : isSubsetAsWritten(expected.input, step.input);
 }
 const describeAsWritten = (e: ExpectedToolCall): string => (e.input === undefined ? e.tool_name : `${e.tool_name}(${describeInput(e.input)})`);
 function consumeAsWritten(expected: readonly ExpectedToolCall[], steps: readonly Step[], args: ExpectedArgsMode): { matchedExpected: Set<number>; matchedSteps: Set<number> } {
@@ -55,7 +58,7 @@ function consumeAsWritten(expected: readonly ExpectedToolCall[], steps: readonly
   }
   return { matchedExpected, matchedSteps };
 }
-/** compareSequence as it was through 0.21.0, word for word: each expected call asked of each step. */
+/** compareSequence as it was through 0.21.0, word for word but for the whole texts under exact: each expected call asked of each step. */
 function compareAsWritten(expected: readonly ExpectedToolCall[], steps: readonly Step[], mode: ExpectedTrajectoryMode, args: ExpectedArgsMode): SequenceOutcome {
   if (mode === 'strict') {
     const misplaced = expected.findIndex((e, k) => k >= steps.length || !matchesAsWritten(steps[k], e, args));
@@ -186,6 +189,88 @@ describe('compareSequence — the same answers', () => {
     expect(passed).toBeGreaterThan(8_000);
     expect(compared - passed).toBeGreaterThan(20_000);
   }, 30_000);
+
+  it('under exact, on long inputs of one length that differ in one place or in none, the outcome is the one asking each question by itself gives', () => {
+    let compared = 0;
+    let passed = 0;
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const next = rng(seed * 104_729);
+      const below = (n: number): number => Math.floor(next() * n);
+      const length = 520 + below(400);
+      // A few texts of one length: the same letter throughout, but for one place each (the last, the first, or one drawn).
+      const places = Array.from({ length: 1 + below(5) }, () => [length - 1, 0, below(length)][below(3)]);
+      const text = (v: number): string => (v === 0 ? 'x'.repeat(length) : `${'x'.repeat(places[v - 1])}#${'x'.repeat(length - places[v - 1] - 1)}`);
+      const input = (v: number): unknown => (v % 2 === 0 ? { path: 'a.ts', content: text(v) } : text(v));
+      const calls = Array.from({ length: 1 + below(12) }, (): ToolCallRecord => ({ tool_name: next() < 0.9 ? 'write' : 'read', input: input(below(places.length + 1)) }));
+      const expected = Array.from({ length: 1 + below(8) }, (): ExpectedToolCall => (next() < 0.6 ? { ...calls[below(calls.length)] } : { tool_name: 'write', input: input(below(places.length + 1)) }));
+      const steps = toSteps({ toolCalls: calls });
+      for (const mode of SEQUENCE_MODES) {
+        const now = compareSequence(expected, steps, mode, 'exact');
+        const was = compareAsWritten(expected, steps, mode, 'exact');
+        if (JSON.stringify(now) !== JSON.stringify(was)) expect(now, `seed ${seed}, ${mode}`).toEqual(was);
+        compared += 1;
+        if (now.passed) passed += 1;
+      }
+      // And one question by itself is answered by the two whole texts.
+      expect(callMatches(steps[0], expected[0], 'exact'), `seed ${seed}`).toBe(matchesAsWritten(steps[0], expected[0], 'exact'));
+    }
+    expect(compared).toBe(2_000);
+    expect(passed).toBeGreaterThan(200);
+    expect(compared - passed).toBeGreaterThan(500);
+  }, 30_000);
+
+  it('under exact, each of some hundreds of different inputs is its own: of as many calls and expected calls, only the same text meets', () => {
+    const calls = Array.from({ length: 600 }, (_, v): ToolCallRecord => ({ tool_name: 'write', input: { n: v } }));
+    const steps = toSteps({ toolCalls: calls.slice(0, 400) });
+    // Expected: calls 300 to 599, of which the first hundred were made.
+    const outcome = compareSequence(calls.slice(300), steps, 'subset', 'exact');
+    expect(outcome.matched).toBe(100);
+    expect(outcome.missing.map((e) => (e.input as { n: number }).n)).toEqual(Array.from({ length: 200 }, (_, k) => 400 + k));
+    expect(compareSequence(calls.slice(300), steps, 'superset', 'exact').unexpected).toEqual(Array.from({ length: 300 }, (_, k) => k));
+  });
+
+  it('under exact, texts that differ in one place, whatever the place, are the same when every character is, and at no other time', () => {
+    const texts = new Set<string>(['']);
+    // One letter throughout, and that text with one letter or another in its place at the ends, in the middle and beside it; a text of one length begins like one of each other length.
+    for (const length of [1, 2, 3, 8, 4_097, 16_383, 16_384, 16_385, 40_000]) {
+      const plain = 'x'.repeat(length);
+      texts.add(plain);
+      const half = length >> 1;
+      for (const at of [0, 1, half - 1, half, half + 1, length - 2, length - 1]) {
+        if (at < 0 || at >= length) continue;
+        for (const letter of ['y', 'z', '\u0100']) texts.add(`${plain.slice(0, at)}${letter}${plain.slice(at + 1)}`);
+      }
+      // And in two places at once, each of which another text has alone.
+      if (length > 3) texts.add(`y${plain.slice(2)}y`);
+    }
+    const inputs = [...texts];
+    expect(inputs.length).toBeGreaterThan(130);
+    expect(inputs.join('').length).toBeLessThan(MAX_KEPT_INPUT_CHARS);
+    // As one request: every text is a call and an expected call. In this order and the other, each expected call meets the one call that is its own.
+    const calls = inputs.map((input): ToolCallRecord => ({ tool_name: 't', input }));
+    for (const expected of [calls, [...calls].reverse()]) {
+      expect(compareSequence(expected, toSteps({ toolCalls: calls }), 'unordered', 'exact')).toMatchObject({ passed: true, matched: calls.length });
+      for (const [i, one] of expected.entries()) {
+        const outcome = compareSequence([one, ...expected.slice(0, i), ...expected.slice(i + 1)], toSteps({ toolCalls: [one] }), 'subset', 'exact');
+        if (outcome.matched !== 1 || outcome.missing.includes(one)) expect.fail(`text ${i} (${inputs[i].length} characters) was taken as another`);
+      }
+    }
+  });
+
+  it('under exact, texts of two letters drawn at random, of a few lengths, many of them alike: the outcome is the one asking each question by itself gives', () => {
+    const next = rng(48_611);
+    const draw = (): string => Array.from({ length: 5 + Math.floor(next() * 3) }, () => (next() < 0.5 ? 'a' : 'b')).join('');
+    const calls = Array.from({ length: 160 }, draw).map((input): ToolCallRecord => ({ tool_name: 't', input }));
+    const expected = Array.from({ length: 160 }, (): ExpectedToolCall => ({ tool_name: 't', input: next() < 0.2 ? calls[Math.floor(next() * 160)].input : draw() }));
+    const steps = toSteps({ toolCalls: calls });
+    const made = new Set(calls.map((c) => c.input));
+    const wanted = new Set(expected.map((e) => e.input));
+    const missing = compareSequence(expected, steps, 'subset', 'exact').missing;
+    expect(missing).toEqual(expected.filter((e) => !made.has(e.input)));
+    expect(missing.length).toBeGreaterThan(20);
+    expect(missing.length).toBeLessThan(140);
+    expect(compareSequence(expected, steps, 'superset', 'exact').unexpected).toEqual(steps.filter((s) => !wanted.has(s.input)).map((s) => s.index));
+  });
 
   it('many expected calls of one tool against many calls of it, where the order of matching decides the outcome: the outcome is the one the old matching gave', () => {
     // Where order decides: unordered gives each expected call a call of its own, and ordered_subset words its finding by whether one was left for it.
@@ -523,6 +608,127 @@ describe('compareSequence — what a comparison reads and writes', () => {
       spy.mockRestore();
     }
   };
+
+  it('under exact, each input is written out once, however many questions are put', () => {
+    const input = (v: number): Record<string, unknown> => ({ path: 'src/file.ts', content: `${'x'.repeat(600)}${String(v).padStart(4, '0')}` });
+    const calls = Array.from({ length: 40 }, (_, j): ToolCallRecord => ({ tool_name: 'write', input: input(j) }));
+    const steps = toSteps({ toolCalls: calls });
+    const expected = Array.from({ length: 40 }, (_, i): ExpectedToolCall => ({ tool_name: 'write', input: input(39 - i) }));
+    const one = written(() => stableStringify(input(0))).writes;
+    expect(one).toBe(4);
+    for (const mode of ['subset', 'superset', 'unordered'] as const) {
+      const now = written(() => compareSequence(expected, steps, mode, 'exact'));
+      expect(now.value.passed, mode).toBe(true);
+      expect(now.writes, mode).toBe(80 * one);
+      // Asking each question by itself writes both inputs out at each of them.
+      expect(written(() => compareAsWritten(expected, steps, mode, 'exact')).writes, mode).toBeGreaterThan(800 * 2 * one);
+    }
+    // strict asks each pair twice, and ordered_subset asks each once when the order is right: an input is written once in either.
+    const inOrder = [...expected].reverse();
+    for (const mode of ['strict', 'ordered_subset'] as const) {
+      const now = written(() => compareSequence(inOrder, steps, mode, 'exact'));
+      expect(now.value.passed, mode).toBe(true);
+      expect(now.writes, mode).toBe(80 * one);
+    }
+    // An input no question asks for is not written: calls of another tool, and expected calls that name no input.
+    const others = toSteps({ toolCalls: [...calls.slice(0, 5).map((c) => ({ ...c, tool_name: 'read' })), calls[7]] });
+    expect(written(() => compareSequence([{ tool_name: 'write' }, { tool_name: 'write', input: input(7) }], others, 'subset', 'exact')).writes).toBe(2 * one);
+  });
+
+  it.each([
+    { count: 10, length: 2_000_000, fits: 7 },
+    { count: 405, length: 40_000, fits: 399 },
+  ])('under exact, what a comparison keeps of the inputs is bounded, and past the bound the answers are the same: $count inputs of $length characters', ({ count, length, fits }) => {
+    // Inputs an embedder could hand it, on each side, which differ in their last characters.
+    const input = (v: number): Record<string, unknown> => ({ content: `${'x'.repeat(length)}${String(v).padStart(4, '0')}` });
+    const calls = Array.from({ length: count }, (_, j): ToolCallRecord => ({ tool_name: 'write', input: input(j) }));
+    const steps = toSteps({ toolCalls: calls });
+    const expected = calls.map((c): ExpectedToolCall => ({ tool_name: 'write', input: c.input }));
+    // How many of the texts fit: a text is kept once, whichever side it came from.
+    const fit = Math.floor(MAX_KEPT_INPUT_CHARS / normalisedText(input(0)).length);
+    expect(fit).toBe(fits);
+    // Each input is written once, whether its text was kept or not; an input is two writings, its one key and its value.
+    const now = written(() => compareSequence(expected, steps, 'strict', 'exact'));
+    expect(now.value.passed).toBe(true);
+    expect(now.writes).toBe(2 * 2 * count);
+    // In another order, where an expected call is asked of many made: the same calls are found, past the bound as before it, and no input is written again.
+    const turned = [...expected].reverse();
+    for (const mode of ['superset', 'subset', 'unordered'] as const) {
+      const many = written(() => compareSequence(turned, steps, mode, 'exact'));
+      expect(many.value.passed, mode).toBe(true);
+      expect(many.writes, mode).toBe(2 * 2 * count);
+    }
+    const missing = compareSequence([...turned.slice(1), { tool_name: 'write', input: input(count + 1) }], steps, 'unordered', 'exact');
+    expect(missing.passed).toBe(false);
+    expect(missing.matched).toBe(count - 1);
+    expect(missing.unexpected).toEqual([count - 1]);
+  });
+
+  it('under exact, past what a comparison keeps, texts that differ only in a lone surrogate differ', () => {
+    const fill = { tool_name: 'fill', input: 'x'.repeat(MAX_KEPT_INPUT_CHARS) };
+    const lone = [0xd800, 0xdbff, 0xdc00, 0xdfff, 0xfffd].map((unit) => ({ tool_name: 't', input: `a${String.fromCharCode(unit)}b` }));
+    const steps = toSteps({ toolCalls: [fill, ...lone] });
+    expect(compareSequence([fill, ...lone], steps, 'strict', 'exact').matched).toBe(6);
+    expect(compareSequence([fill, ...[...lone].reverse()], steps, 'strict', 'exact').matched).toBe(2);
+    expect(compareSequence([fill, ...[...lone].reverse()], steps, 'unordered', 'exact').matched).toBe(6);
+  });
+
+  it('under exact, a string is kept at the length it was sent, and once one does not fit none after it is kept: the same text is the same either way', () => {
+    // Trimmed, each of these is one letter, and can be a view of all it was sent with: five million characters and more.
+    const padded = (text: string): string => `${text}${'\u00a0'.repeat(5_400_000)}`;
+    const of = (inputs: unknown[]): ToolCallRecord[] => inputs.map((input) => ({ tool_name: 't', input }));
+    // Two fit. The third does not, and so neither does the fourth, short as it is, nor the empty text of the fifth.
+    const long = of([padded('a'), padded('b'), padded('c'), 'd', '']);
+    const short = of(['a', 'b', 'c', 'd', '']);
+    for (const [made, expected] of [[long, short], [short, long]]) {
+      const spy = vi.spyOn(String.prototype, 'trim');
+      let outcome: SequenceOutcome;
+      let trims: number;
+      try {
+        outcome = compareSequence(expected, toSteps({ toolCalls: made }), 'strict', 'exact');
+        trims = spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+      expect(outcome).toMatchObject({ passed: true, matched: 5 });
+      // Each input is written once, kept or not. Short first, all five fit; a long one is then one that was met.
+      expect(trims).toBe(2 * 5);
+    }
+    expect(compareSequence([short[2], short[3], short[4]], toSteps({ toolCalls: [long[0], long[1]] }), 'subset', 'exact')).toMatchObject({ passed: false, matched: 0 });
+  });
+
+  it('under exact, no text longer than V8 hashes whole is looked up, however long the inputs', () => {
+    // V8 hashes a string past this length by its length alone, so a Map compares each new one with every other of that length.
+    const HASHED_WHOLE = 16_383;
+    const { get, set, has } = Map.prototype;
+    let longest = 0;
+    const note = (key: unknown): void => {
+      if (typeof key === 'string') longest = Math.max(longest, key.length);
+    };
+    const inputs = [20, 8_192, 8_193, 16_384, 40_000, 2_000_000].flatMap((length) => [0, 1, 2].map((v) => `${'x'.repeat(length)}${v}`));
+    const calls = inputs.map((input): ToolCallRecord => ({ tool_name: 't', input }));
+    const steps = toSteps({ toolCalls: calls });
+    let passed = false;
+    try {
+      Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
+        note(key);
+        return get.call(this, key);
+      };
+      Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        note(key);
+        return set.call(this, key, value);
+      };
+      Map.prototype.has = function (this: Map<unknown, unknown>, key: unknown) {
+        note(key);
+        return has.call(this, key);
+      };
+      passed = compareSequence([...calls].reverse(), steps, 'unordered', 'exact').passed;
+    } finally {
+      Object.assign(Map.prototype, { get, set, has });
+    }
+    expect(passed).toBe(true);
+    expect(longest).toBeLessThanOrEqual(HASHED_WHOLE);
+  });
 
   it('under subset, nothing a request can carry is written out to compare two inputs, however many questions are put', () => {
     const input = (v: number): Record<string, unknown> => ({ path: `src/file_${v}.ts`, flags: ['-n', v], opts: { globs: ['*.ts'], depth: v, deep: { list: [{ id: v }] } }, n: v });
@@ -960,13 +1166,11 @@ describe('compareSequence — what a comparison reads and writes', () => {
 });
 
 describe('the changelog says what the comparison does and what it costs', () => {
-  it('the whole entry and what an embedder sees, word for word, under Fixed in the release to come', () => {
+  it('the whole entry and what an embedder sees, word for word', () => {
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
-    const unreleased = changelog.split('\n## [Unreleased]\n')[1]?.split('\n## [')[0] ?? '';
-    const fixed = unreleased.split('\n### Fixed\n')[1]?.split('\n### ')[0] ?? '';
-    expect(fixed).toContain(
+    expect(changelog).toContain(
       [
-        '- **`tool_sequence` compares inputs without writing them out under `args: "subset"`, the default.** Under `"subset"` it compared an expected input with a call\'s by writing out each array or scalar the expected object holds, beside the call\'s value under the same key, and an expected input that is not an object whole, beside the call\'s, at every question; each writing read every element of what it wrote and made a string of it, however early the two differed. It now asks the same question of the two values as they stand and stops at the first difference. The questions it puts, how it reads an object, and `"exact"` are as they were, and every answer is as it was. Measured with the code before this change and after it in one process, each alternated, held to one kind of core, on 3,000 drawn requests of at most 40 expected calls across every mode, both ways of matching arguments and keys of every kind, the CPU of the rule against before: half below 0.51, nine in ten below 1.01, in each of two runs; the requests that cost more, by at most about a tenth, each took under 3 microseconds. On 28 requests near the server\'s limits (up to 500 expected calls, 25,000 calls, 870 KB), none took longer than before by more than its own timing varied, and those that compare objects under `"subset"` took about a sixth to a half of the time.',
+        '- **`tool_sequence` compares inputs without writing them out under `args: "subset"`, the default.** Under `"subset"` it compared an expected input with a call\'s by writing out each array or scalar the expected object holds, beside the call\'s value under the same key, and an expected input that is not an object whole, beside the call\'s, at every question; each writing read every element of what it wrote and made a string of it, however early the two differed. It now asks the same question of the two values as they stand and stops at the first difference. The questions it puts and how it reads an object are as they were, and every answer is as it was. Measured with the code before this change and after it in one process, each alternated, held to one kind of core, on 3,000 drawn requests of at most 40 expected calls across every mode, both ways of matching arguments and keys of every kind, the CPU of the rule against before: half below 0.51, nine in ten below 1.01, in each of two runs; the requests that cost more, by at most about a tenth, each took under 3 microseconds. On 28 requests near the server\'s limits (up to 500 expected calls, 25,000 calls, 870 KB), none took longer than before by more than its own timing varied, and those that compare objects under `"subset"` took about a sixth to a half of the time.',
         '  - What an embedder sees: where writing a value of its own out threw, the comparison may now answer as the writing would have had it finished, when two values differ before a BigInt in them, or a place where one holds itself, is reached, and when they are nested deeper than the writing could go. A value is read only as far as it takes to tell the two apart, where writing it out read all of it, so one that answers otherwise each time it is read may be compared by another of its answers. A request carries none of these.',
       ].join('\n'),
     );
