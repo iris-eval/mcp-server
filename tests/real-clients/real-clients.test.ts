@@ -21,7 +21,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -107,7 +107,19 @@ describe('real clients connect to the server install wrote', () => {
     expect(help.stdout).toContain('install <client>');
   });
 
-  it('Claude Code: `claude mcp list` reports iris-eval Connected; `claude mcp get` shows user scope; uninstall removes it', () => {
+  it('Claude Code: `claude mcp list` reports iris-eval Connected in a trusted folder; `claude mcp get` shows user scope; uninstall removes it', () => {
+    /*
+     * Claude Code starts MCP servers only in a folder the user trusts: a
+     * person answers that question the first time they run `claude` there,
+     * and until then `claude mcp list` says "Not checked (folder not
+     * trusted)". The answer is kept in ~/.claude.json, the file the installer
+     * adds its entry to, so this also shows the installer keeping what
+     * Claude Code wrote there.
+     */
+    const trust = { hasTrustDialogAccepted: true };
+    const folders = new Set([project, realpathSync.native(project)].map((folder) => folder.replaceAll('\\', '/')));
+    const config = join(home, '.claude.json');
+    writeFileSync(config, JSON.stringify({ projects: Object.fromEntries([...folders].map((folder) => [folder, trust])) }));
     const add = iris(['install', 'claude-code']);
     expect(add.status, add.out).toBe(0);
     const list = run('claude', ['mcp', 'list']);
@@ -119,6 +131,7 @@ describe('real clients connect to the server install wrote', () => {
     const remove = iris(['install', 'claude-code', '--uninstall']);
     expect(remove.status, remove.out).toBe(0);
     expect(run('claude', ['mcp', 'list']).out).not.toContain('iris-eval');
+    expect(JSON.parse(readFileSync(config, 'utf8')).projects).toMatchObject(Object.fromEntries([...folders].map((folder) => [folder, trust])));
   }, 300_000);
 
   it('Gemini CLI: `gemini mcp list` reports iris-eval Connected in a trusted folder; uninstall removes it', () => {

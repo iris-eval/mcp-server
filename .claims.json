@@ -1364,7 +1364,7 @@
         "name": "Claude Code",
         "source": "https://code.claude.com/docs/en/mcp",
         "status": "verified",
-        "summary": "On every CI run, on Linux, macOS and Windows, the installer from this commit's packed tarball writes the entry and the real `claude` CLI starts Iris from it: `claude mcp list` reports it Connected and `claude mcp get` shows it at user scope; uninstall takes it out again. The capture plugin's three hooks (UserPromptSubmit, PostToolUse, Stop) are driven through the real hook scripts with the payload shapes Claude Code documents, ending in a real ingest read back from the store. What is not verified by a test: a model session calling the tools."
+        "summary": "On every CI run, on Linux, macOS and Windows, the installer from this commit's packed tarball writes the entry and the real `claude` CLI starts Iris from it: in a folder Claude Code trusts, `claude mcp list` reports it Connected and `claude mcp get` shows it at user scope; uninstall takes it out again. The capture plugin's three hooks (UserPromptSubmit, PostToolUse, Stop) are driven through the real hook scripts with the payload shapes Claude Code documents, ending in a real ingest read back from the store. What is not verified by a test: a model session calling the tools."
       },
       {
         "config": "`claude_desktop_config.json` in the Claude application-data directory, an `mcpServers` block",

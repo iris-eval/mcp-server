@@ -9,7 +9,7 @@
       "status": "verified",
       "configMode": "embedded-in-config-json",
       "config": "`~/.claude.json` (user scope, `$CLAUDE_CONFIG_DIR` when set), an `mcpServers` block beside Claude Code's own settings; the capture plugin installs from the repository's plugin marketplace",
-      "summary": "On every CI run, on Linux, macOS and Windows, the installer from this commit's packed tarball writes the entry and the real `claude` CLI starts Iris from it: `claude mcp list` reports it Connected and `claude mcp get` shows it at user scope; uninstall takes it out again. The capture plugin's three hooks (UserPromptSubmit, PostToolUse, Stop) are driven through the real hook scripts with the payload shapes Claude Code documents, ending in a real ingest read back from the store. What is not verified by a test: a model session calling the tools.",
+      "summary": "On every CI run, on Linux, macOS and Windows, the installer from this commit's packed tarball writes the entry and the real `claude` CLI starts Iris from it: in a folder Claude Code trusts, `claude mcp list` reports it Connected and `claude mcp get` shows it at user scope; uninstall takes it out again. The capture plugin's three hooks (UserPromptSubmit, PostToolUse, Stop) are driven through the real hook scripts with the payload shapes Claude Code documents, ending in a real ingest read back from the store. What is not verified by a test: a model session calling the tools.",
       "evidence": ["tests/real-clients/real-clients.test.ts", "tests/unit/install/command.test.ts", "tests/unit/capture-hooks.test.ts", "claude-plugin-capture/hooks/hooks.json", "claude-plugin/.mcp.json"],
       "source": "https://code.claude.com/docs/en/mcp",
       "lastChecked": "2026-09-25"
