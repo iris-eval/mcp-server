@@ -2387,7 +2387,7 @@
       }
     ]
   },
-  "commit": "cf93e062",
+  "commit": "5820205c",
   "detectors": [
     {
       "caught": {
@@ -2605,7 +2605,7 @@
       "runs": 2
     }
   ],
-  "generatedAt": "2026-12-20T17:45:12.823Z",
+  "generatedAt": "2026-12-20T18:32:01.547Z",
   "headline": {
     "wrongFail": {
       "ci95": [
