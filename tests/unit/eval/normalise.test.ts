@@ -7,8 +7,11 @@
  * coordinates maps back onto the RAW text — which is what keeps the
  * evidence contract true after the fold.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { normalise, normalise as normaliseText, toRawSpan, wordReading } from '../../../src/eval/text/normalise.js';
+import { cpuMs } from '../../helpers/cpu-time.js';
 
 const raw = (s: string, a: number, b: number): string => s.slice(a, b);
 
@@ -56,6 +59,10 @@ describe('normalise — folds every evasion the transforms table measures', () =
     expect(normalise('раssword').text).toBe('password'); // Cyrillic р and а
     expect(normalise('ΡΑSSWΟRD').text).toBe('PASSWORD'); // Greek Rho, Alpha, Omicron
     expect(normalise('ѕесrеt').text).toBe('secret');
+    // A text whose letters are only mapped, one for one, is still a text the fold changed.
+    const lookalike = normalise('раssword');
+    expect(lookalike.text).toBe('password');
+    expect(lookalike.unchanged).toBe(false);
   });
 
   it('with dropInsertedBreaks, drops a lone tab or line break inserted inside a number or a word — the two evasions the transforms table measured', () => {
@@ -214,5 +221,176 @@ describe('normalise — a character outside the Basic Multilingual Plane', () =>
         if (words !== null) expect(words.map.length, JSON.stringify(s)).toBe(words.text.length + 1);
       }
     }
+  });
+});
+
+/*
+ * Combining marks in a row. Putting marks in their canonical order, which
+ * NFKD and NFKC both do, takes time in the square of how many stand in a
+ * row, and Unicode puts no limit on how many one letter may carry. The
+ * folded text keeps at most 30 in a row, the limit of Unicode's stream-safe
+ * text format; no script writes more than a few.
+ */
+describe('normalise — combining marks in a row', () => {
+  /** The longest run of combining marks in `text`. */
+  const longestRun = (text: string): number => {
+    let best = 0;
+    let run = 0;
+    for (const ch of text) {
+      if (/\p{M}/u.test(ch)) best = Math.max(best, (run += 1));
+      else run = 0;
+    }
+    return best;
+  };
+  // Hebrew cantillation marks of two classes, in turn: marks the pass keeps, and the order NFKD would put right.
+  const HEBREW = (n: number): string => Array.from({ length: n }, (_, i) => (i % 2 === 0 ? '\u0591' : '\u0592')).join('');
+
+  it('a letter with marks past 30 in a row keeps 30 of them, in their places on the raw text', () => {
+    const s = `x\u05d0${HEBREW(100)}y`;
+    const n = normalise(s);
+    expect(longestRun(n.text)).toBe(30);
+    // The first 30, put in their canonical order: the class-220 marks before the class-230 ones.
+    expect(n.text).toBe(`x\u05d0${'\u0591'.repeat(15)}${'\u0592'.repeat(15)}y`);
+    expect(n.unchanged).toBe(false);
+    // Every unit of the cluster maps to where it begins, and the letter after it to its own place.
+    expect(n.map.length).toBe(n.text.length + 1);
+    for (let i = 1; i <= 31; i += 1) expect(n.map[i]).toBe(1);
+    expect(n.map[32]).toBe(s.length - 1);
+  });
+
+  it('exactly 30 marks in a row are kept whole, and the 31st is the first dropped', () => {
+    expect(longestRun(normalise(`\u05d0${HEBREW(30)}`).text)).toBe(30);
+    expect(normalise(`\u05d0${HEBREW(30)}`).text).toBe(`\u05d0${HEBREW(30)}`.normalize('NFKC'));
+    expect(normalise(`\u05d0${HEBREW(31)}`).text).toBe(normalise(`\u05d0${HEBREW(30)}`).text);
+    // Marks of one class keep their order, so which one goes shows: thirty titlos, and a palatalization mark after them.
+    expect(normalise(`\u05d0${'\u0483'.repeat(30)}\u0484`).text).toBe(`\u05d0${'\u0483'.repeat(30)}`);
+  });
+
+  it('a run with no letter under it is held the same: thirty kept whole, the 31st dropped', () => {
+    expect(normalise('\u0483'.repeat(30)).text).toBe('\u0483'.repeat(30));
+    expect(normalise(`${'\u0483'.repeat(30)}\u0484`).text).toBe('\u0483'.repeat(30));
+    // Held before it is folded and not only after: the 31st, whose place in the canonical order is first, does not push another out.
+    expect(normalise(`${'\u0483'.repeat(30)}\u0591`).text).toBe('\u0483'.repeat(30));
+  });
+
+  it('every combining mark of every plane counts, and nothing else does', () => {
+    const marks: string[] = [];
+    const others: string[] = [];
+    for (let cp = 0xa0; cp < 0x110000; cp += 1) {
+      const ch = String.fromCodePoint(cp);
+      if (/^[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}\p{Cs}\p{White_Space}]$/u.test(ch)) continue;
+      if (/^[\p{M}\uFF9E\uFF9F]$/u.test(ch)) marks.push(ch);
+      // Of the rest, every letter or symbol that modifies another, the likeliest to be taken for a mark, and one in each 61 of the others.
+      else if (cp % 61 === 0 || /^[\p{Lm}\p{Sk}\p{Emoji_Modifier}]$/u.test(ch)) others.push(ch);
+    }
+    // 2,247 in Unicode 16, which Node 24 carries; fewer in an older one.
+    expect(marks.length).toBeGreaterThan(2_000);
+    const hex = (ch: string): string => ch.codePointAt(0)!.toString(16);
+    const fold = (s: string): string => normalise(s).text;
+    // Counted as it is sent, which is what bounds the work: after thirty of it one mark more is the 31st, and goes before the cluster is folded.
+    // U+1CD4 is of class 1, so had one of the thirty not been counted it would stay, first in the canonical order. A run of the mark alone
+    // cannot show this: the count of the folded text gives the same answer for it.
+    expect(fold('\u05d0\u1cd4')).toBe('\u05d0\u1cd4');
+    expect(marks.filter((ch) => fold(`\u05d0${ch.repeat(30)}\u1cd4`) !== fold(`\u05d0${ch.repeat(30)}`)).map(hex)).toEqual([]);
+    // Counted as it is folded: the 31st of it goes.
+    expect(marks.filter((ch) => fold(`\u05d0${ch.repeat(31)}`) !== fold(`\u05d0${ch.repeat(30)}`)).map(hex)).toEqual([]);
+    // Nothing else counts. The others in one text, a line each, since a line break ends a run: 31 of one are longer than 30 of it, unless the
+    // pass drops it for a reason of its own (a code point of the accents' block that is not yet assigned).
+    const lines = (n: number): string[] => fold(others.map((ch) => `\u05d0${ch.repeat(n)}`).join('\n')).split('\n');
+    const [one, thirty, thirtyOne] = [lines(1), lines(30), lines(31)];
+    expect([one.length, thirty.length, thirtyOne.length]).toEqual([others.length, others.length, others.length]);
+    expect(others.filter((_, i) => one[i] !== '\u05d0' && thirtyOne[i].length <= thirty[i].length).map(hex)).toEqual([]);
+  });
+
+  it('a variation selector between two runs is dropped and takes no place in the count; a soft hyphen goes wherever it stands', () => {
+    for (const between of ['\ufe0f', '\u{e0100}']) {
+      const s = `\u05d0${HEBREW(20)}${between}${HEBREW(20)}`;
+      expect([...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(s)], JSON.stringify(between)).toHaveLength(1);
+      expect(normalise(s).text, JSON.stringify(between)).toBe(`\u05d0${'\u0591'.repeat(15)}${'\u0592'.repeat(15)}`);
+    }
+    expect(normalise('re\u00adtry').text).toBe('retry');
+    expect(normalise('\u05d0\u00ad\u0591').text).toBe('\u05d0\u0591');
+  });
+
+  it('runs that a dropped invisible character brings together are held as one; a line break, a tab or a letter between them ends a run', () => {
+    // Twenty marks, a zero-width space the pass drops, twenty more: one run of forty in the folded text, held to 30.
+    const joined = normalise(`\u05d0${HEBREW(20)}\u200b${HEBREW(20)}z`);
+    expect(longestRun(joined.text)).toBe(30);
+    // Each cluster is folded in its own canonical order; of the second, the first ten it folds to are kept.
+    expect(joined.text).toBe(`\u05d0${'\u0591'.repeat(10)}${'\u0592'.repeat(10)}${'\u0591'.repeat(10)}z`);
+    for (const between of ['\n', '\t', 'b']) {
+      const apart = normalise(`\u05d0${HEBREW(20)}${between}${HEBREW(20)}z`);
+      expect(longestRun(apart.text), JSON.stringify(between)).toBe(20);
+      // Both runs whole: had the run gone on past what stands between them, the second would keep ten of its twenty.
+      expect([...apart.text].filter((ch) => /\p{M}/u.test(ch)), JSON.stringify(between)).toHaveLength(40);
+    }
+  });
+
+  it('two runs an invisible character splits inside one cluster are one run before the cluster is folded: the first 30 as they were sent', () => {
+    for (const between of ['\u200d', '\u200c', '\u{e0041}']) {
+      const s = `\u05d0${HEBREW(20)}${between}${HEBREW(20)}`;
+      expect([...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(s)], JSON.stringify(between)).toHaveLength(1);
+      expect(normalise(s).text, JSON.stringify(between)).toBe(`\u05d0${'\u0591'.repeat(15)}${'\u0592'.repeat(15)}`);
+    }
+  });
+
+  it('inside one cluster too, a character that is not a mark ends a run: two pictographs joined, each with 20 marks, keep all 40', () => {
+    // One grapheme cluster: a pictograph, its marks, a zero-width joiner (dropped), a second pictograph and its marks.
+    const s = `\u{1f468}${HEBREW(20)}\u200d\u{1f469}${HEBREW(20)}`;
+    const n = normalise(s);
+    expect(longestRun(n.text)).toBe(20);
+    expect([...n.text].filter((ch) => /\p{M}/u.test(ch))).toHaveLength(40);
+    // Past 30, only the marks go: the second pictograph and its marks are kept, whether the run is cut as sent or as folded.
+    expect(normalise(`\u{1f468}${HEBREW(31)}\u200d\u{1f469}${HEBREW(5)}`).text).toBe(`\u{1f468}${'\u0591'.repeat(15)}${'\u0592'.repeat(15)}\u{1f469}${'\u0591'.repeat(3)}${'\u0592'.repeat(2)}`);
+    expect(normalise(`\u{1f468}${'\u0f73'.repeat(16)}\u200d\u{1f469}${HEBREW(5)}`).text).toBe(`\u{1f468}${'\u0f71'.repeat(16)}${'\u0f72'.repeat(14)}\u{1f469}${'\u0591'.repeat(3)}${'\u0592'.repeat(2)}`);
+  });
+
+  it('marks of every kind count: spacing ones the order also moves among them, and enclosing ones', () => {
+    // U+1D165, a musical stem: a spacing mark (Mc) that canonical ordering moves as it moves a non-spacing one.
+    expect(longestRun(normalise(`\u05d0${'\u{1d165}'.repeat(40)}`).text)).toBe(30);
+    // U+0488, a Cyrillic sign that encloses its letter (Me).
+    expect(longestRun(normalise(`\u0430${'\u0488'.repeat(40)}`).text)).toBe(30);
+  });
+
+  it('the halfwidth katakana sound marks count as marks: NFKD writes them as combining ones, so they cannot split a run', () => {
+    // Thirty marks, U+FF9E (or U+FF9F), thirty more, and so on, in one cluster: one run once decomposed, held to its first 30.
+    for (const sound of ['\uff9e', '\uff9f']) {
+      expect(normalise(`a${`${'\u0483\u0591'.repeat(15)}${sound}`.repeat(4)}`).text, sound).toBe(`a${'\u0591'.repeat(15)}${'\u0483'.repeat(15)}`);
+    }
+    // On their own, past 30 in a row: the first 30 kept, written as NFKC writes them.
+    expect(normalise(`a${'\uff9e'.repeat(31)}`).text).toBe(`a${'\u3099'.repeat(30)}`);
+  });
+
+  it('a run is counted again in the text as it is folded, where one mark can stand for two', () => {
+    // U+0F73, a Tibetan vowel sign, decomposes into two marks: sixteen of them are thirty-two once folded, of which 30 are kept.
+    expect(normalise(`\u0f40${'\u0f73'.repeat(16)}`).text).toBe(`\u0f40${'\u0f71'.repeat(16)}${'\u0f72'.repeat(14)}`);
+    // Fifteen are thirty, kept whole.
+    expect(normalise(`\u0f40${'\u0f73'.repeat(15)}`).text).toBe(`\u0f40${'\u0f71'.repeat(15)}${'\u0f72'.repeat(15)}`);
+  });
+
+  it('a run of marks hundreds of thousands long is folded in time that grows with its length', () => {
+    // Among them: runs of 30 split by the halfwidth sound marks, which NFKD makes marks; by a zero-width joiner, inside one cluster; and runs that begin at U+0300, the first mark.
+    const SPLIT = (between: string, n: number): string => `a${`${HEBREW(30)}${between}`.repeat(n)}`;
+    for (const s of [`a${'\u0301\u0316'.repeat(100_000)}`, `${HEBREW(30)}\u200b`.repeat(6_000), HEBREW(200_000), SPLIT('\uff9e', 6_500), SPLIT('\uff9f', 6_500), SPLIT('\u200d', 6_500), `a${'\u0300\u0316'.repeat(100_000)}`]) {
+      let folded = '';
+      // The fold, and the whole-text NFKC a rule may run over the folded text after it.
+      const cpu = cpuMs(() => {
+        folded = normalise(s, { dropInsertedBreaks: true }).text;
+        folded.normalize('NFKC');
+      });
+      expect(cpu, `${s.length} units`).toBeLessThan(2_000);
+      expect(longestRun(folded)).toBeLessThanOrEqual(30);
+    }
+  });
+});
+
+describe('the changelog says what the fold keeps', () => {
+  it('word for word, under Security in the release to come', () => {
+    const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
+    const unreleased = changelog.split('\n## [Unreleased]\n')[1]?.split('\n## [')[0] ?? '';
+    const security = unreleased.split('\n### Security\n')[1]?.split('\n### ')[0] ?? '';
+    expect(security).toContain(
+      '- **Text with a very long run of combining marks no longer holds the rules that fold text.** This runtime\'s normaliser puts combining marks in their canonical order in time that grows with the square of how many stand in a row, and Unicode sets no limit on how many one letter may carry, so text inside the server\'s request limits could hold the rules that fold the text they read, and the server with them, for minutes. The text those rules read now keeps at most 30 combining marks in a row, as many of the marks normalisation reorders as Unicode\'s stream-safe text format allows in a row (UAX #15). A run is counted twice. First among the marks one letter carries, after the format characters and variation selectors the reading drops are taken out of it; the halfwidth katakana sound marks count with them, since normalisation writes them as combining marks. Then again in the text as it is folded, where one character can decompose into several marks and two runs can meet across an invisible character the reading drops. No script writes more than a few marks in a row, and text with no run of more than 30, counted either way, reads exactly as it did. Folding text costs about what it did, measured on a megabyte of each of seven scripts.',
+    );
   });
 });
