@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`no_tool_loop` finds a repeated call by its whole input (rule version 2).** It found it by the input's first 500 characters and its length, so two calls whose inputs agreed in both were one call made twice: six writes of six different contents to one file failed the run as a loop ([#1037](https://github.com/iris-eval/mcp-server/issues/1037)). A message still shows an input's first 500 characters.
+  - **Behaviour change:** a run whose calls differ only past their inputs' 500th character, and that failed `no_tool_loop`, can pass. A comparison of a run judged before the change with one judged after answers `comparable: false`, because the rule's version changed.
+
 ## [0.23.0] - 2026-12-20
 
 **A policy reads an argument as a path, a URL and a Windows file name, the injection check no longer passes a run it read in part, and each page of the dashboard says what it counted.** 0.23.0:

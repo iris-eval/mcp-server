@@ -1859,7 +1859,7 @@
           "tool_calls"
         ],
         "question": "tool_use_correct",
-        "version": 1
+        "version": 2
       },
       {
         "classes": [
@@ -5316,8 +5316,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-20T20:34:08.504Z",
-  "generatedFromCommit": "c27b7656",
+  "generatedAt": "2026-12-20T21:45:42.831Z",
+  "generatedFromCommit": "846e7d73",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
