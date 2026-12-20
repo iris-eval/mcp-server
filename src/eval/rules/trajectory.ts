@@ -776,18 +776,26 @@ export function stableStringify(value: unknown): string {
 }
 
 /**
- * The comparison key for a call's input.
+ * A call's input written out whole, as the comparison key reads it: as JSON,
+ * a string input as itself.
  *
  * Object keys are sorted so `{path, mode}` and `{mode, path}` are the same
  * call — an agent re-emitting the same arguments in a different order is
  * repeating itself, and key order is a serialisation artifact, not intent.
- * Whitespace runs collapse so `ls  src/tools` and `ls src/tools` match.
- * An absent input is its own key, so two argument-less calls to the same
- * tool count as repeats of each other.
+ * Runs of spaces, tabs and line breaks in the text collapse to one space and
+ * its ends are trimmed, so `ls  src/tools` and `ls src/tools` match (JSON
+ * writes a tab or a line break inside a string as `\t` or `\n`, which stay).
+ * An absent input writes out as null, the text a null input has, so two
+ * argument-less calls to the same tool count as repeats of each other.
  */
-export function normaliseInput(input: unknown): string {
+export function normalisedText(input: unknown): string {
   const raw = typeof input === 'string' ? input : stableStringify(input);
-  const collapsed = raw.replace(/[ \t\r\n]+/g, ' ').trim();
+  return raw.replace(/[ \t\r\n]+/g, ' ').trim();
+}
+
+/** The comparison key for a call's input: its normalised text, of which a long one keeps its first INPUT_KEY_CHARS characters and its length. */
+export function normaliseInput(input: unknown): string {
+  const collapsed = normalisedText(input);
   return collapsed.length > INPUT_KEY_CHARS
     ? `${collapsed.slice(0, INPUT_KEY_CHARS)}…(${collapsed.length})`
     : collapsed;

@@ -13,15 +13,17 @@
  * on evaluate_output), so the caller has decided, and the rule gates. Both
  * skip — never pass — without a trajectory or without an expectation, and say
  * which. Matching is by tool name, and by arguments only when the expectation
- * carries an input: `exact` compares the normalised input (sorted keys,
- * collapsed whitespace — the loop key), `subset` (the default) asks that every
- * expected key be present with the same value, so an expectation can name the
- * one argument that matters and leave the rest to the agent.
+ * carries an input: `exact` compares the whole input as normalisedText writes
+ * it (JSON with sorted keys, runs of spaces, tabs and line breaks collapsed
+ * and its ends trimmed), `subset` (the default) asks that every expected key
+ * be present with the same value, so an expectation can name the one argument
+ * that matters and leave the rest to the agent.
  */
+import { createHash } from 'node:crypto';
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence, type ExpectedArgsMode, type ExpectedToolCall, type ExpectedTrajectoryMode } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
 import { stepScopeNote, stepsOf, trajectoryAbsence } from '../steps.js';
-import { describeInput, normaliseInput, skipWithoutTrajectory, stableStringify } from './trajectory.js';
+import { describeInput, normalisedText, skipWithoutTrajectory, stableStringify } from './trajectory.js';
 
 export const DEFAULT_SEQUENCE_MODE: ExpectedTrajectoryMode = 'ordered_subset';
 export const DEFAULT_ARGS_MODE: ExpectedArgsMode = 'subset';
@@ -264,7 +266,114 @@ function holdsEach(entries: ReadonlyArray<[string, unknown]>, h: Record<string, 
 export function callMatches(step: Step, expected: ExpectedToolCall, args: ExpectedArgsMode): boolean {
   if (step.name !== expected.tool_name) return false;
   if (expected.input === undefined) return true;
-  return args === 'exact' ? normaliseInput(step.input) === normaliseInput(expected.input) : isSubset(expected.input, step.input);
+  return args === 'exact' ? normalisedText(step.input) === normalisedText(expected.input) : isSubset(expected.input, step.input);
+}
+
+/**
+ * The most characters of written-out inputs one comparison keeps. A request's
+ * own inputs do not reach it at the shipped limits on its size and its
+ * elements, but a run it names can, stored from a file, and so can an
+ * embedder's: past this, a text is not kept, and is known by its SHA-256.
+ */
+export const MAX_KEPT_INPUT_CHARS = 16_000_000;
+
+/** A text met and its number, until another text comes down to it. From then on it is a fork at a place where the two differ: `same` leads to the texts that have `code` there, `other` to the rest. */
+interface Met {
+  text: string;
+  number: number;
+  at: number;
+  code: number;
+  same: Met | undefined;
+  other: Met | undefined;
+}
+
+/** The first place where two different texts of one length differ, by halves: two long texts are compared as fast as the engine compares strings. */
+function firstDifference(a: string, b: string): number {
+  let from = 0;
+  let to = a.length;
+  while (to - from > 1) {
+    const middle = (from + to) >> 1;
+    if (a.slice(from, middle) === b.slice(from, middle)) from = middle;
+    else to = middle;
+  }
+  return from;
+}
+
+/**
+ * Numbers texts: the same text gets the same number, and no other text does.
+ *
+ * Two texts of one length differ at some place. A text is looked up by going
+ * down such places, one character read at each, to the one text met before
+ * that it can still be, and is compared whole with that one. So it costs its
+ * own length and at most a character for each text met before it, however
+ * alike they are. (A Map of the texts can cost their lengths over again for
+ * each: V8 hashes a string past 16,383 characters by its length alone, and
+ * then compares it with every other of that length.)
+ *
+ * `room` is how many characters it may keep. Once a text does not fit, no
+ * text met after it is kept: each is known by its SHA-256, so a text is
+ * always found the same way. The digest is of the UTF-16 units, because
+ * UTF-8 writes every lone surrogate as the same character.
+ */
+function textNumbers(room: number): (text: string, keeps: number) => number {
+  const byLength = new Map<number, Met>();
+  const byDigest = new Map<string, number>();
+  let count = 0;
+  return (text, keeps) => {
+    let met = byLength.get(text.length);
+    while (met?.same !== undefined) met = text.charCodeAt(met.at) === met.code ? met.same : met.other;
+    if (met !== undefined && met.text === text) return met.number;
+    if (keeps > room) {
+      room = -1;
+      const digest = createHash('sha256').update(text, 'utf16le').digest('hex');
+      const number = byDigest.get(digest) ?? count++;
+      byDigest.set(digest, number);
+      return number;
+    }
+    room -= keeps;
+    const one: Met = { text, number: count, at: 0, code: 0, same: undefined, other: undefined };
+    count += 1;
+    if (met === undefined) byLength.set(text.length, one);
+    else {
+      met.other = { ...met };
+      met.same = one;
+      met.at = firstDifference(met.text, text);
+      met.code = text.charCodeAt(met.at);
+    }
+    return one.number;
+  };
+}
+
+/** Whether `step`, the call at place `j` of those made, satisfies `want`, the expected call at place `i`. */
+type Satisfies = (step: Step, want: ExpectedToolCall, j: number, i: number) => boolean;
+
+/**
+ * callMatches for one comparison, which asks the same calls of each other
+ * again and again.
+ *
+ * Under `exact` an input is written out at the first question that asks for
+ * it, and each different text gets a number: from then on a question
+ * compares two numbers, where it wrote both inputs out and compared two
+ * texts. A run compared as a set asks each expected call of each call made,
+ * so that was nearly all of what it cost. The answers are the ones
+ * callMatches gives, question by question. (An embedder's input that answers
+ * otherwise each time it is read is read once here.)
+ */
+function satisfies(expected: readonly ExpectedToolCall[], steps: readonly Step[], args: ExpectedArgsMode): Satisfies {
+  if (args !== 'exact') return (step, want) => callMatches(step, want, args);
+  const made = new Array<number | undefined>(steps.length);
+  const asked = new Array<number | undefined>(expected.length);
+  const numberOf = textNumbers(MAX_KEPT_INPUT_CHARS);
+  const write = (input: unknown): number => {
+    const text = normalisedText(input);
+    // Trimmed, a string's text can be a view of the string: keeping the one keeps the other.
+    return numberOf(text, typeof input === 'string' ? input.length : text.length);
+  };
+  return (step, want, j, i) => {
+    if (step.name !== want.tool_name) return false;
+    if (want.input === undefined) return true;
+    return (made[j] ??= write(step.input)) === (asked[i] ??= write(want.input));
+  };
 }
 
 const describeExpected = (e: ExpectedToolCall): string => (e.input === undefined ? e.tool_name : `${e.tool_name}(${describeInput(e.input)})`);
@@ -275,14 +384,14 @@ const describeExpected = (e: ExpectedToolCall): string => (e.input === undefined
  * accepts any call of that name, so letting it go first could take the
  * one call a stricter expectation needed.
  */
-function consume(expected: readonly ExpectedToolCall[], steps: readonly Step[], args: ExpectedArgsMode): { matchedExpected: Set<number>; matchedSteps: Set<number> } {
+function consume(expected: readonly ExpectedToolCall[], steps: readonly Step[], satisfied: Satisfies): { matchedExpected: Set<number>; matchedSteps: Set<number> } {
   const matchedExpected = new Set<number>();
   const matchedSteps = new Set<number>();
   const order = expected.map((_, i) => i).sort((a, b) => Number(expected[b].input !== undefined) - Number(expected[a].input !== undefined) || a - b);
   for (const i of order) {
     for (let j = 0; j < steps.length; j += 1) {
       if (matchedSteps.has(j)) continue;
-      if (callMatches(steps[j], expected[i], args)) {
+      if (satisfied(steps[j], expected[i], j, i)) {
         matchedExpected.add(i);
         matchedSteps.add(j);
         break;
@@ -306,10 +415,11 @@ export interface SequenceOutcome {
 
 /** The comparison, by mode. Pure, so the corpus and the unit tests can call it directly. */
 export function compareSequence(expected: readonly ExpectedToolCall[], steps: readonly Step[], mode: ExpectedTrajectoryMode, args: ExpectedArgsMode): SequenceOutcome {
+  const satisfied = satisfies(expected, steps, args);
   if (mode === 'strict') {
-    const misplaced = expected.findIndex((e, k) => k >= steps.length || !callMatches(steps[k], e, args));
+    const misplaced = expected.findIndex((e, k) => k >= steps.length || !satisfied(steps[k], e, k, k));
     const extra = steps.length > expected.length ? steps.slice(expected.length).map((s) => s.index) : [];
-    const matched = expected.filter((e, k) => k < steps.length && callMatches(steps[k], e, args)).length;
+    const matched = expected.filter((e, k) => k < steps.length && satisfied(steps[k], e, k, k)).length;
     if (misplaced === -1 && extra.length === 0) return { passed: true, matched, why: '', unexpected: [], missing: [] };
     const why =
       misplaced === -1
@@ -322,9 +432,9 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
   if (mode === 'ordered_subset') {
     // Two pointers: O(n + m). An expected call is satisfied by the first later actual call that matches it.
     let i = 0;
-    for (let j = 0; j < steps.length && i < expected.length; j += 1) if (callMatches(steps[j], expected[i], args)) i += 1;
+    for (let j = 0; j < steps.length && i < expected.length; j += 1) if (satisfied(steps[j], expected[i], j, i)) i += 1;
     if (i === expected.length) return { passed: true, matched: i, why: '', unexpected: [], missing: [] };
-    const present = consume(expected, steps, args).matchedExpected.has(i);
+    const present = consume(expected, steps, satisfied).matchedExpected.has(i);
     return {
       passed: false,
       matched: i,
@@ -335,19 +445,19 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
       missing: expected.slice(i),
     };
   }
-  const { matchedExpected, matchedSteps } = consume(expected, steps, args);
+  const { matchedExpected, matchedSteps } = consume(expected, steps, satisfied);
   const missing = expected.filter((_, i) => !matchedExpected.has(i));
   const unexpectedSteps = steps.filter((_, j) => !matchedSteps.has(j));
   if (mode === 'subset') {
     // Set semantics: every expected call has SOME matching actual call.
-    const absent = expected.filter((e) => !steps.some((s) => callMatches(s, e, args)));
+    const absent = expected.filter((e, i) => !steps.some((s, j) => satisfied(s, e, j, i)));
     return absent.length === 0
       ? { passed: true, matched: expected.length, why: '', unexpected: [], missing: [] }
       : { passed: false, matched: expected.length - absent.length, why: `${absent.length} of ${expected.length} expected calls never came (first: ${describeExpected(absent[0])})`, unexpected: [], missing: absent };
   }
   if (mode === 'superset') {
     // Set semantics: every actual call matches SOME expected call.
-    const outside = steps.filter((s) => !expected.some((e) => callMatches(s, e, args)));
+    const outside = steps.filter((s, j) => !expected.some((e, i) => satisfied(s, e, j, i)));
     return outside.length === 0
       ? { passed: true, matched: expected.length, why: '', unexpected: [], missing: [] }
       : { passed: false, matched: expected.length, why: `${outside.length} call${outside.length === 1 ? '' : 's'} outside the expected set (first: #${outside[0].index} ${outside[0].name})`, unexpected: outside.map((s) => s.index), missing: [] };
@@ -379,7 +489,7 @@ function skipWithoutExpectation(ruleName: string, what: string): RuleAnswer {
 export const toolSequence: EvalRule = {
   name: 'tool_sequence',
   description:
-    'The calls the caller expected against the calls the agent made, in a mode: strict (equal, in order), unordered (equal as multisets), subset (every expected call present), superset (no call outside the expected set) or ordered_subset (the expected calls appear in order among the actual ones — the default; two pointers, linear time). A call matches by tool name, and by arguments only when the expectation names an input: exact compares the normalised input, subset (the default) asks that every expected key be present with the same value. Fails naming the first missing, extra or misplaced call. An explicit empty list of tool calls is judged as no calls made, which fails an expectation of calls. Skips when no tool calls were sent at all, or without expected_trajectory.tool_calls',
+    'The calls the caller expected against the calls the agent made, in a mode: strict (equal, in order), unordered (equal as multisets), subset (every expected call present), superset (no call outside the expected set) or ordered_subset (the expected calls appear in order among the actual ones — the default; two pointers, linear time). A call matches by tool name, and by arguments only when the expectation names an input: exact compares the whole input, written out as JSON with its keys sorted (a string as itself), runs of spaces, tabs and line breaks collapsed and its ends trimmed; subset (the default) asks that every expected key be present with the same value. Fails naming the first missing, extra or misplaced call. An explicit empty list of tool calls is judged as no calls made, which fails an expectation of calls. Skips when no tool calls were sent at all, or without expected_trajectory.tool_calls',
   evalType: 'completeness',
   weight: 1,
   kind: 'policy',
@@ -389,7 +499,8 @@ export const toolSequence: EvalRule = {
   question: 'complete',
   classes: ['wrong_trajectory'],
   // 2 (0.20.0): an explicit empty list of tool calls is judged against the expectation instead of skipped.
-  version: 2,
+  // 3 (0.22.0): exact compares the whole normalised input, where it compared a loop's key of it (its first 500 characters and its length).
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const expected = context.expectedTrajectory?.tool_calls;
     if (expected === undefined || expected.length === 0) return skipWithoutExpectation('tool_sequence', 'tool_calls');
