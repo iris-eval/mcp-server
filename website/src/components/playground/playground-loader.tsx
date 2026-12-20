@@ -20,7 +20,7 @@ const PlaygroundShell = dynamic(
           </p>
           <h1 className="mt-4 font-display text-4xl font-extrabold tracking-tight text-text-primary sm:text-5xl lg:text-6xl">
             Try Agent Eval in{" "}
-            <span className="text-gradient">60 Seconds</span>
+            <span className="text-gradient">Your Browser</span>
           </h1>
           <p className="mx-auto mt-5 max-w-2xl text-lg text-text-secondary">
             Judge agent output. See how Iris scores it. Explore the eval dashboard.

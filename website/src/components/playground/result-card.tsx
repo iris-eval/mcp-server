@@ -17,29 +17,29 @@ function getMessage(correct: number): { headline: string; sub: string } {
   if (correct === 4) {
     return {
       headline: "You matched Iris.",
-      sub: "But can you do it at 1,000 evals per second?",
+      sub: "Iris gives the same answer each time it is asked.",
     };
   }
   if (correct === 3) {
     return {
       headline: "Close.",
-      sub: "Iris catches the ones humans miss.",
+      sub: "Iris caught what you missed.",
     };
   }
   return {
     headline: "This is why you need automated eval.",
-    sub: `You missed ${4 - correct} failure${4 - correct > 1 ? "s" : ""} that Iris caught instantly.`,
+    sub: `You missed ${4 - correct} failure${4 - correct > 1 ? "s" : ""} that Iris caught.`,
   };
 }
 
 function getShareText(correct: number): string {
   if (correct === 4) {
-    return "I spotted all 4 agent failures in the @iris_eval playground. Can you?\n\nTry agent eval in 60 seconds:";
+    return "I spotted all 4 agent failures in the @iris_eval playground. Can you?\n\nTry agent eval in your browser:";
   }
   if (correct === 3) {
-    return "I found 3/4 agent failures. Iris found 4/4 in 0.012s. The playground shows why automated eval matters:";
+    return "I found 3/4 agent failures. Iris found 4/4. The playground shows why automated eval matters:";
   }
-  return `I missed ${4 - correct} agent failure${4 - correct > 1 ? "s" : ""} that @iris_eval caught instantly. Try the playground:`;
+  return `I missed ${4 - correct} agent failure${4 - correct > 1 ? "s" : ""} that @iris_eval caught. Try the playground:`;
 }
 
 export function ResultCard({ session, track }: ResultCardProps & { track: (event: string, data?: Record<string, string | number>) => void }) {

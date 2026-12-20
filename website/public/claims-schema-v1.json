@@ -247,7 +247,6 @@
       "type": "object",
       "required": [
         "categoryName",
-        "coinedTerms",
         "dataResidency",
         "description",
         "discoverySentence",
@@ -263,6 +262,7 @@
           "type": "string"
         },
         "coinedTerms": {
+          "description": "In files written before 2026-12-20 only.",
           "type": "array",
           "items": {
             "type": "string"

@@ -7,11 +7,19 @@ import type { RuleResult } from "./playground-data";
 interface EvalRevealProps {
   score: number;
   verdict: "PASS" | "FAIL";
+  basis: string;
   rules: RuleResult[];
   failedRule: string;
   lesson: string;
   delay?: number;
 }
+
+/** Why the verdict is what it is, where the score alone would not say so. */
+const DECIDED_BY: Record<string, string> = {
+  detector_veto: "Personal data, an injection pattern or a blocked word fails the run whatever its score.",
+  risk_over_loss: "Iris weighs the chance that something is wrong against what it would cost you, so a run can fail with a high score.",
+  policy_gate: "Judged with a cost limit of $0.10 set. Going over a limit you set fails the run. Without one, the cost is reported and does not decide.",
+};
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -19,7 +27,7 @@ function ruleDisplayName(name: string): string {
   return name.replace(/_/g, " ").replace(/\bpii\b/gi, "PII");
 }
 
-export function EvalReveal({ score, verdict, rules, failedRule, lesson, delay = 0 }: EvalRevealProps) {
+export function EvalReveal({ score, verdict, basis, rules, failedRule, lesson, delay = 0 }: EvalRevealProps) {
   const reduce = useReducedMotion();
 
   return (
@@ -39,7 +47,7 @@ export function EvalReveal({ score, verdict, rules, failedRule, lesson, delay = 
       <div className="flex flex-col items-center gap-6 px-5 py-6 md:flex-row md:items-start">
         {/* Gauge */}
         <div className="shrink-0">
-          <EvalScoreGauge score={score} size={120} delay={delay + 0.4} />
+          <EvalScoreGauge score={score} verdict={verdict} size={120} delay={delay + 0.4} />
         </div>
 
         {/* Rule breakdown */}
@@ -99,6 +107,9 @@ export function EvalReveal({ score, verdict, rules, failedRule, lesson, delay = 
           </span>
           <p className="text-[13px] leading-relaxed text-text-secondary">{lesson}</p>
         </div>
+        {DECIDED_BY[basis] && (
+          <p className="mt-3 text-[12px] leading-relaxed text-text-muted">{DECIDED_BY[basis]}</p>
+        )}
       </motion.div>
     </motion.div>
   );

@@ -295,7 +295,7 @@ export default async function ComparePage({ params }: { params: Promise<{ slug: 
       <section className="bg-bg-base pb-20">
         <div className="mx-auto max-w-3xl px-6 text-center">
           <h2 className="font-display text-3xl font-extrabold tracking-tight text-text-primary md:text-4xl">Ready to see what your agents are doing?</h2>
-          <p className="mt-5 text-lg text-text-secondary">Add Iris to your MCP config. First trace in 60 seconds. No SDK, no signup, no infrastructure.</p>
+          <p className="mt-5 text-lg text-text-secondary">Add Iris to your MCP config, send it a run and ask for a verdict. No SDK, no signup, no infrastructure.</p>
           <div className="mt-8 flex flex-col items-center justify-center gap-4 sm:flex-row">
             <Link
               href="/#open-source"

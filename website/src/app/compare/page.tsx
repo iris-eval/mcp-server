@@ -122,7 +122,7 @@ export default function CompareIndex() {
             </li>
             <li>
               <span className="font-medium text-text-primary">Heuristic-first</span>{" "}
-              — Deterministic rules run on every output. No LLM-as-judge costs or latency.
+              — Ask for a verdict and deterministic rules give it, with no model call and no cost per run. An LLM judge is there when you want one, on your own key.
             </li>
             <li>
               <span className="font-medium text-text-primary">Quality + Safety + Cost</span>{" "}

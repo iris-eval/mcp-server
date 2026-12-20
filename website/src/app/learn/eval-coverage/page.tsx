@@ -10,7 +10,7 @@ import { TableOfContents } from "@/components/learn/table-of-contents";
 
 export const metadata: Metadata = {
   title: "What is Eval Coverage? Why 100% Is the Target — Iris",
-  description: "What is eval coverage? The percentage of agent executions that receive evaluation. Most teams are at 0%. Here's why 100% is the only target.",
+  description: "What is eval coverage? The percentage of agent executions that receive evaluation, why a sample misses failures, and how to reach 100%.",
   alternates: { canonical: "https://iris-eval.com/learn/eval-coverage" },
   openGraph: { title: "Eval Coverage: The Metric Your AI Agents Are Missing", description: "The percentage of agent executions that receive evaluation.", url: "https://iris-eval.com/learn/eval-coverage", type: "article", images: [OG_IMAGE_URL] },
   twitter: { card: "summary_large_image", title: "Eval Coverage", description: "The percentage of agent executions that receive evaluation.", images: [OG_IMAGE_URL], site: "@iris_eval" },
@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 function s(value: unknown): string { return String(value ?? "").replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").slice(0, 500); }
 
 const FAQ_ITEMS = [
-  { question: "What is eval coverage?", answer: "Eval coverage is the percentage of agent executions that receive automated evaluation. If your agent handles 1,000 requests and 50 are evaluated, your eval coverage is 5%. Most teams are at 0% — no outputs are scored at all." },
+  { question: "What is eval coverage?", answer: "Eval coverage is the percentage of agent executions that receive automated evaluation. If your agent handles 1,000 requests and 50 are evaluated, your eval coverage is 5%." },
   { question: "Why does eval coverage matter?", answer: "Agents fail intermittently and silently. A 5% sample might miss every failure. The edge cases, drift events, and rare safety violations that matter most are exactly the ones sampling misses. 100% coverage means every output is scored — no blind spots." },
   { question: "How do you achieve 100% eval coverage?", answer: "By removing the per-call instrumentation burden. If eval requires a pipeline, SDK integration, or manual setup, teams run it on samples or skip it entirely. Iris makes high coverage reachable by evaluating inline at the protocol layer, with no additional application code. Reachable, not automatic: under MCP a tool call is always the model's decision, so anything that must be recorded should go through POST /api/v1/traces or an SDK, which do not depend on the model choosing to call the tool." },
 ];
@@ -34,7 +34,7 @@ const TOC_ITEMS = [
 ];
 
 const jsonLd = { "@context": "https://schema.org", "@graph": [
-  { "@type": "Article", headline: s("Eval Coverage: The Metric Your AI Agents Are Missing"), description: s("The percentage of agent executions that receive evaluation. Most teams are at 0%."), url: "https://iris-eval.com/learn/eval-coverage", datePublished: "2026-03-30", dateModified: PAGE_LAST_MODIFIED["/learn/eval-coverage"], author: { "@type": "Person", name: "Ian Parent", url: "https://x.com/iparentx" }, publisher: { "@type": "Organization", name: "Iris", url: "https://iris-eval.com" }, mainEntityOfPage: "https://iris-eval.com/learn/eval-coverage" },
+  { "@type": "Article", headline: s("Eval Coverage: The Metric Your AI Agents Are Missing"), description: s("The percentage of agent executions that receive evaluation."), url: "https://iris-eval.com/learn/eval-coverage", datePublished: "2026-03-30", dateModified: PAGE_LAST_MODIFIED["/learn/eval-coverage"], author: { "@type": "Person", name: "Ian Parent", url: "https://x.com/iparentx" }, publisher: { "@type": "Organization", name: "Iris", url: "https://iris-eval.com" }, mainEntityOfPage: "https://iris-eval.com/learn/eval-coverage" },
   { "@type": "FAQPage", mainEntity: FAQ_ITEMS.map((item) => ({ "@type": "Question", name: s(item.question), acceptedAnswer: { "@type": "Answer", text: s(item.answer) } })) },
   { "@type": "BreadcrumbList", itemListElement: [{ "@type": "ListItem", position: 1, name: "Home", item: "https://iris-eval.com" }, { "@type": "ListItem", position: 2, name: "Learn", item: "https://iris-eval.com/learn" }, { "@type": "ListItem", position: 3, name: "Eval Coverage" }] },
 ]};
@@ -57,7 +57,7 @@ export default function LearnEvalCoverage(): React.ReactElement {
 
         <SectionHeading id="definition" level={2}>Definition</SectionHeading>
         <CalloutBox variant="definition">
-          <strong>Eval coverage</strong> is the percentage of agent executions that receive automated evaluation. An agent handling 1,000 requests with 50 evaluated has 5% coverage. Most teams are at 0%. The target is 100% — every output scored, every time.
+          <strong>Eval coverage</strong> is the percentage of agent executions that receive automated evaluation. An agent handling 1,000 requests with 50 evaluated has 5% coverage. The target is 100%: a verdict on every run, not on a sample.
         </CalloutBox>
 
         <SectionHeading id="why-100-percent" level={2}>Why 100% Is the Only Target</SectionHeading>
@@ -75,7 +75,7 @@ export default function LearnEvalCoverage(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris makes full coverage <em>reachable</em> by design. Evaluation is an MCP tool the agent can invoke on any output, so no sampling, pipeline or per-call instrumentation stands between you and scoring every execution — and the rules run in under a millisecond, so there is no performance reason to sample. What the protocol cannot do is guarantee the call: under MCP, invoking a tool is always the model&apos;s decision. For traffic that must be recorded regardless — CI gates, batch jobs, services in other languages — send it to <code>POST /api/v1/traces</code>, which takes the same contract as <code>log_trace</code> and does not wait on a model to choose.
+          Iris makes full coverage <em>reachable</em> by design. Evaluation is an MCP tool the agent can invoke on any output, so no sampling, pipeline or per-call instrumentation stands between you and scoring every execution — and the rules typically run in under a millisecond, so there is no performance reason to sample. What the protocol cannot do is guarantee the call: under MCP, invoking a tool is always the model&apos;s decision. For traffic that must be recorded regardless — CI gates, batch jobs, services in other languages — send it to <code>POST /api/v1/traces</code>, which takes the same contract as <code>log_trace</code> and does not wait on a model to choose.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/eval-coverage-the-metric-your-agents-are-missing" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Eval Coverage &rarr;</Link></p>
 
@@ -84,7 +84,7 @@ export default function LearnEvalCoverage(): React.ReactElement {
           <VocabularyCard term="The Eval Tax" definition="0% coverage = maximum eval tax. Every unscored output adds to the balance." href="/learn/eval-tax" />
           <VocabularyCard term="Eval-Driven Development" definition="Define rules before prompts — coverage is built in from the start." href="/learn/eval-driven-development" />
           <VocabularyCard term="The Eval Loop" definition="Coverage is the foundation — you can't loop on what you don't measure." href="/learn/eval-loop" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

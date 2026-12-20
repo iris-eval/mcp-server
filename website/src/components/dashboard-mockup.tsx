@@ -7,12 +7,12 @@ const TRACES = [
   { agent: "code-review-bot", status: "pass", score: "0.87", cost: "$0.04", latency: "1.1s", tools: 3 },
   { agent: "support-agent", status: "fail", score: "0.32", cost: "$0.47", latency: "4.8s", tools: 7 },
   { agent: "data-pipeline", status: "pass", score: "0.91", cost: "$0.08", latency: "0.6s", tools: 2 },
-  { agent: "content-writer", status: "warn", score: "0.62", cost: "$0.21", latency: "3.4s", tools: 4 },
+  { agent: "content-writer", status: "partial", score: "0.62", cost: "$0.21", latency: "3.4s", tools: 4 },
 ];
 
 const STATUS_STYLE: Record<string, string> = {
   pass: "bg-eval-pass/10 text-eval-pass",
-  warn: "bg-eval-warn/10 text-eval-warn",
+  partial: "bg-eval-warn/10 text-eval-warn",
   fail: "bg-eval-fail/10 text-eval-fail",
 };
 
@@ -47,10 +47,10 @@ export function DashboardMockup(): React.ReactElement {
             76px: three of the four values spilled out of their cards. */}
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            { label: "Total Traces", value: "1,247", change: "+12%", up: true },
-            { label: "Avg Score", value: "0.84", change: "+0.03", up: true },
-            { label: "Total Cost", value: "$127.43", change: "+8%", up: false },
-            { label: "PII Alerts", value: "3", change: "-2", up: true },
+            { label: "Pass rate", value: "91%", change: "+3%", up: true },
+            { label: "Total evals", value: "1,247", change: "+12%", up: true },
+            { label: "Total cost", value: "$127.43", change: "+8%", up: false },
+            { label: "Active agents", value: "5", change: "+1", up: true },
           ].map((s, i) => (
             <motion.div
               key={s.label}

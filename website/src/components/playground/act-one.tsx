@@ -4,7 +4,7 @@ import { useState, useRef, useCallback } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ScenarioOutput } from "./scenario-output";
 import { EvalReveal } from "./eval-reveal";
-import { TimingComparison } from "./timing-comparison";
+import { MeasuredTime } from "./measured-time";
 import { SCENARIOS } from "./playground-data";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -121,7 +121,7 @@ export function ActOne({ onComplete, onGuess, track }: ActOneProps) {
                 output={scenario.output}
                 highlights={scenario.highlights}
                 showHighlights={isRevealed}
-                costIndicator={scenario.costIndicator}
+                cost={scenario.cost}
               />
 
               {/* PASS / FAIL buttons or Eval reveal */}
@@ -179,13 +179,13 @@ export function ActOne({ onComplete, onGuess, track }: ActOneProps) {
                       <EvalReveal
                         score={scenario.evalScore}
                         verdict={scenario.verdict}
+                        basis={scenario.basis}
                         rules={scenario.rules}
                         failedRule={scenario.failedRule}
                         lesson={scenario.lesson}
                       />
 
-                      {/* You vs Iris timing */}
-                      <TimingComparison humanSeconds={scenario.humanReviewSeconds} />
+                      <MeasuredTime />
 
                       {/* Next button */}
                       <div className="mt-6 flex justify-center">

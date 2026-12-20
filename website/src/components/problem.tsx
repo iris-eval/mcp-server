@@ -18,7 +18,7 @@ const IRIS_ROWS = [
   { label: "Cost: $0.47 / query", detail: "4.7x over $0.10 threshold", dot: "bg-eval-warn" },
   { label: "Hallucination Markers", detail: "Numbers the provided docs never stated", dot: "bg-eval-fail" },
   { label: "Tool call #3 error", detail: "database_lookup timed out (30s)", dot: "bg-eval-fail" },
-  { label: "Quality Score", detail: "0.32 / 1.0 — FAIL", dot: "bg-eval-fail" },
+  { label: "Verdict: FAIL", detail: "The check for personal data failed", dot: "bg-eval-fail" },
 ];
 
 export function Problem(): React.ReactElement {
@@ -44,9 +44,10 @@ export function Problem(): React.ReactElement {
             </h2>
             <p className="mt-6 text-lg leading-relaxed text-text-secondary md:text-xl">
               Infrastructure monitoring tells you the request succeeded. It
-              cannot tell you the answer was wrong. Your agents need a quality
-              gate — something that scores every output for safety, accuracy,
-              and cost before it reaches a user.
+              does not tell you what the agent said, which tools it called, or
+              what that cost. Send Iris a run and ask for a verdict. It
+              answers: pass, fail, or not checked, when a required check could
+              not run.
             </p>
           </motion.div>
         </div>

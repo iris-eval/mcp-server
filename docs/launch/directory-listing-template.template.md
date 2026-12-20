@@ -39,7 +39,7 @@ Stop shipping agents on vibes. Iris is an open-source MCP server: send it a run 
 - A detected PII leak, injection, or blocklist hit fails the eval regardless of the weighted score
 - <1ms eval latency (heuristic layer; LLM-as-judge optional, {{llmJudgeTemplateCount}} templates, BYOK, cost-capped)
 - 0 lines of code to integrate
-- SQLite storage — zero infrastructure; `--demo` puts a failure on screen in 60 seconds
+- SQLite storage — zero infrastructure; `--demo` puts a failure on screen with one command
 - OpenTelemetry OTLP/HTTP export
 - MIT licensed
 

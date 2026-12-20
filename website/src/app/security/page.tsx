@@ -113,10 +113,11 @@ export default function Security(): React.ReactElement {
             </h2>
             <p>
               <strong className="text-text-primary">Self-hosted (OSS):</strong>{" "}
-              every trace, span, eval result, and audit entry is written to a
-              SQLite database on your machine (default:{" "}
+              every trace, span and eval result is written to a SQLite
+              database on your machine (default:{" "}
               <code className={code}>~/.iris/iris.db</code>
-              ). {DATA_RESIDENCY} Each of those is off until you configure it,
+              ), and every audit entry to{" "}
+              <code className={code}>~/.iris/audit.log</code>. {DATA_RESIDENCY} Each of those is off until you configure it,
               and the server makes no other outbound connection: Iris does not
               phone home, and there is no telemetry.
             </p>
@@ -247,8 +248,9 @@ export default function Security(): React.ReactElement {
             <ul className="list-disc space-y-2 pl-6">
               <li>
                 <strong className="text-text-primary">Helmet headers</strong> on
-                the dashboard API (HSTS, X-Frame-Options, X-Content-Type-Options,
-                strict CSP).
+                the dashboard API: HSTS, X-Frame-Options, X-Content-Type-Options,
+                and a Content-Security-Policy that takes scripts and connections
+                from the server itself only. Inline styles are allowed.
               </li>
               <li>
                 <strong className="text-text-primary">Bearer-token auth</strong>{" "}
@@ -418,29 +420,25 @@ export default function Security(): React.ReactElement {
               Threat model
             </h2>
             <p>
-              We maintain an internal STRIDE threat model covering ingestion,
-              storage, dashboard API, auth, file I/O, and multi-tenant
-              boundaries. The summary:
+              What Iris is built to withstand, across ingestion, storage, the
+              dashboard API, auth and file I/O, and what it leaves to you:
             </p>
             <ul className="mt-3 list-disc space-y-2 pl-6">
               <li>
                 <strong className="text-text-primary">In scope:</strong> data
                 confidentiality, tenant isolation, supply chain integrity, DoS
-                resistance on the API surface, audit log tamper detection,
-                prompt-injection-aware eval rules.
+                resistance on the API surface, prompt-injection-aware eval rules.
               </li>
               <li>
                 <strong className="text-text-primary">Out of scope:</strong>{" "}
-                physical access to the host machine (self-hosted), insider
-                threats at the hosting provider, compromise of your LLM
+                physical access to the host machine (self-hosted), anyone who
+                holds the account Iris runs under (that account can read and
+                change its database and its audit log, which are ordinary files),
+                insider threats at the hosting provider, compromise of your LLM
                 provider&rsquo;s infrastructure, social engineering of your
                 developers.
               </li>
             </ul>
-            <p className="mt-3">
-              The full threat model is a private document reviewed and updated
-              quarterly. A redacted excerpt is available on request, under NDA.
-            </p>
           </section>
 
           <section>
@@ -511,8 +509,8 @@ export default function Security(): React.ReactElement {
             <ul className="mt-3 list-disc space-y-2 pl-6">
               <li>
                 <strong className="text-text-primary">Today:</strong>{" "}
-                security-by-design architecture, signed releases, SBOMs,
-                internal STRIDE threat model.
+                signed releases, an SBOM and build provenance with each one,
+                and the threat model above.
               </li>
               <li>
                 <strong className="text-text-primary">Not today:</strong>{" "}

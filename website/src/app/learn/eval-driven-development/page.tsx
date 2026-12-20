@@ -75,7 +75,7 @@ export default function LearnEDD(): React.ReactElement {
           <div className="rounded-lg border border-border-default bg-surface-primary p-5 text-center">
             <div className="text-2xl font-bold text-iris-400 mb-2">3</div>
             <h3 className="font-semibold text-text-primary mb-1">Score Outputs</h3>
-            <p className="text-xs text-text-secondary">Run the agent. It calls Iris to score each output against your rules.</p>
+            <p className="text-xs text-text-secondary">Run the agent and ask Iris for a verdict on each output, by your rules.</p>
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5 text-center">
             <div className="text-2xl font-bold text-iris-400 mb-2">4</div>
@@ -112,7 +112,7 @@ export default function LearnEDD(): React.ReactElement {
           <VocabularyCard term="Eval Coverage" definition="EDD naturally produces 100% coverage — rules run on every output." href="/learn/eval-coverage" />
           <VocabularyCard term="The Eval Loop" definition="EDD is the starting point. The eval loop is what happens next — continuous iteration." href="/learn/eval-loop" />
           <VocabularyCard term="The Eval Gap" definition="EDD closes the gap by ensuring production uses the same rules as development." href="/learn/eval-gap" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

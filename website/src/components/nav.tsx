@@ -56,13 +56,13 @@ export function Nav(): React.ReactElement {
             <span className="font-display text-[22px] font-bold tracking-tight text-text-primary">Iris</span>
           </Link>
 
-          <div className="hidden items-center gap-1 md:flex">
+          <div className="hidden items-center gap-1 xl:flex">
             {NAV_LINKS.map((l) => (
-              <Link key={l.href} href={l.href} className="rounded-lg px-4 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">{l.label}</Link>
+              <Link key={l.href} href={l.href} className="whitespace-nowrap rounded-lg px-3 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">{l.label}</Link>
             ))}
           </div>
 
-          <div className="hidden items-center gap-2 md:flex">
+          <div className="hidden items-center gap-2 xl:flex">
             <button onClick={toggle} className="rounded-lg p-2.5 text-text-muted transition-colors hover:bg-border-subtle hover:text-text-primary" aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>
               {theme === "dark" ? (
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
@@ -70,11 +70,11 @@ export function Nav(): React.ReactElement {
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
               )}
             </button>
-            <a href="https://github.com/iris-eval/mcp-server" target="_blank" rel="noopener noreferrer" className="rounded-lg px-4 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">GitHub</a>
-            <Link href="/#open-source" className="rounded-lg bg-iris-600 px-5 py-2.5 text-[14px] font-semibold text-white shadow-sm shadow-iris-600/20 transition-all hover:bg-iris-500">Get Started</Link>
+            <a href="https://github.com/iris-eval/mcp-server" target="_blank" rel="noopener noreferrer" className="whitespace-nowrap rounded-lg px-3 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">GitHub</a>
+            <Link href="/#open-source" className="whitespace-nowrap rounded-lg bg-iris-600 px-5 py-2.5 text-[14px] font-semibold text-white shadow-sm shadow-iris-600/20 transition-all hover:bg-iris-500">Get Started</Link>
           </div>
 
-          <button onClick={() => setMobileOpen(!mobileOpen)} className="rounded-lg p-2 text-text-secondary md:hidden" aria-label="Toggle menu" aria-expanded={mobileOpen}>
+          <button onClick={() => setMobileOpen(!mobileOpen)} className="rounded-lg p-2 text-text-secondary xl:hidden" aria-label="Toggle menu" aria-expanded={mobileOpen}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               {mobileOpen ? <path d="M18 6L6 18M6 6l12 12" /> : <path d="M3 12h18M3 6h18M3 18h18" />}
             </svg>
@@ -82,7 +82,7 @@ export function Nav(): React.ReactElement {
         </nav>
 
         {mobileOpen && (
-          <div className="border-t border-border-subtle bg-bg-base px-6 pb-8 md:hidden">
+          <div className="border-t border-border-subtle bg-bg-base px-6 pb-8 xl:hidden">
             <div className="flex flex-col gap-2 pt-4">
               {NAV_LINKS.map((l) => (
                 <Link key={l.href} href={l.href} onClick={() => setMobileOpen(false)} className="rounded-lg px-4 py-3 text-[15px] font-medium text-text-secondary transition-colors hover:bg-border-subtle">{l.label}</Link>

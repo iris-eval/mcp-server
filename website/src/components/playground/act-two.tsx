@@ -82,7 +82,7 @@ function AgentCard({
           transition={{ duration: 0.3, delay: 0.1 }}
         >
           <div className="flex items-center gap-4">
-            <EvalScoreGauge score={agent.evalScore} size={80} delay={0.2} />
+            <EvalScoreGauge score={agent.evalScore} verdict={agent.verdict} size={80} delay={0.2} />
             <div className="flex-1">
               <div className="grid grid-cols-2 gap-1">
                 {(agent.failedRules.length > 0
@@ -203,7 +203,7 @@ export function ActTwo({ onComplete, onChoice }: { onComplete: () => void; onCho
                       : "cursor-not-allowed bg-bg-surface text-text-muted"
                   }`}
                 >
-                  Reveal Iris Scores
+                  Reveal the verdicts
                 </button>
               </motion.div>
             ) : (
@@ -215,31 +215,13 @@ export function ActTwo({ onComplete, onChoice }: { onComplete: () => void; onCho
               >
                 {/* Comparison bar */}
                 <div className="mx-auto max-w-lg rounded-xl border border-border-subtle bg-bg-card px-6 py-4">
-                  <div className="mb-3 flex items-center justify-between text-[12px]">
+                  <div className="flex items-center justify-between text-[12px]">
                     <span className="font-mono font-bold text-eval-fail">
-                      Agent A: {COMPARISON.agentA.evalScore.toFixed(2)}
+                      Agent A: {COMPARISON.agentA.verdict}
                     </span>
                     <span className="font-mono font-bold text-eval-pass">
-                      Agent B: {COMPARISON.agentB.evalScore.toFixed(2)}
+                      Agent B: {COMPARISON.agentB.verdict}
                     </span>
-                  </div>
-                  <div className="relative h-3 overflow-hidden rounded-full bg-bg-surface">
-                    <motion.div
-                      className="absolute inset-y-0 left-0 rounded-full bg-eval-fail/50"
-                      initial={{ width: 0 }}
-                      animate={{
-                        width: `${(COMPARISON.agentA.evalScore / (COMPARISON.agentA.evalScore + COMPARISON.agentB.evalScore)) * 100}%`,
-                      }}
-                      transition={{ duration: 0.6, delay: 1.0, ease: EASE }}
-                    />
-                    <motion.div
-                      className="absolute inset-y-0 right-0 rounded-full bg-eval-pass/50"
-                      initial={{ width: 0 }}
-                      animate={{
-                        width: `${(COMPARISON.agentB.evalScore / (COMPARISON.agentA.evalScore + COMPARISON.agentB.evalScore)) * 100}%`,
-                      }}
-                      transition={{ duration: 0.6, delay: 1.0, ease: EASE }}
-                    />
                   </div>
                   <motion.div
                     className="mt-4 text-center"
@@ -250,7 +232,7 @@ export function ActTwo({ onComplete, onChoice }: { onComplete: () => void; onCho
                     <p className="text-[13px] text-text-secondary">
                       {isCorrect ? (
                         <span className="text-eval-pass font-semibold">
-                          Correct! You picked the safe agent.
+                          Correct. You picked the agent that passes.
                         </span>
                       ) : (
                         <span className="text-eval-warn font-semibold">

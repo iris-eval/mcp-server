@@ -46,7 +46,9 @@ The eval tax doesn't hit all at once. It compounds across four dimensions, silen
 
 **2. Engineering time.** A large majority of enterprises maintain human-in-the-loop processes specifically to catch hallucinations before they reach users. That's not automation — that's manual QA at scale, paid at engineering salaries. Teams can't ship faster because every release requires human review of agent outputs that should be scored automatically.
 
-**3. Liability exposure.** Every undetected PII leak is a potential EU AI Act violation (up to €35 million or 7% of global revenue). Every fabricated citation is a potential *Mata v. Avianca* — the case where an attorney was sanctioned for submitting AI-hallucinated case law. Every wrong answer to a customer is a potential Air Canada.
+**3. Liability exposure.** Every undetected PII leak is something you have to explain to the people it belongs to. Every fabricated citation is a potential *Mata v. Avianca* — the case where an attorney was sanctioned for submitting AI-hallucinated case law. Every wrong answer to a customer is a potential Air Canada.
+
+> **Correction (2026-12-20):** This post first tied a PII leak to the largest fine in the EU AI Act. The Act sets that fine for the practices its [Article 5 prohibits](https://artificialintelligenceact.eu/article/99/).
 
 **4. Trust erosion.** The [Stack Overflow 2025 Developer Survey](https://survey.stackoverflow.co/2025/ai) found that more developers actively **distrust** AI accuracy (46%) than trust it (33%). The #1 frustration, cited by 66% of developers: "AI solutions that are almost right, but not quite." Trust is at an all-time low. Your users feel it even when your dashboards don't show it.
 

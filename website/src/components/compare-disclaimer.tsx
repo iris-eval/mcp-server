@@ -18,7 +18,7 @@ export function CompareDisclaimer({ lastVerified, competitor }: { lastVerified: 
           >
             Report an inaccuracy
           </a>{" "}
-          — we review and update within 48 hours.
+          — we check each report against its source and correct the page.
         </p>
       </div>
     </div>

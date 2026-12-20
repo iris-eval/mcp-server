@@ -10,11 +10,12 @@ export function Install(): React.ReactElement {
             Open Source — Free to Self-Host
           </p>
           <h2 className="mt-4 font-display text-4xl font-extrabold tracking-tight text-text-primary md:text-5xl lg:text-6xl">
-            60 seconds to{" "}
-            <span className="text-gradient">first trace.</span>
+            <span className="block">One command,</span>
+            <span className="block text-gradient">a failure on screen.</span>
           </h2>
           <p className="mt-6 text-lg leading-relaxed text-text-secondary md:text-xl">
-            Install Iris locally and start seeing what your agents are doing.
+            <code className="font-mono text-[0.9em] text-text-primary">npx @iris-eval/mcp-server --demo</code>{" "}
+            opens the dashboard on sample runs. Then add Iris to your own agent.
             Verified on every CI run in {CLIENT_NAMES_VERIFIED.join(", ")}; claimed for{" "}
             {CLIENT_NAMES_CLAIMED.length} more MCP clients from their own documentation —{" "}
             <Link href="/clients" className="font-semibold text-text-accent hover:underline">
