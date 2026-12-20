@@ -94,7 +94,9 @@ The agent gains three tools without any code changes:
 
 **`get_traces`** lets you query the observer's data after the fact, filtered by agent, time range, score, or cost.
 
-The critical detail: Iris runs in its own process. It writes to its own SQLite database at `~/.iris/iris.db`. The agent cannot modify, delete, or selectively omit traces after the fact. The observer's record is independent of the agent's state.
+The critical detail: Iris runs in its own process and writes to its own SQLite database at `~/.iris/iris.db`. No tool rewrites what a stored trace recorded, and a deletion is written to the audit log before it happens. With `log_trace` the agent chooses what it logs; the [Claude Code capture plugin](https://github.com/iris-eval/mcp-server/tree/main/claude-plugin-capture) records each finished turn from the host's side, tool calls and failures included, whether or not the model logs anything.
+
+> **Correction (2026-12-20):** This post first said that an agent cannot delete a trace or leave one out. An agent that holds Iris's tools can delete a trace, and with `log_trace` alone it decides what gets logged. The paragraph above now says what each road records.
 
 For networked deployments where you want the observer even further separated from the agent's environment:
 

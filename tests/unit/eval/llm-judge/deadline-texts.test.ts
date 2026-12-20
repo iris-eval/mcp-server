@@ -114,7 +114,7 @@ describe('each sentence on a rate limit, a key, a provider that cannot be reache
     for (const sentence of [
       'is `IRIS_PROVIDER_ERROR` with `kind: "unreachable"`, which is retryable,',
       'when the judge could not be reached for any citation, `IRIS_JUDGE_FAILED` is retryable.',
-      'An API key the runtime cannot send in a request header (one holding an ASCII control character other than a tab inside it, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space copied with it) is `IRIS_PROVIDER_ERROR` with `kind: "auth"` and no request is made, where it was the internal error with the runtime\'s sentence, which quoted the key when a line break, a carriage return or a NUL was inside it (#1080).',
+      '**Behaviour change:** an API key the runtime cannot send in a request header (one holding an ASCII control character other than a tab inside it, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space copied with it) is `IRIS_PROVIDER_ERROR` with `kind: "auth"` and no request is made, where it was the internal error with the runtime\'s sentence, which quoted the key when a line break, a carriage return or a NUL was inside it (#1080).',
       'A reply whose compressed body arrives whole and cannot be decoded is `malformed_response`, as it was, and now says it could not be decoded (#1081).',
       'The advice of that kind now follows what its message names: for such a reply, or a response that is not JSON or not a JSON object, what stands between this server and the provider; for a reply that ended at its output limit, a higher `max_output_tokens`; for a model that declined, another input or another model; otherwise another model, which it named for every reply. `verify_citations` names that kind in its advice when it fails every citation.',
       'A rate limit is asked again once only where its wait ends before the deadline; otherwise it is answered at once, with the wait the provider named in `retryAfterMs` (none where it named none).',
@@ -187,7 +187,7 @@ describe("the deadline's default is the one every text names", () => {
     expect(read('docs/api-reference.md')).toContain(`| \`per_source_timeout_ms\` | \`number\` | No | Per-URL timeout (default 10000, at most ${MAX_TIMER_MS}) |`);
     expect(read('docs/semantic-citation-verify.md')).toContain(`| Per-URL fetch timeout, at most ${MAX_TIMER_MS}`);
     expect(read('CHANGELOG.md')).toContain(
-      `  - \`timeout_ms\` on \`evaluate_with_llm_judge\` and \`per_source_timeout_ms\` on \`verify_citations\` take at most ${MAX_TIMER_MS.toLocaleString('en-US')} ms, the longest a Node timer waits. A larger value is refused before the tool runs, with a message that names the maximum, where it set a timer that fired after 1 ms and the call ended at once.`,
+      `  - **Behaviour change:** \`timeout_ms\` on \`evaluate_with_llm_judge\` and \`per_source_timeout_ms\` on \`verify_citations\` take at most ${MAX_TIMER_MS.toLocaleString('en-US')} ms, the longest a Node timer waits. A larger value is refused before the tool runs, with a message that names the maximum, where it set a timer that fired after 1 ms and the call ended at once.`,
     );
   });
 });

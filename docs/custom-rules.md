@@ -416,13 +416,16 @@ Final score: `(2.0 + 0.6 + 1.125) / (2 + 1 + 1.5)` = `3.725 / 4.5` = **0.828**
 
 ### Pass/Fail Threshold
 
-`eval.defaultThreshold` (default `0.7`) governs only the legacy `score` gradient; since 0.10.0 it does not decide `passed` (see the API reference, "Scoring and the verdict"). A server reads it from `config.json`. An engine in your own process takes it when you build it:
+No threshold on `score` decides `passed`: the verdict is composed by kind (see the API reference, "Scoring and the verdict"). What makes the risk estimate fail sooner or later is `eval.falsePassCost`, how many wrongly blocked outputs one shipped failure is worth. At the default, `1`, an output fails when its estimated risk is over 0.5. A server reads the setting from `config.json`. An engine in your own process takes it when you build it, in the constructor's third argument, which holds the `eval` settings:
 
 ```typescript
 import { EvalEngine } from '@iris-eval/mcp-server/engine';
 
-const engine = new EvalEngine(0.85); // the gradient's threshold, stricter than 0.7
+// One shipped failure is worth four wrongly blocked outputs: fail when the estimated risk is over 0.2.
+const engine = new EvalEngine(0.7, undefined, { falsePassCost: 4 });
 ```
+
+`eval.defaultThreshold` (default `0.7`), the constructor's first argument, decided `passed` before 0.10.0. It changes neither `score` nor `passed` now: each evaluation records it (`provenance.thresholds.default`, and within `provenance.configHash`).
 
 ### Scoring by Rule Type
 
@@ -656,7 +659,7 @@ type RuleAnswer =
 | `defeated` | The rule could not judge what was sent | A verdict that would pass is `unknown` |
 | `config_invalid` | The rule's own configuration is broken | A verdict that would pass is `unknown` |
 
-`eval.onCriticalSkipped` can make that `unknown` a `fail`, or accept it as a `pass`.
+`onCriticalSkipped` can make that `unknown` a `fail`, or accept it as a `pass`. It is one of the `eval` settings a server reads from `config.json`; an engine you build takes it in the third argument, `new EvalEngine(0.7, undefined, { onCriticalSkipped: 'fail' })`.
 
 ### Example: Add a Completeness Rule
 
