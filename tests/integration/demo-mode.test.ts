@@ -270,18 +270,20 @@ describe('--demo-clear', () => {
  * `--demo` printed its address and exited: spawn() reports a missing
  * command as an 'error' event on the child, after it has returned.
  *
- * Linux only, because that is where the opener can be missing, and because
- * on Windows and macOS this would open a real browser on the machine that
- * runs the suite. PATH is cut down to node's own directory so xdg-open is
- * not found whatever the runner has installed, and CI is unset so the
- * launch is attempted at all.
+ * The opener can be missing on Linux, and there the launch is attempted: CI
+ * is unset, and PATH is cut down to node's own directory so xdg-open is not
+ * found whatever the runner has installed. On Windows and macOS that would
+ * open a real browser on the machine that runs the suite, so the launch is
+ * turned off there, and what is held is that the demo serves without one.
  */
-describe.runIf(process.platform === 'linux')('--demo on a machine with no browser opener', () => {
+describe('--demo on a machine with no browser opener', () => {
   it('prints its address and keeps serving', async () => {
     const dashboardPort = await freePort();
     const env: NodeJS.ProcessEnv = { ...process.env, IRIS_HOME: home, PATH: resolve(process.execPath, '..') };
-    delete env.CI;
-    delete env.IRIS_NO_AUTO_LAUNCH;
+    if (process.platform === 'linux') {
+      delete env.CI;
+      delete env.IRIS_NO_AUTO_LAUNCH;
+    } else env.IRIS_NO_AUTO_LAUNCH = '1';
     const proc = spawn(process.execPath, ['--import', 'tsx', entryPoint, '--demo', '--dashboard-port', String(dashboardPort)], {
       cwd: repoRoot,
       env,
