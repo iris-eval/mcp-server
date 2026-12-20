@@ -34,7 +34,53 @@ const TAGLINE = 'Stop shipping agents on vibes';
 const DISCOVERY_SENTENCE = "Add the config block, restart your client, and every session lists Iris's tools on connect. Iris never intercepts: it runs when your agent calls one of its tools, when a host hook or `iris-eval ingest` hands it a trace, or when you POST one to its HTTP API.";
 const DATA_RESIDENCY = "Nothing leaves your machine unless you turn one of these on: an OpenTelemetry endpoint (IRIS_OTEL_ENDPOINT), which exports traces to the collector you name; the LLM judge with your own key, which sends the text it judges to that provider, and whose citation check fetches the pages an output cites; or a webhook, which posts ids, the verdict and rule names, never the text, to the address you set.";
 
+/*
+ * The one line a listing prints under the name. npm, the MCP Registry, the
+ * bundle and the image label carry it to readers through a release; the
+ * site's manifest goes out from main. The root plugin manifest carries it
+ * too, but the marketplace serves claude-plugin/, which has its own sentence.
+ * It says what happens: a run is sent, a verdict is asked for. A run that is
+ * only logged is stored and not judged (`log_trace`'s `evaluate` defaults to
+ * false), so the line does not say every run is scored.
+ *
+ * The Registry's schema allows a description 100 characters
+ * (schemas/mcp-server.schema.2025-12-11.json, ServerDetail.description).
+ */
+const DESCRIPTION_SENTENCE = 'Send Iris a run and ask for a verdict on quality, safety, and cost.';
+const DESCRIPTION = `${TAGLINE}. ${DESCRIPTION_SENTENCE}`;
+const REGISTRY_DESCRIPTION_MAX = 100;
+
+/** Every file that carries the line word for word, and how to read it out of the file. */
+const DESCRIPTION_CARRIERS = [
+  { path: 'package.json', read: (text) => JSON.parse(text).description },
+  { path: 'server.json', read: (text) => JSON.parse(text).description },
+  { path: 'mcpb/manifest.json', read: (text) => JSON.parse(text).description },
+  { path: '.claude-plugin/plugin.json', read: (text) => JSON.parse(text).description },
+  {
+    path: 'Dockerfile',
+    // The label goes on to say what the image holds; it must open with the line.
+    read: (text) => {
+      const m = /org\.opencontainers\.image\.description="([^"]*)"/.exec(text);
+      return m && m[1].startsWith(`${DESCRIPTION} `) ? DESCRIPTION : m?.[1];
+    },
+  },
+];
+
 export async function generate() {
+  if (DESCRIPTION.length > REGISTRY_DESCRIPTION_MAX) {
+    throw new Error(
+      `Brand generator: the description is ${DESCRIPTION.length} characters; the MCP Registry allows ${REGISTRY_DESCRIPTION_MAX}`,
+    );
+  }
+  for (const carrier of DESCRIPTION_CARRIERS) {
+    const found = carrier.read(await readFile(resolve(root, carrier.path), 'utf-8'));
+    if (found !== DESCRIPTION) {
+      throw new Error(
+        `Brand generator: ${carrier.path} should carry the description "${DESCRIPTION}", got "${found ?? '(none)'}"`,
+      );
+    }
+  }
+
   // Cross-check: package.json.description should start with the tagline.
   const pkgRaw = await readFile(resolve(root, 'package.json'), 'utf-8');
   const pkg = JSON.parse(pkgRaw);
@@ -46,6 +92,7 @@ export async function generate() {
 
   return {
     tagline: TAGLINE,
+    description: DESCRIPTION,
     categoryName: 'Agent Eval',
     coinedTerms: [
       'Eval Tax',

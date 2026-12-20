@@ -11,7 +11,7 @@
 The list's own format: owner/repo as the link text, the Glama score badge, then the scope icons from the list's legend, then the description.
 
 ```markdown
-- [iris-eval/mcp-server](https://github.com/iris-eval/mcp-server) [![iris-eval/mcp-server MCP server](https://glama.ai/mcp/servers/iris-eval/mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/iris-eval/mcp-server) 📇 🏠 🍎 🪟 🐧 - {{tagline}}: scores every agent output for quality, safety, and cost. Detects PII, credentials and prompt injection, checks grounding and tool use, compares runs with confidence intervals, and publishes the measured accuracy of its rules. Optional LLM judge and local SQLite dashboard.
+- [iris-eval/mcp-server](https://github.com/iris-eval/mcp-server) [![iris-eval/mcp-server MCP server](https://glama.ai/mcp/servers/iris-eval/mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/iris-eval/mcp-server) 📇 🏠 🍎 🪟 🐧 - {{tagline}}: send Iris a run and ask for a verdict on quality, safety, and cost. Rules for PII, credentials, prompt injection, grounding and tool use; compares runs with confidence intervals; publishes the measured accuracy of its rules. Optional LLM judge and local SQLite dashboard.
 ```
 
 ## Why the line carries no numbers

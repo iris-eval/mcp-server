@@ -1,6 +1,6 @@
 # iris-eval
 
-`npx iris-eval` starts [Iris](https://iris-eval.com), the MCP server that scores every agent output for quality, safety and cost.
+`npx iris-eval` starts [Iris](https://iris-eval.com), an MCP server: send it an agent run and ask for a verdict on quality, safety and cost.
 
 This package only launches the server. The server, its documentation and its releases are [`@iris-eval/mcp-server`](https://www.npmjs.com/package/@iris-eval/mcp-server), which this package installs at its latest release.
 
