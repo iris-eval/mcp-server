@@ -746,6 +746,10 @@ engine.registerRule('safety', {
     };
   },
 });
+
+const result = await engine.evaluate('safety', { output: 'The build log is at https://internal.example.com/jobs/7.' });
+result.passed; // false: the rule declares `critical: true`
+result.critical_failures; // ['no_internal_urls']
 ```
 
 The rule lasts as long as that engine does, and `critical: true` makes its failure fail the verdict.

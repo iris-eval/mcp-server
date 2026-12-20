@@ -74,6 +74,19 @@ function typesOnThePage(): string {
     'export const bundle: Page.EvalType = type;',
     'declare const engine: Package.EvalEngine;',
     'export const called: Page.Engine = engine;',
+    // An optional field the package does not have is assignable either way, so the names are held by themselves, and those of the entries of a list.
+    'type Names<T> = T extends unknown ? keyof T : never;',
+    'type Entry<T, K extends keyof T> = NonNullable<T[K]> extends ReadonlyArray<infer E> ? E : NonNullable<T[K]>;',
+    'type Invented<OnThePage, InThePackage> = Exclude<Names<OnThePage>, Names<InThePackage>>;',
+    'export const invented: Record<',
+    '  | Invented<Page.EvalRule, Package.EvalRule>',
+    '  | Invented<Page.EvalContext, Package.EvalContext>',
+    '  | Invented<Page.RuleAnswer, Package.RuleAnswer>',
+    "  | Invented<Entry<Page.EvalContext, 'toolCalls'>, Entry<Package.EvalContext, 'toolCalls'>>",
+    "  | Invented<Entry<Page.EvalContext, 'tools'>, Entry<Package.EvalContext, 'tools'>>",
+    "  | Invented<Entry<Page.EvalContext, 'tokenUsage'>, Entry<Package.EvalContext, 'tokenUsage'>>,",
+    '  never',
+    '> = {};',
   ].join('\n');
 }
 
@@ -178,7 +191,7 @@ describe('the pages that teach a rule written in code', () => {
 
     it('a failing result fails the verdict where the rule declares `critical: true`, and only reports where it does not', async () => {
       const stated = (await Promise.all(EXAMPLES.filter((e) => /^[\w.?]+; \/\/ /m.test(e.code)).map((e) => run(e.code, () => engineModule)))).flatMap((r) => r.stated.map(([expression]) => expression));
-      expect(stated).toEqual(['row?.passed', 'result.passed', 'result.critical_failures', 'row?.message']);
+      expect(stated).toEqual(['row?.passed', 'result.passed', 'result.critical_failures', 'row?.message', 'result.passed', 'result.critical_failures']);
 
       const hipaa = EXAMPLES.find((e) => e.file.endsWith('/rules/hipaa.ts'));
       const { exported } = await run(hipaa?.code ?? '', () => engineModule);
@@ -234,6 +247,15 @@ describe('what docs/custom-rules.md says of a rule written in code', () => {
       expect(await state(skipClass, CLEAN), skipClass).toBe('unknown');
       // Where another rule fails the verdict, it is a failure.
       expect(await state(skipClass, 'Her social security number is 412-68-9023.'), skipClass).toBe('fail');
+    }
+  });
+});
+
+describe('a TypeScript block on these two pages', () => {
+  it('that uses the engine imports it, so that it is one of the blocks compiled and run here', () => {
+    for (const page of ['docs/custom-rules.md', 'docs/architecture.md']) {
+      const unread = blocksOf(page).filter((code) => /\bnew EvalEngine\(|\bengine\.(?:registerRule|evaluate)\(/.test(code) && !code.includes(`'${ENGINE}'`));
+      expect(unread, page).toEqual([]);
     }
   });
 });
