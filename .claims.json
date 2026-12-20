@@ -5324,8 +5324,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-20T17:46:57.475Z",
-  "generatedFromCommit": "cf93e062",
+  "generatedAt": "2026-12-20T17:58:43.795Z",
+  "generatedFromCommit": "1053edb3",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5394,16 +5394,16 @@
   },
   "maintenance": {
     "issues": {
-      "closedAsCompleted": 8,
-      "closedAsNotPlanned": 0,
-      "closedInWindow": 8,
-      "medianHoursToClose": 54.8,
-      "openNow": 16,
-      "p75HoursToClose": 520.6
+      "closedAsCompleted": 79,
+      "closedAsNotPlanned": 1,
+      "closedInWindow": 80,
+      "medianHoursToClose": 15.1,
+      "openNow": 33,
+      "p75HoursToClose": 141.6
     },
     "method": "GitHub REST /repos/iris-eval/mcp-server/issues, unauthenticated; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
     "repo": "iris-eval/mcp-server",
-    "sampledAt": "2026-09-04T03:08:56.327Z",
+    "sampledAt": "2026-12-20T17:58:36.100Z",
     "source": "live",
     "windowDays": 90
   },
@@ -10661,22 +10661,23 @@
     "playwrightE2E": {
       "browsers": [
         "chromium",
-        "firefox"
+        "firefox",
+        "webkit"
       ],
       "failed": null,
       "passed": null,
-      "total": 51
+      "total": 52
     },
-    "totalCombined": 5371,
+    "totalCombined": 6597,
     "vitestDashboard": {
       "failed": 0,
-      "passed": 443,
-      "total": 443
+      "passed": 448,
+      "total": 448
     },
     "vitestRoot": {
       "failed": 0,
-      "passed": 4877,
-      "total": 4877
+      "passed": 6097,
+      "total": 6097
     }
   },
   "version": {
