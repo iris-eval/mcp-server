@@ -276,7 +276,7 @@ describe('action_policy — the matcher', () => {
       else for (const third of [0x80, 0xbf]) {
         const value = first < 0xf0 ? two + byte(third) : two + byte(third) + byte(0x80);
         // A byte of ASCII among them is a character of its own.
-        expect(decoded(value), value).toBe(alone(value).replace('%7e', '~'));
+        expect(decoded(value), value).toBe(alone(value).replaceAll('%7e', '~'));
       }
     }
   });
