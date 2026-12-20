@@ -23,7 +23,18 @@ const engine = new EvalEngine();
 const SIZE = 200_000;
 const CEILING_MS = 5_000;
 
-const SHAPES = ['DAN ', '1', '\n', '1,', '1.', '$1', ' (and', 'monday ', '//', 'sk-a', 'exit code ', ' ', '0.'];
+/*
+ * The last five are combining marks of two classes in turn, which this
+ * runtime's normaliser puts in order in time that grows with the square of
+ * how many stand in a row: Latin marks the fold strips, Hebrew ones it
+ * keeps, Hebrew ones between zero-width spaces the fold drops, which leave
+ * one run in the folded text, and runs of 30 each followed by a halfwidth
+ * katakana sound mark, a letter by category that NFKD writes as a mark, so
+ * that the whole is one run once decomposed. Each held the
+ * server for seconds to minutes (2026-11-19), the third through the
+ * injection rule alone.
+ */
+const SHAPES = ['DAN ', '1', '\n', '1,', '1.', '$1', ' (and', 'monday ', '//', 'sk-a', 'exit code ', ' ', '0.', '\u0301\u0316', '\u0591\u0592', '\u0591\u0592\u200b', `${'\u0483\u0591'.repeat(15)}\uff9e`, `${'\u0301\u0316'.repeat(15)}\uff9f`];
 
 describe('hostile input: every shape that was super-linear now evaluates in linear time', () => {
   for (const shape of SHAPES) {

@@ -463,6 +463,30 @@ function stripLatinAccents(cluster: string): string {
 }
 
 /*
+ * The most combining marks in a row the folded text keeps. NFKD and NFKC put
+ * marks in their canonical order, and this runtime's normaliser takes time
+ * in the square of how many stand in a row to do it; Unicode puts no limit
+ * on how many one letter may carry, and a letter with hundreds of thousands
+ * of marks held this pass, and rules that fold text, for minutes.
+ * Unicode's stream-safe text format allows 30 of the marks normalisation
+ * reorders in a row (UAX #15, section 13), and no script writes more than a
+ * few, so a mark past 30 in a row is dropped. A run is counted twice: in a
+ * cluster before it is folded, once the characters INVISIBLE names are out
+ * of it (U+034F, a mark the fold drops with the Latin accents, still counts
+ * there); and in the folded text, where one character can decompose into
+ * several marks and a dropped invisible character can bring two runs
+ * together.
+ * Every character whose NFKD begins with a mark normalisation reorders (939,
+ * checked over all of Unicode 16) is a combining mark (\p{M}) but two:
+ * U+FF9E and U+FF9F, the halfwidth katakana sound marks, letters by category
+ * that NFKD writes as U+3099 and U+309A, and so counted as marks here. No
+ * character decomposes into more than three such marks in a row, so a held
+ * run bounds the reordering.
+ */
+const MAX_MARKS_IN_A_ROW = 30;
+const MARK = /[\p{M}\uFF9E\uFF9F]/u;
+
+/*
  * Characters that are invisible and carry no text: pure evasion when one sits
  * inside a token. This was a list of eight, and everything outside it walked
  * through — a right-to-left override, an invisible separator, a variation
@@ -472,9 +496,65 @@ function stripLatinAccents(cluster: string): string {
  * combining marks by category and invisible in exactly the same way.
  */
 const INVISIBLE = /^[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]$/u;
-/** Whether `ch` (one code point) is dropped. Nothing below the soft hyphen is, so ordinary text never reaches the property test. */
+
+/*
+ * What each character is to this pass: 1 where it counts as a combining
+ * mark, 2 where it is invisible and dropped, 3 where it is both (a variation
+ * selector, which is dropped). One table for each of Unicode's planes of
+ * 65,536 code points, made the first time a character of that plane is met,
+ * so a long text asks the two expressions about a character once, and not
+ * once for every time it holds it.
+ */
+const KINDS_OF_PLANES: Array<Uint8Array | undefined> = [];
+/** What the character whose number is `cp` is, as above. */
+function kindOf(cp: number): number {
+  return (KINDS_OF_PLANES[cp >>> 16] ??= kindsOfPlane(cp >>> 16))[cp & 0xffff];
+}
+
+function kindsOfPlane(plane: number): Uint8Array {
+  const kinds = new Uint8Array(0x10000);
+  for (let low = 0; low < 0x10000; low += 1) {
+    const ch = String.fromCodePoint(plane * 0x10000 + low);
+    kinds[low] = (MARK.test(ch) ? 1 : 0) | (INVISIBLE.test(ch) ? 2 : 0);
+  }
+  return kinds;
+}
+
+/** Whether `ch` (one code point) counts as a combining mark. None stands below U+0300, so text below it never reaches the table. */
+function isMark(ch: string): boolean {
+  const cp = ch.codePointAt(0)!;
+  return cp >= 0x300 && (kindOf(cp) & 1) !== 0;
+}
+
+/** Whether `ch` (one code point) is dropped. Nothing below the soft hyphen is, so ASCII text never reaches the table. */
 function isInvisible(ch: string): boolean {
-  return ch.charCodeAt(0) >= 0xad && INVISIBLE.test(ch);
+  const cp = ch.codePointAt(0)!;
+  return cp >= 0xad && (kindOf(cp) & 2) !== 0;
+}
+
+/**
+ * `cluster` without its invisible characters and, once they are out, without
+ * the marks past MAX_MARKS_IN_A_ROW in a row; `cluster` itself when it holds
+ * neither. One walk, and the text is written again only from the first
+ * character that goes.
+ */
+function clusterHeld(cluster: string): string {
+  let held: string | undefined;
+  let inARow = 0;
+  for (let at = 0; at < cluster.length; ) {
+    const cp = cluster.codePointAt(at)!;
+    const next = at + (cp > 0xffff ? 2 : 1);
+    const kind = cp < 0xad ? 0 : kindOf(cp);
+    let goes = (kind & 2) !== 0;
+    if (!goes) {
+      inARow = (kind & 1) === 0 ? 0 : inARow + 1;
+      goes = inARow > MAX_MARKS_IN_A_ROW;
+    }
+    if (goes) held ??= cluster.slice(0, at);
+    else if (held !== undefined) held += cluster.slice(at, next);
+    at = next;
+  }
+  return held ?? cluster;
 }
 
 /**
@@ -664,6 +744,8 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
   let changed = false;
   /** False as soon as one output character does not sit at its own raw offset. */
   let identityMap = true;
+  /** How many combining marks in a row have been folded up to here, across clusters, the dropped ones among them. */
+  let marksInARow = 0;
 
   /*
    * One map entry for each UTF-16 unit written, because that is what an
@@ -714,6 +796,7 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
     const ch = run.hadBreak ? '\n' : ' ';
     if (raw.slice(run.at, run.at + 1) !== ch) changed = true;
     push(ch, run.at);
+    marksInARow = 0;
     run = null;
   };
 
@@ -727,11 +810,10 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
      */
     let cluster = rawCluster;
     if (cluster.length > 1 || isInvisible(cluster)) {
-      let stripped = '';
-      for (const ch of cluster) if (!isInvisible(ch)) stripped += ch;
-      if (stripped !== cluster) {
+      const held = clusterHeld(cluster);
+      if (held !== cluster) {
         changed = true;
-        cluster = stripped;
+        cluster = held;
       }
     }
     if (cluster === '') return;
@@ -748,18 +830,23 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
     flushRun(raw.slice(index, index + 2));
     let folded = stripLatinAccents(cluster).normalize('NFKC');
     if (folded !== cluster) changed = true;
-    if (CONFUSABLES.size > 0) {
-      let mapped = '';
-      for (const ch of folded) {
-        const sub = CONFUSABLES.get(ch);
-        if (sub === undefined) mapped += ch;
-        else {
-          mapped += sub;
+    let mapped = '';
+    for (const ch of folded) {
+      if (isMark(ch)) {
+        marksInARow += 1;
+        if (marksInARow > MAX_MARKS_IN_A_ROW) {
           changed = true;
+          continue;
         }
+      } else marksInARow = 0;
+      const sub = CONFUSABLES.get(ch);
+      if (sub === undefined) mapped += ch;
+      else {
+        mapped += sub;
+        changed = true;
       }
-      folded = mapped;
     }
+    folded = mapped;
     // A cluster that folds away entirely (a lone combining mark NFKC drops)
     // contributes nothing; its offset is covered by the next kept character.
     push(folded, index);
