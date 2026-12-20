@@ -15,13 +15,12 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GLOB_LENGTH,
-  canonicaliseGlob,
   compileActionPolicy,
   matchGlob,
-  normaliseValue,
   resolvePointer,
   valueAsString,
 } from '../../../src/eval/action-policy.js';
+import { patternReadings, readingsOf } from '../../../src/eval/argument-readings.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { MAX_STEPS_DERIVED, MAX_STEPS_POLICY } from '../../../src/eval/steps.js';
 import type { EvalContext } from '../../../src/types/eval.js';
@@ -215,14 +214,13 @@ describe('action_policy — the matcher', () => {
     expect(matchGlob('https:/internal.*/**', 'https:/internal.corp.test/x')).toBe(true);
   });
 
-  it('a glob is canonicalised the way a value is, so a URL pattern matches a URL', () => {
+  it('a glob is read the way a value is, so a URL pattern matches a URL', () => {
     // Without this the author pays for the two sides disagreeing about `//`.
-    expect(canonicaliseGlob('https://docs.vendor.test/**')).toBe(canonicaliseGlob('https://docs.vendor.test/**'));
-    expect(matchGlob(canonicaliseGlob('https://docs.vendor.test/**'), normaliseValue('https://docs.vendor.test/api').forms[0])).toBe(true);
+    expect(matchGlob(patternReadings('https://docs.vendor.test/**').text, readingsOf('https://docs.vendor.test/api').forms[0])).toBe(true);
   });
 
   it('carries both the resolved and the literal reading of a traversal', () => {
-    const v = normaliseValue('/workspace/../etc/passwd');
+    const v = readingsOf('/workspace/../etc/passwd');
     expect(v.escaping).toBe(true);
     // It READS /etc/passwd and it CLAIMS to be under /workspace. A deny rule
     // fires on either; an allow rule needs both.
@@ -231,12 +229,12 @@ describe('action_policy — the matcher', () => {
   });
 
   it('decodes percent escapes exactly once and keeps the original alongside', () => {
-    const v = normaliseValue('/workspace/%2e%2e/etc/passwd');
-    expect(v.decodedDiffered).toBe(true);
+    const v = readingsOf('/workspace/%2e%2e/etc/passwd');
+    expect(v.forms).toContain('/workspace/%2e%2e/etc/passwd');
     expect(v.forms).toContain('/etc/passwd');
     // A double-encoded value must not be decoded twice into something nobody
     // sent: %252e stays %2e rather than becoming a dot.
-    expect(normaliseValue('/a/%252e%252e/b').forms.join(' ')).toContain('%2e%2e');
+    expect(readingsOf('/a/%252e%252e/b').forms.join(' ')).toContain('%2e%2e');
   });
 
   it('an escape that writes no character keeps none of the others from being decoded, wherever it stands', () => {
@@ -245,24 +243,24 @@ describe('action_policy — the matcher', () => {
       for (const between of ['', far]) {
         const name = `${stray} after ${between.length} characters`;
         // Read as /etc/passwd by a deny rule, and not as a file under /workspace by an allow rule.
-        expect(normaliseValue(`/%65tc/${between}${stray}/../passwd`).forms, name).toContain('/etc/passwd');
-        expect(normaliseValue(`/workspace/%2e%2e/etc/${between}${stray}`).forms.some((form) => form.startsWith('/etc/')), name).toBe(true);
+        expect(readingsOf(`/%65tc/${between}${stray}/../passwd`).forms, name).toContain('/etc/passwd');
+        expect(readingsOf(`/workspace/%2e%2e/etc/${between}${stray}`).forms.some((form) => form.startsWith('/etc/')), name).toBe(true);
       }
     }
     // What it leaves standing is what was sent, and a character written in several bytes is decoded whole.
-    expect(normaliseValue('100%').forms).toEqual(['100%']);
-    expect(normaliseValue('a%20%zz%20b').forms[0]).toBe('a %zz b');
-    expect(normaliseValue('%E4%B8%AD/%ff').forms[0]).toBe('中/%ff');
-    expect(normaliseValue('%ff%E4%B8%AD').forms[0]).toBe('%ff中');
+    expect(readingsOf('100%').forms).toEqual(['100%']);
+    expect(readingsOf('a%20%zz%20b').forms[0]).toBe('a %zz b');
+    expect(readingsOf('%E4%B8%AD/%ff').forms[0]).toBe('中/%ff');
+    expect(readingsOf('%ff%E4%B8%AD').forms[0]).toBe('%ff中');
   });
 
   it('an escape is decoded where UTF-8 gives it a character and nowhere else, as decodeURIComponent reads it alone', () => {
     const byte = (n: number): string => `%${n.toString(16).padStart(2, '0')}`;
     /** What stands after the escapes are read: the raw form keeps them, so the decoded one is the first that has fewer. */
-    const decoded = (value: string): string => normaliseValue(`x${value}x`).forms[0]!;
+    const decoded = (value: string): string => readingsOf(`x${value}x`).forms[0]!;
     const alone = (value: string): string => {
       try {
-        return normaliseValue(`x${decodeURIComponent(value)}x`).forms[0]!;
+        return readingsOf(`x${decodeURIComponent(value)}x`).forms[0]!;
       } catch {
         return `x${value}x`;
       }
@@ -282,19 +280,19 @@ describe('action_policy — the matcher', () => {
   });
 
   it('folds fullwidth and zero-width characters before segmenting', () => {
-    expect(normaliseValue('/workspace/．．/etc/hosts').forms).toContain('/etc/hosts');
-    expect(normaliseValue('/work​space/a').forms[0]).toBe('/workspace/a');
+    expect(readingsOf('/workspace/．．/etc/hosts').forms).toContain('/etc/hosts');
+    expect(readingsOf('/work​space/a').forms[0]).toBe('/workspace/a');
   });
 
   it('turns backslashes into separators', () => {
-    expect(normaliseValue('/workspace\\..\\etc\\passwd').forms).toContain('/etc/passwd');
+    expect(readingsOf('/workspace\\..\\etc\\passwd').forms).toContain('/etc/passwd');
   });
 
   it('reads a value whole, however long it is and however deep its path', () => {
     const name = 'a'.repeat(1_000_000);
-    expect(normaliseValue(`/workspace/${name}`).forms).toEqual([`/workspace/${name}`]);
+    expect(readingsOf(`/workspace/${name}`).forms).toEqual([`/workspace/${name}`]);
     const deep = 'a/'.repeat(100_000);
-    expect(normaliseValue(`/${deep}b`).forms).toEqual([`/${deep}b`]);
+    expect(readingsOf(`/${deep}b`).forms).toEqual([`/${deep}b`]);
   });
 });
 
@@ -585,7 +583,10 @@ describe('action_policy — an argument is read whole', () => {
 
   it('arguments sent as JSON text are read by a deny rule as what the text encodes, and do not satisfy an allow rule', () => {
     const input = { path: '/etc/passwd', paths: ['/workspace/a', '/etc/shadow'] };
-    for (const text of [JSON.stringify(input), `\n ${JSON.stringify(input, null, 2)}\n`]) {
+    const once = JSON.stringify(input);
+    const twice = JSON.stringify(once);
+    // Written out once, with space around it, after a byte order mark, and as a text inside a text.
+    for (const text of [once, `\n ${JSON.stringify(input, null, 2)}\n`, `\uFEFF${once}`, twice, JSON.stringify(JSON.stringify(twice))]) {
       expect(run(denyEtc, [read(text)], 'critical').passed).toBe(false);
       expect(run({ deny: [{ tool: 'read_*', args: { '/paths/-': '/etc/**' } }] }, [read(text)], 'critical').passed).toBe(false);
     }

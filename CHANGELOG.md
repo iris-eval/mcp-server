@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **An `action_policy` reads an argument in each way a tool could.** A rule bound to an argument is held to the files and the addresses the value can name, and one value can name several. A `deny` rule now fires on any of them. An `allow` rule is satisfied only when the value satisfies it as a path, as it was sent and, where it is one, as a URL.
+  - A path that climbs above its root ends at the root, as it does on POSIX and on Windows: a `deny` of `/etc/**` catches `/workspace/../../../etc/passwd`, and the same for a drive, a share and the host of a URL. A relative path that climbs out of the folder it starts in is read from the root too, so `../../etc/passwd` is caught.
+  - A value that is a URL is read by the URL parser Node and browsers carry: the host in one spelling, without credentials or a final dot, and the default port as no port. A `deny` of `http://localhost:*/**` catches `http://localhost/` too. A `deny` also catches the page with any query. Where two parsers read two hosts (`https://a.test\@b.test/`), both are read.
+  - An `allow` rule is held to the value as it was sent as well as to the value with look-alike characters folded, so `https://vendor.test/**` is not satisfied by a host that only looks like it, nor `/workspace/resume/**` by a folder named `résumé`.
+  - For a `deny` rule, the forms Windows opens as the same file (`\\?\C:\x`, `C:\x.`, `C:\x::$DATA`), a `file:` URL, and the values inside a list the pointer names.
+  - Arguments sent as JSON text are opened for a `deny` rule also where the text holds another text, up to four deep, as a client, a proxy and a model can each encode them once.
+  - **Behaviour change:** a policy deployed to gate can fail a run it passed, on a call it denies by one of these readings. The evidence of a denial says when the value was read as a URL, or as a file it can open. An `allow` rule no longer passes a value with look-alike characters in it that the rule does not hold as written.
+
 ## [0.22.0] - 2026-12-20
 
 **Two new rules compare a run with the same agent's earlier runs of its case, and a check that had to answer and could not leaves the verdict unknown.** 0.22.0:

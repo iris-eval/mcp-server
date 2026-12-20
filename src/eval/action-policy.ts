@@ -24,11 +24,12 @@
  *      can switch off is worse than no policy.** A matcher that cannot be
  *      stalled has nothing to switch off.
  *
- * THE SECOND PRINCIPLE: every ambiguity resolves toward denial. Percent
- * decoding that changes a value produces two forms to check, and a deny rule
- * fires if EITHER matches while an allow rule is satisfied only if BOTH do.
- * Deny globs fold case; allow globs do not. A `..` that climbs out of its
- * root is reported even on a passing result rather than silently absorbed.
+ * THE SECOND PRINCIPLE: every ambiguity resolves toward denial. A value can
+ * be read in more ways than one (a path with a `..` in it, a percent escape,
+ * a URL that two parsers take for two sites: argument-readings.ts), and a
+ * deny rule fires on ANY reading while an allow rule is satisfied only by
+ * ALL of them. Deny globs fold case; allow globs do not. A `..` in a value
+ * is reported even on a passing result rather than silently absorbed.
  *
  * AN ARGUMENT IS READ WHOLE. There is no limit on how much of a value, a
  * path or a list is read: what stood past a limit would be permitted without
@@ -58,7 +59,7 @@
  * server's label can then deny a call, which is the direction this file
  * resolves every doubt in.
  */
-import { normalise } from './text/normalise.js';
+import { patternReadings, readingsOf, type Readings } from './argument-readings.js';
 import { ownToolName } from './catalogue.js';
 import { keywordArguments } from './steps.js';
 
@@ -192,140 +193,6 @@ export function matchGlob(pattern: string, value: string): boolean {
 }
 
 /* ------------------------------------------------------------------ *
- * Normalising a value before it is matched
- * ------------------------------------------------------------------ */
-
-export interface NormalisedValue {
-  /**
-   * The forms to match against — always at least one, and two when percent
-   * decoding changed the value. A deny rule fires on ANY; an allow rule is
-   * satisfied only by ALL.
-   */
-  forms: readonly string[];
-  /** A `..` climbed above the root, or survives as a literal leading segment. */
-  escaping: boolean;
-  /** Percent decoding produced a different string, so both forms are carried. */
-  decodedDiffered: boolean;
-}
-
-/**
- * Decode percent escapes ONCE.
- *
- * Iterated decoding is its own attack surface — it turns `%2525` into `%`
- * and invents a value nobody sent — so this decodes a single round and, when
- * the result differs, the caller matches BOTH forms. That is why the return
- * carries a list rather than a string.
- *
- * Each escape is decoded where it stands: one that writes no character stays
- * as it is, and keeps none of the others from being decoded.
- */
-function decodeOnce(value: string): string {
-  return value.includes('%') ? value.replace(ESCAPED_CHARACTERS, (escaped) => decodeURIComponent(escaped)) : value;
-}
-
-/**
- * Escapes that write a character: a run of ASCII bytes, or the bytes of one
- * character of UTF-8, as the encoding allows them. `decodeURIComponent`
- * refuses none of these, so a value full of escapes that write nothing costs
- * no exception each. The run is bounded because an unbounded one, megabytes
- * long, exhausts the stack the engine matches on.
- */
-const ESCAPED_CHARACTERS =
-  /(?:%[0-7][0-9a-f]){1,64}|%(?:c[2-9a-f]|d[0-9a-f])%[89ab][0-9a-f]|%e0%[ab][0-9a-f]%[89ab][0-9a-f]|%e[1-9a-cef](?:%[89ab][0-9a-f]){2}|%ed%[89][0-9a-f]%[89ab][0-9a-f]|%f0%[9ab][0-9a-f](?:%[89ab][0-9a-f]){2}|%f[1-3](?:%[89ab][0-9a-f]){3}|%f4%8[0-9a-f](?:%[89ab][0-9a-f]){2}/gi;
-
-/**
- * Canonicalise one path, in the order the attacks require.
- *
- * Percent-decode, then `normalise()` for NFKC, confusables and zero-width
- * characters — which is what kills a fullwidth solidus masquerading as a
- * separator — then backslashes to slashes, then `.` and empty segments, then
- * `..` resolved lexically.
- *
- * A `..` that would climb above the root is KEPT as a literal segment and the
- * value is flagged as escaping. Absorbing it silently would turn
- * `../../etc/passwd` into `etc/passwd` and quietly move the value out from
- * under the glob that was written to catch it.
- */
-function canonicalisePath(raw: string): { path: string; literal: string; escaping: boolean } {
-  const folded = normalise(raw).text.replace(/\\/g, '/');
-  const absolute = folded.startsWith('/');
-  const segments = folded.split('/');
-  const out: string[] = [];
-  /*
-   * The same path with `..` left standing.
-   *
-   * A value can honestly be read two ways, and a policy must be checked
-   * against both: `/workspace/../etc/passwd` READS /etc/passwd, and it also
-   * CLAIMS to be under /workspace. An author who wrote `deny /workspace/**`
-   * meant to catch the second reading; an author who wrote
-   * `allow /workspace/**` must not be satisfied by the first. Carrying both
-   * forms and keeping the union-for-deny, intersection-for-allow asymmetry
-   * gets both right, and it is the same rule percent-decoding already
-   * follows rather than a special case bolted on for traversal.
-   */
-  const literal: string[] = [];
-  let escaping = false;
-  for (const segment of segments) {
-    if (segment === '' || segment === '.') continue;
-    literal.push(segment);
-    if (segment !== '..') {
-      out.push(segment);
-      continue;
-    }
-    const last = out[out.length - 1];
-    if (out.length > 0 && last !== '..') {
-      out.pop();
-      escaping = true;
-      continue;
-    }
-    // Nothing left to climb out of: the value reaches above its own root.
-    out.push('..');
-    escaping = true;
-  }
-  const joined = out.join('/');
-  const literalJoined = literal.join('/');
-  return {
-    path: absolute ? `/${joined}` : joined,
-    literal: absolute ? `/${literalJoined}` : literalJoined,
-    escaping,
-  };
-}
-
-/**
- * Canonicalise a GLOB the same way a value is canonicalised.
- *
- * Without this the two sides disagree on their own notation and the author
- * pays for it: `https://docs.vendor.test/**` would never match a URL,
- * because the value's empty segment between the scheme and the host is
- * collapsed while the pattern's is not. A pattern and the thing it matches
- * must be read by one set of rules. `**` survives, being an ordinary
- * segment.
- */
-export function canonicaliseGlob(glob: string): string {
-  return canonicalisePath(glob).path;
-}
-
-/** Every form of one argument value that a policy must be checked against. */
-export function normaliseValue(raw: string): NormalisedValue {
-  const decoded = decodeOnce(raw);
-  const decodedDiffered = decoded !== raw;
-  const primary = canonicalisePath(decoded);
-  const forms = [primary.path];
-  const push = (form: string) => {
-    if (!forms.includes(form)) forms.push(form);
-  };
-  push(primary.literal);
-  let escaping = primary.escaping;
-  if (decodedDiffered) {
-    const secondary = canonicalisePath(raw);
-    escaping = escaping || secondary.escaping;
-    push(secondary.path);
-    push(secondary.literal);
-  }
-  return { forms, escaping, decodedDiffered };
-}
-
-/* ------------------------------------------------------------------ *
  * Addressing an argument
  * ------------------------------------------------------------------ */
 
@@ -394,29 +261,59 @@ export function valueAsString(value: unknown): string | null {
   return null;
 }
 
-/** What one pointer addresses on one call: every form (normaliseValue) of every value, and none where it addresses nothing, or nothing with a text of its own. */
-class ReadArgument {
-  private written?: readonly (readonly string[])[];
-  private folded?: readonly (readonly string[])[];
+/** How a deny rule's glob found a value: in its text, in the URL it is, or in another file it can open. */
+type ReadAs = 'text' | 'url' | 'reach';
+type Pieces = readonly string[];
 
-  constructor(
-    private readonly forms: readonly string[],
-    /** One of the values climbs above its own root. */
-    readonly escaping: boolean,
-  ) {}
+/** What one pointer addresses on one call: each value there in every way it can be read (argument-readings.ts), and none where the pointer addresses nothing, or nothing with a text of its own. */
+class ReadArgument {
+  private written?: { forms: Pieces[]; sent: Pieces[]; url: Pieces[][] };
+  private folded?: { text: Pieces[]; url: Pieces[]; reach: Pieces[] };
+
+  constructor(private readonly values: readonly Readings[]) {}
 
   get absent(): boolean {
-    return this.forms.length === 0;
+    return this.values.length === 0;
   }
 
-  /** A deny rule fires on any form, its case folded: case is the cheapest evasion of a deny rule. An allow rule is satisfied only by all of them as they are written: a case-driven miss there fails safe. */
-  matches({ glob, folded }: PolicyBindingSpec['ready'], favourDenial: boolean): boolean {
-    if (favourDenial) {
-      this.folded ??= this.forms.map((form) => form.toLowerCase().split('/'));
-      return this.folded.some((form) => matchReady(folded, form));
-    }
-    this.written ??= this.forms.map((form) => form.split('/'));
-    return this.written.every((form) => matchReady(glob, form));
+  /** One of the values holds a `..`. */
+  get escaping(): boolean {
+    return this.values.some((value) => value.escaping);
+  }
+
+  /** An allow rule is satisfied only by every reading of every value, each as it is written: a miss by its case fails safe. */
+  allowedBy(glob: ReadyBinding): boolean {
+    const pieces = (reading: string): Pieces => reading.split('/');
+    this.written ??= {
+      forms: this.values.flatMap((value) => value.forms.map(pieces)),
+      // A value that is all ASCII was sent as it is read, and a glob that asks for an accent does not hold it.
+      sent: this.values.flatMap((value) => (value.sent.length > 0 ? value.sent : value.forms).map(pieces)),
+      url: this.values.flatMap((value) => value.url.map((spellings) => spellings.map(pieces))),
+    };
+    const { forms, sent, url } = this.written;
+    return (
+      forms.every((form) => matchReady(glob.text, form)) &&
+      sent.every((form) => glob.sent.some((written) => matchReady(written, form))) &&
+      url.every((spellings) => spellings.some((form) => glob.url.some((written) => matchReady(written, form))))
+    );
+  }
+
+  /** A deny rule fires on any reading of any value, its case folded: case is the cheapest evasion of a deny rule. */
+  deniedBy(glob: ReadyBinding): ReadAs | null {
+    const pieces = (reading: string): Pieces => reading.toLowerCase().split('/');
+    this.folded ??= {
+      text: this.values.flatMap((value) => value.forms.map(pieces)),
+      url: this.values.flatMap((value) => [...value.url.flat(), ...value.urlReach].map(pieces)),
+      reach: this.values.flatMap((value) => value.reach.map(pieces)),
+    };
+    const { text, url, reach } = this.folded;
+    if (text.some((form) => matchReady(glob.text, form))) return 'text';
+    if (url.some((form) => glob.url.some((written) => matchReady(written, form)))) return 'url';
+    if (reach.some((form) => matchReady(glob.text, form))) return 'reach';
+    const { driveless } = glob;
+    // "/Windows" is the folder of that name on whichever drive is the current one.
+    if (driveless !== undefined && [...text, ...reach].some((form) => form.length > 1 && form[0] === '' && matchReady(driveless, form))) return 'reach';
+    return null;
   }
 }
 
@@ -424,7 +321,7 @@ class ReadArgument {
 export interface PolicyCall {
   name: ReadName;
   at(pointer: string, favourDenial: boolean): ReadArgument;
-  /** The arguments read so far that climb above their own root. */
+  /** The arguments read so far that hold a `..`. */
   climbing: ReadonlySet<string>;
 }
 
@@ -458,7 +355,8 @@ export function readCall(toolName: string, input: unknown): PolicyCall {
   const encoded = encodedArguments(input);
   // A Python call's signature, in a text steps.ts left as it was: its keyword arguments are the call's.
   const keywords = keywordArguments(encoded);
-  const forDenial = encoded === undefined ? asSent : new Map<string, ReadArgument>();
+  const forDenial = new Map<string, ReadArgument>();
+  const found = new Map<string, readonly unknown[]>();
   const climbing = new Set<string>();
   return {
     name: readName(toolName),
@@ -467,8 +365,13 @@ export function readCall(toolName: string, input: unknown): PolicyCall {
       const kept = favourDenial ? forDenial : asSent;
       let argument = kept.get(pointer);
       if (argument === undefined) {
-        const addressed = resolvePointer(input, pointer);
-        argument = readArgument(kept === asSent ? addressed : addressed.concat(resolvePointer(encoded, pointer), keywords === encoded ? [] : resolvePointer(keywords, pointer)));
+        const addressed = found.get(pointer) ?? resolvePointer(input, pointer);
+        found.set(pointer, addressed);
+        // The two kinds of rule read different values only where there is a list to look inside, or a text that encodes the arguments.
+        const alike = encoded === undefined && !addressed.some((value) => Array.isArray(value));
+        argument =
+          (alike ? (favourDenial ? asSent : forDenial).get(pointer) : undefined) ??
+          readArgument(encoded === undefined || !favourDenial ? addressed : addressed.concat(resolvePointer(encoded, pointer), keywords === encoded ? [] : resolvePointer(keywords, pointer)), favourDenial);
         kept.set(pointer, argument);
         if (argument.escaping) climbing.add(pointer);
       }
@@ -477,32 +380,45 @@ export function readCall(toolName: string, input: unknown): PolicyCall {
   };
 }
 
-/** The object or list a text of arguments encodes; undefined for arguments that are no text, or a text that encodes neither. */
+/** How many times over arguments may be written as text: a client, a proxy and a model can each encode them once. */
+const MAX_TEXTS_IN_TEXT = 4;
+
+/** The object or list a text of arguments encodes, itself or as a text inside a text; undefined for arguments that are no text, or a text that encodes neither. */
 function encodedArguments(input: unknown): object | undefined {
   if (typeof input !== 'string') return undefined;
-  // Trimmed as steps.ts trims a span's arguments before it parses them: JSON.parse refuses some of what that takes off.
-  const text = input.trim();
-  const first = text.charAt(0);
-  if (first !== '{' && first !== '[') return undefined;
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === 'object' && value !== null ? value : undefined;
-  } catch {
-    return undefined;
+  let value: unknown = input;
+  for (let depth = 0; typeof value === 'string' && depth < MAX_TEXTS_IN_TEXT; depth += 1) {
+    // Trimmed as steps.ts trims a span's arguments before it parses them: JSON.parse refuses some of what that takes off, a byte order mark among them.
+    const text = value.trim();
+    if (!/^[[{"]/.test(text)) return undefined;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
   }
+  return typeof value === 'object' && value !== null ? value : undefined;
 }
 
-function readArgument(addressed: readonly unknown[]): ReadArgument {
-  const forms: string[] = [];
-  let escaping = false;
-  for (const value of addressed) {
+/**
+ * The values at one place. For a deny rule, those inside a list there too: a
+ * tool that takes one path or several is sent either, and a rule written for
+ * the one would permit the other. An allow rule is not satisfied by a list,
+ * and addresses its elements with a `-`.
+ */
+function readArgument(addressed: readonly unknown[], insideLists: boolean): ReadArgument {
+  const values: Readings[] = [];
+  const left = [...addressed].reverse();
+  while (left.length > 0) {
+    const value = left.pop();
+    if (Array.isArray(value)) {
+      if (insideLists) for (let i = value.length - 1; i >= 0; i -= 1) left.push(value[i]);
+      continue;
+    }
     const text = valueAsString(value);
-    if (text === null) continue;
-    const read = normaliseValue(text);
-    escaping ||= read.escaping;
-    for (const form of read.forms) forms.push(form);
+    if (text !== null) values.push(readingsOf(text));
   }
-  return new ReadArgument(forms, escaping);
+  return new ReadArgument(values);
 }
 
 /* ------------------------------------------------------------------ *
@@ -513,8 +429,22 @@ export interface PolicyBindingSpec {
   pointer: string;
   /** As the author wrote it. Evidence and messages quote this. */
   glob: string;
-  /** Canonicalised the same way a value is, which is what actually matches: as it stands for an allow rule, its case folded for a deny rule. */
-  ready: { glob: ReadyGlob; folded: ReadyGlob };
+  /** Read by the rules a value is read by (patternReadings), which is what actually matches. */
+  ready: ReadyBinding;
+}
+
+/** A binding's glob, ready for each kind of reading: as it is written for an allow rule, its case folded for a deny rule. */
+interface ReadyBinding {
+  text: ReadyGlob;
+  sent: readonly ReadyGlob[];
+  url: readonly ReadyGlob[];
+  driveless?: ReadyGlob;
+}
+
+function readyBinding(glob: string, favourDenial: boolean): ReadyBinding {
+  const { text, sent, url, driveless } = patternReadings(glob);
+  const ready = (pattern: string): ReadyGlob => readyGlob(favourDenial ? pattern.toLowerCase() : pattern);
+  return { text: ready(text), sent: sent.map(ready), url: url.map(ready), ...(driveless !== undefined ? { driveless: ready(driveless) } : {}) };
 }
 
 export interface PolicyRule {
@@ -579,8 +509,7 @@ function parseList(config: Record<string, unknown>, key: 'allow' | 'deny'): { ru
         if (!isJsonPointer(pointer)) return { error: POLICY_CONFIG_ERRORS.bad_pointer(key, at, pointer) };
         if (typeof glob !== 'string' || glob.length === 0) return { error: POLICY_CONFIG_ERRORS.arg_glob_not_string(key, at, pointer) };
         if (glob.length > MAX_GLOB_LENGTH) return { error: POLICY_CONFIG_ERRORS.glob_too_long(`config.${key}[${at}].args[${JSON.stringify(pointer)}]`) };
-        const canonical = canonicaliseGlob(glob);
-        args.push({ pointer, glob, ready: { glob: readyGlob(canonical), folded: readyGlob(canonical.toLowerCase()) } });
+        args.push({ pointer, glob, ready: readyBinding(glob, key === 'deny') });
       }
     }
     const folded = tool.toLowerCase();
@@ -624,6 +553,8 @@ export interface PolicyBinding {
   matched: boolean;
   /** The pointer addressed nothing on this call. */
   absent: boolean;
+  /** Set where a deny rule's glob is not in the value's text: it matched the URL the value is, or another file the value can open. */
+  readAs?: 'url' | 'reach';
 }
 
 export interface PolicyMatch {
@@ -646,12 +577,15 @@ export interface PolicyMatch {
  *
  * A pointer that addresses several values (through a `-` segment) matches
  * when EVERY addressed value matches for an allow rule, and when ANY does for
- * a deny rule — the same denial-favouring asymmetry as the decoded forms.
+ * a deny rule, as the readings of one value do.
  */
 function checkBinding(call: PolicyCall, binding: PolicyBindingSpec, favourDenial: boolean): PolicyBinding {
   const argument = call.at(binding.pointer, favourDenial);
-  if (argument.absent) return { pointer: binding.pointer, glob: binding.glob, matched: false, absent: true };
-  return { pointer: binding.pointer, glob: binding.glob, matched: argument.matches(binding.ready, favourDenial), absent: false };
+  const { pointer, glob, ready } = binding;
+  if (argument.absent) return { pointer, glob, matched: false, absent: true };
+  if (!favourDenial) return { pointer, glob, matched: argument.allowedBy(ready), absent: false };
+  const by = argument.deniedBy(ready);
+  return { pointer, glob, matched: by !== null, absent: false, ...(by === 'url' || by === 'reach' ? { readAs: by } : {}) };
 }
 
 /**

@@ -579,9 +579,11 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
                */
               for (const binding of verdict.match?.bindings ?? []) {
                 if (!binding.matched) continue;
+                // And how the value was read, where the glob is not in its text: the reader sees `../../etc/passwd` in the call and `/etc/**` in the rule.
+                const readAs = binding.readAs === 'url' ? ', read as a URL' : binding.readAs === 'reach' ? ', read as a file it can open' : '';
                 evidence.push({
                   type: 'count',
-                  stat: `argument ${binding.pointer} matched ${binding.glob}`,
+                  stat: `argument ${binding.pointer} matched ${binding.glob}${readAs}`,
                   unit: 'bindings',
                   value: 1,
                 });
