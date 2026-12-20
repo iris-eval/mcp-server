@@ -218,7 +218,8 @@ export const noToolLoop: EvalRule = {
   thresholdKeys: ['max_tool_repeats', 'max_target_rereads'],
   question: 'tool_use_correct',
   classes: ['tool_loop'],
-  version: 1,
+  // 2 (0.24.0): a repeated call is found by its whole input, where it was found by the input's first 500 characters and its length (#1037)
+  version: 2,
   evaluate(context: EvalContext): RuleAnswer {
     const skip = skipWithoutTrajectory('no_tool_loop', context);
     if (skip) return skip;

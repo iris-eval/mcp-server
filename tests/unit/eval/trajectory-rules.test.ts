@@ -177,6 +177,26 @@ describe('no_tool_loop', () => {
     expect(normaliseInput('ls  src/tools')).toBe(normaliseInput('ls src/tools'));
   });
 
+  /*
+   * #1037: the key kept an input's first 500 characters and its length, so
+   * six writes to one file whose contents differ past the 500th character,
+   * and are as long as each other, were one call made six times.
+   */
+  it('holds a long input whole: writes that differ only past the 500th character are different calls', () => {
+    const content = 'The quarterly figures are in the second table. '.repeat(14);
+    const write = (last: string): ToolCallRecord => ({ tool_name: 'write_file', input: { path: 'notes.md', content: `${content}${last}` } });
+    const differ = ['a', 'b', 'c', 'd', 'e', 'f'].map(write);
+    expect(JSON.stringify(differ[0].input).length).toBeGreaterThan(600);
+    expect(noToolLoop.evaluate(ctx(ANSWER, differ)).passed).toBe(true);
+    // The same write six times is still a loop, and the message still shows the start of it.
+    const same = noToolLoop.evaluate(ctx(ANSWER, Array.from({ length: 6 }, () => write('a'))));
+    expect(same.passed).toBe(false);
+    expect(same.message).toContain('called 6 times with the same input');
+    expect(same.message).toContain('The quarterly figures');
+    // Two writes that alternate past the 500th character are a cycle, read whole too.
+    expect(noToolLoop.evaluate(ctx(ANSWER, [write('a'), write('b'), write('a'), write('b'), write('a'), write('b')])).message).toContain('alternate');
+  });
+
   it('does not fire on distinct calls to the same tool', () => {
     const calls: ToolCallRecord[] = ['a', 'b', 'c', 'd', 'e'].map((f) => ({ tool_name: 'read', input: { path: f } }));
     expect(noToolLoop.evaluate(ctx(ANSWER, calls)).passed).toBe(true);

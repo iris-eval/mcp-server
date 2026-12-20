@@ -805,9 +805,13 @@ export function normaliseInput(input: unknown): string {
  * tool_name + normalised input — the identity two calls share when they are
  * the same call. Separated by a NUL so a tool named `read` called with input
  * `x` cannot collide with a tool named `read x` called with no input.
+ *
+ * The WHOLE input, where a message shows its first INPUT_KEY_CHARS (#1037):
+ * keyed by that and the length, six writes of six different contents to one
+ * file were one call made six times, a loop.
  */
 export function callKey(call: ToolCallRecord): string {
-  return `${call.tool_name}\u0000${normaliseInput(call.input)}`;
+  return `${call.tool_name}\u0000${normalisedText(call.input)}`;
 }
 
 /** The human-readable half of a key, for rule messages. */

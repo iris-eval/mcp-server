@@ -4092,7 +4092,7 @@ export function normaliseInput(input: unknown): string {
 }
 
 function callKey(call: ToolCallRecord): string {
-  return `${call.tool_name}\u0000${normaliseInput(call.input)}`;
+  return `${call.tool_name}\u0000${normalisedText(call.input)}`;
 }
 
 function describeInput(input: unknown): string {
