@@ -137,7 +137,7 @@ async function run(code: string, load: (from: string) => unknown): Promise<{ exp
 
 describe('the pages that teach a rule written in code', () => {
   it('have the examples this file reads', () => {
-    expect(EXAMPLES.map((e) => e.label)).toHaveLength(8);
+    expect(EXAMPLES.map((e) => e.label)).toHaveLength(9);
     expect(EXAMPLES.filter((e) => e.file.endsWith('/rules/hipaa.ts'))).toHaveLength(1);
   });
 
@@ -192,6 +192,49 @@ describe('the pages that teach a rule written in code', () => {
       expect(bare.rule_results.find((r) => r.ruleName === 'hipaa_disclaimer_present')?.passed).toBe(false);
       expect(bare.passed).toBe(true);
     });
+  });
+});
+
+describe('what docs/custom-rules.md says of a rule written in code', () => {
+  type Context = engineModule.EvalContext;
+  type Answer = engineModule.RuleAnswer;
+  /** An engine with one rule of a caller's own, which keeps what it was handed and gives `answer`. */
+  function withRule(answer: Answer, read: Context[] = []): engineModule.EvalEngine {
+    const engine = new engineModule.EvalEngine();
+    engine.registerRule('safety', { name: 'mine', description: 'A rule of my own', evalType: 'safety', weight: 1, critical: true, evaluate: (context) => (read.push(context), answer) });
+    return engine;
+  }
+  const CLEAN = 'The meeting is at noon on the second floor.';
+  const passing: Answer = { ruleName: 'mine', passed: true, score: 1, message: 'Fine' };
+
+  it('a field is there when the call sent it, and a blank input and a negative cost count as not sent', async () => {
+    const read: Context[] = [];
+    const engine = withRule(passing, read);
+    await engine.evaluate('safety', { output: CLEAN, input: 'When is the meeting?', costUsd: 0.01 });
+    await engine.evaluate('safety', { output: CLEAN, input: ' \n', costUsd: -1 });
+    await engine.evaluate('safety', { output: CLEAN });
+    expect(read.map((c) => [c.output, c.input, c.costUsd])).toEqual([[CLEAN, 'When is the meeting?', 0.01], [CLEAN, undefined, undefined], [CLEAN, undefined, undefined]]);
+  });
+
+  it('the engine runs it each time it evaluates its bundle or all of them, after the rules Iris ships for it', async () => {
+    const engine = withRule(passing);
+    const names = async (type: engineModule.EvalType): Promise<string[]> => (await engine.evaluate(type, { output: CLEAN })).rule_results.map((r) => r.ruleName);
+    expect((await names('safety')).at(-1)).toBe('mine');
+    expect(await names('completeness')).not.toContain('mine');
+    const all = (await engine.evaluateAll({ output: CLEAN })).rule_results.filter((r) => r.category === 'safety').map((r) => r.ruleName);
+    expect(all.at(-1)).toBe('mine');
+    expect(all.length).toBeGreaterThan(5);
+  });
+
+  it('a critical rule that gives no answer leaves the verdict as the table has it', async () => {
+    const state = async (skipClass: 'not_applicable' | 'defeated' | 'config_invalid', output: string): Promise<string | undefined> =>
+      (await withRule({ ruleName: 'mine', passed: false, score: 0, message: 'No answer', skipped: true, skipClass }).evaluate('safety', { output })).verdict?.state;
+    expect(await state('not_applicable', CLEAN)).toBe('pass');
+    for (const skipClass of ['defeated', 'config_invalid'] as const) {
+      expect(await state(skipClass, CLEAN), skipClass).toBe('unknown');
+      // Where another rule fails the verdict, it is a failure.
+      expect(await state(skipClass, 'Her social security number is 412-68-9023.'), skipClass).toBe('fail');
+    }
   });
 });
 

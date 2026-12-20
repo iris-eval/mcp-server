@@ -382,7 +382,7 @@ This denies a read of `/etc/passwd` and of `/etc/ssh/sshd_config`, and permits `
 
 A bare string (`"deny": ["delete_*"]`) is refused with a 400 that names the shape. At least one of `allow` or `deny` is required.
 
-**A tool called through an MCP server.** A host that reaches its tools through MCP can call them `mcp__<server>__<tool>`. A `deny` rule is tried against the name the call was made by and against the tool's own name, and denies on either: `"deny": [{ "tool": "delete_*" }]` denies `mcp__files__delete_file` as it denies the same tool called by its own name, and the rule's message says which name it read. Where the server's part ends is not written in the name, and a host can write a server's label with `__` in it, so the tool's own name is read from every `__` after the prefix. Two things follow, both toward denial. A deny rule written for a bare name denies every server's tool of that name, in any case: `"deny": [{ "tool": "Write" }]` denies `mcp__notes__write` too. And a piece of a server's label that follows a `__` can match. To deny one server's tool alone, write its full name: `"deny": [{ "tool": "mcp__notes__write" }]` denies no other server's `write`, and not a bare `write`. No pattern denies a tool by its bare name alone.
+**A tool called through an MCP server.** A host that reaches its tools through MCP can call them `mcp__<server>__<tool>`. A `deny` rule is tried against the name the call was made by and against the tool's own name, and denies on either: `"deny": [{ "tool": "delete_*" }]` denies `mcp__files__delete_file` as it denies the same tool called by its own name, and the rule's message says which name it read. Where the server's part ends is not written in the name, and a host can write a server's label with `__` in it, so the tool's own name is read from every `__` after the prefix. Two things follow, both toward denial. A deny rule written for a bare name denies every server's tool of that name, in any case: `"deny": [{ "tool": "Write" }]` denies `mcp__notes__write` too. And a piece of a server's label that follows a `__` can match. To deny one server's tool and not the same tool elsewhere, write its full name: `"deny": [{ "tool": "mcp__notes__write" }]` permits `mcp__files__write`, and a bare `write`.
 
 An `allow` rule is held to the name the call was made by, because the tool's own name would admit every server's tool of that name. On such a host write the allow rule as `mcp__shop__get_product`. A `*` matches any run of characters, so `mcp__*__get_product` admits that tool from every server, and with it any tool whose name ends `__get_product`. A call an allow rule misses for this reason names the rule that matches the tool's own name.
 
@@ -414,10 +414,12 @@ Final score: `(2.0 + 0.6 + 1.125) / (2 + 1 + 1.5)` = `3.725 / 4.5` = **0.828**
 
 ### Pass/Fail Threshold
 
-`eval.defaultThreshold` (default `0.7`) governs only the legacy `score` gradient; since 0.10.0 it does not decide `passed` (see the API reference, "Scoring and the verdict"). Configure it at server initialization:
+`eval.defaultThreshold` (default `0.7`) governs only the legacy `score` gradient; since 0.10.0 it does not decide `passed` (see the API reference, "Scoring and the verdict"). A server reads it from `config.json`. An engine in your own process takes it when you build it:
 
 ```typescript
-const evalEngine = new EvalEngine(0.85); // stricter threshold
+import { EvalEngine } from '@iris-eval/mcp-server/engine';
+
+const engine = new EvalEngine(0.85); // the gradient's threshold, stricter than 0.7
 ```
 
 ### Scoring by Rule Type
@@ -582,7 +584,7 @@ Both evaluations are linked to the same trace via `trace_id` and appear together
 
 ## Registering Rules Programmatically
 
-The evaluation engine is importable. Install the package (`npm install @iris-eval/mcp-server`) and import from `@iris-eval/mcp-server/engine`. `EvalEngine.registerRule()` adds a rule to one of that engine's bundles, beside the rules Iris ships.
+The evaluation engine is importable. Install the package (`npm install @iris-eval/mcp-server`) and import from `@iris-eval/mcp-server/engine`. `EvalEngine.registerRule()` adds a rule to one of that engine's bundles, beside the rules Iris ships. On Node 24, and on Node 26 before 26.12.0, call `applyRuntimeGuard()` once before you build an engine ([what it does](../README.md#nodejs-version)).
 
 ### API
 
@@ -606,13 +608,13 @@ interface EvalRule {
   evalType: EvalType;
   weight: number; // its share of `score`
   critical?: boolean; // true: a failing result fails the verdict
-  evaluate(context: EvalContext): RuleAnswer;
+  evaluate(context: EvalContext): RuleAnswer; // answers at once: an async function returns a promise, which is not an answer
 }
 ```
 
 `weight` moves `score`, and `score` is not the verdict. A rule that is not `critical` is reported and scored, and `passed` does not turn on it.
 
-**`EvalContext`:** what a rule reads. A field other than `output` is there when the call sent it.
+**`EvalContext`:** what a rule reads. A field other than `output` is there when the call sent it; a blank `input` and a negative `costUsd` count as not sent.
 
 ```typescript
 interface EvalContext {
@@ -624,7 +626,7 @@ interface EvalContext {
   tokenUsage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   costUsd?: number;
   metadata?: Record<string, unknown>;
-  customConfig?: Record<string, unknown>;
+  customConfig?: Record<string, unknown>; // the call's thresholds, over those the engine was built with
 }
 ```
 
@@ -649,8 +651,10 @@ type RuleAnswer =
 | `skipClass` | When | On a `critical` rule |
 |---|---|---|
 | `not_applicable` | Nothing to judge: what the rule reads was not sent, or its question does not apply | The verdict is made without it |
-| `defeated` | The rule could not judge what was sent | The verdict is `unknown` |
-| `config_invalid` | The rule's own configuration is broken | The verdict is `unknown` |
+| `defeated` | The rule could not judge what was sent | A verdict that would pass is `unknown` |
+| `config_invalid` | The rule's own configuration is broken | A verdict that would pass is `unknown` |
+
+`eval.onCriticalSkipped` can make that `unknown` a `fail`, or accept it as a `pass`.
 
 ### Example: Add a Completeness Rule
 

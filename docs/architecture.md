@@ -325,7 +325,7 @@ engine.registerRule('completeness', {
 });
 ```
 
-A registered rule runs after the rules Iris ships for that bundle, on every later evaluation by that engine. [Registering Rules Programmatically](./custom-rules.md#registering-rules-programmatically) gives the types and what a rule returns.
+From then on the engine runs it after the rules Iris ships for that bundle, each time it evaluates that bundle or all of them. [Registering Rules Programmatically](./custom-rules.md#registering-rules-programmatically) gives the types and what a rule returns.
 
 ---
 
