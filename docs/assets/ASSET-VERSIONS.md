@@ -27,10 +27,10 @@ Why it is this thorough: the v0.5.0 rebrand replaced the tagline in *text* on ro
 
 | Asset | Last changed | What it is | Consumed by | Status (2026-09-03) |
 |---|---|---|---|---|
-| `og-social-preview.png` | 2026-09-03 · `d666445` · PR #393 | **The** share card for every page without its own: the v0.5.0 tagline, "Score every agent output for quality, safety, and cost.", the `npx` command | `website/src/lib/og.ts` → `OG_IMAGE_URL` (cache-bust `v=4`), used by `layout.tsx` for both `openGraph.images` and `twitter.images` | **Current.** Regenerated for the v0.5.0 tagline — the 0.5.0 release shipped the retired headline in this picture for three weeks. Bump `OG_CACHE_BUST` whenever the bytes change, or link scrapers keep serving the old card |
+| `og-social-preview.png` | 2026-12-20 | **The** share card for every page without its own: the tagline, "Send Iris a run and ask for a verdict on quality, safety, and cost.", the `npx … --demo` command, in the brand's own type | `website/src/lib/og.ts` → `OG_IMAGE_URL` (cache-bust `v=5`), used by `layout.tsx` for both `openGraph.images` and `twitter.images` | **Current** (2026-12-20) |
 | `og-compare-arize.png` · `-braintrust.png` · `-helicone.png` · `-langfuse.png` · `-langsmith.png` | 2026-03-18 · `5249bc1` | Per-comparison cards: "Iris vs X" plus a one-line subtitle, teal | `website/src/app/compare/<slug>/page.tsx` metadata (`openGraph.images` + `twitter.images`) | Current brand, no tagline text in the image. Not regenerated since March; if a compare page's subtitle changes, its card must be regenerated |
 | `og-compare-confident-ai.png` · `-deepeval.png` · `-patronus-ai.png` | 2026-07-07 · `765e778` | Same family, regenerated with the July template | Same | Current |
-| `og-playground.png` | 2026-03-19 · `c548d80` | "Can you spot the agent failure?" card | `website/src/app/playground/page.tsx` metadata | Current brand; no tagline text in the image |
+| `og-playground.png` | 2026-12-20 | "Can you spot the agent failure?" card, "Try agent eval in your browser" | `website/src/app/playground/page.tsx` metadata (cache-bust `v=2`) | **Current** (2026-12-20) |
 
 ### Dashboard screenshots — `docs/assets/`
 

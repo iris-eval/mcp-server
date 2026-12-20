@@ -30,7 +30,7 @@ function s(value: unknown): string {
 const FAQ_ITEMS = [
   { question: "What is the eval gap?", answer: "The eval gap is the difference between how an AI agent performs in demos and development versus how it performs in production with real users, real data, and real edge cases. It's the distance between 'it works on my machine' and 'it works for our customers.'" },
   { question: "Why does the eval gap exist?", answer: "Four mechanisms: (1) curated demo inputs vs messy real inputs, (2) controlled environment vs production variability, (3) small sample size vs scale effects, (4) implicit human oversight during demos that doesn't exist in production." },
-  { question: "How do you close the eval gap?", answer: "By running the same evaluation in production that you run in development — on every output, not just test cases. When eval is inline and continuous, production performance is visible in real-time, and the gap between demo and reality becomes measurable and addressable." },
+  { question: "How do you close the eval gap?", answer: "By running the same evaluation in production that you run in development — on every output, not just test cases. When eval is inline and continuous, production performance is visible as runs are judged, and the gap between demo and reality becomes measurable and addressable." },
 ];
 
 const TOC_ITEMS = [
@@ -91,12 +91,12 @@ export default function LearnEvalGap(): React.ReactElement {
 
         <SectionHeading id="closing-the-gap" level={2}>Closing the Gap</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          The eval gap closes when you run the same evaluation in production that you run in development — on every output, not just test cases. Inline eval makes production performance visible in real-time. The gap between demo and reality becomes measurable, and measurable problems are solvable.
+          The eval gap closes when you run the same evaluation in production that you run in development — on every output, not just test cases. Inline eval makes production performance visible as runs are judged. The gap between demo and reality becomes measurable, and measurable problems are solvable.
         </p>
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris scores production outputs with the same rules you define in development — the agent calls the same tool, or your code posts to the same endpoint. No gap between test-time scoring and production scoring — same rules, same thresholds, every execution. The dashboard shows you production quality in real-time, making the eval gap visible and quantifiable.
+          Iris judges production runs by the same rules you define in development — the agent calls the same tool, or your code posts to the same endpoint and asks for a verdict. Same rules and same thresholds in testing and in production, so the two can be compared. The dashboard shows how production runs are judged as they arrive, which makes the eval gap something you can measure.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/the-eval-gap" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: The Eval Gap &rarr;</Link></p>
 
@@ -105,7 +105,7 @@ export default function LearnEvalGap(): React.ReactElement {
           <VocabularyCard term="The Eval Tax" definition="The eval gap is where the eval tax accumulates fastest." href="/learn/eval-tax" />
           <VocabularyCard term="Eval-Driven Development" definition="Define eval rules before prompts — closes the gap by design." href="/learn/eval-driven-development" />
           <VocabularyCard term="Eval Coverage" definition="100% coverage means no output goes unscored — the gap becomes visible." href="/learn/eval-coverage" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

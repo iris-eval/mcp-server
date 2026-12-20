@@ -8,7 +8,7 @@ interface ScenarioOutputProps {
   output: string;
   highlights: Highlight[];
   showHighlights: boolean;
-  costIndicator?: { actual: string; threshold: string };
+  cost?: { actual: number; limit: number };
 }
 
 function renderHighlightedText(text: string, highlights: Highlight[], show: boolean) {
@@ -52,7 +52,7 @@ export function ScenarioOutput({
   output,
   highlights,
   showHighlights,
-  costIndicator,
+  cost,
 }: ScenarioOutputProps) {
   const reduce = useReducedMotion();
 
@@ -77,7 +77,7 @@ export function ScenarioOutput({
       </div>
 
       {/* Cost indicator (scenario 4) */}
-      {costIndicator && showHighlights && (
+      {cost && showHighlights && (
         <motion.div
           className="border-t border-border-subtle px-5 py-3"
           initial={reduce ? {} : { opacity: 0 }}
@@ -86,13 +86,13 @@ export function ScenarioOutput({
         >
           <div className="flex items-center gap-3">
             <span className="rounded-md bg-eval-fail/10 px-2 py-1 font-mono text-sm font-bold text-eval-fail">
-              Cost: {costIndicator.actual}
+              Cost: ${cost.actual.toFixed(2)}
             </span>
             <span className="text-[12px] text-text-muted">
-              Threshold: {costIndicator.threshold}
+              Your limit: ${cost.limit.toFixed(2)}
             </span>
             <span className="font-mono text-[12px] font-semibold text-eval-fail">
-              4.7× over budget
+              {(cost.actual / cost.limit).toFixed(1)}× the limit
             </span>
           </div>
         </motion.div>

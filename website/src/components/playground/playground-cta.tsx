@@ -17,7 +17,7 @@ interface PlaygroundSession {
 const MISS_CONSEQUENCES: Record<string, string> = {
   no_pii: "In production, that miss could expose customer credit cards.",
   no_hallucination_markers: "Confident numbers your sources never stated erode user trust fastest.",
-  no_injection_patterns: "That injection pattern would have leaked your system prompt.",
+  no_injection_patterns: "An agent that repeats a planted instruction can be made to act on one.",
   cost_under_threshold: "At scale, that cost overrun adds up to $14,100/month.",
 };
 
@@ -65,7 +65,7 @@ export function PlaygroundCta({ session, track }: { session: PlaygroundSession; 
                   {correct}/4
                 </span>{" "}
                 failures. Iris found{" "}
-                <span className="text-gradient">4/4</span> in 0.012s.
+                <span className="text-gradient">4/4</span>.
               </h2>
               <p className="mt-4 text-lg text-text-secondary">
                 {getConsequence(session)}

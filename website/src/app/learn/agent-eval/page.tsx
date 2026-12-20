@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { MCP_TOOL_COUNT, RULE_COUNT_BUILT_IN } from "@/lib/claims";
+import { LLM_JUDGE_TEMPLATE_COUNT, MCP_TOOL_COUNT, RULE_COUNT_BUILT_IN } from "@/lib/claims";
 import { OG_IMAGE_URL } from "@/lib/og";
 import { PAGE_LAST_MODIFIED } from "@/lib/page-dates";
 import { SectionHeading } from "@/components/learn/section-heading";
@@ -20,18 +20,18 @@ export const metadata: Metadata = {
     "What is agent eval? How to evaluate AI agent outputs for quality, safety, and cost: heuristic vs. semantic eval, eval-driven development, and the eval loop.",
   alternates: { canonical: "https://iris-eval.com/learn/agent-eval" },
   openGraph: {
-    title: "Agent Eval: The Definitive Guide to AI Agent Evaluation",
+    title: "Agent Eval: A Guide to Evaluating AI Agents",
     description:
-      "The complete reference for evaluating AI agent outputs. Methodologies, implementation patterns, and code examples.",
+      "How to evaluate AI agent outputs: methodologies, implementation patterns, and code examples.",
     url: "https://iris-eval.com/learn/agent-eval",
     type: "article",
     images: [OG_IMAGE_URL],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Agent Eval: The Definitive Guide to AI Agent Evaluation",
+    title: "Agent Eval: A Guide to Evaluating AI Agents",
     description:
-      "The complete reference for evaluating AI agent outputs. Methodologies, implementation, code examples.",
+      "How to evaluate AI agent outputs: methodologies, implementation, code examples.",
     images: [OG_IMAGE_URL],
     site: "@iris_eval",
   },
@@ -53,18 +53,18 @@ const FAQ_ITEMS = [
   {
     question: "What is agent eval?",
     answer:
-      "Agent eval is the systematic scoring of every output produced by an AI agent for quality, safety, and cost. Unlike infrastructure monitoring that tells you a request succeeded, agent eval tells you whether the output was actually correct, safe, and cost-efficient.",
+      "Agent eval is the systematic judging of what an AI agent produced and did, for quality, safety, and cost. Infrastructure monitoring tells you a request succeeded; agent eval checks the run itself: what the agent answered, which tools it called, and what it spent.",
     link: { label: "Read: Why agents need eval", href: "/blog/why-your-ai-agents-need-observability" },
   },
   {
     question: "What is the difference between agent eval and model benchmarking?",
     answer:
-      "Model benchmarking tests a model's capabilities before deployment using standardized datasets. Agent eval scores real production outputs on every execution. Benchmarking answers 'can this model do the task?' while agent eval answers 'did this agent do the task correctly right now?'",
+      "Model benchmarking tests a model's capabilities before deployment using standardized datasets. Agent eval judges the runs an agent makes in production. Benchmarking answers 'can this model do the task?' while agent eval asks 'what did this agent do on this run, and does it pass the checks we set?'",
   },
   {
     question: "Do I need LLM-as-Judge to evaluate agent outputs?",
     answer:
-      "Not necessarily. Heuristic evaluation uses deterministic rules (pattern matching, threshold checks, PII regex) that run in under one millisecond with zero cost and perfect consistency. LLM-as-Judge is useful for assessing subjective quality, but many production use cases are fully covered by heuristic rules.",
+      "Not necessarily. Heuristic evaluation uses deterministic rules (pattern matching, threshold checks, PII regex) that typically run in under a millisecond, cost nothing and answer the same way each time. LLM-as-Judge is useful for assessing subjective quality, but many production use cases are fully covered by heuristic rules.",
     link: { label: "Read: Heuristic vs Semantic Eval", href: "/blog/heuristic-vs-semantic-eval" },
   },
   {
@@ -103,9 +103,9 @@ const jsonLd = {
   "@graph": [
     {
       "@type": "Article",
-      headline: s("Agent Eval: The Definitive Guide to AI Agent Evaluation"),
+      headline: s("Agent Eval: A Guide to Evaluating AI Agents"),
       description: s(
-        "The complete guide to evaluating AI agent outputs for quality, safety, and cost.",
+        "A guide to evaluating AI agent outputs for quality, safety, and cost.",
       ),
       url: "https://iris-eval.com/learn/agent-eval",
       datePublished: "2026-03-28",
@@ -125,7 +125,7 @@ const jsonLd = {
         "@type": "Thing",
         name: "AI Agent Evaluation",
         description: s(
-          "The systematic scoring of AI agent outputs for quality, safety, and cost",
+          "The systematic judging of what AI agents produce and do, for quality, safety, and cost",
         ),
       },
     },
@@ -201,7 +201,7 @@ export default function AgentEvalGuide(): React.ReactElement {
       />
 
       {/* Hero */}
-      <section className="relative bg-bg-base pb-12 pt-32 lg:pt-40">
+      <section className="relative overflow-hidden bg-bg-base pb-12 pt-32 lg:pt-40">
         <div className="glow-hero absolute left-1/2 top-1/3 -translate-x-1/2 -translate-y-1/2 opacity-30" aria-hidden="true" />
         <div className="relative mx-auto max-w-4xl px-6 text-center">
           <nav aria-label="Breadcrumb" className="mb-6 flex items-center justify-center gap-1.5 text-[12px] text-text-muted">
@@ -212,21 +212,21 @@ export default function AgentEvalGuide(): React.ReactElement {
             <span className="text-text-secondary">Agent Eval</span>
           </nav>
           <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-iris-400">
-            Definitive Guide
+            Guide
           </p>
           <h1 className="mt-4 font-display text-4xl font-extrabold tracking-tight text-text-primary md:text-5xl lg:text-[56px] lg:leading-[1.1]">
             Agent Eval
           </h1>
           <p className="mx-auto mt-5 max-w-2xl text-lg leading-relaxed text-text-secondary md:text-xl">
-            The complete guide to evaluating AI agent outputs for quality,
-            safety, and cost. From fundamentals to implementation.
+            Evaluating AI agent outputs for quality, safety, and cost, from
+            fundamentals to implementation.
           </p>
           <p className="mt-4 text-[13px] text-text-muted">
             By{" "}
             <a href="https://x.com/iparentx" target="_blank" rel="noopener noreferrer" className="text-text-secondary hover:text-iris-400 transition-colors">
               Ian Parent
             </a>
-            {" "}&middot; Last updated March 2026 &middot; 15 min read
+            {" "}&middot; Last updated December 2026 &middot; 15 min read
           </p>
         </div>
       </section>
@@ -244,10 +244,10 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <CalloutBox variant="definition">
-                <strong>Agent eval</strong> is the systematic scoring of every
-                output produced by an AI agent for quality, safety, and cost. It
-                answers the question that infrastructure monitoring cannot:{" "}
-                <em>was the output actually correct?</em>
+                <strong>Agent eval</strong> is the systematic judging of what an
+                AI agent produced and did, for quality, safety, and cost. It asks
+                what infrastructure monitoring does not:{" "}
+                <em>does this run pass the checks we set?</em>
               </CalloutBox>
 
               <p>
@@ -258,9 +258,9 @@ export default function AgentEvalGuide(): React.ReactElement {
               </p>
 
               <p className="mt-4">
-                Agent eval fills this gap. It runs <strong>inline on every execution</strong> in
-                production — not as a one-time pre-deployment gate, not as an offline batch job, but
-                as a continuous quality layer that scores every output the moment it is produced.
+                Agent eval fills this gap. It judges the runs themselves, <strong>in
+                production</strong> — not only once before deployment, and not only in an offline
+                batch job.
               </p>
 
               <p className="mt-4">
@@ -304,9 +304,18 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <CalloutBox variant="stat" title="Industry Data">
-                AI hallucinations caused an estimated <strong>$67.4 billion</strong> in
-                global financial losses in 2024. AI safety incidents surged{" "}
-                <strong>56.4%</strong> year-over-year according to the Stanford AI Index.
+                Reported AI-related incidents rose to <strong>233</strong> in 2024, a{" "}
+                <strong>56.4%</strong> increase over 2023, by the AI Incidents Database&apos;s count in
+                the{" "}
+                <a
+                  href="https://hai.stanford.edu/ai-index/2025-ai-index-report/responsible-ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  Stanford AI Index 2025
+                </a>
+                .
               </CalloutBox>
 
               <p>
@@ -330,11 +339,29 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <p>
-                Agent quality degrades without any code changes. Upstream model providers update their
-                models without notice — a study by Stanford and Berkeley found that GPT-4&apos;s code
-                generation accuracy dropped from 52% to 10% between March and June 2023 with no
-                changelog entry. Research shows 91% of machine learning models experience performance
-                degradation over time.
+                An agent&apos;s behavior changes without any change to its code. Model providers update their
+                models without notice. A{" "}
+                <a
+                  href="https://arxiv.org/abs/2307.09009"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  study by Stanford and Berkeley
+                </a>{" "}
+                found that the share of GPT-4&apos;s code answers that ran as given and passed their
+                tests fell from 52% to 10% between March and June 2023, and that most of the drop
+                came from extra formatting around the code: with it removed, more of the answers passed
+                than before. Same prompt, a different result. A{" "}
+                <a
+                  href="https://www.nature.com/articles/s41598-022-15245-z"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  2022 study
+                </a>{" "}
+                of 128 pairs of model and dataset saw performance degrade with time in 91% of them.
               </p>
 
               <p className="mt-4">
@@ -358,9 +385,28 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <CalloutBox variant="stat" title="Industry Data">
-                Gartner projects <strong>40%</strong> of agentic AI projects will be
-                canceled by end of 2027. A LangChain survey found only{" "}
-                <strong>37%</strong> of teams run evaluations on production traffic.
+                Gartner{" "}
+                <a
+                  href="https://www.gartner.com/en/newsroom/press-releases/2025-06-25-gartner-predicts-over-40-percent-of-agentic-ai-projects-will-be-canceled-by-end-of-2027"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  predicts
+                </a>{" "}
+                that over <strong>40%</strong> of agentic AI projects will be canceled by the end of
+                2027. In{" "}
+                <a
+                  href="https://www.langchain.com/state-of-agent-engineering"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  LangChain&apos;s survey of over 1,100 professionals
+                </a>
+                , only <strong>31%</strong> use production data to catch regressions, and only{" "}
+                <strong>12%</strong> are very confident they would quickly detect a drop in quality in
+                production.
               </CalloutBox>
 
               <p>
@@ -395,8 +441,8 @@ export default function AgentEvalGuide(): React.ReactElement {
 
               <p>
                 Each layer answers a different question. Infrastructure monitoring tells you the
-                server is up. Protocol monitoring tells you the MCP calls completed. Agent eval tells
-                you whether the response was actually correct, safe, and worth what it cost. These
+                server is up. Protocol monitoring tells you the MCP calls completed. Agent eval
+                checks what the agent answered and did, and what that cost. These
                 layers are complementary —{" "}
                 <Link href="/blog/mcp-observability-is-the-new-apm" className="text-iris-400 hover:text-iris-300 transition-colors">
                   you need all three
@@ -459,8 +505,8 @@ export default function AgentEvalGuide(): React.ReactElement {
 
               <p>
                 The most effective production systems use both. Heuristic rules handle safety gates
-                (PII, injection, cost) — these are non-negotiable, binary checks that must run on
-                every execution at zero latency. Semantic eval handles quality assessment for a
+                (PII, injection, cost) — these are non-negotiable, binary checks, and
+                cheap enough to run on every execution. Semantic eval handles quality assessment for a
                 subset of outputs where subjective judgment matters. This layered approach gives you
                 full coverage without the cost of running LLM-as-Judge on every request.
               </p>
@@ -537,8 +583,17 @@ export default function AgentEvalGuide(): React.ReactElement {
 
               <p>
                 Test-driven development (TDD) changed how software teams write code: define the test
-                first, then write the implementation. Research from IBM and Microsoft found that TDD
-                reduces production defects by 40-90%.
+                first, then write the implementation. In{" "}
+                <a
+                  href="https://link.springer.com/article/10.1007/s10664-008-9062-z"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-iris-400 hover:text-iris-300 transition-colors"
+                >
+                  case studies of four teams at Microsoft and IBM
+                </a>
+                , the density of defects before release was 40% to 90% lower than in similar projects
+                that did not use TDD.
               </p>
 
               <p className="mt-4">
@@ -627,7 +682,7 @@ export default function AgentEvalGuide(): React.ReactElement {
               </pre>
 
               <p>
-                Iris provides {MCP_TOOL_COUNT} MCP tools — lifecycle, comparison and semantic eval. Core: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">log_trace</code> for recording agent executions, <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_output</code> for scoring outputs against {RULE_COUNT_BUILT_IN} built-in eval rules, and <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">get_traces</code> for querying historical data. Lifecycle: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">list_rules</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">deploy_rule</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">delete_rule</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">delete_trace</code>. Semantic: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_with_llm_judge</code> (5 templates, cost-capped) and <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">verify_citations</code> (SSRF-guarded source fetch + per-claim verdict). Compare: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">compare_runs</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">compare_traces</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_runs</code> (did a change make the agent worse, with an interval, and how reliably it answers the same question).
+                Iris provides {MCP_TOOL_COUNT} MCP tools — lifecycle, comparison and semantic eval. Core: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">log_trace</code> for recording agent executions, <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_output</code> for scoring outputs against {RULE_COUNT_BUILT_IN} built-in eval rules, and <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">get_traces</code> for querying historical data. Lifecycle: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">list_rules</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">deploy_rule</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">delete_rule</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">delete_trace</code>. Semantic: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_with_llm_judge</code> ({LLM_JUDGE_TEMPLATE_COUNT} templates, cost-capped) and <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">verify_citations</code> (SSRF-guarded source fetch + per-claim verdict). Compare: <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">compare_runs</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">compare_traces</code> / <code className="rounded bg-bg-card px-1.5 py-0.5 font-mono text-[13px] text-iris-400">evaluate_runs</code> (did a change make the agent worse, with an interval, and how reliably it answers the same question).
               </p>
 
               <div className="mt-6 flex flex-col gap-3 sm:flex-row">
@@ -660,16 +715,17 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <ul className="space-y-2 text-[13px] text-text-muted">
-                <li>Stanford AI Index Report 2025 — AI safety incident trends, global adoption metrics</li>
+                <li>Stanford AI Index Report 2025 — reported AI-related incidents, 2024 against 2023</li>
                 <li>Chen, L. et al. (2023) &ldquo;How Is ChatGPT&apos;s Behavior Changing over Time?&rdquo; — Stanford/Berkeley GPT-4 drift study (arXiv:2307.09009)</li>
-                <li>IBM/Microsoft joint study — Test-driven development reduces production defects 40-90%</li>
-                <li>Gartner (2025) — 40% of agentic AI projects projected to be canceled by 2027</li>
-                <li>LangChain State of AI Agents (2025) — Production evaluation adoption rates</li>
+                <li>Nagappan, N. et al. (2008) &ldquo;Realizing quality improvement through test driven development&rdquo; — Four teams at Microsoft and IBM</li>
+                <li>Vela, D. et al. (2022) &ldquo;Temporal quality degradation in AI models&rdquo; — Scientific Reports</li>
+                <li>Gartner (25 June 2025) — Over 40% of agentic AI projects predicted to be canceled by the end of 2027</li>
+                <li>LangChain, 2027 State of Agent Engineering — How teams evaluate agents in production</li>
                 <li>EU AI Act — Article 14 human oversight requirements for high-risk systems, applying from 2 December 2027 (Annex III) and 2 August 2028 (Annex I)</li>
               </ul>
 
               <p className="mt-8 text-[13px] text-text-muted">
-                Last updated March 2026. This guide is maintained by the Iris team and
+                Last updated December 2026. This guide is maintained by the Iris team and
                 updated as the agent eval landscape evolves.
               </p>
             </article>

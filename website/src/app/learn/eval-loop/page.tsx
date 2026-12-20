@@ -94,7 +94,7 @@ export default function LearnEvalLoop(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris provides the scoring layer for the eval loop. Every output the agent sends to Iris is scored in milliseconds — the &quot;Score&quot; stage is one tool call, or one HTTP POST from your code. The dashboard provides the &quot;Diagnose&quot; stage — see which rules fail, when, and at what rate. Calibration and re-scoring happen as you adjust rules and watch the impact in real-time.
+          Iris provides the scoring layer for the eval loop. Ask for a verdict on a run and the rules answer in milliseconds — the &quot;Score&quot; stage is one tool call, or one HTTP POST from your code. The dashboard provides the &quot;Diagnose&quot; stage — see which rules fail, when, and at what rate. Calibration and re-scoring happen as you adjust rules and watch what it changes.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/the-eval-loop" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: The Eval Loop &rarr;</Link></p>
 
@@ -103,7 +103,7 @@ export default function LearnEvalLoop(): React.ReactElement {
           <VocabularyCard term="Eval Drift" definition="The loop catches drift — quality degradation becomes visible as a downward trend." href="/learn/eval-drift" />
           <VocabularyCard term="Self-Calibrating Eval" definition="The next evolution — automated threshold calibration within the loop." href="/learn/self-calibrating-eval" />
           <VocabularyCard term="Eval-Driven Development" definition="EDD starts the loop. Once rules are defined, the loop keeps them honest." href="/learn/eval-driven-development" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

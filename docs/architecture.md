@@ -36,7 +36,7 @@ Iris exposes twelve MCP tools — trace and rule lifecycle, comparison across ru
 - **MCP-native**: Tools and resources are first-class MCP primitives, not a REST wrapper. Agents call `log_trace` and `evaluate_output` the same way they call any other MCP tool.
 - **Single-process**: The MCP server, dashboard API server, and storage engine run in one Node.js process. No external databases, queues, or services required.
 - **SQLite with WAL**: Write-ahead logging gives concurrent read access from the dashboard while the MCP server writes traces, with no lock contention.
-- **Deterministic eval**: All evaluation rules are pure functions over text. No LLM calls in the eval pipeline -- scores are reproducible and free.
+- **Deterministic eval**: Every built-in rule is deterministic: the same run, with the same history and settings, gets the same answer. By default there is no LLM call in the eval pipeline, so verdicts are free. Naming a relevance judge model (`IRIS_RELEVANCE_JUDGE_MODEL`, with your own key) adds up to one call per evaluation, for `answers_the_ask`, when the run carries an input and an output.
 
 ---
 
@@ -671,7 +671,7 @@ Additional guards:
 
 - **Resolver middleware** (`src/middleware/tenant.ts`) attaches `req.tenantId` to every Express request after auth. Route handlers pull tenant context from the request — they cannot be called with `undefined`.
 - **Audit log** (`~/.iris/audit.log`) entries carry a `tenantId` field so rule deploys/deletes are attributable in a multi-tenant future.
-- **Never trust client-provided tenant IDs**: in Cloud mode the tenant is resolved server-side from the auth token's claims, never from a query parameter or header. OSS mode hardcodes `LOCAL_TENANT`.
+- **Never trust client-provided tenant IDs**: the tenant is set on the server, never read from a query parameter or header. Every install has one tenant, `LOCAL_TENANT`.
 
 Regression coverage: `tests/unit/storage/sqlite-adapter.test.ts` includes explicit cross-tenant isolation assertions (tenant A writes are invisible to tenant B reads), and `tests/unit/storage/migration-tenant.test.ts` proves legacy v0.3 rows are backfilled to `LOCAL_TENANT` without leaking to other tenants.
 

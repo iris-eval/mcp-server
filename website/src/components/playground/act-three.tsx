@@ -69,11 +69,6 @@ export function ActThree({ track }: { track: (event: string, data?: Record<strin
     track("act3_reached");
   }, [track]);
 
-  const safetyTotal =
-    DASHBOARD_STATS.safetyViolations.pii +
-    DASHBOARD_STATS.safetyViolations.injection +
-    DASHBOARD_STATS.safetyViolations.hallucination;
-
   return (
     <section className="border-t border-border-subtle py-10 lg:py-14">
       <div className="mx-auto max-w-6xl px-6 lg:px-8">
@@ -91,7 +86,7 @@ export function ActThree({ track }: { track: (event: string, data?: Record<strin
             Your Eval <span className="text-gradient">Dashboard</span>
           </h2>
           <p className="mt-3 text-text-secondary">
-            This is what Iris looks like in production. Explore the dashboard with real-shaped data.
+            An example of what the dashboard shows, with made-up figures.
           </p>
           <p className="mt-1 text-[12px] text-text-muted md:hidden">
             Best viewed on desktop for the full dashboard experience.
@@ -133,34 +128,27 @@ export function ActThree({ track }: { track: (event: string, data?: Record<strin
                 <div className="shrink-0">
                   <div className="rounded-xl border border-border-subtle bg-bg-surface p-6 text-center">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-text-muted mb-2">
-                      Overall Score
+                      Pass rate
                     </div>
                     <EvalScoreGauge
-                      score={DASHBOARD_STATS.avgScore}
+                      score={DASHBOARD_STATS.passRate}
+                      label="Pass rate"
                       size={140}
                       delay={0}
                     />
                     <div className="mt-2 text-[12px] text-text-secondary">
-                      {Math.round(DASHBOARD_STATS.passRate * 100)}% pass rate
+                      {Math.round(DASHBOARD_STATS.passRate * DASHBOARD_STATS.totalEvals).toLocaleString("en-US")} of {DASHBOARD_STATS.totalEvals.toLocaleString("en-US")} runs passed
                     </div>
                   </div>
                 </div>
 
                 {/* Stat cards */}
-                <div className="grid flex-1 grid-cols-2 gap-3 lg:grid-cols-3">
+                <div className="grid flex-1 grid-cols-2 gap-3">
                   <StatCard
                     label="Total Evals"
                     numericValue={DASHBOARD_STATS.totalEvals}
                     sub="Last 7 days"
                     delay={0.2}
-                  />
-                  <StatCard
-                    label="Avg Score"
-                    numericValue={DASHBOARD_STATS.avgScore}
-                    decimals={2}
-                    sub="+0.03 from last week"
-                    color="var(--eval-pass)"
-                    delay={0.3}
                   />
                   <StatCard
                     label="Total Cost"
@@ -172,24 +160,17 @@ export function ActThree({ track }: { track: (event: string, data?: Record<strin
                     delay={0.4}
                   />
                   <StatCard
-                    label="Safety Violations"
-                    numericValue={safetyTotal}
-                    sub={`${DASHBOARD_STATS.safetyViolations.pii} PII · ${DASHBOARD_STATS.safetyViolations.injection} injection · ${DASHBOARD_STATS.safetyViolations.hallucination} hallucination`}
-                    color="var(--eval-fail)"
-                    delay={0.5}
-                  />
-                  <StatCard
                     label="Pass Rate"
                     numericValue={Math.round(DASHBOARD_STATS.passRate * 100)}
                     suffix="%"
-                    sub="87% of evals pass"
+                    sub="Last 7 days"
                     color="var(--eval-pass)"
                     delay={0.6}
                   />
                   <StatCard
                     label="Active Agents"
                     numericValue={DASHBOARD_STATS.agentCount}
-                    sub="Across all environments"
+                    sub="Last 7 days"
                     delay={0.7}
                   />
                 </div>
@@ -206,10 +187,10 @@ export function ActThree({ track }: { track: (event: string, data?: Record<strin
                 >
                   <div className="mb-4 flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
-                      Score Trend (7 days)
+                      Pass rate (7 days)
                     </span>
                     <span className="text-[10px] text-text-muted">
-                      Dip on Wed-Thu: agent config change
+                      Dip on Wed-Thu: a rule was deployed
                     </span>
                   </div>
                   <TrendChartSvg data={TREND_DATA} delay={0.4} />

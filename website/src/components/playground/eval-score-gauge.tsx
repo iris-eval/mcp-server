@@ -4,6 +4,9 @@ import { motion, useReducedMotion } from "framer-motion";
 
 interface EvalScoreGaugeProps {
   score: number;
+  /** Colours the gauge by what Iris answered: a run can fail with a high score. */
+  verdict?: "PASS" | "FAIL";
+  label?: string;
   size?: number;
   delay?: number;
 }
@@ -29,7 +32,7 @@ function scoreColor(score: number): string {
   return "var(--eval-fail)";
 }
 
-export function EvalScoreGauge({ score, size = 120, delay = 0 }: EvalScoreGaugeProps) {
+export function EvalScoreGauge({ score, verdict, label = "Score", size = 120, delay = 0 }: EvalScoreGaugeProps) {
   const reduce = useReducedMotion();
   const cx = size / 2;
   const cy = size / 2;
@@ -40,11 +43,11 @@ export function EvalScoreGauge({ score, size = 120, delay = 0 }: EvalScoreGaugeP
   const fillAngle = ARC_START + ARC_SPAN * score;
   const fillPath = describeArc(cx, cy, r, ARC_START, fillAngle);
 
-  const color = scoreColor(score);
+  const color = verdict === undefined ? scoreColor(score) : verdict === "PASS" ? "var(--eval-pass)" : "var(--eval-fail)";
 
   return (
     <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Score: ${score.toFixed(2)}`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${label}: ${score.toFixed(2)}`}>
         {/* Background arc */}
         <path
           d={bgPath}
@@ -79,7 +82,7 @@ export function EvalScoreGauge({ score, size = 120, delay = 0 }: EvalScoreGaugeP
           {score.toFixed(2)}
         </span>
         <span className={`font-semibold uppercase tracking-wider text-text-muted ${size < 100 ? "text-[8px]" : "text-[10px]"}`}>
-          Score
+          {label}
         </span>
       </motion.div>
     </div>

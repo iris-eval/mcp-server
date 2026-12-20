@@ -89,7 +89,7 @@ export default function LearnSelfCalibratingEval(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris provides the scoring data that this pattern needs. Every output you send it is scored with the same rules, building the distribution data needed to see calibration issues. The dashboard&apos;s trend and drift views show pass rates over time — when a rule passes 100% of outputs, it&apos;s visible immediately.
+          Iris provides the scoring data that this pattern needs. Ask for a verdict on each run and the same rules judge them all, building the distribution data needed to see calibration issues. The dashboard&apos;s trend and drift views show pass rates over time — when a rule passes 100% of outputs, it&apos;s visible immediately.
         </p>
         <CalloutBox variant="definition">
           <strong>What Iris does today, precisely.</strong> Iris does not monitor its own thresholds or recommend adjustments — the Detect and Recommend steps above are yours. Every rule threshold is a setting you choose (<code>eval.ruleThresholds</code> in <code>config.json</code>, documented in the API reference); the dashboard shows the pass rate over time so you can see when a threshold has stopped discriminating. The measured accuracy of each rule, with intervals, is on <Link href="/proof" className="text-iris-400 hover:text-iris-300">the proof page</Link>.
@@ -101,7 +101,7 @@ export default function LearnSelfCalibratingEval(): React.ReactElement {
           <VocabularyCard term="Eval Drift" definition="Self-calibrating eval is the solution to threshold-level drift." href="/learn/eval-drift" />
           <VocabularyCard term="The Eval Loop" definition="Self-calibration is the 'Calibrate' stage of the eval loop, automated." href="/learn/eval-loop" />
           <VocabularyCard term="Output Quality Score" definition="A composite metric that is only as good as the individual rules it combines." href="/learn/output-quality-score" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

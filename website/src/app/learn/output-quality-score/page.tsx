@@ -101,8 +101,8 @@ export default function LearnOQS(): React.ReactElement {
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           <VocabularyCard term="Self-Calibrating Eval" definition="Individual dimension thresholds need calibration — which affects the composite OQS." href="/learn/self-calibrating-eval" />
           <VocabularyCard term="Eval Coverage" definition="OQS is only meaningful with 100% coverage — a composite score on sampled data misleads." href="/learn/eval-coverage" />
-          <VocabularyCard term="The Eval Tax" definition="The OQS quantifies what you're losing — low scores show the tax in real-time." href="/learn/eval-tax" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="The Eval Tax" definition="The OQS quantifies what you're losing — low scores show where the tax is paid." href="/learn/eval-tax" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

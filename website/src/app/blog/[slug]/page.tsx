@@ -109,7 +109,7 @@ export default async function BlogPost({
     "the-eval-gap": [
       {
         question: "What is the eval gap?",
-        answer: "The eval gap is the distance between having observability (knowing your agent ran) and having inline evaluation (knowing the output was correct). A late-2025 LangChain survey of 1,340 practitioners found 89% of teams have observability but only 37% run evals on production traffic — a 52-point gap where agents appear healthy on dashboards while silently delivering poor-quality outputs to users."
+        answer: "The eval gap is the distance between having observability (knowing your agent ran) and having inline evaluation (checking what it produced). A late-2025 LangChain survey of 1,340 practitioners found 89% of teams have observability but only 37% run evals on production traffic — a 52-point gap where agents appear healthy on dashboards while silently delivering poor-quality outputs to users."
       },
     ],
     "the-eval-loop": [
@@ -248,7 +248,7 @@ export default async function BlogPost({
             See what your agents are actually doing
           </h3>
           <p className="mt-3 text-[14px] text-text-secondary">
-            Add Iris to your MCP config. First trace in 60 seconds. No SDK, no signup.
+            Add Iris to your MCP config, send it a run and ask for a verdict. No SDK, no signup.
           </p>
           <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <a

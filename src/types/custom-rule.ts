@@ -50,8 +50,7 @@ export interface CustomRulesFile {
 export interface AuditLogEntry {
   ts: string;
   /**
-   * Which tenant the action belongs to. OSS installs always emit 'local'.
-   * Cloud installs emit the tenant resolved from the authenticated session.
+   * Which tenant the action belongs to. Every install has one: 'local'.
    *
    * Optional for backward compatibility: entries written before v0.4.0
    * don't have this field. Readers MUST treat missing `tenantId` as

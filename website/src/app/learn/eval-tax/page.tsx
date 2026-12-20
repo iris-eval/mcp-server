@@ -44,7 +44,7 @@ const FAQ_ITEMS = [
   },
   {
     question: "How do you eliminate the eval tax?",
-    answer: "By scoring every agent output inline, with deterministic rules that run in milliseconds, so nothing stands between you and full coverage. Iris exposes scoring as an MCP tool the agent calls; traffic that must be scored regardless of what the model chooses goes through POST /api/v1/traces from your own code. When eval runs on 100% of outputs, the tax drops to near zero. The key is making eval effortless — if it requires pipelines or manual review, teams skip it and the tax compounds.",
+    answer: "By scoring every agent output inline, with deterministic rules that run in milliseconds, so nothing stands between you and full coverage. Iris exposes scoring as an MCP tool the agent calls; traffic that must be scored regardless of what the model chooses goes through POST /api/v1/traces with evaluate: true, from your own code. The key is making eval effortless — if it requires pipelines or manual review, teams skip it and the tax compounds.",
   },
 ];
 
@@ -150,7 +150,7 @@ export default function LearnEvalTax(): React.ReactElement {
         {/* How Iris helps */}
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris removes the setup cost that keeps teams paying the eval tax: scoring is an MCP tool the agent calls inline, at the protocol layer. No SDK, no pipeline to build, no manual review. Add one line to your MCP config and the agent can score any output for quality, safety, and cost — and for traffic that must be scored whether or not the model chooses to, your code can send it to <code>POST /api/v1/traces</code> instead.
+          Iris removes the setup cost that keeps teams paying the eval tax: scoring is an MCP tool the agent calls inline, at the protocol layer. No SDK, no pipeline to build, no manual review. Add one line to your MCP config and the agent can score any output for quality, safety, and cost — and for traffic that must be scored whether or not the model chooses to, your code can send it to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> instead.
         </p>
         <div className="mt-6 rounded-lg border border-border-default bg-[#0d1117] p-5 font-mono text-sm text-text-secondary overflow-x-auto">
           <pre>{`npx @iris-eval/mcp-server
@@ -174,7 +174,7 @@ export default function LearnEvalTax(): React.ReactElement {
           <VocabularyCard term="Eval Drift" definition="Quality degradation over time — one of the mechanisms that drives up the eval tax." href="/learn/eval-drift" />
           <VocabularyCard term="Eval Coverage" definition="The percentage of outputs being evaluated. 0% coverage = maximum eval tax." href="/learn/eval-coverage" />
           <VocabularyCard term="The Eval Gap" definition="The distance between demo and production — where the eval tax accumulates fastest." href="/learn/eval-gap" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         {/* FAQ */}

@@ -23,7 +23,9 @@ Four mechanisms create the eval gap, and they compound:
 
 **1. Input distribution narrowing in demos.** Demo inputs are hand-crafted to succeed. Production inputs include users who write in French when the agent expects English, reference orders in legacy systems the agent can't access, ask questions outside scope and receive confident wrong answers, or send context that exceeds token limits in ways the demo never tested.
 
-**2. Compound failure at scale.** The math is unforgiving. Lusser's Law from 1950s reliability engineering: a system's overall reliability is the product of its component reliabilities. For a 10-step agent chain at 90% per-step accuracy: 0.90^10 = **35.9% overall success**. 64% of runs fail. That 20-step demo that looked perfect? It succeeds only 12% of the time at 90% per-step accuracy.
+**2. Compound failure at scale.** The math is unforgiving. Lusser's Law from 1950s reliability engineering: a system's overall reliability is the product of its component reliabilities. For a 10-step agent chain at 90% per-step accuracy: 0.90^10 = **34.9% overall success**. 65% of runs fail. That 20-step demo that looked perfect? It succeeds only 12% of the time at 90% per-step accuracy.
+
+> **Correction (2026-12-20):** This post first gave 35.9% and 64% for the ten-step agent. 0.90 to the tenth power is 0.349.
 
 **3. Context contamination.** In a demo, the agent runs with clean, focused context. In production, it accumulates conversation history, competes with noisy multi-turn context, and encounters tool call sequences that were never tested.
 
@@ -75,4 +77,4 @@ The eval gap closes when you measure real performance, not demo performance. Tha
 
 ---
 
-*Iris is an open-source MCP server that scores every agent output for quality, safety, and cost. Try it in 60 seconds: [iris-eval.com/playground](https://iris-eval.com/playground)*
+*Iris is an open-source MCP server: send it an agent run and ask for a verdict on quality, safety, and cost. Try it in your browser: [iris-eval.com/playground](https://iris-eval.com/playground)*

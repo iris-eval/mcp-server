@@ -82,7 +82,6 @@ export const LLM_JUDGE_TEMPLATE_NAMES = claimsRaw.llmJudgeTemplates.names as rea
 // Brand
 export const TAGLINE = claimsRaw.brand.tagline as string;
 export const CATEGORY_NAME = claimsRaw.brand.categoryName as string;
-export const COINED_TERMS = claimsRaw.brand.coinedTerms as readonly string[];
 export const WEBSITE_URL = claimsRaw.brand.websiteUrl as string;
 export const PUBLIC_REPO_URL = claimsRaw.brand.publicRepoUrl as string;
 export const NPM_PACKAGE = claimsRaw.brand.npmPackage as string;

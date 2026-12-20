@@ -44,7 +44,7 @@ const FAQ_ITEMS = [
   },
   {
     question: "How do you detect eval drift?",
-    answer: "By running the same evaluation rules on every output continuously and tracking scores over time. When average scores trend downward without code changes, that's drift. Iris scores every output inline, making drift visible in the dashboard as a trend rather than discovered after user complaints.",
+    answer: "By running the same evaluation rules on every output continuously and tracking scores over time. When average scores trend downward without code changes, that's drift. Ask Iris for a verdict on each run and drift shows in the dashboard as a trend, before it shows as complaints from users.",
   },
 ];
 
@@ -133,7 +133,7 @@ export default function LearnEvalDrift(): React.ReactElement {
           Eval drift is invisible without continuous scoring. The only way to detect it is to run the same evaluation rules on every output and track scores over time. When average quality scores trend downward without code changes, that&apos;s drift. A single failing output might be noise — a downward trend over days or weeks is signal.
         </p>
         <CalloutBox variant="stat">
-          Eval drift is the #1 reason agents that work in demos fail in production. The demo environment is frozen. Production is not.
+          An agent that works in a demo can fail in production with no change to its code. The demo environment is frozen. Production is not.
         </CalloutBox>
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
@@ -149,7 +149,7 @@ export default function LearnEvalDrift(): React.ReactElement {
           <VocabularyCard term="Self-Calibrating Eval" definition="The pattern that solves drift — eval rules that adapt thresholds based on observed distributions." href="/learn/self-calibrating-eval" />
           <VocabularyCard term="The Eval Loop" definition="The continuous cycle that catches drift: score, diagnose, calibrate, re-score." href="/learn/eval-loop" />
           <VocabularyCard term="The Eval Tax" definition="Drift compounds the eval tax — undetected quality degradation increases costs over time." href="/learn/eval-tax" />
-          <VocabularyCard term="Agent Eval" definition="The complete guide to evaluating AI agent outputs." href="/learn/agent-eval" />
+          <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
         </div>
 
         <SectionHeading id="faq" level={2}>Frequently Asked Questions</SectionHeading>

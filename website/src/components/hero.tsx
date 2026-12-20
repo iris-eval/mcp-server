@@ -86,7 +86,7 @@ export function Hero(): React.ReactElement {
           {/* Install command */}
           <div className="mx-auto mt-8 max-w-md rounded-xl border border-border-default bg-bg-surface/60 px-5 py-3.5 font-mono text-[14px] backdrop-blur-sm">
             <span className="select-none text-text-muted">$ </span>
-            <span className="text-text-primary">npx @iris-eval/mcp-server</span>
+            <span className="text-text-primary">npx @iris-eval/mcp-server --demo</span>
           </div>
 
           {/* Validated-by proof row (B7) — surfaces the real evidence behind

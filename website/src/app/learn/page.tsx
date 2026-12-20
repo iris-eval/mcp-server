@@ -127,9 +127,8 @@ export default function LearnIndex() {
           Learn Agent Eval
         </h1>
         <p className="mb-12 text-lg text-text-secondary max-w-2xl">
-          The agent eval vocabulary. These are the concepts that define the
-          category — coined by Iris, grounded in practice, and backed by
-          research.
+          The words we use for evaluating agents: what each one means, why it
+          matters, and how to put it to work.
         </p>
 
         <Link
@@ -140,12 +139,11 @@ export default function LearnIndex() {
             Cornerstone Guide
           </div>
           <h2 className="text-2xl font-bold text-text-primary mb-2">
-            Agent Eval: The Definitive Guide
+            Agent Eval: A Guide to Evaluating AI Agents
           </h2>
           <p className="text-text-secondary">
-            The complete reference for evaluating AI agent outputs —
-            methodologies, implementation patterns, vocabulary, and code
-            examples. Start here.
+            How to evaluate what AI agents produce and do: methodologies,
+            implementation patterns, vocabulary, and code examples. Start here.
           </p>
         </Link>
 
