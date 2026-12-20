@@ -106,11 +106,9 @@ describe('tool_choice — a catalogue entry’s words are taken once an evaluati
 });
 
 describe('the changelog says what tool_choice takes once', () => {
-  it('word for word, under Fixed in the release to come', () => {
+  it('word for word', () => {
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
-    const unreleased = changelog.split('\n## [Unreleased]\n')[1]?.split('\n## [')[0] ?? '';
-    const fixed = unreleased.split('\n### Fixed\n')[1]?.split('\n### ')[0] ?? '';
-    expect(fixed).toContain(ENTRY);
+    expect(changelog).toContain(ENTRY);
   });
 });
 

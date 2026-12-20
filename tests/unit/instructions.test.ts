@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { CRITICAL_LIST_MAX_CHARS, INSTRUCTIONS_MAX_CHARS, buildInstructions, criticalListText, type InstructionsInput } from '../../src/instructions.js';
 import { builtInRuleRoster } from '../../src/eval/criticality.js';
 import { rulesByType } from '../../src/eval/rules/index.js';
+import { MODEL_PRICING, MODEL_SNAPSHOTS } from '../../src/eval/llm-judge/pricing.js';
 import type { JudgeState } from '../../src/judge-enablement.js';
 
 const roster = builtInRuleRoster();
@@ -63,6 +64,21 @@ describe('the instructions build under every critical list a config can make', (
       const all = buildInstructions(input([...shipped, ...others], judge));
       expect(all).toMatch(/Critical on this server: .* and \d+ more \(configurable/);
       expect(buildInstructions(input([], judge))).toContain('Critical on this server: none (configurable');
+    }
+  });
+
+  it('a relevance judge builds whatever priced model it names, with one provider key or both, redacting or not', () => {
+    // 0.21.0 counted the critical list too, and stopped at startup with both keys and claude-haiku-4-5.
+    const models = [...MODEL_PRICING.map((m) => m.model), ...Object.keys(MODEL_SNAPSHOTS)];
+    expect(models).toContain('claude-haiku-4-5');
+    expect(Math.max(...models.map((m) => m.length))).toBeGreaterThan(25);
+    for (const providers of [['anthropic'], ['openai'], ['anthropic', 'openai']] as const) {
+      for (const model of models) {
+        for (const redact of [true, false]) {
+          const text = buildInstructions({ ...input(shipped, { ...judgeOn, provider: providers[0], providers: [...providers] }), relevanceJudge: { configured: true, ready: true, model, redact } as InstructionsInput['relevanceJudge'] });
+          expect(text, `${model}, ${providers.join(' and ')}`).toContain(`asks the relevance judge (${model})`);
+        }
+      }
     }
   });
 

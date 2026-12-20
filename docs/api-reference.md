@@ -101,6 +101,12 @@ Log an agent execution trace with spans, tool calls, and metrics.
 | `output` | `unknown` | No | Tool output payload |
 | `latency_ms` | `number` | No | Tool call duration in milliseconds |
 | `error` | `string` | No | Error message if the call failed |
+| `call_id` | `string` | No | The provider's own id for the call (`tool_use_id`, `tool_call_id`) |
+| `truncated` | `boolean` | No | `true` when the output was cut before it was recorded. `grounded_in_reads` then does not judge the run, because what the answer cites may stand in the part that is missing |
+| `token_usage` | `object` | No | What this call used: `prompt_tokens`, `completion_tokens` and `total_tokens` |
+| `cost_usd` | `number` | No | What this call cost. The trace's own `cost_usd` is taken as sent and is not added up from these |
+
+Any other key is refused by name.
 
 **ToolDescriptor**
 
@@ -273,7 +279,7 @@ Every rule result carries `role` — what the composer did with it here: `gate` 
 
 `interpretations[]` carries the sentences the verdict alone does not: for a rule that failed without deciding, why and which setting would change that (`rule`, `configKey`); for a question not judged because an input was missing, which input (`addressee: "agent"`); for a marginal verdict, which confidence test it did not pass (the interval straddles the cut, the setting or risk level was not measured, or the corpus measured the estimate off there), with the measured numbers; for an argument that asked for more than the operator allows, what it asked and which setting applied (`provenance.narrowed`, addressed to the operator, `configKey` naming the setting). They are derived on every read from `provenance.composer` and the stored results, so a stored evaluation reads back with sentences about the verdict as it was given: one stored by 0.14.0 through 0.21.0 at a prior estimated from labels says so, and that re-evaluating it weighs it as verdicts are weighed now. Rows written before 0.13.0 read back without any.
 
-`eval.defaultThreshold` governs only the legacy `score` gradient. The published error rates, the composer's arithmetic and its measured accuracy on a held-out corpus are on https://iris-eval.com/proof.
+`eval.defaultThreshold` decided `passed` before 0.10.0. It changes neither `score` nor the verdict now: each evaluation records it in `provenance.thresholds.default` and within `provenance.configHash`. The published error rates, the composer's arithmetic and its measured accuracy on a held-out corpus are on https://iris-eval.com/proof.
 
 **Critical rules hard-fail.** `score` is a quality gradient; `passed` is the verdict. A failing (non-skipped) critical rule forces `passed: false` regardless of the weighted score, and the response lists the culprits in `critical_failures`. The critical rules are `no_pii`, `no_injection_patterns`, and `no_blocklist_words`, plus any deployed custom rule with severity `high` or `critical` — a leaked SSN cannot be averaged away by the other rules passing.
 

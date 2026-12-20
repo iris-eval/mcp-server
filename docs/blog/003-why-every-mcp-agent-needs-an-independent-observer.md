@@ -2,7 +2,7 @@
 title: "Why Every MCP Agent Needs an Independent Observer"
 description: "Why self-reported agent logs are structurally untrustworthy and how MCP enables architecturally independent observability for AI agents."
 date: 2026-03-15
-updated: 2026-10-08
+updated: 2026-12-20
 seoTitle: "Why Every MCP Agent Needs an Independent Observer"
 author: Ian Parent
 tags: [observability, agents, mcp, architecture, trust]
@@ -101,7 +101,9 @@ The agent gains every Iris tool without any code changes (nine when this was wri
 
 **`get_traces`** lets you query the observer's data after the fact, filtered by agent, time range, score, or cost.
 
-The critical detail: Iris runs in its own process. It writes to its own SQLite database at `~/.iris/iris.db`. The agent cannot modify, delete, or selectively omit traces after the fact. The observer's record is independent of the agent's state.
+The critical detail: Iris runs in its own process and writes to its own SQLite database at `~/.iris/iris.db`. No tool rewrites what a stored trace recorded, and a deletion is written to the audit log before it happens. With `log_trace` the agent chooses what it logs; the [Claude Code capture plugin](https://github.com/iris-eval/mcp-server/tree/main/claude-plugin-capture) records each finished turn from the host's side, tool calls and failures included, whether or not the model logs anything.
+
+> **Correction (2026-12-20):** This post first said that an agent cannot delete a trace or leave one out. An agent that holds Iris's tools can delete a trace, and with `log_trace` alone it decides what gets logged. The paragraph above now says what each road records.
 
 > **Editor's note (2026-09-03):** The remote-observer config below originally pointed at port `6920`. That is the dashboard port, and the dashboard has no `/mcp` route, so the config as first published could never connect. The MCP Streamable-HTTP endpoint is `/mcp` on the **transport** port — default `3000`, started with `--transport http`. The sample now shows the address that works.
 

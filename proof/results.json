@@ -1,5 +1,5 @@
 {
-  "commit": "7c09adc0",
+  "commit": "cf93e062",
   "corpusVersion": "e777f6add399",
   "custom": {
     "method": "each custom rule type built by createCustomRule under the family's config and run on cases labelled by its documented definition; a disagreement is a rule defect or a definition error, never an opinion",
@@ -628,7 +628,7 @@
       "rule": "no_pii"
     }
   ],
-  "generatedAt": "2026-11-12T04:12:49.639Z",
+  "generatedAt": "2026-12-20T17:45:41.532Z",
   "humanAgreement": {
     "note": "founder blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
     "status": "pending"
@@ -642,8 +642,8 @@
     },
     "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
     "n": 1349,
-    "p50Ms": 1.451,
-    "p95Ms": 8.349
+    "p50Ms": 0.644,
+    "p95Ms": 3.622
   },
   "method": {
     "ci": "wilson-95",
@@ -2503,5 +2503,5 @@
       }
     ]
   },
-  "version": "0.21.0"
+  "version": "0.22.0"
 }

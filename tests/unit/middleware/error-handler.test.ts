@@ -392,11 +392,9 @@ describe('error handler middleware', () => {
       }
     });
 
-    it('the changelog says what the handler reads and answers, word for word, under Fixed in the release to come', () => {
+    it('the changelog says what the handler reads and answers, word for word', () => {
       const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
-      const unreleased = changelog.split('\n## [Unreleased]\n')[1]?.split('\n## [')[0] ?? '';
-      const fixed = unreleased.split('\n### Fixed\n')[1]?.split('\n### ')[0] ?? '';
-      expect(fixed).toContain(
+      expect(changelog).toContain(
         '- **The HTTP error handler answers a failure whose fields cannot be read.** It read a failure\'s `name`, `code`, `syscall`, `status` and `message` directly, so a value built in code whose field throws as it is read made the handler itself throw, and Express answered with its own error page, which outside production holds the stack and its file paths. The handler now reads each field once (V8, writing out an error\'s stack the first time it is read, reads its name and message again), and takes one that cannot be read as absent, or, for `code` and `syscall`, as a sign the failure may be a system error, whose message is never echoed. A failure is answered as JSON whatever its fields hold, and puts one line in the server log unless it is a validation error answered with its issues; one that comes after part of the response was written is handed on to Express\'s own handler, which ends the connection, as before. A status is kept where it is a whole number from 400 to 599, and any other is answered as 500; a message that is not text is answered as "Unknown error"; a stack that is not text is neither logged nor, under `NODE_ENV=development`, answered; and a validation error whose issues cannot be read through is answered as 500.',
       );
     });
