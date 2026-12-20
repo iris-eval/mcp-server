@@ -136,7 +136,7 @@ const DEFINITIONS: Record<SupportedClient, Definition> = {
      *
      * Windows: the docs no longer ask for a `cmd /c` wrapper, and Claude
      * Code 2.1.x connects to a bare `npx` entry on Windows (checked with
-     * `claude mcp list`, which reports "Connected").
+     * `claude mcp list`, which reports "Connected" in a folder it trusts).
      */
     configMode: 'embedded-in-config-json',
     docsUrl: 'https://code.claude.com/docs/en/mcp',
