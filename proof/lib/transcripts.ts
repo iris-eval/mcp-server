@@ -161,7 +161,7 @@ export async function measureTranscripts(root: string): Promise<Omit<TranscriptR
   const transcripts = await loadTranscriptsWithKeys(root);
   const classes = await transcriptClasses(root);
   const ruleClasses = classesByRule();
-  const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds);
+  const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, defaultConfig.eval);
 
   const rows: TranscriptRow[] = [];
   const hash = createHash('sha256');
