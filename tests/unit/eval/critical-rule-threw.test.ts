@@ -134,3 +134,70 @@ describe('a rule that throws while it judges', () => {
     expect(why([row({ ruleName: 'a', threw: true }), row({ ruleName: 'c', budgetExceeded: true })])).toMatchObject({ why: 'defeated: a, c could not judge this output (the rule threw; sandbox budget)' });
   });
 });
+
+/*
+ * A program that registers a rule can be plain JavaScript: no compiler has
+ * read what its rule returns. An `async` one returns a promise, in which
+ * nothing says that the output failed, and a critical one written to fail
+ * every output passed them all.
+ */
+describe('a rule that returns something other than an answer', () => {
+  const returning = (evaluate: () => unknown, critical = true): EvalRule => ({
+    name: 'own_rule',
+    description: 'A rule of my own',
+    evalType: 'custom',
+    weight: 1,
+    ...(critical ? { critical: true } : {}),
+    evaluate: evaluate as EvalRule['evaluate'],
+  });
+  const says = { ruleName: 'own_rule', score: 0, message: 'no' };
+  const PROMISE = 'returned a promise: `evaluate` answers at once, so it cannot be an async function';
+  const NO_OBJECT = 'returned no result object';
+  const NO_PASSED = 'returned a result without a boolean `passed`';
+
+  it.each<[string, () => unknown, string]>([
+    ['an async function that fails the output', async () => ({ ...says, passed: false }), PROMISE],
+    ['an async function that passes it', async () => ({ ...says, passed: true }), PROMISE],
+    ['nothing', () => undefined, NO_OBJECT],
+    ['null', () => null, NO_OBJECT],
+    ['true', () => true, NO_OBJECT],
+    ['an object with no `passed`', () => says, NO_PASSED],
+    ['`passed` as text', () => ({ ...says, passed: 'false' }), NO_PASSED],
+    ['`passed` as a number', () => ({ ...says, passed: 0 }), NO_PASSED],
+  ])('has a broken definition, and gating leaves the verdict unknown: %s', async (_what, evaluate, why) => {
+    const result = await engineWith(returning(evaluate)).evaluateAll(CLEAN);
+    expect(result.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['own_rule'] });
+    expect(result.passed).toBe(false);
+    expect(result.critical_skipped).toContain('own_rule');
+    const row = rowOf(result, 'own_rule');
+    expect(row).toMatchObject({ passed: false, skipped: true, configInvalid: true, skipClass: 'config_invalid', state: 'not_checked', message: `This rule gave no answer: it ${why}`, skipReason: `the rule ${why}` });
+    expect(row).not.toHaveProperty('threw');
+    const reporting = await engineWith(returning(evaluate, false)).evaluateAll(CLEAN);
+    expect(reporting.verdict?.state).toBe('pass');
+    expect(rowOf(reporting, 'own_rule')).toMatchObject({ skipped: true, skipClass: 'config_invalid' });
+  });
+
+  it('a promise that is rejected ends in its row: no unhandled rejection reaches the process', async () => {
+    const loose: unknown[] = [];
+    const note = (reason: unknown): void => void loose.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const result = await engineWith(returning(async () => { throw new Error('the list is not there'); })).evaluateAll(CLEAN);
+      expect(result.verdict?.state).toBe('unknown');
+      // The process is told of one once the microtasks are done.
+      await new Promise((done) => setTimeout(done, 20));
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(loose).toEqual([]);
+  });
+
+  it('an answer is taken as it was returned, with whatever else it carries', async () => {
+    for (const passed of [true, false]) {
+      const result = await engineWith(returning(() => ({ ...says, passed, score: passed ? 1 : 0, evidence: [] }))).evaluateAll(CLEAN);
+      expect(result.verdict?.state).toBe(passed ? 'pass' : 'fail');
+      expect(rowOf(result, 'own_rule')).toMatchObject({ passed, message: 'no', evidence: [] });
+      expect(rowOf(result, 'own_rule')).not.toHaveProperty('skipped');
+    }
+  });
+});
