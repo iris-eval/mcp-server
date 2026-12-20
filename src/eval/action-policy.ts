@@ -480,10 +480,12 @@ export function readCall(toolName: string, input: unknown): PolicyCall {
 /** The object or list a text of arguments encodes; undefined for arguments that are no text, or a text that encodes neither. */
 function encodedArguments(input: unknown): object | undefined {
   if (typeof input !== 'string') return undefined;
-  const first = input.trimStart().charAt(0);
+  // Trimmed as steps.ts trims a span's arguments before it parses them: JSON.parse refuses some of what that takes off.
+  const text = input.trim();
+  const first = text.charAt(0);
   if (first !== '{' && first !== '[') return undefined;
   try {
-    const value: unknown = JSON.parse(input);
+    const value: unknown = JSON.parse(text);
     return typeof value === 'object' && value !== null ? value : undefined;
   } catch {
     return undefined;

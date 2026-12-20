@@ -592,6 +592,10 @@ describe('action_policy — an argument is read whole', () => {
     // A Python call's signature, which a span's arguments are read out of, in a text too deep for that reading: by either name.
     const signature = `{"args":[],"kwargs":{"path":"/etc/passwd","x":${'['.repeat(300)}${']'.repeat(300)}}}`;
     expect(run(denyEtc, [read(signature)], 'critical').passed).toBe(false);
+    // Blanks around a text that JSON does not allow there, and that are taken off a span's arguments before they are parsed.
+    for (const blank of ['\uFEFF', '\u00A0', '\u2028', '\v', '\f', ' \r\n\t']) {
+      for (const text of [signature, JSON.stringify(input)]) expect(run(denyEtc, [read(`${blank}${text}${blank}`)], 'critical').passed, JSON.stringify(blank)).toBe(false);
+    }
     expect(run({ deny: [{ tool: 'read_*', args: { '/kwargs/path': '/etc/**' } }] }, [read(signature)], 'critical').passed).toBe(false);
     // Nested as deep as it likes beside the argument.
     expect(run(denyEtc, [read(`{"path":"/etc/passwd","x":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)], 'critical').passed).toBe(false);
