@@ -34,7 +34,7 @@ Iris is an open-source project with one maintainer. This page says who decides w
   - GitHub release: SPDX SBOMs for the npm package and the image, each signed with a Sigstore bundle beside it, and the MCPB bundle for Claude Desktop, built twice and compared byte for byte, then signed and attested.
   - The Official MCP Registry entry.
 - **Verified from outside.** The workflow's last job reads npm, the container registry, the release page and the MCP Registry back and compares each with the tag. A release counts as made only when that job is green. Each release's notes carry the commands to verify every signature yourself.
-- **Support window.** The current minor receives every fix; the previous minor receives security fixes for 90 days ([SECURITY.md](SECURITY.md#supported-versions)).
+- **Support.** The current minor receives every fix, security fixes included, and upgrading is how you get one ([SECURITY.md](SECURITY.md#supported-versions)).
 
 The Python client, the JavaScript SDK, the LangChain.js handler and the npm launcher version on their own; the Python client publishes to PyPI by trusted publishing from its own `py-v*` tag.
 

@@ -89,6 +89,7 @@ CI runs `scripts/security/check-exposure-coverage.mjs` on every PR. If a new ≥
 - **Downstream guards:** the PR review gate on `main`; CI job timeouts, so a pathological expansion would show as a failed lint job rather than as anything a user sees.
 - **Decision:** **Track**, with the code path assessed as `tolerable_risk` until then: dev tooling behind commit access. Take the patched `braces` (or an `eslint-config-next` that no longer reaches it) by a Linux-regenerated lockfile bump when one is published, and retire this row.
 - **Assessed:** 2026-10-02 against iris commit `8488a9fe` (PR #792), the day the advisory appeared and began failing this gate on every branch.
+- **Withdrawn 2026-10-23:** GitHub withdrew the advisory, and no patched release was ever named. The row stays as the record of what was assessed.
 
 ### [GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-cpqp-85rv) — node-forge RSA PKCS#1 v1.5 signature verification accepts extra nested DigestAlgorithm elements
 

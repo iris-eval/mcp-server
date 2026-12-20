@@ -12,6 +12,6 @@ The **send is the listing owner's act** — a sign-in, a form, a PR from the org
 | Smithery | `smithery.md` | MCPB bundle: each release attaches `iris-eval.mcpb`, and the listing owner uploads it with `smithery mcp publish` (the steps are in the copy); the old `smithery.yaml` stdio form is retired and the copy says why |
 | cursor.directory | `cursor-directory.md` | sign-in edit; the slug `iris` should become `iris-eval` |
 | awesome-mcp-servers | `awesome-mcp-servers.md` | a one-line PR from the organisation's fork; mcpservers.org mirrors it; the line carries no numbers |
-| Docker MCP Catalog | `docker.md` + `docker/server.yaml` | a pull request to `docker/mcp-registry` with the file beside the copy; Docker reviews; `source.commit` moves by a small PR after each release |
+| Docker MCP Catalog | `docker.md` + `docker/server.yaml` | closed: Docker archived `docker/mcp-registry` on 2026-12-16; the copy is kept for its successor |
 
 The general blocks (one-liner, short and long descriptions, tags, the awesome-list row) live one level up in `docs/launch/directory-listing-template.md`, rendered the same way.
