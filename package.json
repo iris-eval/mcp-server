@@ -137,7 +137,7 @@
     "ajv": "^8.17.1",
     "body-parser": "^2.4.0",
     "express": "^5.1.0",
-    "express-rate-limit": "^8.3.2",
+    "express-rate-limit": "^8.7.6",
     "helmet": "^8.1.0",
     "pino": "^10.3.1",
     "safe-regex2": "^5.1.0",
@@ -148,7 +148,7 @@
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
-    "@playwright/test": "^1.59.1",
+    "@playwright/test": "^1.66.0",
     "@types/better-sqlite3": "^7.6.0",
     "@types/express": "^5.0.0",
     "@types/node": "^26.1.1",
@@ -158,7 +158,7 @@
     "eslint": "^10.2.0",
     "fast-check": "^4.8.0",
     "prettier": "^3.0.0",
-    "tsx": "^4.0.0",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "vitest": "^5.0.3"
   }
