@@ -58,7 +58,7 @@ export function Nav(): React.ReactElement {
 
           <div className="hidden items-center gap-1 md:flex">
             {NAV_LINKS.map((l) => (
-              <a key={l.href} href={l.href} className="rounded-lg px-4 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">{l.label}</a>
+              <Link key={l.href} href={l.href} className="rounded-lg px-4 py-2 text-[14px] font-medium text-text-secondary transition-colors hover:bg-border-subtle hover:text-text-primary">{l.label}</Link>
             ))}
           </div>
 
@@ -85,7 +85,7 @@ export function Nav(): React.ReactElement {
           <div className="border-t border-border-subtle bg-bg-base px-6 pb-8 md:hidden">
             <div className="flex flex-col gap-2 pt-4">
               {NAV_LINKS.map((l) => (
-                <a key={l.href} href={l.href} onClick={() => setMobileOpen(false)} className="rounded-lg px-4 py-3 text-[15px] font-medium text-text-secondary transition-colors hover:bg-border-subtle">{l.label}</a>
+                <Link key={l.href} href={l.href} onClick={() => setMobileOpen(false)} className="rounded-lg px-4 py-3 text-[15px] font-medium text-text-secondary transition-colors hover:bg-border-subtle">{l.label}</Link>
               ))}
               <div className="mt-4 flex flex-col gap-3 border-t border-border-subtle pt-4">
                 <button onClick={toggle} className="rounded-lg px-4 py-3 text-left text-[15px] text-text-secondary hover:bg-border-subtle">
