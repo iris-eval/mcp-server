@@ -439,6 +439,7 @@ async function previewRule(
 
   return {
     tracesEvaluated: traceResult.traces.length,
+    tracesInWindow: traceResult.total,
     wouldFail,
     wouldPass,
     wouldSkip,

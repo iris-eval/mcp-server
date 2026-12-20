@@ -68,8 +68,8 @@ const styles = {
     color: 'var(--text-muted)',
   } as const,
   body: {
-    display: 'grid',
-    gridTemplateColumns: 'auto 1fr',
+    display: 'flex',
+    flexWrap: 'wrap',
     gap: 'var(--space-4)',
     alignItems: 'center',
   } as const,
@@ -96,6 +96,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     gap: 'var(--space-1_5)',
+    flex: '1 1 180px',
     minWidth: 0,
   } as const,
   legendRow: {
@@ -147,11 +148,15 @@ export interface DonutProps {
   slices: DonutSlice[];
   /** Single-word noun shown in the donut hole below the total (e.g., "evals"). */
   centerLabel?: string;
+  /** What the total is made of, beside it in the header (e.g. "12 failed · 9 passed"). */
+  detail?: string;
+  /** What the count covers when it is not the whole window. */
+  note?: string;
   /** Empty state copy when slices sum to zero. */
   emptyMessage?: string;
 }
 
-export function Donut({ title, slices, centerLabel = 'total', emptyMessage }: DonutProps) {
+export function Donut({ title, slices, centerLabel = 'total', detail, note, emptyMessage }: DonutProps) {
   const [hoverId, setHoverId] = useState<string | null>(null);
   const total = slices.reduce((acc, s) => acc + s.value, 0);
 
@@ -226,7 +231,7 @@ export function Donut({ title, slices, centerLabel = 'total', emptyMessage }: Do
     <div style={styles.card} role="region" aria-label={title}>
       <div style={styles.header}>
         <h3 style={styles.title}>{title}</h3>
-        <span style={styles.total}>{total.toLocaleString()} {centerLabel}</span>
+        <span style={styles.total}>{total.toLocaleString()} {centerLabel}{detail ? `: ${detail}` : ''}</span>
       </div>
       <div style={styles.body}>
         <svg viewBox="-80 -80 160 160" style={styles.svg} role="img" aria-label={`${title} donut chart`}>
@@ -234,7 +239,7 @@ export function Donut({ title, slices, centerLabel = 'total', emptyMessage }: Do
            * the visible legend ul provides keyboard drill-through Links
            * per slice. */}
           <desc>
-            {title}: {total.toLocaleString()} {centerLabel}.{' '}
+            {title}: {total.toLocaleString()} {centerLabel}{detail ? ` (${detail})` : ''}.{' '}
             {slices
               .filter((s) => s.value > 0)
               .map((s) => `${s.label} ${Math.round((s.value / total) * 100)}% (${s.value.toLocaleString()})`)
@@ -307,6 +312,7 @@ export function Donut({ title, slices, centerLabel = 'total', emptyMessage }: Do
             })}
         </ul>
       </div>
+      {note && <p style={{ ...styles.total, margin: 0 }}>{note}</p>}
     </div>
   );
 }

@@ -70,14 +70,3 @@ export function drillToAudit(params: DrillToAuditParams): string {
   const qs = search.toString();
   return qs ? `/audit?${qs}` : '/audit';
 }
-
-/**
- * Convenience: get an ISO timestamp `n` days ago, normalized to start of
- * day. Used by chart period selectors so since/until always align.
- */
-export function isoDaysAgo(n: number): string {
-  const d = new Date();
-  d.setUTCHours(0, 0, 0, 0);
-  d.setUTCDate(d.getUTCDate() - n);
-  return d.toISOString();
-}

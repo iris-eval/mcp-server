@@ -42,11 +42,11 @@
     },
     {
       "name": "deploy_rule",
-      "description": "Deploy a custom rule that fires on every future evaluate_output call of its bundle — persisted, active immediately, audited."
+      "description": "Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited."
     },
     {
       "name": "delete_rule",
-      "description": "Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluate_output call."
+      "description": "Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation."
     },
     {
       "name": "delete_trace",

@@ -2,7 +2,7 @@
  * One comparison, rendered: the verdict
  * word with its sentence, the two runs side by side with their Wilson
  * intervals, the difference with the interval the test read, the method,
- * the smallest change the runs would have detected, what each run was
+ * for two independent samples the smallest change they would have detected, what each run was
  * judged on where that differs, the critical rules firing on new cases,
  * the equivalence finding when a margin was supplied, and the per-rule
  * movement with each rule's one-sided p and its corrected q. Everything
@@ -95,6 +95,17 @@ function RunCard({ label, s }: { label: string; s: CompareRunsResult['before'] }
   );
 }
 
+/** A rule that improved: its p and q are the chance of a fall, near 1 by construction, and read as "no change" beside one. */
+function NotTested() {
+  return (
+    <Tooltip content="Each rule is tested for failing more often. This one failed less often, so the test has nothing to say about it.">
+      <span style={styles.muted} tabIndex={0} data-rule-untested="true">
+        —
+      </span>
+    </Tooltip>
+  );
+}
+
 export function ComparisonView({ result }: { result: CompareRunsResult }) {
   const verdict = comparisonVerdict(result);
   const movement = [
@@ -143,35 +154,41 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
     },
     {
       key: 'p',
-      header: 'p (one-sided)',
+      header: 'p (worse)',
       width: '8rem',
-      render: (r) => (
-        <Tooltip
-          content={
-            r.test === 'mcnemar-exact'
-              ? "McNemar exact on this rule's own discordant pairs, one-sided: the chance of at least this many pass→fail pairs when nothing changed."
-              : r.test === 'newcombe-z'
-                ? "This rule's Newcombe interval inverted, one-sided: the chance of a fall this large in its pass rate, over the cases it ran on, when nothing changed."
-                : 'No test: the rule ran on no case in one of the runs, or on no case both runs share. That is a change in what was checked, not in how the agent did.'
-          }
-        >
-          <span style={styles.mono} tabIndex={0} data-rule-p={r.p === null ? 'null' : r.p.toFixed(4)}>
-            {r.p === null ? '—' : fmtP(r.p)}
-          </span>
-        </Tooltip>
-      ),
+      render: (r) =>
+        r.direction === 'better' && r.test !== null ? (
+          <NotTested />
+        ) : (
+          <Tooltip
+            content={
+              r.test === 'mcnemar-exact'
+                ? "McNemar exact on this rule's own discordant pairs, one-sided: the chance of at least this many pass→fail pairs when nothing changed."
+                : r.test === 'newcombe-z'
+                  ? "This rule's Newcombe interval inverted, one-sided: the chance of a fall this large in its pass rate, over the cases it ran on, when nothing changed."
+                  : 'No test: the rule ran on no case in one of the runs, or on no case both runs share. That is a change in what was checked, not in how the agent did.'
+            }
+          >
+            <span style={styles.mono} tabIndex={0} data-rule-p={r.p === null ? 'null' : r.p.toFixed(4)}>
+              {r.p === null ? '—' : fmtP(r.p)}
+            </span>
+          </Tooltip>
+        ),
     },
     {
       key: 'q',
-      header: 'q (corrected)',
-      width: '8rem',
-      render: (r) => (
-        <Tooltip content={`Benjamini–Hochberg over the ${result.rules_tested} rules tested in this comparison. Read this, not p: a rule is marked worse only at q ≤ 0.05.`}>
-          <span style={{ ...styles.mono, ...(r.worse ? { color: 'var(--eval-fail)', fontWeight: 600 } : {}) }} tabIndex={0} data-rule-q={r.q === null ? 'null' : r.q.toFixed(4)}>
-            {fmtQ(r.q)}
-          </span>
-        </Tooltip>
-      ),
+      header: 'q (worse, corrected)',
+      width: '10rem',
+      render: (r) =>
+        r.direction === 'better' && r.test !== null ? (
+          <NotTested />
+        ) : (
+          <Tooltip content={`Benjamini–Hochberg over the ${result.rules_tested} rules tested in this comparison. Read this, not p: a rule is marked worse only at q ≤ 0.05.`}>
+            <span style={{ ...styles.mono, ...(r.worse ? { color: 'var(--eval-fail)', fontWeight: 600 } : {}) }} tabIndex={0} data-rule-q={r.q === null ? 'null' : r.q.toFixed(4)}>
+              {fmtQ(r.q)}
+            </span>
+          </Tooltip>
+        ),
     },
   ];
 
@@ -210,7 +227,8 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
             </span>
           </Tooltip>
         )}
-        {result.smallest_detectable !== null && (
+        {/* Worked out for two independent samples, so it is not the figure for a paired test: the summary says what that one needed. */}
+        {result.smallest_detectable !== null && result.paired === null && (
           <Tooltip content="The smallest change in pass rate these two runs would have detected four times in five. A smaller one is missed more often than that, so finding nothing is not evidence there was nothing.">
             <span style={{ ...styles.muted, ...styles.mono }} tabIndex={0} data-smallest-detectable={result.smallest_detectable.toFixed(3)}>
               detects ≥ {fmtSmallestDetectable(result.smallest_detectable)}
@@ -318,7 +336,7 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
             <h4 style={styles.h4}>Per rule</h4>
             <Tooltip content={PER_RULE_TEXT}>
               <span style={styles.muted} tabIndex={0} data-rules-tested={result.rules_tested}>
-                {result.rules_tested} tested · corrected together
+                {result.rules_tested} tested for failing more often · corrected together
               </span>
             </Tooltip>
           </div>

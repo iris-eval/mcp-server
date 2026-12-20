@@ -250,3 +250,20 @@ describe('rows from before the state was stored', () => {
     expect(rows.slice(1).map((r) => r.verdict_state)).toEqual(['unknown', 'fail']);
   });
 });
+
+describe('the trend holds the same evaluations as the totals beside it', () => {
+  it('its buckets add up to the stats of the same period: how many, how many passed, how many were not checked', async () => {
+    const store = await memory();
+    for (const [i, kind] of (['pass', 'pass', 'fail', 'unsent', 'pass'] as const).entries()) await put(store, kind, { run: 'a', caseKey: `case-${i}` });
+
+    const stats = await store.getEvalStats(LOCAL_TENANT, '7d');
+    const trend = await store.getEvalStatsTrend(LOCAL_TENANT, '7d');
+    const sum = (field: 'evalCount' | 'passed' | 'notChecked') => trend.reduce((n, b) => n + b[field], 0);
+    expect([sum('evalCount'), sum('passed'), sum('notChecked')]).toEqual([5, 3, 1]);
+    expect([stats.totalEvals, stats.passed, stats.notChecked]).toEqual([5, 3, 1]);
+
+    // Cut by run, each line still holds its own.
+    const byRun = await store.getEvalStatsTrend(LOCAL_TENANT, '7d', 'run');
+    expect(byRun.map((b) => [b.cohort, b.evalCount, b.passed, b.notChecked])).toEqual([['a', 5, 3, 1]]);
+  });
+});

@@ -66,8 +66,10 @@ const traces: Trace[] = [
 // Preview never touches the store or engine; storage only needs queryTraces.
 const stubStore = {} as unknown as CustomRuleStore;
 const stubEngine = {} as unknown as EvalEngine;
+// The window holds more traces than one replay returns.
+const TRACES_IN_WINDOW = 4210;
 const stubStorage = {
-  queryTraces: async () => ({ traces, total: traces.length }),
+  queryTraces: async () => ({ traces, total: TRACES_IN_WINDOW }),
 } as unknown as IStorageAdapter;
 
 function makeApp() {
@@ -116,6 +118,8 @@ describe('POST /rules/custom/preview — sampleOutput', () => {
     expect(miss.body.sample).toMatchObject({ passed: false, skipped: false });
     // The replay still ran — the sample is in addition to it, not instead.
     expect(miss.body.tracesEvaluated).toBe(3);
+    // And says how many traces it did not reach, so a count from the newest is not read as the window's.
+    expect(miss.body.tracesInWindow).toBe(TRACES_IN_WINDOW);
 
     const hit = await preview(def, { sampleOutput: 'ERROR: disk full' });
     expect(hit.body.sample).toMatchObject({ passed: true, skipped: false });

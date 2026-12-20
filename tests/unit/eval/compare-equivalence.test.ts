@@ -219,6 +219,24 @@ describe('the top line asks the same one-sided question as the per-rule rows', (
     expect(c.summary).not.toContain('pair them with case keys');
   });
 
+  it('prints the p for the way the changed cases went, not a p of 1 for the way they did not', () => {
+    const better = compareRuns('before', run(12, 4), 'after', run(12, 0));
+    expect(better.call).toBe('undetermined');
+    expect(better.paired).toMatchObject({ b: 0, c: 4 });
+    expect(better.summary).toContain('one-sided p (better) = 0.0625');
+    expect(better.summary).not.toContain('(worse)');
+    const worse = compareRuns('before', run(12, 0), 'after', run(12, 4));
+    expect(worse.summary).toContain('one-sided p (worse) = 0.0625');
+  });
+
+  it('a paired comparison that cannot tell says what a paired test needs, not the figure for two independent samples', () => {
+    const c = compareRuns('before', run(12, 4), 'after', run(12, 0));
+    expect(c.summary).toContain('reads only the cases that changed, 4 cases here, and 5 changing, all in one direction, is the fewest that can settle it');
+    expect(c.summary).not.toContain('a change smaller than about');
+    // Five, because the exact test cannot go under 5% on four.
+    expect([4, 5].map((n) => compareRuns('before', run(12, n), 'after', run(12, 0)).better)).toEqual([false, true]);
+  });
+
   it(`still holds a one-change-in-many to "not enough evidence" at α = ${RULE_ALPHA}`, () => {
     const c = compareRuns('before', run(200, 20), 'after', run(200, 22));
     expect(c.worse).toBe(false);

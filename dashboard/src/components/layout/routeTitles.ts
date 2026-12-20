@@ -43,7 +43,7 @@ export const ROUTE_TITLES: RouteMeta[] = [
   {
     pattern: '/audit',
     title: NAV_LABELS.audit,
-    subtitle: 'Immutable record of rule changes',
+    subtitle: 'Rule changes and trace deletions, newest first',
     kind: 'static',
   },
   { pattern: '/traces', title: 'Traces', subtitle: 'Raw agent execution logs', kind: 'static' },

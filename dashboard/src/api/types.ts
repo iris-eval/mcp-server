@@ -544,6 +544,10 @@ export interface EvalTrendPoint {
   avgScore: number;
   passRate: number;
   evalCount: number;
+  /** Of evalCount, the evaluations that passed. */
+  passed: number;
+  /** Of evalCount, the verdicts that were not checked. evalCount - passed - notChecked failed. */
+  notChecked: number;
   /** The run this bucket belongs to when the trend was asked for split by run; null for evaluations with no run. */
   cohort?: string | null;
 }
@@ -553,6 +557,18 @@ export interface RuleBreakdown {
   passRate: number;
   totalRun: number;
   failCount: number;
+}
+
+/** One row of GET /api/v1/views/cost_by_agent: an agent's whole cost in the period, counted by the server. */
+export interface AgentCost {
+  agent: string;
+  traces: number;
+  costedTraces: number;
+  estimatedTraces: number;
+  totalCostUsd: number;
+  estimatedCostUsd: number;
+  avgCostUsd: number | null;
+  maxCostUsd: number | null;
 }
 
 export interface EvalFailure {
@@ -726,6 +742,8 @@ export interface RulePreviewRequest {
 
 export interface RulePreviewResult {
   tracesEvaluated: number;
+  /** Traces the window holds: above tracesEvaluated when the replay stopped at its cap, newest first. */
+  tracesInWindow: number;
   wouldFail: number;
   wouldPass: number;
   wouldSkip: number;
@@ -836,6 +854,8 @@ export interface AuditLogEntry {
 }
 
 export interface AuditQueryResult {
+  /** The file the entries came from, its directory spelled `~/.iris` or `$IRIS_HOME`. */
+  displayPath?: string;
   entries: AuditLogEntry[];
   total: number;
   limit: number;

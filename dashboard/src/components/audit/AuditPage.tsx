@@ -1,8 +1,8 @@
 /*
- * AuditPage — read-only view of ~/.iris/audit.log (B8.4).
+ * AuditPage — read-only view of the server's audit log (B8.4).
  *
- * Lists every rule deploy / delete / toggle / update with timestamp,
- * user, rule id + name, and details payload. Filterable by action +
+ * Lists every rule deploy / delete / toggle / update and every trace
+ * deletion with timestamp, user, rule id + name, and details payload. Filterable by action +
  * substring search. CSV export of the current filtered set.
  *
  * State coverage (every state designed, not only the populated one):
@@ -231,6 +231,12 @@ function downloadCsv(entries: AuditLogEntry[]): void {
   URL.revokeObjectURL(url);
 }
 
+/** The log's size, and how much of it is on screen when the page stops short of it. */
+export function auditCount(shown: number, total: number): string {
+  if (total > shown) return `newest ${shown.toLocaleString()} of ${total.toLocaleString()} entries`;
+  return `${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'}`;
+}
+
 export function AuditPage() {
   const [actionFilter, setActionFilter] = useState<AuditAction | ''>('');
   const [search, setSearch] = useState('');
@@ -255,14 +261,20 @@ export function AuditPage() {
       <PageHeader
         subtitle={
           <>
-            Immutable record of every custom rule deploy, delete, toggle, and update. Stored in{' '}
-            <code style={{ fontFamily: 'var(--font-mono)' }}>~/.iris/audit.log</code> as
-            append-only JSONL — the file is the source of truth, this view is just a window onto it.
+            Every rule deployed, changed, switched or deleted, and every trace deleted with delete_trace.
+            Iris adds a line to{' '}
+            {data?.displayPath ? (
+              <code style={{ fontFamily: 'var(--font-mono)' }}>{data.displayPath}</code>
+            ) : (
+              'its audit file'
+            )}{' '}
+            before it makes the change, and never rewrites one. It is a plain file: anyone who can write
+            to it can edit it, and Iris does not detect that.
           </>
         }
         meta={
           <span style={styles.countBadge}>
-            {data ? `${data.entries.length} entries` : '—'}
+            {data ? auditCount(data.entries.length, data.total) : '—'}
           </span>
         }
       />
@@ -333,10 +345,10 @@ export function AuditPage() {
             title="No audit entries yet"
             body={
               <>
-                Every Make-This-A-Rule deploy, delete, toggle, or update leaves an immutable record here.
+                Each rule you deploy, change, switch or delete is listed here, and each trace you delete.
                 Open the{' '}
                 <Link to="/moments" style={styles.link}>Decision Moments</Link>{' '}
-                timeline and ship your first rule to see it logged.
+                timeline and deploy your first rule to see it logged.
               </>
             }
             cta={

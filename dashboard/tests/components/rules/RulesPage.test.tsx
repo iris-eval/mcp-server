@@ -156,11 +156,11 @@ describe('RulesPage enable/disable switch', () => {
 
     const on = screen.getByRole('switch', { name: 'Enable rule no_pii_leak' });
     expect(on).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText(/Enabled · fires on the next evaluation/)).toBeInTheDocument();
+    expect(screen.getByText(/Enabled · runs from the next evaluation/)).toBeInTheDocument();
 
     const off = screen.getByRole('switch', { name: 'Enable rule paused' });
     expect(off).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByText(/Disabled · kept for audit, does not fire/)).toBeInTheDocument();
+    expect(screen.getByText(/Disabled · kept, does not run/)).toBeInTheDocument();
     expect(screen.getByText('2 deployed · 1 enabled')).toBeInTheDocument();
   });
 
@@ -177,7 +177,7 @@ describe('RulesPage enable/disable switch', () => {
     // Flipped before the request resolves.
     expect(sw).toHaveAttribute('aria-checked', 'false');
     expect(sw).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getByText(/Disabled · kept for audit/)).toBeInTheDocument();
+    expect(screen.getByText(/Disabled · kept, does not run/)).toBeInTheDocument();
     expect(setCustomRuleEnabledMock).toHaveBeenCalledWith('rule-1', false);
 
     resolvePatch({ rule: makeRule({ enabled: false }) });
@@ -199,7 +199,7 @@ describe('RulesPage enable/disable switch', () => {
       'Could not disable rule: API error: 500 Internal Server Error',
     );
     expect(sw).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText(/Enabled · fires on the next evaluation/)).toBeInTheDocument();
+    expect(screen.getByText(/Enabled · runs from the next evaluation/)).toBeInTheDocument();
   });
 
   it('has no axe violations with mixed enabled states', async () => {

@@ -68,6 +68,22 @@ describe('deriveMoment', () => {
     expect(m.significance.score).toBe(1.0);
     expect(m.significance.label).toContain('no_pii');
     expect(m.verdict).toBe('fail');
+    // What was found, in the rule's words, and no kind of failure that was not.
+    expect(m.significance.reason).toBe('1 safety rule failed. no_pii: SSN detected. Read the output before it ships.');
+  });
+
+  it('a pass over a rule that failed names it, and does not say every rule passed', () => {
+    const row = (ruleName: string, passed: boolean) => ({ ruleName, passed, score: passed ? 1 : 0, message: ruleName });
+    const reason = (rows: Array<ReturnType<typeof row>>) => deriveMoment(makeTrace(), [makeEval({ rule_results: rows })]).significance.reason;
+    expect(reason([row('min_output_length', true), row('cost_under_threshold', false)])).toBe('1 of the 2 rules that ran failed and did not decide the verdict: cost_under_threshold.');
+    expect(reason([row('min_output_length', true), row('non_empty_output', true)])).toBe('All 2 rules that ran passed.');
+  });
+
+  it('a critical rule of another bundle is not called a safety rule, and two are two', () => {
+    const failing = (ruleName: string, message: string) => ({ ruleName, passed: false, score: 0, message, role: 'veto' as const });
+    const reason = (names: Array<[string, string]>) => deriveMoment(makeTrace(), [makeEval({ passed: false, rule_results: names.map(([n, m]) => failing(n, m)) })]).significance.reason;
+    expect(reason([['my_disclaimer', 'Disclaimer missing']])).toBe('1 safety or critical rule failed. my_disclaimer: Disclaimer missing. Read the output before it ships.');
+    expect(reason([['no_pii', 'SSN detected'], ['no_stub_output', 'TODO marker']])).toMatch(/^2 safety rules failed\./);
   });
 
   /** The agent's own baseline: thirty cheap prior traces, so a cost is judged against THIS agent. */

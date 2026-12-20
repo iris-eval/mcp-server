@@ -480,7 +480,7 @@ function generateTimestamp(dayIndex: number): string {
    * The last day is TODAY, and the hour above is drawn from the whole day
    * — so before this clamp a demo seeded at 09:00 carried traces stamped
    * 22:00 tonight, which the timeline rendered as "just now" and the
-   * "new since you last looked" counter kept re-counting. A demo trace
+   * unread counter kept re-counting. A demo trace
    * is never in the future: anything past the seed moment lands inside
    * the hour before it (still seeded-random, still deterministic).
    */
@@ -520,10 +520,10 @@ const DEMO_RULES: Array<{ input: DeployRuleInput; pausedBecause?: string }> = [
   },
 ];
 
-/** The two comparable runs: the same questions on the bad day and today. */
+/** The two comparable runs: the same questions on the bad day and today. Named for a deployment, since a version number here reads as one of Iris's own. Five bad answers, because a paired test cannot call a change on four. */
 const RUNS = {
-  before: { runId: 'release-0.14', label: 'release 0.14 — the bad deployment', dayIndex: 10, degraded: 4 },
-  after: { runId: 'release-0.15', label: 'release 0.15 — after the hotfix', dayIndex: DEMO_DAYS - 1, degraded: 0 },
+  before: { runId: 'deploy-212', label: 'deploy 212 — the bad deployment', dayIndex: 10, degraded: 5 },
+  after: { runId: 'deploy-213', label: 'deploy 213 — after the hotfix', dayIndex: DEMO_DAYS - 1, degraded: 0 },
 } as const;
 
 const DATASET_LABEL = 'release-gate';

@@ -310,7 +310,7 @@ export function MomentDetailPage() {
           >
             Make this a rule
           </button>
-          <span style={styles.ctaHint}>born from this moment · source recorded for audit</span>
+          <span style={styles.ctaHint}>starts from what failed here · the audit log records this moment as its source</span>
         </div>
       </section>
 
@@ -322,8 +322,7 @@ export function MomentDetailPage() {
         >
           <strong style={{ color: 'var(--eval-pass)' }}>✓ {deployedToast} deployed</strong>
           <span style={{ ...styles.ctaHint, color: 'var(--text-secondary)' }}>
-            The rule is live and will fire on every future evaluation of its category. The deploy
-            was recorded in the <Link to="/audit" style={{ textDecoration: 'underline' }}>audit log</Link>.
+            The rule is live. The deploy was recorded in the <Link to="/audit" style={{ textDecoration: 'underline' }}>audit log</Link>.
           </span>
         </div>
       )}

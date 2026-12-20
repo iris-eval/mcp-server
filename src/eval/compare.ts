@@ -5,6 +5,7 @@ import {
   DETECTABLE_POWER,
   mcnemarDifference,
   mcnemarExact,
+  fewestDiscordantPairs,
   mcnemarOneSidedWorse,
   newcombeDifference,
   newcombeOneSidedWorse,
@@ -669,7 +670,8 @@ export function compareRuns(
       better,
       improvementWithheld,
       call,
-      pDirectional: worse ? pWorse : rose ? pBetter : pWorse,
+      pWorse,
+      pBetter,
       smallestDetectable,
       equivalentWithin,
       coverage,
@@ -692,8 +694,9 @@ function renderSummary(x: {
   better: boolean;
   improvementWithheld: boolean;
   call: ComparisonCall;
-  /** The one-sided p behind the verdict: for the direction it reports, or for "worse" when it reports neither. */
-  pDirectional: number | null;
+  /** The one-sided p in each direction. The summary prints the one for the way the changed cases went. */
+  pWorse: number | null;
+  pBetter: number | null;
   smallestDetectable: number | null;
   equivalentWithin: Equivalence | null;
   coverage: Coverage;
@@ -727,8 +730,9 @@ function renderSummary(x: {
   }
 
   if (x.paired) {
-    const side = x.better || x.improvementWithheld ? 'better' : 'worse';
-    const p = x.pDirectional === null ? '' : `, one-sided p (${side}) = ${x.pDirectional.toFixed(4)}`;
+    const side = x.paired.c > x.paired.b ? 'better' : 'worse';
+    const pSide = side === 'better' ? x.pBetter : x.pWorse;
+    const p = pSide === null ? '' : `, one-sided p (${side}) = ${pSide.toFixed(4)}`;
     // A case that was not checked the second time did not pass, and it did not fail either.
     const u = x.paired.fellNotChecked;
     const fell = u === 0 ? 'passed before and failed after' : `passed before and did not pass after (${u} not checked, ${x.paired.b - u} failed)`;
@@ -743,10 +747,16 @@ function renderSummary(x: {
   else if (x.better) parts.push(`This is an improvement: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
   else if (x.improvementWithheld) {
     parts.push('More cases passed than chance explains, and this is not called an improvement: the second run was judged on less, and passing more under fewer checks cannot be told from failing less. Send the same evidence in both runs to compare them.');
+  } else if (x.paired) {
+    // The smallest detectable difference is worked out for two independent samples. What a paired test needs is cases that changed.
+    const changed = x.paired.b + x.paired.c;
+    parts.push(
+      `Not enough evidence to call it either way. That is a statement about the data, not about the agent: a paired test reads only the cases that changed, ${cases(changed)} here, and ${fewestDiscordantPairs(RULE_ALPHA)} changing, all in one direction, is the fewest that can settle it. Run more cases.`,
+    );
   } else {
     const floor = x.smallestDetectable === null ? null : `${(x.smallestDetectable * 100).toFixed(0)} points`;
     parts.push(
-      `Not enough evidence to call it either way. That is a statement about the data, not about the agent: ${x.before.n} against ${x.after.n} cases would have missed, more often than one time in five, a change smaller than about ${floor ?? 'any size'}. ${x.paired ? 'Run more cases.' : 'Run more cases, or pair them with case keys.'}`,
+      `Not enough evidence to call it either way. That is a statement about the data, not about the agent: ${x.before.n} against ${x.after.n} cases would have missed, more often than one time in five, a change smaller than about ${floor ?? 'any size'}. Run more cases, or pair them with case keys.`,
     );
   }
 

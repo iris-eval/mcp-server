@@ -3,17 +3,21 @@
  *
  * The killer story for the Health view. Renders an area chart of pass rate
  * across the selected period, then overlays vertical-tick markers at each
- * `rule.deploy` / `rule.delete` audit event. When pass rate drops, the
- * user sees the marker right before — closing the loop on
- * Make-This-A-Rule (deploy a rule → see its impact → revert if needed).
+ * rule change in the audit log. When pass rate drops, the user sees the
+ * marker right before — closing the loop on Make-This-A-Rule (deploy a
+ * rule → see its impact → revert if needed).
  *
  * We deliberately do NOT claim causation. Markers are events, not arrows.
  * The visual makes correlation legible; interpretation is the user's.
  *
  * Data flow:
- *   useEvalTrend(period)              → bucket time series
- *   useAuditLog({since, action filter}) → event markers
+ *   useEvalTrend(period) → bucket time series, joined by trendPoints()
+ *                          until each point holds enough to be a rate
+ *   useAuditLog({since}) → event markers, over the whole window to now
  *   merged in this component, rendered via d3-shape area + linePath
+ *
+ * The axis runs 0 to 100%: the area is filled, and a filled area over a
+ * raised floor draws a small fall as a large one.
  *
  * Cluster behavior: when more than 3 markers fall within ~5% of chart
  * width, we collapse them into a single count-badge marker that pops out
@@ -22,21 +26,24 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { area as d3area, line as d3line, curveMonotoneX } from 'd3-shape';
-import { scaleLinear, scaleTime } from 'd3-scale';
 import { extent } from 'd3-array';
+import { scaleLinear, scaleUtc } from 'd3-scale';
 import { utcFormat } from 'd3-time-format';
 import { TrendingDown, History } from 'lucide-react';
 import { Icon } from '../../shared/Icon';
 import { drillToAudit } from '../../../utils/drillThrough';
-import type { AuditLogEntry, EvalTrendPoint } from '../../../api/types';
+import { EVALS_PER_POINT, trendPoints } from '../trendPoints';
+import type { AuditAction, AuditLogEntry, EvalTrendPoint } from '../../../api/types';
 
 export interface PassRateAreaChartProps {
   /** Trend buckets — typically from useEvalTrend(period). */
   trend?: EvalTrendPoint[];
   /** Audit entries within the same window. Used as annotations. */
   auditEntries?: AuditLogEntry[];
-  /** Period label shown in the empty state. */
+  /** The period, named in the header and the empty state. */
   periodLabel: string;
+  /** Where the window starts; it ends now. Without it the axis spans the points. */
+  since?: string;
   /** Optional title override. */
   title?: string;
   /** SVG height in pixels. */
@@ -72,7 +79,8 @@ const styles = {
   } as const,
   legend: {
     display: 'inline-flex',
-    gap: 'var(--space-3)',
+    flexWrap: 'wrap',
+    gap: 'var(--space-1) var(--space-3)',
     fontSize: 'var(--text-caption)',
     color: 'var(--text-muted)',
     fontFamily: 'var(--font-mono)',
@@ -148,6 +156,24 @@ const styles = {
  * nested-interactive waiver.
  */
 
+function MarkGlyph({ action }: { action: AuditAction }) {
+  return (
+    <svg width="10" height="10" viewBox="-6 -6 12 12" aria-hidden="true">
+      <path d={MARK[action]!.path} fill={MARK[action]!.color} />
+    </svg>
+  );
+}
+
+function MarkGlyphs() {
+  return (
+    <span style={styles.annotationGlyphRow} aria-hidden="true">
+      <MarkGlyph action="rule.deploy" />
+      <MarkGlyph action="rule.delete" />
+      <MarkGlyph action="rule.toggle" />
+    </span>
+  );
+}
+
 interface MergedMarker {
   /** Stable key. */
   id: string;
@@ -186,17 +212,35 @@ function clusterMarkers(
 }
 
 const formatDayShort = utcFormat('%b %d');
+const formatHour = utcFormat('%H:%M');
+
+/** One shape per kind of change: up for a deploy, down for a delete, a diamond for a toggle or an edit. */
+const MARK: Partial<Record<AuditAction, { path: string; color: string }>> = {
+  'rule.deploy': { path: 'M -5 4 L 5 4 L 0 -5 Z', color: 'var(--eval-warn)' },
+  'rule.delete': { path: 'M -5 -5 L 5 -5 L 0 4 Z', color: 'var(--eval-fail)' },
+  'rule.toggle': { path: 'M 0 -5 L 5 0 L 0 5 L -5 0 Z', color: 'var(--iris-400)' },
+  'rule.update': { path: 'M 0 -5 L 5 0 L 0 5 L -5 0 Z', color: 'var(--iris-400)' },
+};
+
+/** A cluster is drawn as the strongest change in it. */
+function markOf(entries: AuditLogEntry[]): { path: string; color: string } {
+  const has = (action: AuditAction): boolean => entries.some((e) => e.action === action);
+  return (has('rule.delete') ? MARK['rule.delete'] : has('rule.deploy') ? MARK['rule.deploy'] : MARK['rule.toggle'])!;
+}
 
 export function PassRateAreaChart({
   trend,
   auditEntries,
   periodLabel,
+  since,
   title = 'Pass rate trend',
   height = 220,
 }: PassRateAreaChartProps) {
   const [hoverMarkerId, setHoverMarkerId] = useState<string | null>(null);
 
-  const hasData = trend && trend.length >= 2;
+  const points = useMemo(() => trendPoints(trend ?? [], periodLabel, since), [trend, periodLabel, since]);
+  const evalsInPeriod = (trend ?? []).reduce((acc, p) => acc + p.evalCount, 0);
+  const hasData = points.length >= 2;
 
   // Geometry
   const W = 720;
@@ -208,7 +252,7 @@ export function PassRateAreaChart({
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
 
-  const { areaPath, linePath, scaleX, ticksX, ticksY, plotMarkers, totalEvalsAcrossPeriod, targetLineY, chartSummary } = useMemo(() => {
+  const { areaPath, linePath, scaleX, ticksX, ticksY, plotMarkers, targetLineY, chartSummary } = useMemo(() => {
     if (!hasData) {
       return {
         areaPath: '',
@@ -217,33 +261,17 @@ export function PassRateAreaChart({
         ticksX: [] as Array<{ x: number; label: string }>,
         ticksY: [] as Array<{ y: number; label: string }>,
         plotMarkers: [] as MergedMarker[],
-        totalEvalsAcrossPeriod: 0,
         targetLineY: null as number | null,
         chartSummary: '',
       };
     }
-    const points = trend!.map((p) => ({
-      ts: new Date(p.timestamp),
-      passRate: p.passRate,
-      total: p.evalCount,
-    }));
-    const xExtent = extent(points, (p) => p.ts) as [Date, Date];
-    const x = scaleTime().domain(xExtent).range([padL, padL + innerW]);
-
-    /* Y-axis auto-scale.
-     *
-     * Default [0, 1] makes high-pass-rate fleets (the common case) hug the
-     * top of the canvas with all the visual story compressed into the top
-     * 10%. Auto-scale to a sensible floor so the line uses the canvas.
-     *
-     * Floor strategy: round down to the nearest 10% from (min - 5pp), but
-     * never above 0.7 (we always want the 70% threshold visible) and never
-     * below 0. The 90% target line should remain on-canvas.
-     */
-    const minPass = Math.min(...points.map((p) => p.passRate));
-    const computedFloor = Math.floor((minPass - 0.05) * 10) / 10;
-    const yFloorComputed = Math.max(0, Math.min(0.7, computedFloor));
-    const y = scaleLinear().domain([yFloorComputed, 1]).range([padT + innerH, padT]);
+    // The window to now, not the span of the points: a rule deployed a minute ago is inside it.
+    const first = points[0].ts;
+    const last = points[points.length - 1].ts;
+    const from = since !== undefined && new Date(since) < first ? new Date(since) : first;
+    const to = since !== undefined ? new Date(Math.max(Date.now(), last.getTime())) : last;
+    const x = scaleUtc().domain([from, to]).range([padL, padL + innerW]);
+    const y = scaleLinear().domain([0, 1]).range([padT + innerH, padT]);
 
     const areaGen = d3area<{ ts: Date; passRate: number }>()
       .x((p) => x(p.ts))
@@ -256,24 +284,19 @@ export function PassRateAreaChart({
       .curve(curveMonotoneX);
 
     const tickXValues = x.ticks(5);
-    const xTicks = tickXValues.map((d) => ({ x: x(d), label: formatDayShort(d) }));
+    // Ticks inside two days would all carry the same date.
+    const tickLabel = to.getTime() - from.getTime() > 2 * 86_400_000 ? formatDayShort : formatHour;
+    const xTicks = tickXValues.map((d) => ({ x: x(d), label: tickLabel(d) }));
 
-    /* Y ticks: 4 evenly spaced including floor and 1.0, rounded to 5%. */
-    const yTickCount = 4;
-    const yTickStep = (1 - yFloorComputed) / (yTickCount - 1);
-    const yTicks = Array.from({ length: yTickCount }, (_, i) => {
-      const v = yFloorComputed + i * yTickStep;
-      return { y: y(v), label: `${Math.round(v * 100)}%` };
-    });
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((v) => ({ y: y(v), label: `${v * 100}%` }));
 
-    const filteredAudit = (auditEntries ?? []).filter((e) => {
+    const inWindow = (auditEntries ?? []).filter((e) => {
       const t = new Date(e.ts);
-      return t >= xExtent[0] && t <= xExtent[1] && (e.action === 'rule.deploy' || e.action === 'rule.delete');
+      return t >= from && t <= to && MARK[e.action] !== undefined;
     });
-    const clusters = clusterMarkers(filteredAudit, x, innerW);
+    const clusters = clusterMarkers(inWindow, x, innerW);
 
-    /* 90% reference line — on-canvas only when the floor is below 0.9. */
-    const targetLine = yFloorComputed < 0.9 ? y(0.9) : null;
+    const targetLine = y(0.9);
 
     /*
      * chartSummary feeds the SVG <desc> element — screen readers read
@@ -283,13 +306,13 @@ export function PassRateAreaChart({
      */
     const firstPct = Math.round(points[0].passRate * 100);
     const lastPct = Math.round(points[points.length - 1].passRate * 100);
-    const minPct = Math.round(Math.min(...points.map((p) => p.passRate)) * 100);
-    const maxPct = Math.round(Math.max(...points.map((p) => p.passRate)) * 100);
-    const totalEvals = points.reduce((acc, p) => acc + p.total, 0);
+    const [lowest = 0, highest = 0] = extent(points, (p) => p.passRate);
+    const minPct = Math.round(lowest * 100);
+    const maxPct = Math.round(highest * 100);
     const summary =
       `Pass rate over ${periodLabel}: started at ${firstPct}%, ended at ${lastPct}%, ` +
-      `ranged ${minPct}%–${maxPct}% across ${points.length} buckets (${totalEvals} evals). ` +
-      `${clusters.length} audit annotation${clusters.length === 1 ? '' : 's'} in this window.`;
+      `ranged ${minPct}%–${maxPct}% across ${points.length} points of at least ${EVALS_PER_POINT} evals each (${evalsInPeriod} evals). ` +
+      `${inWindow.length} rule change${inWindow.length === 1 ? '' : 's'} in this window.`;
 
     return {
       areaPath: areaGen(points) ?? '',
@@ -298,11 +321,10 @@ export function PassRateAreaChart({
       ticksX: xTicks,
       ticksY: yTicks,
       plotMarkers: clusters,
-      totalEvalsAcrossPeriod: totalEvals,
       targetLineY: targetLine,
       chartSummary: summary,
     };
-  }, [trend, auditEntries, hasData, innerW, innerH, periodLabel]);
+  }, [points, evalsInPeriod, auditEntries, hasData, innerW, innerH, periodLabel, since]);
 
   if (!hasData) {
     /* Skeleton empty state: render the chart shape at low opacity so the
@@ -370,18 +392,11 @@ export function PassRateAreaChart({
           color: 'var(--text-muted)',
           textAlign: 'center',
         }}>
-          Need at least two buckets in {periodLabel} to chart a real trend. Run a few more agents and the line lights up.
+          {evalsInPeriod === 0 ? 'No evals' : `${evalsInPeriod.toLocaleString()} eval${evalsInPeriod === 1 ? '' : 's'}`} in {periodLabel}. A trend needs at least two points of {EVALS_PER_POINT} evals each: fewer, and one verdict draws as a swing.
         </p>
         <p style={styles.annotationTip}>
-          <span style={styles.annotationGlyphRow} aria-hidden="true">
-            <svg width="10" height="10">
-              <polygon points="5,1 9,9 1,9" fill="var(--eval-warn)" />
-            </svg>
-            <svg width="10" height="10">
-              <polygon points="1,1 9,1 5,9" fill="var(--eval-fail)" />
-            </svg>
-          </span>
-          When you deploy or delete a rule, it&rsquo;ll annotate this chart so you can spot the impact on pass rate.
+          <MarkGlyphs />
+          Rule deploys, deletes and changes are marked on this chart once there is a line.
         </p>
       </div>
     );
@@ -398,19 +413,13 @@ export function PassRateAreaChart({
             </svg>
             pass rate
           </span>
-          <span style={styles.legendItem}>
-            <svg width="10" height="10" aria-hidden="true">
-              <polygon points="5,1 9,9 1,9" fill="var(--eval-warn)" />
-            </svg>
-            deploy
-          </span>
-          <span style={styles.legendItem}>
-            <svg width="10" height="10" aria-hidden="true">
-              <polygon points="1,1 9,1 5,9" fill="var(--eval-fail)" />
-            </svg>
-            delete
-          </span>
-          <span style={styles.legendItem}>{totalEvalsAcrossPeriod.toLocaleString()} evals</span>
+          {([['rule.deploy', 'deploy'], ['rule.delete', 'delete'], ['rule.toggle', 'change']] as const).map(([action, label]) => (
+            <span key={action} style={styles.legendItem}>
+              <MarkGlyph action={action} />
+              {label}
+            </span>
+          ))}
+          <span style={styles.legendItem}>{evalsInPeriod.toLocaleString()} evals, {EVALS_PER_POINT} or more a point</span>
         </div>
       </div>
 
@@ -465,8 +474,7 @@ export function PassRateAreaChart({
           ))}
 
           {/* 90% target reference — drawn beneath the data so the area
-           * sits over it. Only renders when the auto-scaled floor is
-           * below 0.9 (otherwise the line would sit at canvas top). */}
+           * sits over it. */}
           {targetLineY !== null && (
             <g aria-hidden="true">
               <line
@@ -479,20 +487,29 @@ export function PassRateAreaChart({
                 strokeDasharray="4 5"
                 opacity={0.55}
               />
-              <text
-                x={padL + innerW - 4}
-                y={targetLineY - 4}
-                textAnchor="end"
-                style={{ ...styles.axisLabel, fill: 'var(--eval-pass)', opacity: 0.75 }}
-              >
-                target 90%
-              </text>
             </g>
           )}
 
           {/* Area + line */}
           <path d={areaPath} fill="url(#paArea)" />
           <path d={linePath} fill="none" stroke="var(--iris-400)" strokeWidth={1.75} />
+          {/* The measured points: what lies between two of them is only the line joining them. */}
+          {points.map((p) => (
+            <circle key={p.ts.getTime()} cx={scaleX!(p.ts)} cy={padT + (1 - p.passRate) * innerH} r={2.5} fill="var(--iris-400)" data-trend-point={p.total}>
+              <title>{`${Math.round(p.passRate * 100)}% of ${p.total} evals`}</title>
+            </circle>
+          ))}
+
+          {targetLineY !== null && (
+            <text
+              x={padL + 4}
+              y={targetLineY + 12}
+              aria-hidden="true"
+              style={{ ...styles.axisLabel, fill: 'var(--eval-pass)', stroke: 'var(--bg-card)', strokeWidth: 3, paintOrder: 'stroke' }}
+            >
+              target 90%
+            </text>
+          )}
 
           {/*
            * Audit annotations — vertical ticks + glyphs. DECORATIVE: the
@@ -509,12 +526,9 @@ export function PassRateAreaChart({
           {plotMarkers.map((marker) => {
             const x = scaleX!(marker.ts);
             const isCluster = marker.entries.length > 1;
-            const dominantAction = marker.entries.find((e) => e.action === 'rule.delete')
-              ? 'rule.delete'
-              : 'rule.deploy';
-            const color = dominantAction === 'rule.delete' ? 'var(--eval-fail)' : 'var(--eval-warn)';
-            const isUp = dominantAction === 'rule.deploy';
-            const glyph = isUp ? 'M -5 4 L 5 4 L 0 -5 Z' : 'M -5 -5 L 5 -5 L 0 4 Z';
+            // A change made just now sits on the right edge, where a count after the mark is cut off.
+            const countBefore = x > W - padR - 24;
+            const { path: glyph, color } = markOf(marker.entries);
             return (
               <g
                 key={marker.id}
@@ -536,8 +550,9 @@ export function PassRateAreaChart({
                   <path d={glyph} fill={color} stroke="var(--bg-card)" strokeWidth={1.5} />
                   {isCluster && (
                     <text
-                      x={8}
+                      x={countBefore ? -8 : 8}
                       y={3}
+                      textAnchor={countBefore ? 'end' : 'start'}
                       style={{ ...styles.axisLabel, fill: color, fontWeight: 700 }}
                     >
                       ×{marker.entries.length}
@@ -601,21 +616,13 @@ export function PassRateAreaChart({
         })()}
       </div>
 
-      {/* Annotation affordance — when no audit events fall in the chart
-       * window, surface a one-line tip explaining the killer feature.
-       * Without this, a fresh-install dashboard hides the
-       * Make-This-A-Rule feedback loop entirely. */}
-      {plotMarkers.length === 0 && (
+      {/* Said only when the log has been read and holds no rule change in
+       * the window: a tip about markers beside a marked chart, or before
+       * the log arrives, is not true of what is drawn. */}
+      {auditEntries !== undefined && plotMarkers.length === 0 && (
         <p style={styles.annotationTip}>
-          <span style={styles.annotationGlyphRow} aria-hidden="true">
-            <svg width="10" height="10">
-              <polygon points="5,1 9,9 1,9" fill="var(--eval-warn)" />
-            </svg>
-            <svg width="10" height="10">
-              <polygon points="1,1 9,1 5,9" fill="var(--eval-fail)" />
-            </svg>
-          </span>
-          When you deploy or delete a rule, it&rsquo;ll annotate this chart so you can spot the impact on pass rate.
+          <MarkGlyphs />
+          No rule was deployed, deleted or changed in this window. When one is, it is marked here.
         </p>
       )}
     </div>

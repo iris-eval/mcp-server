@@ -1,12 +1,12 @@
 /*
  * StreamView — live operations view (?view=stream).
  *
- * Wireframed redesign — three sections, all live (5s polling cadence
- * via the underlying hooks):
+ * Wireframed redesign — live sections, each re-read at the cadence its
+ * label is written from (CADENCE in api/hooks.ts):
  *
  *   §1 LIVE NOW          A tighter live-strip of pulse KPIs (pass rate,
- *                        active agents, total moments) — the on-call
- *                        view's heartbeat.
+ *                        active agents, flagged traces) — the on-call
+ *                        view's heartbeat, over the last 24 hours.
  *
  *   §2 DECISION MOMENTS  The spine of Stream. Significant moments
  *                        sorted by recency, with full drill-through.
@@ -20,10 +20,13 @@
  *   - Standalone "Agents" panel (per-agent breakdown is a Drift/Health
  *     concern, not a real-time concern)
  *
- * No period selector — Stream is always live. Cadence is implicit (5s
- * polling), surfaced via the chrome's status pill.
+ * No period selector — Stream is always the last 24 hours.
  */
-import { useEvalStats, useMoments } from '../../api/hooks';
+import { CADENCE, useEvalStats, useMoments } from '../../api/hooks';
+import { usePeriodWindow } from '../../hooks/usePeriodWindow';
+import { formatCadence } from '../../utils/formatters';
+import { MOMENTS_PER_READ } from '../../utils/windowRead';
+import { notCheckedSuffix } from '../evals/verdictText';
 import { CheckCircle2, AlertTriangle, Users } from 'lucide-react';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { EmptyState } from '../shared/EmptyState';
@@ -31,9 +34,8 @@ import { StatTile } from './StatTile';
 import { SectionHeader } from './SectionHeader';
 import { panelId, tabId } from './ViewTabs';
 import { RecentMomentsRow } from './RecentMomentsRow';
-import { LOW_SIGNAL_KINDS } from '../moments/significance';
 import { RecentAuditRow } from './RecentAuditRow';
-import { LiveTraceTail } from './charts/LiveTraceTail';
+import { LiveTraceTail, TAIL_LIMIT } from './charts/LiveTraceTail';
 
 const styles = {
   view: {
@@ -52,25 +54,29 @@ const PERIOD_LIVE = '24h';
 
 export function StreamView() {
   const { data: stats, loading: statsLoading, error: statsError } = useEvalStats(PERIOD_LIVE);
+  const { since } = usePeriodWindow(PERIOD_LIVE);
   // A filtered read covers a window of recent traces (#657); 200 keeps this
-  // live view to the work it has always done on each poll.
-  const { data: significantMoments } = useMoments({ limit: '50', min_significance: '0.4', window: '200' });
+  // live view to the work it has always done on each poll, and the tile says
+  // so when the day held more.
+  const { data: flagged } = useMoments(
+    { limit: String(MOMENTS_PER_READ), min_significance: '0.4', since, window: String(MOMENTS_PER_READ) },
+    CADENCE.NORMAL,
+  );
 
   if (statsLoading && !stats) return <LoadingSpinner />;
   if (statsError) return <EmptyState message={`Could not load live stats: ${statsError}`} />;
   if (!stats) return <EmptyState />;
 
-  const passAccent: 'pass' | 'warn' | 'fail' =
-    stats.passRate >= 0.9 ? 'pass' : stats.passRate >= 0.7 ? 'warn' : 'fail';
+  // No evaluation is not a 0% pass rate, here as on Health.
+  const judged = stats.totalEvals > 0;
+  const passAccent: 'pass' | 'warn' | 'fail' | 'iris' =
+    !judged ? 'iris' : stats.passRate >= 0.9 ? 'pass' : stats.passRate >= 0.7 ? 'warn' : 'fail';
 
-  const significantCount = significantMoments
-    ? significantMoments.moments.filter((m) => !LOW_SIGNAL_KINDS.has(m.significance.kind)).length
-    : 0;
-  const safetyCount = significantMoments
-    ? significantMoments.moments.filter((m) => m.significance.kind === 'safety-violation').length
-    : 0;
-  const sigAccent: 'pass' | 'warn' | 'fail' =
-    significantCount === 0 ? 'pass' : safetyCount > 0 ? 'fail' : 'warn';
+  const flaggedCount = flagged?.total ?? 0;
+  const safetyCount = flagged?.moments.filter((m) => m.significance.kind === 'safety-violation').length ?? 0;
+  const read = flagged?.window;
+  const readPart = read && read.tracesInRange > read.scanned ? ` · newest ${read.scanned} of ${read.tracesInRange.toLocaleString()} traces` : '';
+  const flaggedAccent: 'fail' | 'warn' | 'neutral' = safetyCount > 0 ? 'fail' : flaggedCount > 0 ? 'warn' : 'neutral';
 
   return (
     <div style={styles.view} role="tabpanel" id={panelId('stream')} aria-labelledby={tabId('stream')}>
@@ -78,26 +84,28 @@ export function StreamView() {
       <SectionHeader
         title="Live now"
         question="The fleet's pulse over the last 24 hours."
-        trailing="auto-refresh 5s"
+        trailing={`refreshes every ${formatCadence(CADENCE.NORMAL)}`}
       />
       <div style={styles.rowKpis3}>
         <StatTile
           label="Pass rate"
           icon={CheckCircle2}
-          value={`${Math.round(stats.passRate * 100)}%`}
-          sub={`${stats.totalEvals} evals · ${stats.agentCount} agents`}
+          value={judged ? `${Math.round(stats.passRate * 100)}%` : '—'}
+          sub={judged ? `${stats.totalEvals.toLocaleString()} evals${notCheckedSuffix(stats.notChecked)}` : `no evals in ${PERIOD_LIVE}`}
           accent={passAccent}
         />
         <StatTile
           label="Needs attention"
           icon={AlertTriangle}
-          value={significantCount}
+          value={flagged ? flaggedCount.toLocaleString() : '—'}
           sub={
-            significantCount === 0
-              ? 'No significant moments'
-              : `${safetyCount} safety · ${significantCount - safetyCount} other`
+            (!flagged
+              ? `traces flagged in ${PERIOD_LIVE}`
+              : flaggedCount === 0
+                ? `nothing flagged in ${PERIOD_LIVE}`
+                : `${safetyCount} safety · ${flaggedCount - safetyCount} other`) + readPart
           }
-          accent={sigAccent}
+          accent={flaggedAccent}
         />
         <StatTile
           label="Active agents"
@@ -110,24 +118,26 @@ export function StreamView() {
 
       {/* §2 LIVE TRACE TAIL — the genuine "live" surface, Stream's
        * differentiator from Health/Drift. Tail-f-style stream of recent
-       * traces, refreshes 5s. The on-call view. */}
+       * traces at the fastest cadence. The on-call view. */}
       <SectionHeader
         title="Live trace tail"
-        question="What just got logged into Iris — last 12 traces, refreshes every 5 seconds."
+        question={`What just got logged into Iris: the last ${TAIL_LIMIT} traces and what each one's verdict was.`}
+        trailing={`refreshes every ${formatCadence(CADENCE.FAST)}`}
       />
       <LiveTraceTail />
 
       {/* §3 DECISION MOMENTS — the spine */}
       <SectionHeader
         title="Significant Decision Moments"
-        question="The traces that need attention right now."
+        question="The newest traces flagged in the last 24 hours."
       />
-      <RecentMomentsRow />
+      <RecentMomentsRow since={since} periodLabel={PERIOD_LIVE} />
 
       {/* §4 RECENT AUDIT — minimal */}
       <SectionHeader
         title="Recent rule changes"
         question="What was deployed, deleted, or toggled lately?"
+        trailing={`refreshes every ${formatCadence(CADENCE.SLOW)}`}
       />
       <RecentAuditRow />
     </div>

@@ -84,6 +84,19 @@ describe('GET /audit', () => {
     expect(res.raw).not.toContain(jsonEscaped(tmpDir));
   });
 
+  it('names the file it read by a path that carries no username, so a page need not guess it', async () => {
+    const before = process.env.IRIS_HOME;
+    process.env.IRIS_HOME = tmpDir;
+    try {
+      auditPath = join(tmpDir, 'demo-audit.log');
+      const res = await request(makeApp(), '/api/v1/audit');
+      expect(res.body.displayPath).toBe('$IRIS_HOME/demo-audit.log');
+    } finally {
+      if (before === undefined) delete process.env.IRIS_HOME;
+      else process.env.IRIS_HOME = before;
+    }
+  });
+
   it('keeps the path out of the empty (file-missing) response too', async () => {
     const res = await request(makeApp(), '/api/v1/audit');
 

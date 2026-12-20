@@ -60,6 +60,60 @@ export const ALSO_TEXT = {
   tooltip: 'The basis names one layer: the first that fails, or when none fails the first that could not check. This layer would have decided the verdict on its own, so clearing the one the basis names does not clear the verdict.',
 } as const;
 
+/** What names a layer: a rule for every basis but the risk estimate, which names the kinds of failure it was made over. */
+export function layerBy(basis: VerdictBasis, by: readonly string[]): string {
+  return basis === 'risk_over_loss' ? `risk of ${by.join(', ')}` : `by ${by.join(', ')}`;
+}
+
+/**
+ * The kinds are what the rules that fired look for, taken from the rule and
+ * not from the output: one rule looks for personal data and for credentials,
+ * so a card number names both.
+ */
+export const RISK_KINDS_TEXT = 'The kinds of failure the rules that fired look for. One rule can look for several, so this does not say which was found: the rule’s own row does.';
+
+/** The inputs a rule can read, as a person says they were missing. */
+const INPUT_MISSING: Record<string, string> = {
+  toolCalls: 'the tool calls were',
+  tools: 'the list of tools was',
+  costUsd: 'the cost was',
+  tokenUsage: 'the token counts were',
+  input: 'the input was',
+  expected: 'an expected output was',
+  customConfig: 'a setting was',
+};
+
+/** Codes that open a skip reason for a program to match on; the sentence after each one says the same. */
+const REASON_CODE = /(^|; )(?:insufficient_history|no_usual_step): /g;
+
+/** A server sentence that names an input by its field, `context.toolCalls not provided`, in words. Anything else is left as it is. */
+export function plainInputs(text: string): string {
+  return text.replace(REASON_CODE, '$1').replace(/context\.(\w+)((?:\.\w+)*)(?: \(or \w+\))? (not provided|is empty)/g, (whole, field: string, path: string, how: string) => {
+    if (field === 'expectedTrajectory') return 'an expected trajectory was not supplied';
+    const missing = INPUT_MISSING[field];
+    if (missing === undefined || path !== '' || how === 'is empty') return whole;
+    return `${missing} not supplied`;
+  });
+}
+
+/**
+ * Why a question was judged in part or not at all, short enough to sit on
+ * its row: each missing input once, without the advice on how to send it.
+ * The server's whole sentence is the tooltip. A stored row keeps the words it
+ * was written with, so this reads the sentence rather than changing it.
+ */
+export function coverageWhy(why: string): string {
+  const partial = /^partial: (\d+) of \d+ rules? skipped \((.*)\)$/s.exec(why);
+  const body = partial ? partial[2]! : why;
+  if (!partial && !why.startsWith('not supplied: ')) return plainInputs(why);
+  const clauses = body
+    .replace(/^not supplied: /, '')
+    .split('; ')
+    .map((c) => plainInputs(c.split(' — ')[0]!));
+  const once = [...new Set(clauses)].join('; ');
+  return partial ? `${partial[1]} skipped: ${once}` : once;
+}
+
 export const STATE_TEXT: Record<Verdict['state'], { label: string; tone: 'pass' | 'fail' | 'unknown' }> = {
   pass: { label: 'PASS', tone: 'pass' },
   fail: { label: 'FAIL', tone: 'fail' },
@@ -130,7 +184,7 @@ export const QUESTION_LABEL: Record<QuestionId, string> = {
 };
 
 export const QUESTION_STATUS_TEXT = {
-  judged: 'Judged: at least one rule that answers this question ran.',
+  judged: 'Judged: at least one rule that answers this question ran. Green when none of them failed.',
   unjudged: 'Not judged: no rule that answers this question could run on this call. Unknown, not clean.',
   not_applicable: 'Not applicable: this question does not arise for this kind of output.',
 } as const;

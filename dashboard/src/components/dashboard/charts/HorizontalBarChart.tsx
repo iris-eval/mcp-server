@@ -131,6 +131,9 @@ const styles = {
   } as const,
 };
 
+/** How many bars are drawn; the header says so when there are more. */
+const MAX_BARS = 8;
+
 export interface HorizontalBarChartProps {
   title: string;
   bars: HorizontalBar[];
@@ -149,14 +152,19 @@ export function HorizontalBarChart({
   formatValue = (n) => n.toLocaleString(),
   emptyMessage,
 }: HorizontalBarChartProps) {
-  const sorted = useMemo(() => [...bars].sort((a, b) => b.value - a.value).slice(0, 8), [bars]);
-  const max = Math.max(1, ...sorted.map((b) => b.value));
+  const sorted = useMemo(() => [...bars].sort((a, b) => b.value - a.value).slice(0, MAX_BARS), [bars]);
+  // The longest bar fills the track, also when every value is under 1: a cost in cents is not a short bar.
+  const max = sorted[0]?.value > 0 ? sorted[0].value : 1;
 
   return (
     <div style={styles.card} role="region" aria-label={title}>
       <div style={styles.header}>
         <h3 style={styles.title}>{title}</h3>
-        {hint && <span style={styles.hint}>{hint}</span>}
+        {(hint || bars.length > MAX_BARS) && (
+          <span style={styles.hint}>
+            {[hint, ...(bars.length > MAX_BARS ? [`top ${MAX_BARS} of ${bars.length}`] : [])].filter(Boolean).join(' · ')}
+          </span>
+        )}
       </div>
 
       {sorted.length === 0 && (

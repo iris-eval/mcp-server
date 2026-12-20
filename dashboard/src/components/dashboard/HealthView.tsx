@@ -17,7 +17,7 @@
  *
  *   §3 FAILURE BREAKDOWN Verdict donut + Significance donut, side by
  *                        side. Verdict = "did it pass?" Significance =
- *                        "if it failed, what category?" Both are useful.
+ *                        "what was it flagged for?", passes included.
  *
  *   §4 ACTIONABLE        Top failing rules + Biggest movers, side by
  *                        side. The two "where do I act?" surfaces.
@@ -31,11 +31,16 @@ import { useSearchParams } from 'react-router';
 import { CADENCE,
   useEvalStats,
   useEvalTrend,
+  useEvalRules,
   useMoments,
   useAuditLog,
 } from '../../api/hooks';
 import { formatCost } from '../../utils/formatters';
-import { drillToMoments, isoDaysAgo } from '../../utils/drillThrough';
+import { percentChange, pointsChange } from '../../utils/delta';
+import { comparePeriods, passedOf } from '../../utils/periodComparison';
+import { MOMENTS_PER_READ, newestOf } from '../../utils/windowRead';
+import { drillToMoments } from '../../utils/drillThrough';
+import { usePeriodWindow } from '../../hooks/usePeriodWindow';
 import { resolvePeriod, periodToDays, PeriodSelector } from './PeriodSelector';
 import { SectionHeader } from './SectionHeader';
 import { panelId, tabId } from './ViewTabs';
@@ -49,7 +54,7 @@ import { BiggestMoversTable } from './charts/BiggestMoversTable';
 import { useRuleCategoryMap } from '../../hooks/useRuleCategoryMap';
 import { RecentMomentsRow } from './RecentMomentsRow';
 import { RateLimitBanner } from '../shared/RateLimitBanner';
-import { notCheckedSuffix } from '../evals/verdictText';
+import { STATE_TEXT, notCheckedSuffix } from '../evals/verdictText';
 import {
   getVerdictVisual,
   getSignificanceVisual,
@@ -60,7 +65,7 @@ import {
   DollarSign,
   Users,
 } from 'lucide-react';
-import type { MomentVerdict, MomentSignificanceKind } from '../../api/types';
+import type { DecisionMoment, MomentSignificanceKind } from '../../api/types';
 
 /*
  * Layout classes live in utilities.css: .iris-stack for the view rhythm,
@@ -68,12 +73,12 @@ import type { MomentVerdict, MomentSignificanceKind } from '../../api/types';
  * window gets fewer columns instead of crushed ones — the old hard
  * repeat(4, 1fr) crushed), .iris-grid-gauge stacks below 960px.
  */
-const VERDICTS_FOR_DONUT: MomentVerdict[] = ['pass', 'partial', 'fail', 'unevaluated'];
 
-/* Failure-only significance kinds — drops normal-pass so the donut
- * shows the FAILURE PILE composition. normal-pass would dominate
- * visually (90% pass = giant slice) and crowd out actionable categories. */
-const FAILURE_KINDS: MomentSignificanceKind[] = [
+/* The kinds that flag a trace — drops normal-pass, which would dominate
+ * visually (90% pass = giant slice) and crowd out actionable categories.
+ * Flagged is not failed: a cost spike or a regression alarm can sit on a
+ * trace that passed. */
+const FLAGGED_KINDS: readonly MomentSignificanceKind[] = [
   'safety-violation',
   'cost-spike',
   'regression-alarm',
@@ -83,12 +88,20 @@ const FAILURE_KINDS: MomentSignificanceKind[] = [
   'normal-fail',
 ];
 
+/** "12 failed · 9 passed" over the flagged moments, so the count is never read as failures. */
+export function flaggedSummary(moments: DecisionMoment[]): string {
+  const flagged = moments.filter((m) => FLAGGED_KINDS.includes(m.significance.kind));
+  const failed = flagged.filter((m) => m.verdict === 'fail' || m.verdict === 'partial').length;
+  const passed = flagged.filter((m) => m.verdict === 'pass').length;
+  const noVerdict = flagged.length - failed - passed;
+  return [`${failed} failed`, `${passed} passed`, ...(noVerdict > 0 ? [`${noVerdict} no verdict`] : [])].join(' · ');
+}
+
 export function HealthView() {
   const [searchParams] = useSearchParams();
   const period = resolvePeriod(searchParams, '30d');
   const days = periodToDays(period);
-  const periodStartIso = isoDaysAgo(days);
-  const priorPeriodStartIso = isoDaysAgo(days * 2);
+  const { since: periodStartIso, priorSince: priorPeriodStartIso } = usePeriodWindow(period);
 
   const statsRes = useEvalStats(period);
   const trendRes = useEvalTrend(period);
@@ -96,11 +109,12 @@ export function HealthView() {
     limit: '500',
     since: periodStartIso,
   });
-  const currentMomentsRes = useMoments({ limit: '200', since: periodStartIso }, CADENCE.NORMAL);
+  const currentMomentsRes = useMoments({ limit: String(MOMENTS_PER_READ), since: periodStartIso }, CADENCE.NORMAL);
   const priorMomentsRes = useMoments(
-    { limit: '200', since: priorPeriodStartIso, until: periodStartIso },
+    { limit: String(MOMENTS_PER_READ), since: priorPeriodStartIso, until: periodStartIso },
     CADENCE.NORMAL,
   );
+  const rulesRes = useEvalRules(period);
   const priorPeriodKey = `${days * 2}d`;
   const priorStatsRes = useEvalStats(priorPeriodKey);
   const ruleCategories = useRuleCategoryMap();
@@ -111,6 +125,7 @@ export function HealthView() {
   const { data: currentMoments } = currentMomentsRes;
   const { data: priorMoments } = priorMomentsRes;
   const { data: priorStats } = priorStatsRes;
+  const { data: rules } = rulesRes;
 
   // Earliest active rate-limit window across the page's hooks. If multiple
   // hooks are limited, one banner covers them all — the server told each
@@ -123,6 +138,7 @@ export function HealthView() {
     currentMomentsRes.rateLimitedUntil,
     priorMomentsRes.rateLimitedUntil,
     priorStatsRes.rateLimitedUntil,
+    rulesRes.rateLimitedUntil,
   ]
     .filter((v): v is number => typeof v === 'number')
     .reduce<number | null>((min, v) => (min === null || v < min ? v : min), null);
@@ -138,75 +154,52 @@ export function HealthView() {
     currentMomentsRes.refetch();
     priorMomentsRes.refetch();
     priorStatsRes.refetch();
+    rulesRes.refetch();
   };
 
   const kpis = useMemo(() => {
     if (!stats) return null;
-    const prCurrent = stats.passRate;
-    const prPrior =
-      priorStats && priorStats.totalEvals > stats.totalEvals
-        ? (priorStats.passRate * priorStats.totalEvals - stats.passRate * stats.totalEvals) /
-          Math.max(1, priorStats.totalEvals - stats.totalEvals)
-        : undefined;
-    const passRateDelta = prPrior === undefined ? undefined : prCurrent - prPrior;
-
-    const evalsCurrent = stats.totalEvals;
-    const evalsPrior =
-      priorStats && priorStats.totalEvals > stats.totalEvals
-        ? priorStats.totalEvals - stats.totalEvals
-        : undefined;
-    const evalsDelta =
-      evalsPrior !== undefined && evalsPrior > 0
-        ? (evalsCurrent - evalsPrior) / evalsPrior
-        : undefined;
-
-    const costCurrent = stats.totalCost;
-    const costPrior =
-      priorStats && priorStats.totalCost > stats.totalCost
-        ? priorStats.totalCost - stats.totalCost
-        : undefined;
-    const costDelta =
-      costPrior !== undefined && costPrior > 0
-        ? (costCurrent - costPrior) / costPrior
-        : undefined;
-
+    const change = comparePeriods(stats, priorStats);
     return {
-      passRate: prCurrent,
-      passRateDelta,
+      passRate: stats.passRate,
+      passRateDelta: change.passRate,
       // Verdicts that were not checked: in the rate's denominator, and not failures.
       notChecked: stats.notChecked,
-      totalEvals: evalsCurrent,
-      evalsDelta,
-      totalCost: costCurrent,
+      totalEvals: stats.totalEvals,
+      evalsDelta: change.evals,
+      totalCost: stats.totalCost,
       estimatedCost: stats.estimatedCost ?? 0,
-      costDelta,
+      costDelta: change.cost,
       agentCount: stats.agentCount,
     };
   }, [stats, priorStats]);
 
+  /*
+   * The tiles' own counts, not a tally of the moments read beside them: that
+   * list stops at 200, and it lists traces where the tiles count evaluations.
+   */
   const verdictSlices: DonutSlice[] = useMemo(() => {
-    const counts: Record<MomentVerdict, number> = {
-      pass: 0,
-      partial: 0,
-      fail: 0,
-      unevaluated: 0,
-    };
-    for (const m of currentMoments?.moments ?? []) counts[m.verdict] += 1;
-    return VERDICTS_FOR_DONUT.map((v) => ({
-      id: v,
-      label: getVerdictVisual(v).label,
-      value: counts[v],
-      color: getVerdictVisual(v).color,
-      href: counts[v] > 0 ? drillToMoments({ verdict: v, since: periodStartIso }) : undefined,
+    const total = stats?.totalEvals ?? 0;
+    const passed = stats ? passedOf(stats) : 0;
+    const notChecked = stats?.notChecked ?? 0;
+    const unchecked = getVerdictVisual('unevaluated');
+    const slices: Array<Omit<DonutSlice, 'href'> & { verdict: 'pass' | 'fail' | 'unevaluated' }> = [
+      { id: 'pass', verdict: 'pass', label: getVerdictVisual('pass').label, value: passed, color: getVerdictVisual('pass').color },
+      { id: 'fail', verdict: 'fail', label: getVerdictVisual('fail').label, value: Math.max(0, total - passed - notChecked), color: getVerdictVisual('fail').color },
+      { id: 'not-checked', verdict: 'unevaluated', label: STATE_TEXT.unknown.label, value: notChecked, color: unchecked.color },
+    ];
+    return slices.map(({ verdict, ...slice }) => ({
+      ...slice,
+      href: slice.value > 0 ? drillToMoments({ verdict, since: periodStartIso }) : undefined,
     }));
-  }, [currentMoments, periodStartIso]);
+  }, [stats, periodStartIso]);
 
   const significanceSlices: DonutSlice[] = useMemo(() => {
     const counts: Partial<Record<MomentSignificanceKind, number>> = {};
     for (const m of currentMoments?.moments ?? []) {
       counts[m.significance.kind] = (counts[m.significance.kind] ?? 0) + 1;
     }
-    return FAILURE_KINDS.map((kind) => {
+    return FLAGGED_KINDS.map((kind) => {
       const visual = getSignificanceVisual(kind);
       const value = counts[kind] ?? 0;
       return {
@@ -219,11 +212,7 @@ export function HealthView() {
     });
   }, [currentMoments, periodStartIso]);
 
-  const fmtDelta = (d?: number): string => {
-    if (d === undefined || Number.isNaN(d)) return '—';
-    const pct = Math.round(d * 100);
-    return `${pct >= 0 ? '+' : ''}${pct}%`;
-  };
+  const newestCurrent = newestOf(currentMoments);
 
   return (
     <div className="iris-stack" role="tabpanel" id={panelId('health')} aria-labelledby={tabId('health')}>
@@ -250,7 +239,7 @@ export function HealthView() {
           sub={
             kpis && kpis.totalEvals === 0
               ? `no evals in ${period}`
-              : `${fmtDelta(kpis?.passRateDelta)} vs prior ${period}${notCheckedSuffix(kpis?.notChecked)}`
+              : `${pointsChange(kpis?.passRateDelta).label} vs prior ${period}${notCheckedSuffix(kpis?.notChecked)}`
           }
           accent={
             !kpis || kpis.totalEvals === 0
@@ -266,7 +255,7 @@ export function HealthView() {
           label="Total evals"
           icon={AlertTriangle}
           value={kpis ? kpis.totalEvals.toLocaleString() : '—'}
-          sub={`${fmtDelta(kpis?.evalsDelta)} vs prior ${period}`}
+          sub={`${percentChange(kpis?.evalsDelta).label} vs prior ${period}`}
           accent="iris"
         />
         <StatTile
@@ -274,7 +263,7 @@ export function HealthView() {
           icon={DollarSign}
           value={kpis ? formatCost(kpis.totalCost) : '—'}
           // The estimated part is named: an estimate is Iris's price for a trace that reported none, not a bill.
-          sub={`${fmtDelta(kpis?.costDelta)} vs prior ${period}${kpis && kpis.estimatedCost > 0 ? ` · ${formatCost(kpis.estimatedCost)} est.` : ''}`}
+          sub={`${percentChange(kpis?.costDelta).label} vs prior ${period}${kpis && kpis.estimatedCost > 0 ? ` · ${formatCost(kpis.estimatedCost)} est.` : ''}`}
           accent="iris"
         />
         <StatTile
@@ -300,6 +289,7 @@ export function HealthView() {
           trend={trend ?? undefined}
           auditEntries={audit?.entries}
           periodLabel={period}
+          since={periodStartIso}
         />
       </div>
 
@@ -311,10 +301,10 @@ export function HealthView() {
         title="What stood out"
         question="The traces classified as significant — safety violations, cost spikes, novel patterns."
       />
-      <RecentMomentsRow />
+      <RecentMomentsRow since={periodStartIso} periodLabel={period} />
 
-      {/* §4 FAILURE BREAKDOWN — verdict mix (overall) + significance mix (failure pile) */}
-      <SectionHeader title="Failure breakdown" question="How are evals distributed and what categories are failing?" />
+      {/* §4 FAILURE BREAKDOWN — verdict mix (overall) + significance mix (what was flagged, passes included) */}
+      <SectionHeader title="Failure breakdown" question="How did the verdicts fall, and which traces were flagged?" />
       <div className="iris-grid-split">
         <Donut
           title="Verdict mix"
@@ -325,8 +315,10 @@ export function HealthView() {
         <Donut
           title="Significance mix"
           slices={significanceSlices}
-          centerLabel="failures"
-          emptyMessage="No significant failures in this window — clean run."
+          centerLabel="flagged"
+          detail={flaggedSummary(currentMoments?.moments ?? [])}
+          note={newestCurrent ? `Counted from the ${newestCurrent} in this window.` : undefined}
+          emptyMessage="No trace was flagged in this window."
         />
       </div>
 
@@ -334,7 +326,7 @@ export function HealthView() {
       <SectionHeader title="Where to act" question="Which rules failed most and which agents shifted most?" />
       <div className="iris-grid-split">
         <TopFailingRulesBars
-          moments={currentMoments?.moments}
+          rules={rules ?? undefined}
           periodStartIso={periodStartIso}
           periodLabel={period}
           ruleCategories={ruleCategories}
@@ -342,8 +334,9 @@ export function HealthView() {
         <BiggestMoversTable
           currentMoments={currentMoments?.moments}
           priorMoments={priorMoments?.moments}
-          periodDays={days}
+          since={periodStartIso}
           periodLabel={period}
+          note={newestCurrent || newestOf(priorMoments) ? `Each period read from its newest ${MOMENTS_PER_READ} traces.` : undefined}
         />
       </div>
     </div>

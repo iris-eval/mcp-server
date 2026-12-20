@@ -26,6 +26,8 @@ const bucket = (cohort: string, day: number, passRate: number, evalCount: number
   avgScore: passRate,
   passRate,
   evalCount,
+  passed: Math.round(passRate * evalCount),
+  notChecked: 0,
   cohort,
 });
 

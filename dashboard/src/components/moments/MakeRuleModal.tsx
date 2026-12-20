@@ -1,5 +1,5 @@
 /*
- * MakeRuleModal — workflow inversion composer (B3).
+ * MakeRuleModal — the rule composer (B3).
  *
  * Opens from MomentDetailPage's "Make this a rule" CTA. Pre-fills the
  * rule shape from the source moment's failed-rule context, lets the user
@@ -12,7 +12,7 @@
  * per-trace cost). Authoring json_schema rules is left to deploy_rule /
  * the dedicated editor surface.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type {
   CustomRuleType,
@@ -23,7 +23,7 @@ import type {
 } from '../../api/types';
 import { api } from '../../api/client';
 import { useFocusTrap } from '../shared/useFocusTrap';
-import { SEVERITY_HARD_FAIL, SEVERITY_WEIGHT_ONLY, TT } from '../shared/tooltipText';
+import { SCORE_ONLY_SENTENCE, VETO_SENTENCE, whenRuleRuns } from '../shared/tooltipText';
 
 const RULE_TYPE_OPTIONS: Array<{
   value: CustomRuleType;
@@ -39,15 +39,14 @@ const RULE_TYPE_OPTIONS: Array<{
   { value: 'min_length', label: 'Output must be at least N chars', hint: 'Numeric character minimum', configKey: 'min_length', defaultEvalType: 'completeness' },
   { value: 'max_length', label: 'Output must be at most N chars', hint: 'Numeric character maximum', configKey: 'max_length', defaultEvalType: 'completeness' },
   // config key is the canonical one from src/eval/rules/config-keys.ts (max_cost).
-  { value: 'cost_threshold', label: 'Trace cost must be at most $N', hint: 'USD ceiling per trace (e.g. 0.05). Fails when the trace reports cost_usd above it; skips when the trace reports no cost.', configKey: 'max_cost', defaultEvalType: 'cost' },
+  { value: 'cost_threshold', label: 'Trace cost must be at most $N', hint: 'USD ceiling per trace. Fails a trace that cost more; skips one with no cost.', configKey: 'max_cost', defaultEvalType: 'cost' },
 ];
 
 /*
  * Severity is the field that changed meaning in v0.5.0: it used to be a
  * sort key, it is now a gate. The option label says which side of that
- * line each value sits on, and the hint below the select spells the
- * consequence out in the same words deploy_rule uses (tooltipText.ts
- * keeps the two in lockstep).
+ * line each value sits on, and the hint below the select says what a
+ * failure does to the verdict (tooltipText.ts).
  */
 const SEVERITY_OPTIONS: Array<{ value: RuleSeverity; label: string }> = [
   { value: 'low', label: 'low — score only' },
@@ -56,15 +55,13 @@ const SEVERITY_OPTIONS: Array<{ value: RuleSeverity; label: string }> = [
   { value: 'critical', label: 'critical — hard-fail (veto)' },
 ];
 
-const SEVERITY_TOOLTIP: Record<RuleSeverity, string> = {
-  low: TT.ruleSeverityLow,
-  medium: TT.ruleSeverityMedium,
-  high: TT.ruleSeverityHigh,
-  critical: TT.ruleSeverityCritical,
-};
-
 export function isHardFailSeverity(severity: RuleSeverity): boolean {
   return severity === 'high' || severity === 'critical';
+}
+
+/** What a failure does, in the words of the verdict and not of the API's fields. */
+function severityEffect(severity: RuleSeverity): string {
+  return isHardFailSeverity(severity) ? VETO_SENTENCE : SCORE_ONLY_SENTENCE;
 }
 
 const styles = {
@@ -207,6 +204,7 @@ const styles = {
     fontSize: 'var(--font-size-xs)',
   } as const,
   confirmBox: {
+    scrollMargin: 'var(--space-5)',
     background: 'oklch(28% 0.10 80 / 0.20)',
     border: '1px solid var(--accent-warning)',
     borderRadius: 'var(--border-radius)',
@@ -234,12 +232,36 @@ interface RuleFormState {
   configValue: string;
 }
 
+/**
+ * The threshold the run was held to when `rule` failed on it, from the
+ * rule's own evidence; '' when the row carries none. The number the composer
+ * starts from: one of its own would be stricter or looser than anything the
+ * author has seen, and a fixed $0.05 failed about half the runs it was
+ * previewed on.
+ */
+export function failedThreshold(moment: DecisionMomentDetail, rule: string, stat: string): string {
+  for (const e of moment.evals) {
+    const row = e.ruleResults.find((r) => r.ruleName === rule && !r.passed && !r.skipped);
+    for (const item of row?.evidence ?? []) {
+      if (item.type === 'count' && item.stat === stat && item.threshold !== undefined) return String(item.threshold);
+    }
+  }
+  return '';
+}
+
+/** Which traces a preview counted: all of the window's, or the newest of them when the replay stopped at its cap. */
+export function previewScope(preview: Pick<RulePreviewResult, 'tracesEvaluated' | 'tracesInWindow'>): string {
+  const read = preview.tracesEvaluated.toLocaleString();
+  return preview.tracesInWindow > preview.tracesEvaluated
+    ? `the newest ${read} of ${preview.tracesInWindow.toLocaleString()} traces in the last 7 days`
+    : `the ${read} ${preview.tracesEvaluated === 1 ? 'trace' : 'traces'} in the last 7 days`;
+}
+
 export function suggestInitialState(moment: DecisionMomentDetail): RuleFormState {
-  // Workflow inversion provenance: if a safety rule failed, suggest a
-  // regex_no_match rule (most common safety extension). If a length rule
-  // failed, suggest the matching length rule. If the cost rule failed,
-  // suggest a per-trace cost cap. Else fall back to regex_no_match in
-  // safety.
+  // If a safety rule failed, suggest a regex_no_match rule (most common
+  // safety extension). If a length rule failed, suggest the matching length
+  // rule. If the cost rule failed, suggest a per-trace cost cap. Else fall
+  // back to regex_no_match in safety.
   const failed = moment.ruleSnapshot.failed;
   if (failed.includes('no_pii') || failed.includes('no_blocklist_words') || failed.includes('no_injection_patterns') || failed.includes('no_stub_output')) {
     return {
@@ -254,11 +276,11 @@ export function suggestInitialState(moment: DecisionMomentDetail): RuleFormState
   if (failed.includes('min_output_length')) {
     return {
       name: 'my_min_length',
-      description: 'Stricter minimum output length than the default.',
+      description: 'Minimum output length.',
       severity: 'medium',
       evalType: 'completeness',
       ruleType: 'min_length',
-      configValue: '200',
+      configValue: failedThreshold(moment, 'min_output_length', 'length'),
     };
   }
   if (failed.includes('cost_under_threshold')) {
@@ -272,7 +294,7 @@ export function suggestInitialState(moment: DecisionMomentDetail): RuleFormState
       severity: 'medium',
       evalType: 'cost',
       ruleType: 'cost_threshold',
-      configValue: '0.05',
+      configValue: failedThreshold(moment, 'cost_under_threshold', 'cost'),
     };
   }
   return {
@@ -339,9 +361,28 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
 
   const meta = RULE_TYPE_OPTIONS.find((o) => o.value === form.ruleType)!;
 
+  // What the rule checks changed, so a count made for the old check and a confirmation resting on it no longer stand.
+  const check = JSON.stringify([form.ruleType, form.configValue]);
+  const checkNow = useRef(check);
+  useEffect(() => {
+    checkNow.current = check;
+    setPreview(null);
+    setConfirming(false);
+  }, [check]);
+
+  // The box opens at the end of a scrolling form, below its fold on a laptop screen, while focus stayed on a button that had gone.
+  const confirmRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!confirming) return;
+    confirmRef.current?.focus({ preventScroll: true });
+    confirmRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [confirming]);
+
   const onPreview = async () => {
     if (!definition) return;
+    const asked = check;
     setError(null);
+    setConfirming(false);
     setPreviewLoading(true);
     setPreview(null);
     try {
@@ -351,7 +392,8 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
         windowDays: 7,
         maxTraces: 1000,
       });
-      setPreview(result);
+      // An answer about a check that has since been edited is not an answer about this one.
+      if (checkNow.current === asked) setPreview(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Preview failed');
     } finally {
@@ -407,9 +449,8 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
 
         <div style={styles.body}>
           <div style={styles.hint}>
-            Workflow inversion: this rule will be born from the moment you're looking at.
-            Source moment ID is recorded for audit; the rule fires on every future
-            <code> evaluate_output</code> call of category <code>{form.evalType}</code>.
+            The form starts from what failed on this run, and the audit log records this moment as
+            the rule's source. Once deployed, it runs {whenRuleRuns(form.evalType)}
           </div>
 
           <div style={styles.twoCol}>
@@ -433,10 +474,10 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                 value={form.severity}
                 onChange={(e) => setForm({ ...form, severity: e.target.value as RuleSeverity })}
                 aria-describedby="rule-severity-hint"
-                title={SEVERITY_TOOLTIP[form.severity]}
+                title={severityEffect(form.severity)}
               >
                 {SEVERITY_OPTIONS.map((s) => (
-                  <option key={s.value} value={s.value} title={SEVERITY_TOOLTIP[s.value]}>{s.label}</option>
+                  <option key={s.value} value={s.value} title={severityEffect(s.value)}>{s.label}</option>
                 ))}
               </select>
               <span
@@ -446,9 +487,7 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                   ...(isHardFailSeverity(form.severity) ? { color: 'var(--accent-error)' } : {}),
                 }}
               >
-                {isHardFailSeverity(form.severity)
-                  ? `Hard-fail: ${SEVERITY_HARD_FAIL}. The rule is named in critical_failures.`
-                  : `Informational: ${SEVERITY_WEIGHT_ONLY}. Does not block an evaluation.`}
+                {severityEffect(form.severity)}
               </span>
             </div>
           </div>
@@ -516,7 +555,7 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                   : form.ruleType === 'min_length' || form.ruleType === 'max_length'
                     ? 'e.g. 200'
                     : form.ruleType === 'cost_threshold'
-                      ? 'e.g. 0.05'
+                      ? 'USD, e.g. what a normal run of this agent costs'
                       : 'e.g. apology, sorry, regret'
               }
             />
@@ -529,7 +568,7 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                 <span><strong>{preview.wouldFail}</strong> would fail</span>
                 <span><strong>{preview.wouldPass}</strong> would pass</span>
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} skip · {preview.tracesEvaluated} evaluated · last 7d
+                  {preview.wouldSkip} would skip · {previewScope(preview)}
                 </span>
               </div>
               {preview.examples.length > 0 && (
@@ -548,17 +587,15 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
           {error && <div style={styles.errorMsg}>{error}</div>}
 
           {confirming && preview && (
-            <div style={styles.confirmBox}>
-              <strong>Confirm deploy</strong>
+            <div ref={confirmRef} tabIndex={-1} style={styles.confirmBox} role="group" aria-labelledby="confirm-deploy-title">
+              <strong id="confirm-deploy-title">Confirm deploy</strong>
               <span>
-                Deploying <code>{form.name}</code> will mean this rule fires on every future
-                evaluation of category <code>{form.evalType}</code>. Based on the last 7 days,
-                <strong> {preview.wouldFail}</strong> traces would have failed it.
+                <code>{form.name}</code> will run {whenRuleRuns(form.evalType)} Of {previewScope(preview)},
+                <strong> {preview.wouldFail.toLocaleString()}</strong> would have failed it.
                 {isHardFailSeverity(form.severity) && (
                   <>
                     {' '}
-                    <strong>Severity {form.severity} is a hard-fail:</strong> every evaluation this rule
-                    fails reports <code>passed=false</code> regardless of its score.
+                    <strong>Severity {form.severity}:</strong> {VETO_SENTENCE}
                   </>
                 )}{' '}
                 The deploy is recorded in the{' '}

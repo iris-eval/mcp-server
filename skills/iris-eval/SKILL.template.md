@@ -165,9 +165,9 @@ https://iris-eval.com/proof.
 
 ## Custom rules
 
-`deploy_rule` registers a custom eval rule that fires on every
-`evaluate_output` of its `evalType`. `list_rules` enumerates; `delete_rule`
-removes. A definition is `{ name, type, config, weight? }` where `type` is one
+`deploy_rule` registers a custom eval rule that runs on every evaluation that
+runs its `evalType`, whether `evaluate_output`, `log_trace`, HTTP or
+OpenTelemetry asked for it. `list_rules` enumerates; `delete_rule` removes. A definition is `{ name, type, config, weight? }` where `type` is one
 of `regex_match`, `regex_no_match`, `min_length`, `max_length`,
 `contains_keywords`, `excludes_keywords`, `json_schema`, `cost_threshold`,
 `action_policy`, and `config` holds that type's keys (`pattern`/`flags`,

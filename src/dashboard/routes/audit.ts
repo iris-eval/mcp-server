@@ -1,8 +1,10 @@
+import { join } from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { strictQuery } from '../validation.js';
 import { readAuditLog } from '../../audit-log-reader.js';
 import type { CustomRuleStore } from '../../custom-rule-store.js';
+import { displayPathOf, irisHome } from '../../utils/iris-home.js';
 import { validationErrorBody } from '../../utils/validation-errors.js';
 
 const QuerySchema = strictQuery({
@@ -29,7 +31,8 @@ export function registerAuditRoutes(router: Router, store?: CustomRuleStore): vo
         limit: query.limit,
         offset: query.offset,
       });
-      res.json(result);
+      // Never the absolute path: it embeds the OS username.
+      res.json({ ...result, displayPath: displayPathOf(store?.auditPath ?? join(irisHome(), 'audit.log')) });
     } catch (err) {
       if (err instanceof z.ZodError) {
         res.status(400).json(validationErrorBody('Invalid audit query', err.issues));

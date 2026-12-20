@@ -27,10 +27,11 @@ import {
   ruleToSignificanceKind,
   type RuleCategory,
 } from '../ruleCategories';
-import type { DecisionMoment } from '../../../api/types';
+import type { RuleBreakdown } from '../../../api/types';
 
 export interface TopFailingRulesBarsProps {
-  moments?: DecisionMoment[];
+  /** The server's count per rule over the whole period (GET /eval-stats/rules). */
+  rules?: RuleBreakdown[];
   periodStartIso: string;
   periodLabel: string;
   /** Rule → category, ideally from useRuleCategoryMap(). Defaults to the vendored table. */
@@ -38,25 +39,23 @@ export interface TopFailingRulesBarsProps {
 }
 
 export function TopFailingRulesBars({
-  moments,
+  rules,
   periodStartIso,
   periodLabel,
   ruleCategories = BUILT_IN_RULE_CATEGORY,
 }: TopFailingRulesBarsProps) {
-  const bars = useMemo(() => {
-    const fails = new Map<string, number>();
-    for (const m of moments ?? []) {
-      for (const rule of m.ruleSnapshot.failed) {
-        fails.set(rule, (fails.get(rule) ?? 0) + 1);
-      }
-    }
-    return Array.from(fails.entries()).map(([rule, count]) => ({
-      id: rule,
-      label: rule,
-      value: count,
-      href: drillToMoments({ kind: ruleToSignificanceKind(rule, ruleCategories), since: periodStartIso }),
-    }));
-  }, [moments, periodStartIso, ruleCategories]);
+  const bars = useMemo(
+    () =>
+      (rules ?? [])
+        .filter((r) => r.failCount > 0)
+        .map((r) => ({
+          id: r.rule,
+          label: r.rule,
+          value: r.failCount,
+          href: drillToMoments({ kind: ruleToSignificanceKind(r.rule, ruleCategories), since: periodStartIso }),
+        })),
+    [rules, periodStartIso, ruleCategories],
+  );
 
   return (
     <HorizontalBarChart

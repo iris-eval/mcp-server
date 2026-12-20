@@ -12,6 +12,7 @@ import type {
   EvalStats,
   EvalTrendPoint,
   RuleBreakdown,
+  AgentCost,
   EvalFailure,
   MomentQueryResult,
   DecisionMomentDetail,
@@ -36,10 +37,11 @@ import type {
  * would break the hook's co-location with its consumer).
  *
  * Cadence rationale (audit item #12):
- *   FAST   3s  — live-tail data: Stream view's trace feed
- *   NORMAL 10s — most dashboard reads: summary, rule breakdown, trend
+ *   FAST   3s  — live-tail data: Stream view's trace tail, the timeline
+ *                in time order
+ *   NORMAL 10s — most dashboard reads: summary, tiles, ranked lists
  *   SLOW   30s — low-churn aggregations: filter options, audit log,
- *                deployed rules list
+ *                deployed rules list, trend, rule breakdown
  *   NEVER  undefined — one-shot fetches: detail pages
  *
  * Previously most hooks polled at 5s which translated to 12 req/min per
@@ -261,9 +263,16 @@ export function useEvalTrend(period?: string, cohort?: 'run') {
   return useApiData<EvalTrendPoint[]>(fetcher, CADENCE.SLOW);
 }
 
-export function useEvalRules() {
-  const fetcher = useCallback(() => api.getEvalRules(), []);
-  return useApiData<RuleBreakdown[]>(fetcher, CADENCE.NORMAL);
+/** Per rule, how often it ran and failed in the period. SLOW: the server reads every rule result in the window to count them. */
+export function useEvalRules(period?: string) {
+  const fetcher = useCallback(() => api.getEvalRules(period), [period]);
+  return useApiData<RuleBreakdown[]>(fetcher, CADENCE.SLOW);
+}
+
+/** What each agent cost in the period, every trace counted. */
+export function useCostByAgent(period: string) {
+  const fetcher = useCallback(() => api.getCostByAgent(period).then((r) => r.rows), [period]);
+  return useApiData<AgentCost[]>(fetcher, CADENCE.NORMAL);
 }
 
 export function useEvalFailures(limit?: number) {

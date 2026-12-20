@@ -111,7 +111,7 @@ export function LocalPrecisionPanel() {
       key: 'fireRate',
       header: 'Fires on',
       width: '6rem',
-      render: (r) => <span style={styles.mono}>{r.fireRate === null ? '—' : pct(r.fireRate)}</span>,
+      render: (r) => <span style={styles.mono}>{r.fireRate === null ? '—' : r.fireRate > 0 && r.fireRate < 0.005 ? '<1%' : pct(r.fireRate)}</span>,
     },
   ];
 

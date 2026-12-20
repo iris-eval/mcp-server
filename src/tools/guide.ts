@@ -191,11 +191,11 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       'definition.name':
         'Optional and IGNORED if given — the server overwrites it with the top-level `name` so the rule reports under one name everywhere',
       eval_type:
-        'Eval category this rule belongs to; the rule fires on evaluate_output calls whose eval_type equals it (and on eval_type="all"). Canonical snake_case spelling — pass exactly one of eval_type / evalType',
+        'Eval category this rule belongs to; the rule runs on every evaluation that runs it, from evaluate_output, log_trace, HTTP or OpenTelemetry (eval_type="all", the default, runs every category). Canonical snake_case spelling — pass exactly one of eval_type / evalType',
       definition:
         'Check definition (regex, length, keyword, cost, or schema). Accepts exactly type, config, weight and an optional name — an unknown key is rejected',
       source_moment_id:
-        'Optional Decision Moment ID the rule was derived from (preserves workflow-inversion provenance). Canonical snake_case — pass exactly one of source_moment_id / sourceMomentId',
+        'Optional Decision Moment ID the rule was derived from (kept for the audit log). Canonical snake_case — pass exactly one of source_moment_id / sourceMomentId',
       replace:
         'When a rule with this name is already deployed: false (default) rejects the call; true deletes the existing same-named rule(s) and deploys this one in their place (fresh id; audit rows preserved). Neither deploys a rule under the name of a rule Iris ships',
     },

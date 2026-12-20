@@ -220,18 +220,18 @@ export function WelcomeTour({
         },
       },
       {
-        title: 'Make-This-A-Rule (workflow inversion)',
+        title: 'Make this a rule',
         body: (
           <>
             <p style={styles.text}>
               Most eval tools want you to author rules in isolation. Iris flips that:{' '}
               <strong>open a moment, click "Make this a rule," and the composer pre-fills
               from the observed pattern.</strong>{' '}
-              Rules are born from production behavior, not whiteboards.
+              The rule starts from something your agent did.
             </p>
             <p style={styles.text}>
-              Every deployed rule remembers its source moment. Audit log captures every deploy
-              + delete with provenance.
+              Every deployed rule remembers its source moment, and the audit log records each
+              deploy, change and delete.
             </p>
           </>
         ),
