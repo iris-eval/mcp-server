@@ -35,6 +35,7 @@ import { z } from 'zod';
 import type { ClaimKind, EvalContext, EvalRule, EvalRuleResult, EvalType, FailureClass, Mechanism, Need, QuestionId, RuleAnswer } from '../types/eval.js';
 import type { IrisConfig } from '../types/config.js';
 import { isBuiltInRuleName } from './built-in-names.js';
+import { whyNoAnswer } from './rule-answer.js';
 import { irisHome } from '../utils/iris-home.js';
 
 const CLAIM_KINDS = ['measurement', 'detection', 'inference', 'judgment', 'policy', 'verification'] as const satisfies readonly ClaimKind[];
@@ -110,9 +111,9 @@ function guardedEvaluate(name: string, evaluate: (ctx: EvalContext) => EvalRuleR
     } catch (err) {
       return skip(`threw: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (out === null || typeof out !== 'object') return skip('returned no result object');
+    const why = whyNoAnswer(out);
+    if (why !== undefined) return skip(why);
     const r = out as Partial<EvalRuleResult>;
-    if (typeof r.passed !== 'boolean') return skip('returned a result without a boolean `passed`');
     if (typeof r.score !== 'number' || !Number.isFinite(r.score) || r.score < 0 || r.score > 1) return skip('returned a score outside 0..1');
     if (typeof r.message !== 'string') return skip('returned a result without a `message`');
     // A skip the plugin returned without its class (`skipClass`) is read as one that could not judge (stamp.ts skipClassOf); no compiler checked it.

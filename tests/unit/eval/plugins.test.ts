@@ -119,6 +119,28 @@ describe('loadPlugins', () => {
     expect(result.verdict).toBeDefined();
   }, 30_000);
 
+  it('a plugin written async is told so on its row, and its rejected promise does not reach the process', async () => {
+    const asynchronous = (name: string, body: string) => write(`${name}.mjs`, `export default { name: '${name}', kind: 'policy', mechanism: 'formula', version: 1, needs: ['output'], critical: true, async evaluate() { ${body} } };\n`);
+    const entries = [asynchronous('answers_late', "return { ruleName: 'answers_late', passed: false, score: 0, message: 'no' };"), asynchronous('rejects', "throw new Error('the list is not there');")];
+    const loose: unknown[] = [];
+    const note = (reason: unknown): void => void loose.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const e = engine();
+      await registerPlugins(e, { eval: { ...defaultConfig.eval, plugins: entries } }, { home });
+      const result = await e.evaluateAll({ output: 'The meeting is at noon.', input: 'When is the meeting?' });
+      expect(result.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['answers_late', 'rejects'] });
+      for (const name of ['answers_late', 'rejects']) {
+        expect(result.rule_results.find((r) => r.ruleName === name)).toMatchObject({ skipped: true, skipClass: 'config_invalid', skipReason: `plugin "${name}" returned a promise: \`evaluate\` answers at once, so it cannot be an async function` });
+      }
+      // The process is told of a rejection nobody took once the microtasks are done.
+      await new Promise((done) => setTimeout(done, 20));
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(loose).toEqual([]);
+  });
+
   it('an absolute path is taken as given; a relative one resolves against the home; no plugins is no work', async () => {
     expect(resolvePluginPath('./rules/a.mjs', '/iris/home')).toMatch(/[\\/]iris[\\/]home[\\/]rules[\\/]a\.mjs$/);
     const abs = join(home, 'rules', 'abs.mjs');

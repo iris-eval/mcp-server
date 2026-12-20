@@ -15,6 +15,7 @@ import { getRulesForType, createCustomRule } from './rules/index.js';
 import { builtInRules, criticalityResolver, type CriticalityOverrides, type EffectiveCriticality } from './criticality.js';
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
 import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from './stamp.js';
+import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { toSteps } from './steps.js';
 import { readStructured, spanInOutput, type StructuredOutput } from './text/structured.js';
@@ -1140,10 +1141,15 @@ export function evaluateRuleAsRead(rule: EvalRule, context: EvalContext): EvalRu
  * unknown, never passed. `threw` is what makes that so: without it the skip
  * read as a rule with nothing to judge, and a rule deployed to gate that
  * threw was passed over (#1012).
+ *
+ * A rule that returns something other than an answer (rule-answer.ts) has a
+ * broken definition, and its row says so as a plugin's does: a critical
+ * rule written `async` returned a promise, and the verdict passed.
  */
 function evaluateGuarded(rule: EvalRule, context: EvalContext): EvalRuleResult {
+  let returned: EvalRuleResult;
   try {
-    return rule.evaluate(context);
+    returned = rule.evaluate(context);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return {
@@ -1157,6 +1163,18 @@ function evaluateGuarded(rule: EvalRule, context: EvalContext): EvalRuleResult {
       threw: true,
     };
   }
+  const why = whyNoAnswer(returned);
+  if (why === undefined) return returned;
+  return {
+    ruleName: rule.name,
+    passed: false,
+    score: 0,
+    message: `This rule gave no answer: it ${why}`,
+    skipped: true,
+    skipClass: 'config_invalid',
+    skipReason: `the rule ${why}`,
+    configInvalid: true,
+  };
 }
 
 /**
