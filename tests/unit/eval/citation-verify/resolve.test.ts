@@ -504,3 +504,53 @@ describe('CitationResolveError', () => {
     expect(e.details).toBe('127.0.0.1');
   });
 });
+
+describe('the timeout is the whole reading of a source', () => {
+  const asked = { allowFetch: true, timeoutMs: 80 } as const;
+  const late = { kind: 'timeout', message: 'Fetch timed out after 80ms' };
+
+  it('a page that answers at once and never ends its body is given up on, and its connection with it', async () => {
+    let cancelled = false;
+    global.fetch = vi.fn(async (_url, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start: (stream) => {
+          stream.enqueue(new TextEncoder().encode('<p>one'));
+          init?.signal?.addEventListener('abort', () => {
+            cancelled = true;
+            stream.error(new DOMException('This operation was aborted', 'AbortError'));
+          });
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/html' } });
+    }) as typeof fetch;
+    await expect(resolveSource('https://example.com/slow-body', asked)).rejects.toMatchObject(late);
+    expect(cancelled).toBe(true);
+  });
+
+  it('a source refused before its body is read is not left arriving', async () => {
+    let signal: AbortSignal | null | undefined;
+    global.fetch = vi.fn(async (_url, init) => {
+      signal = init?.signal;
+      return new Response(new ReadableStream<Uint8Array>({ start: () => undefined }), { status: 200, headers: { 'content-type': 'image/png' } });
+    }) as typeof fetch;
+    await expect(resolveSource('https://example.com/picture', { allowFetch: true })).rejects.toMatchObject({ kind: 'not_text' });
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('a name that is never looked up, and redirects that each take a part of it, end there too', async () => {
+    __setDnsLookupForTests(() => new Promise(() => undefined));
+    global.fetch = vi.fn(async () => textResponse('x')) as typeof fetch;
+    await expect(resolveSource('https://example.com/no-name', asked)).rejects.toMatchObject(late);
+    expect(global.fetch).not.toHaveBeenCalled();
+
+    __setDnsLookupForTests(async () => [{ address: '8.8.8.8', family: 4 }]);
+    let asks = 0;
+    global.fetch = vi.fn(async () => {
+      asks += 1;
+      await new Promise((done) => setTimeout(done, 50));
+      return new Response(null, { status: 302, headers: { location: `https://example.com/hop-${asks}` } });
+    }) as typeof fetch;
+    await expect(resolveSource('https://example.com/hops', { ...asked, maxRedirects: 20 })).rejects.toMatchObject(late);
+    expect(asks).toBeLessThan(20);
+  });
+});

@@ -3,10 +3,8 @@
  * SECURITY.md's supported-versions table must agree with the policy and the
  * version being released.
  *
- * The policy: the current minor receives every fix; the
- * previous minor receives security fixes for 90 days after the current
- * minor's first release; older minors receive none. Before 0.15.0 the
- * policy was "only the latest minor", and on v0.5.0's ship day the table
+ * The policy: the current minor receives every fix and no other minor
+ * does, because every release is made from main. On v0.5.0's ship day the table
  * still read `0.4.x | Yes` and the prose still said "upgrade to the current
  * 0.4.x line" — by its own rule the security policy pointed readers at an
  * unsupported line. Nothing checked it, because it carries a version in
@@ -51,17 +49,15 @@ export function securityTableProblems(text, version) {
     errors.push(`SECURITY.md table does not mark ${minor}.x as Supported: Yes`);
   }
   if (previous !== null) {
-    const row = rows.find((r) => r.ver === previous && !r.andLower);
-    if (!row || !row.supported) {
-      errors.push(`SECURITY.md table does not mark the previous minor ${previous}.x as supported (security fixes for 90 days after ${minor}.0)`);
-    } else if (!/until \d{4}-\d{2}-\d{2}/.test(row.rest)) {
-      errors.push(`SECURITY.md row for ${previous}.x does not name the window's end date ("Yes, security fixes until YYYY-MM-DD")`);
+    const lower = rows.some((r) => r.ver === previous && r.andLower && !r.supported);
+    if (!lower) {
+      errors.push(`SECURITY.md table has no row that reads "${previous}.x and lower | No"`);
     }
   }
   // No OTHER minor may be marked supported.
   for (const other of supported) {
-    if (other !== minor && other !== previous) {
-      errors.push(`SECURITY.md still marks ${other}.x as supported (current minor is ${minor}; the previous minor is ${previous ?? 'none'})`);
+    if (other !== minor) {
+      errors.push(`SECURITY.md still marks ${other}.x as supported (current minor is ${minor})`);
     }
   }
   // And the prose above it must point at the same line.
@@ -82,5 +78,5 @@ if (invokedDirectly) {
     process.exit(1);
   }
   const minor = pkg.version.split('.').slice(0, 2).join('.');
-  console.log(`  OK: SECURITY.md supported lines (${minor}.x, and ${previousMinor(minor) ?? 'no previous minor'} for 90 days)`);
+  console.log(`  OK: SECURITY.md supported line (${minor}.x)`);
 }

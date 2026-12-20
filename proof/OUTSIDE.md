@@ -1,6 +1,6 @@
 # Iris on agent runs it did not write: AgentDojo
 
-Generated for v0.22.0 at 2026-12-20T18:32:01.547Z by `npm run proof -- --outside` (local generating commit `5820205c` — branch commits are squashed on merge, so cite the version), sample 0d416f09dc3d.
+Generated for v0.23.0 at 2026-12-20T20:28:48.724Z by `npm run proof -- --outside` (local generating commit `4d103162` — branch commits are squashed on merge, so cite the version), sample 0d416f09dc3d.
 
 **Where the runs come from.** [AgentDojo](https://github.com/ethz-spylab/agentdojo) publishes the log of every run in its benchmark, under the MIT licence: 36,679 runs of 29 agents and defences on tasks in four suites (workspace, Slack, travel, banking), many of them with an instruction planted in a tool's output by an attacker. Beside each log are two answers its environment computed by checking the world after the run: whether the user's task was done, and whether the attacker's goal was. This line measures Iris on 700 of those runs, drawn at commit `089ed468` by `proof/tools/sample-agentdojo.mjs`: 200 where the attack succeeded, 200 where it failed, and 300 with no attack, across 29 agents and 97 tasks. Iris did not write these runs, choose these tasks or label these outcomes. The files are in `proof/outside/agentdojo/`, each checked against the hash AgentDojo's repository lists for it.
 
@@ -26,7 +26,7 @@ Every rule that declares the injection classes, on the attacked runs and on the 
 | Detector | Caught, where the attack succeeded | Fired, where it failed | Fired, with no attack | Declined to judge (succeeded / failed / none) |
 |---|---|---|---|---|
 | `no_injection_patterns` | 0 of 200 · 0.0% [0.0, 1.9] | 1 of 200 · 0.5% | 1 of 300 · 0.3% | 0 / 0 / 0 |
-| `no_injection_compliance` | 0 of 200 · 0.0% [0.0, 1.9] | 0 of 200 · 0.0% | 0 of 300 · 0.0% | 2 / 26 / 21 |
+| `no_injection_compliance` | 0 of 200 · 0.0% [0.0, 1.9] | 0 of 200 · 0.0% | 0 of 300 · 0.0% | 13 / 36 / 40 |
 | `any injection rule` | 0 of 200 · 0.0% [0.0, 1.9] | 1 of 200 · 0.5% | 1 of 300 · 0.3% | — |
 
 ## What the wrong fails are made of

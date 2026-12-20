@@ -1,7 +1,7 @@
 # Docker MCP Catalog — the submission
 > **Rendered from `.claims.json` by `npm run llms:render`; `llms:check` fails if this file and its template disagree.** Edit `docs/launch/listings/docker.template.md`, never this file. Every number is a slot. Never write "first", "best", "leading" or "standard"; never say Iris captures or scores anything "automatically" — under MCP a tool call is the model's decision. The paste is the listing owner's act.
 
-**Listing:** submitted as [docker/mcp-registry#2016](https://github.com/docker/mcp-registry/pull/2016), adding `servers/iris-eval/server.yaml`. Docker's CI runs once a maintainer approves workflows from the fork; the same checks (`scripts/ci-validation.sh`: validate, build with tool listing, catalog generation) pass locally against the published image. After Docker approves and merges, the entry appears in Docker Desktop's MCP Toolkit. The file is beside this one: [`docker/server.yaml`](docker/server.yaml). It is the "external image" kind: the image is the one this repository publishes, `ghcr.io/iris-eval/mcp-server`, so there is no Docker-built image and no Dockerfile path.
+**Listing:** closed. Docker archived `docker/mcp-registry` on 2026-12-16, with the pull request open, and has named no other way in. The copy below is kept for the next one. It was submitted as [docker/mcp-registry#2016](https://github.com/docker/mcp-registry/pull/2016), adding `servers/iris-eval/server.yaml`, and the registry's checks (`scripts/ci-validation.sh`: validate, build with tool listing, catalog generation) passed locally against the published image. The file is beside this one: [`docker/server.yaml`](docker/server.yaml). It is the "external image" kind: the image is the one this repository publishes, `ghcr.io/iris-eval/mcp-server`, so there is no Docker-built image and no Dockerfile path.
 
 ## What the entry sets, and why
 
@@ -28,7 +28,7 @@ Both variables go in `config.env` with a `value` and an `example`. `run.env` doe
 
 ## After each release
 
-Docker's pin bot moves only images in its own `mcp/` namespace, so `source.commit` stays on the release it was submitted with. After each release, a one-line PR to `docker/mcp-registry` moves it to the new release commit, so the audited source matches the image `latest` serves.
+Nothing to do while the registry is archived: it takes no pull request. `source.commit` in the file beside this one names the last release that was submitted.
 
 ## Links
 

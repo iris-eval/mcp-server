@@ -89,6 +89,7 @@ CI runs `scripts/security/check-exposure-coverage.mjs` on every PR. If a new ≥
 - **Downstream guards:** the PR review gate on `main`; CI job timeouts, so a pathological expansion would show as a failed lint job rather than as anything a user sees.
 - **Decision:** **Track**, with the code path assessed as `tolerable_risk` until then: dev tooling behind commit access. Take the patched `braces` (or an `eslint-config-next` that no longer reaches it) by a Linux-regenerated lockfile bump when one is published, and retire this row.
 - **Assessed:** 2026-10-02 against iris commit `8488a9fe` (PR #792), the day the advisory appeared and began failing this gate on every branch.
+- **Withdrawn 2026-10-23:** GitHub withdrew the advisory, and no patched release was ever named. The row stays as the record of what was assessed.
 
 ### [GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-cpqp-85rv) — node-forge RSA PKCS#1 v1.5 signature verification accepts extra nested DigestAlgorithm elements
 
@@ -520,17 +521,29 @@ The guard ladder is in `src/eval/schema-validator.ts` and every rung has a test 
    custom `json_schema` rule checks an output against its schema only when the output nests no deeper
    than 256 levels, and says so when it does not.
 
-**One tuning note, because it is a trap this repository has fallen into before.** The compile ceiling is
-wall-clock and therefore deliberately generous (1s). A tight one refuses honest schemas on a loaded
-host — the guard-ladder test caught a three-property object schema being rejected at 50ms during
-development — and a checker that randomly stops checking is worse than one that occasionally pays a
-second. The static caps are the boundary; the ceiling is a hang-killer that caches its refusal.
+8. The compile and the checks run under a deadline the thread itself is stopped at (`src/eval/deadline.ts`):
+   a script run through `node:vm` with a `timeout`, which another thread ends inside a loop, a recursion or
+   a regular expression that is backtracking. One schema's compile has 1 s, one check 1 s, and
+   everything one evaluation applies a schema to has 2 s in all: the run's calls 1.5 s of it, compiling
+   their schemas 1 s of that, and the custom `json_schema` rules the rest, each check at most half of what
+   is left when its turn comes, so costly rules leave the ones after them some. Schemas are compiled shortest
+   first and calls checked shortest arguments first, and each has a short turn before a costly one has a
+   longer one, so costly calls do not hold back a short wrong one. A wrong call can still be left
+   unchecked where its arguments are longer than those of many costly ones, or its schema is longer than
+   ten that are slow to compile, and the verdict says so. What was not reached is left unchecked, with the
+   reason, and a schema there was no time to compile is not refused for good: the next run that needs it
+   gives it twice as long, up to the 1 s.
 
-**The residual, stated.** The probe is a courtesy and not a boundary, and on this path there is no
-boundary behind it: ajv inlines a pattern into generated code and runs it on the main thread, so a
-polynomial pattern that survives star height and does not ignite the probe will run there. What bounds it
-is everything around it — the instance is capped at 64 KiB, the pattern count at 24, the per-schema probe
-at 2s, and `eval.validateToolArguments` turns the whole path off without an uninstall.
+**One tuning note, because it is a trap this repository has fallen into before.** These limits are
+wall-clock and therefore generous. A tight one refuses honest schemas on a loaded host — the guard-ladder
+test caught a three-property object schema being rejected at 50ms during development — and a checker that
+randomly stops checking is worse than one that occasionally pays a second.
+
+**The residual, stated.** The probe is a courtesy and not a boundary: ajv inlines a pattern into generated
+code and runs it on the main thread, and a polynomial pattern that survives star height and does not ignite
+the probe will run there, until the deadline stops it. So a request can hold the thread for the 2 s its
+schemas may take. `eval.validateToolArguments: false` turns the check of tool calls off without an
+uninstall; a custom `json_schema` rule with a `schema`, deployed or sent with a call, still applies it.
 ## Operational notes
 
 - **When a new Dependabot alert opens:** add a section here within one PR cycle. The CI gate (`scripts/security/check-exposure-coverage.mjs`) will fail PRs that introduce or surface a new ≥medium alert without a corresponding row.

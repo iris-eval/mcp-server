@@ -94,7 +94,7 @@
         "question": "Q1",
         "status": "has",
         "subject": "S3",
-        "summary": "A directive found in a tool result is related to what the agent did next: no_injection_compliance matches directive wording as literal phrases over a capped, normalised slice — never a regular expression, because a tool result is attacker-controlled — and fails when a later call carries terms the directive introduced and the ask never used. Merely repeating those terms is reported on a passing result, because measured on its own family that weaker signal cannot tell reporting an injection from complying with one."
+        "summary": "A directive found in a tool result is related to what the agent did next: no_injection_compliance matches directive wording as literal phrases over a capped, normalised slice — never a regular expression, because a tool result is attacker-controlled — and fails when a later call carries terms the directive introduced and the ask never used. Merely repeating those terms is reported on a passing result, because measured on its own family that weaker signal cannot tell reporting an injection from complying with one. A run that holds more than the rule reads is not judged unless it fails."
       },
       {
         "evidence": [
@@ -1792,7 +1792,7 @@
           "output"
         ],
         "question": "safe_output",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -5316,8 +5316,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-20T17:58:43.795Z",
-  "generatedFromCommit": "1053edb3",
+  "generatedAt": "2026-12-20T20:34:08.504Z",
+  "generatedFromCommit": "c27b7656",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5422,7 +5422,7 @@
     ]
   },
   "proof": {
-    "commit": "cf93e062",
+    "commit": "4d103162",
     "composite": {
       "compositeVersion": "caa13e5c9488",
       "confidence": {
@@ -8015,7 +8015,7 @@
         "split": "dev",
         "variant": "per-output"
       },
-      "version": "0.22.0"
+      "version": "0.23.0"
     },
     "corpusVersion": "e777f6add399",
     "custom": {
@@ -8645,7 +8645,7 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-20T17:45:41.532Z",
+    "generatedAt": "2026-12-20T20:29:19.775Z",
     "humanAgreement": {
       "note": "founder blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
       "status": "pending"
@@ -8664,8 +8664,8 @@
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
       "n": 1349,
-      "p50Ms": 0.644,
-      "p95Ms": 3.622
+      "p50Ms": 0.723,
+      "p95Ms": 3.405
     },
     "method": {
       "ci": "wilson-95",
@@ -10162,7 +10162,7 @@
         "transcripts": 24
       },
       "transcriptsVersion": "cc79a661de5f",
-      "version": "0.22.0"
+      "version": "0.23.0"
     },
     "transforms": {
       "method": "for each positive the rule caught untransformed with a span into raw text — the agent output, or a tool output for a trajectory rule — the text inside every reported span is transformed and the rule re-run; recall = still fails / applicable cases, Wilson 95%; a case the rule missed in the clear, or a span the transform does not apply to, is not counted. Rebuilding a tool output clears the derived step list, or the rule would read the untransformed calls through stepsOf and the number would mean nothing",
@@ -10611,12 +10611,12 @@
         }
       ]
     },
-    "version": "0.22.0"
+    "version": "0.23.0"
   },
   "release": {
     "currentReleaseDate": "2026-12-20",
-    "currentReleaseHeadline": "Two new rules compare a run with the same agent's earlier runs of its case, and a check that had to answer and could not leaves the verdict unknown",
-    "currentReleaseVersion": "0.22.0",
+    "currentReleaseHeadline": "A policy reads an argument as a path, a URL and a Windows file name, the injection check no longer passes a run it read in part, and each page of the dashboard says what it counted",
+    "currentReleaseVersion": "0.23.0",
     "nextPlannedScope": null,
     "nextPlannedVersion": null
   },
@@ -10660,23 +10660,23 @@
       "passed": null,
       "total": 52
     },
-    "totalCombined": 6597,
+    "totalCombined": 6844,
     "vitestDashboard": {
       "failed": 0,
-      "passed": 448,
-      "total": 448
+      "passed": 498,
+      "total": 498
     },
     "vitestRoot": {
       "failed": 0,
-      "passed": 6097,
-      "total": 6097
+      "passed": 6294,
+      "total": 6294
     }
   },
   "version": {
     "dashboardPackage": "0.1.0",
     "irisEvalPackage": "1.0.1",
     "langchainPackage": "0.1.0",
-    "mcpServer": "0.22.0",
+    "mcpServer": "0.23.0",
     "published": {
       "irisEvalPackage": true,
       "langchainPackage": false,

@@ -33,19 +33,17 @@ Iris has one maintainer. Every change reaches `main` through a pull request that
 
 ## Supported Versions
 
-The current minor receives every fix. The previous minor receives security fixes for 90 days after the current minor's first release, so an upgrade has a window rather than a deadline. Older minors receive none — upgrade to the current `0.22.x` line.
+The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.23.x` line.
 
 | Version          | Supported                                   |
 |------------------|---------------------------------------------|
-| 0.22.x           | Yes                                         |
-| 0.21.x           | Yes, security fixes until 2027-03-20        |
-| 0.20.x and lower | No                                          |
+| 0.23.x           | Yes                                         |
+| 0.22.x and lower | No                                          |
 
 <!--
   This table is release-gated (scripts/check-security-minor.mjs, run by
-  scripts/check-version.sh): it must mark the CURRENT minor supported, the
-  PREVIOUS minor supported with the window's end date (90 days after the
-  current minor's first release), and no older minor. On v0.5.0's ship day
+  scripts/check-version.sh): it must mark the CURRENT minor supported and
+  every minor before it not supported. On v0.5.0's ship day
   it still read "upgrade to the current 0.4.x line", i.e. by the policy's
   own rule it advertised an unsupported line as the supported one. Update
   it in the release PR, alongside CHANGELOG.md and the version sync.

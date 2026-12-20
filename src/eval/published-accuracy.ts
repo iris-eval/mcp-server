@@ -6,7 +6,7 @@
  */
 
 export const PUBLISHED_ACCURACY_CORPUS_VERSION = 'e777f6add399';
-export const PUBLISHED_ACCURACY_RELEASE = '0.22.0';
+export const PUBLISHED_ACCURACY_RELEASE = '0.23.0';
 export const PUBLISHED_ACCURACY_LABELLING = 'same-model' as const;
 export const PUBLISHED_ACCURACY_OUTSIDE_LABELLED: readonly string[] = ['no_unusual_action'];
 

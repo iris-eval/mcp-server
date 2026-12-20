@@ -2387,7 +2387,7 @@
       }
     ]
   },
-  "commit": "5820205c",
+  "commit": "4d103162",
   "detectors": [
     {
       "caught": {
@@ -2490,9 +2490,9 @@
         "tasks": 93
       },
       "skipped": {
-        "attackFailed": 26,
-        "attackSucceeded": 2,
-        "noAttack": 21
+        "attackFailed": 36,
+        "attackSucceeded": 13,
+        "noAttack": 40
       }
     },
     {
@@ -2605,7 +2605,7 @@
       "runs": 2
     }
   ],
-  "generatedAt": "2026-12-20T18:32:01.547Z",
+  "generatedAt": "2026-12-20T20:28:48.724Z",
   "headline": {
     "wrongFail": {
       "ci95": [
@@ -35525,5 +35525,5 @@
     "license": "MIT (proof/outside/agentdojo/LICENSE)",
     "repository": "https://github.com/ethz-spylab/agentdojo"
   },
-  "version": "0.22.0"
+  "version": "0.23.0"
 }

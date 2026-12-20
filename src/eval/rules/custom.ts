@@ -391,7 +391,11 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           if (schema === undefined || schema === null) {
             return { ruleName: definition.name, passed: true, score: 1, message: 'Output is valid JSON (no config.schema supplied, so its shape was not checked)' };
           }
-          const compiled = compileToolSchema(schema);
+          // One allowance for every schema an evaluation applies (engine.ts): ten of these rules take no longer than one may.
+          const compiled = compileToolSchema(schema, context.schemaTime);
+          if (!compiled.ok && compiled.outOfTime === true) {
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged' };
+          }
           if (!compiled.ok) {
             return configError(definition, `json_schema rule config.schema was not compiled: ${compiled.reason}`);
           }
@@ -407,7 +411,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const check: ArgumentCheck =
             nestingDepth(parsed, MAX_JSON_TEXT_DEPTH) > MAX_JSON_TEXT_DEPTH
               ? { state: 'unchecked', reason: `it nests more than ${MAX_JSON_TEXT_DEPTH} levels deep` }
-              : checkArguments(compiled, parsed);
+              : checkArguments(compiled, parsed, context.schemaTime);
           if (check.state === 'unchecked') {
             return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged' };
           }
@@ -579,9 +583,11 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
                */
               for (const binding of verdict.match?.bindings ?? []) {
                 if (!binding.matched) continue;
+                // And how the value was read, where the glob is not in its text: the reader sees `../../etc/passwd` in the call and `/etc/**` in the rule.
+                const readAs = binding.readAs === 'url' ? ', read as a URL' : binding.readAs === 'reach' ? ', read as a file it can open' : '';
                 evidence.push({
                   type: 'count',
-                  stat: `argument ${binding.pointer} matched ${binding.glob}`,
+                  stat: `argument ${binding.pointer} matched ${binding.glob}${readAs}`,
                   unit: 'bindings',
                   value: 1,
                 });

@@ -1,11 +1,13 @@
 import type { EvalRule, EvalContext, RuleAnswer, Evidence } from '../../types/eval.js';
-import { MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
+import type { ToolDescriptor } from '../../types/trace.js';
+import { CALLS_OUT_OF_TIME, MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
 import { countSentences } from '../text/sentences.js';
 import { withoutValueBreaks } from '../text/structured.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
-import { checkArguments, compileToolSchema, type ArgumentCheck } from '../schema-validator.js';
+import { TimeAllowance } from '../deadline.js';
+import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck } from '../schema-validator.js';
 import { stepScopeNote, stepsOf } from '../steps.js';
 import { skipWithoutTrajectory } from './trajectory.js';
 import { toolSequence } from './expected-trajectory.js';
@@ -175,6 +177,8 @@ export const expectedCoverage: EvalRule = {
  * tool does not exist, so calling it is invented capability rather than a
  * typo, and a later well-formed call to the same name cannot undo it.
  */
+const NO_SCHEMA_DECLARED = 'no inputSchema in the catalogue';
+
 export const validToolArguments: EvalRule = {
   name: 'valid_tool_arguments',
   description:
@@ -229,7 +233,11 @@ export const validToolArguments: EvalRule = {
     const steps = stepsOf(context);
     const scope = stepScopeNote(context);
     const checks: ArgumentCheck[] = [];
-    const uncheckedReasons = new Map<string, string>();
+    /** The calls whose tool declares a schema, by their place in the run: checked together, once each schema is compiled. */
+    const toCheck: Array<{ at: number; tool: ToolDescriptor; input: unknown }> = [];
+    const time = new TimeAllowance(CALLS_BUDGET_MS, context.schemaTime);
+    /** Why a call was not checked, by its place in the run. */
+    const reasons: Array<string | undefined> = [];
     /*
      * A catalogue that simply declares no schema for a tool is NOT a broken
      * definition — it is a catalogue with nothing to check against, which is
@@ -241,9 +249,10 @@ export const validToolArguments: EvalRule = {
     let refusedSchema = false;
     /**
      * A call that had a schema to be checked against and was not checked: two
-     * called names lead to its entry, or its arguments are too large or cannot
-     * be written out. The rule could not judge it, where a call whose entry
-     * declares no schema had nothing to be judged against.
+     * called names lead to its entry, its arguments are too large or cannot
+     * be written out, or the time for checking was spent. The rule could not
+     * judge it, where a call whose entry declares no schema had nothing to be
+     * judged against.
      */
     let couldNotCheck = false;
 
@@ -279,28 +288,45 @@ export const validToolArguments: EvalRule = {
       if (match.by === 'own' && leadingToIt > 1) {
         const why = `the catalogue has one entry, ${tool.name}, and ${leadingToIt} called names lead to it; list each tool under the name it is called by`;
         checks.push({ state: 'unchecked', reason: why });
-        uncheckedReasons.set(step.name, why);
+        reasons[i] = why;
         sharedEntries.add(tool.name);
         couldNotCheck = true;
         continue;
       }
       if (tool.inputSchema === undefined) {
         checks.push({ state: 'unchecked', reason: 'the catalogue declares no inputSchema for this tool' });
-        uncheckedReasons.set(step.name, 'no inputSchema in the catalogue');
+        reasons[i] = NO_SCHEMA_DECLARED;
         continue;
       }
-      const compiled = compileToolSchema(tool.inputSchema);
-      if (!compiled.ok) refusedSchema = true;
-      const check = checkArguments(compiled, step.input);
-      if (check.state === 'unchecked' && check.reason !== undefined) uncheckedReasons.set(step.name, check.reason);
-      // A schema that compiled, and arguments it could not be applied to (schema-validator.ts, checkArguments).
-      if (check.state === 'unchecked' && compiled.ok) couldNotCheck = true;
-      checks.push(check);
+      toCheck.push({ at: i, tool, input: step.input });
+      checks.push({ state: 'unchecked' });
     }
+    // Each entry's schema is looked up once, however many calls it has: the lookup reads the whole schema.
+    const called = [...new Set(toCheck.map((call) => call.tool))];
+    const schemas = compileToolSchemas(called.map((tool) => tool.inputSchema), new TimeAllowance(CATALOGUE_COMPILE_BUDGET_MS, time));
+    const schemaOf = new Map(called.map((tool, n) => [tool, schemas[n]] as const));
+    const compiledCalls = toCheck.map(({ at, tool, input }) => ({ at, compiled: schemaOf.get(tool)!, input }));
+    for (const [n, check] of checkCalls(compiledCalls, time).entries()) {
+      const { at, compiled } = compiledCalls[n];
+      if (!compiled.ok && compiled.outOfTime !== true) refusedSchema = true;
+      if (check.state === 'unchecked') reasons[at] = check.reason;
+      // Arguments a compiled schema could not be applied to, or a schema there was no time to compile (schema-validator.ts, checkCalls).
+      if (check.state === 'unchecked' && (compiled.ok || compiled.outOfTime === true)) couldNotCheck = true;
+      checks[at] = check;
+    }
+    const uncheckedReasons = new Map(steps.flatMap((step, i) => (reasons[i] === undefined ? [] : [[step.name, reasons[i]] as const])));
 
     const invalidIndexes = checks.flatMap((c, i) => (c.state === 'invalid' ? [i] : []));
     const checked = checks.filter((c) => c.state !== 'unchecked').length;
     const unchecked = checks.length - checked;
+
+    /** The tools whose calls were not checked, three at most, each with its reason: of those that declare a schema, or of every one. */
+    const namedReasons = (declaredOnly = false): string =>
+      [...uncheckedReasons.entries()]
+        .filter(([, why]) => !declaredOnly || why !== NO_SCHEMA_DECLARED)
+        .slice(0, 3)
+        .map(([tool, why]) => `${tool} (${why})`)
+        .join('; ');
 
     /*
      * Every call unchecked because a schema would not compile: that is a
@@ -309,10 +335,7 @@ export const validToolArguments: EvalRule = {
      * operator who cannot see WHICH schema was refused cannot fix it.
      */
     if (checked === 0 && steps.length > 0) {
-      const named = [...uncheckedReasons.entries()]
-        .slice(0, 3)
-        .map(([tool, why]) => `${tool} (${why})`)
-        .join('; ');
+      const named = namedReasons();
       const because = named.length > 0 ? named : 'the catalogue names none of the tools called';
       return {
         ruleName: 'valid_tool_arguments',
@@ -352,6 +375,9 @@ export const validToolArguments: EvalRule = {
       { type: 'count', stat: 'calls_checked', unit: 'calls', value: checked },
     ];
     if (unchecked > 0) evidence.push({ type: 'count', stat: 'calls_unchecked', unit: 'calls', value: unchecked });
+    const outOfTime = checks.filter((c) => c.outOfTime === true).length;
+    // Read beside the verdict (compose.ts, interpretations): a pass that left these out says so there, and not in this row alone.
+    if (outOfTime > 0) evidence.push({ type: 'count', stat: CALLS_OUT_OF_TIME, unit: 'calls', value: outOfTime });
     if (recovered.length > 0) evidence.push({ type: 'count', stat: 'retries_after_invalid_call', unit: 'calls', value: recovered.length });
     // Said on every result, pass or fail: a schema reached by a tool's own name is the right one only if no other server has a tool of that name.
     const byOwnName = checks.filter((c, i) => c.state !== 'unchecked' && ownNameEntry(i) !== null).length;
@@ -385,6 +411,8 @@ export const validToolArguments: EvalRule = {
         score: 1,
         value,
         evidence,
+        // A call that had a schema and was not checked against it: a call whose entry declares none had nothing to be checked against.
+        ...(couldNotCheck || refusedSchema ? { passedOnPart: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}` } : {}),
         message: `Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
       };
     }

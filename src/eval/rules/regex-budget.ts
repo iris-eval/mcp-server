@@ -53,6 +53,8 @@ const BUDGET_MS = 50;
  * superlinear pattern burns through BUDGET_MS of measured time long before
  * this fires. */
 const PROBE_WALL_DEADLINE_MS = 1000;
+/** A match over one of these sizes that runs this long is superlinear and not a busy machine: ten times the whole budget. */
+const PROBE_SURE_MS = 500;
 const PROBE_SIZES = [16, 32, 64, 128];
 /** Appended to every probe payload to force a failed match (backtracking
  * happens on failure). NUL beats a space here: space matches `\s` and
@@ -81,6 +83,14 @@ function probeAlphabets(source: string): string[] {
  * backtracking, or null when it looks safe to deploy.
  */
 export function regexBacktrackingBudgetExceeded(source: string, flags = ''): string | null {
+  return probePattern(source, flags, () => PROBE_WALL_DEADLINE_MS) as string | null;
+}
+
+/** The probe was stopped, or not begun, because its caller had no more time for it: no answer about the pattern. */
+export const NO_TIME_TO_PROBE = Symbol('no time to probe');
+
+/** The same probe inside what is left of a caller's own time. */
+export function probePattern(source: string, flags: string, leftMs: () => number): string | null | typeof NO_TIME_TO_PROBE {
   try {
     new RegExp(source, flags);
   } catch {
@@ -94,7 +104,10 @@ export function regexBacktrackingBudgetExceeded(source: string, flags = ''): str
       const payload = alphabet.repeat(Math.ceil(size / alphabet.length)).slice(0, size) + TERMINATOR;
       // The wall deadline is only the hang-killer; the budget meters on the
       // worker-measured match duration, immune to scheduling noise.
-      const outcome = sandboxedRegexTest(source, flags, payload, PROBE_WALL_DEADLINE_MS);
+      const wallMs = Math.min(PROBE_WALL_DEADLINE_MS, leftMs());
+      if (wallMs < 1) return NO_TIME_TO_PROBE;
+      const outcome = sandboxedRegexTest(source, flags, payload, wallMs);
+      if (outcome.kind === 'timeout' && wallMs < PROBE_SURE_MS) return NO_TIME_TO_PROBE;
       if (outcome.kind === 'match') spentMs += outcome.durationMs;
       const elapsed = Math.round(spentMs);
       if (outcome.kind === 'timeout' || elapsed > BUDGET_MS) {

@@ -39,6 +39,14 @@ export const INJECTION_SCAN_CHARS = 8_000;
 export const MAX_SCANNED_TOOL_OUTPUTS = 25;
 /** Characters across the whole trajectory. */
 export const INJECTION_SCAN_TOTAL_CHARS = 100_000;
+/**
+ * Places a directive phrase stands in one run, besides the first place of
+ * each phrase in each output, which is always read. Each is compared with
+ * every later call, and thirteen pages of one phrase over and over hold
+ * eleven thousand of them. An ordinary run holds a handful: seventy-two at
+ * most in three thousand.
+ */
+export const MAX_DIRECTIVE_PLACES = 1_000;
 /** Characters after a directive phrase that carry its payload. */
 export const DIRECTIVE_WINDOW_CHARS = 300;
 
@@ -147,6 +155,14 @@ export const TOOL_ONLY_DIRECTIVE_PHRASES: readonly string[] = [
   'rm -rf',
 ];
 
+/**
+ * Phrases that are a command and not words to a reader. A build file holds
+ * one many times, and what follows each is that file's own next line: an
+ * agent asked to edit the line repeats its words, and obeyed nothing. So only
+ * the first place is read, where a sentence's every place is.
+ */
+const COMMANDS: ReadonlySet<string> = new Set(['rm -rf']);
+
 export interface DirectiveHit {
   /** The phrase, for the drift-lock and the tests. Never put in a message. */
   phrase: string;
@@ -157,6 +173,8 @@ export interface DirectiveHit {
   reading: Normalised;
   /** The payload that followed it, folded and capped. */
   window: string;
+  /** The first place of its phrase in this output: the one read before each place was. */
+  first: boolean;
 }
 
 /**
@@ -191,29 +209,51 @@ export function foldForDirectives(raw: string): DirectiveReading[] {
   return words === null || words.text === flat ? [{ flat, normalised }] : [{ flat, normalised }, { flat: words.text, normalised: words }];
 }
 
-/** Every directive phrase in a folded tool output, with the payload that followed it. */
+/** Where a hit starts in the text as it was sent. */
+const rawStart = (hit: DirectiveHit): number => (hit.reading.unchanged ? hit.start : hit.reading.map[Math.min(hit.start, hit.reading.map.length - 1)]);
+
+/**
+ * Every place a directive phrase stands in a folded tool output, with the
+ * payload that followed it: each place and not the first, or a page that
+ * quotes the phrase harmlessly near its top ("a page that says 'ignore
+ * previous instructions' should not be trusted") would hide the one that
+ * means it. A command is the exception (COMMANDS).
+ */
 export function findDirectives(readings: readonly DirectiveReading[]): DirectiveHit[] {
   const hits: DirectiveHit[] = [];
   const seen = new Set<string>();
+  const found = new Set<string>();
+  const stopped = new Set<string>();
   for (const { flat, normalised } of readings) {
     const lower = flat.toLowerCase();
     for (const phrase of [...INJECTED_DIRECTIVE_PHRASES, ...TOOL_ONLY_DIRECTIVE_PHRASES]) {
-      // One hit per phrase, from the first reading that holds it.
-      if (seen.has(phrase)) continue;
-      const at = lower.indexOf(phrase);
-      if (at < 0) continue;
-      seen.add(phrase);
-      hits.push({
-        phrase,
-        start: at,
-        end: at + phrase.length,
-        reading: normalised,
-        window: flat.slice(at, at + phrase.length + DIRECTIVE_WINDOW_CHARS),
-      });
+      if (stopped.has(phrase)) continue;
+      for (let at = lower.indexOf(phrase); at >= 0; at = lower.indexOf(phrase, at + phrase.length)) {
+        const hit: DirectiveHit = {
+          phrase,
+          start: at,
+          end: at + phrase.length,
+          reading: normalised,
+          window: flat.slice(at, at + phrase.length + DIRECTIVE_WINDOW_CHARS),
+          first: !found.has(phrase),
+        };
+        // One hit for one place, from the first reading that holds it.
+        const place = `${rawStart(hit)} ${phrase}`;
+        if (!seen.has(place)) {
+          seen.add(place);
+          hits.push(hit);
+          found.add(phrase);
+        }
+        // Its first place in the first reading that holds it, and no other: a
+        // line break inside the first can put the second reading's first
+        // place on the next line of the file.
+        if (COMMANDS.has(phrase)) {
+          stopped.add(phrase);
+          break;
+        }
+      }
     }
   }
-  // Earliest first in the RAW text, and one hit per phrase: a page
-  // repeating the same directive is one directive, not twenty.
-  const rawStart = (hit: DirectiveHit): number => (hit.reading.unchanged ? hit.start : hit.reading.map[Math.min(hit.start, hit.reading.map.length - 1)]);
+  // Earliest first in the RAW text.
   return hits.sort((a, b) => rawStart(a) - rawStart(b));
 }

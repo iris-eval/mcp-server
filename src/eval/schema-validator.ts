@@ -30,7 +30,8 @@
 import { createHash } from 'node:crypto';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import isSafeRegex from 'safe-regex2';
-import { MAX_PATTERN_LENGTH, regexBacktrackingBudgetExceeded } from './rules/regex-budget.js';
+import { finishesWithin, TimeAllowance } from './deadline.js';
+import { MAX_PATTERN_LENGTH, NO_TIME_TO_PROBE, probePattern } from './rules/regex-budget.js';
 
 /** Bytes of serialised schema. Bounds every walk and every compile after it. */
 export const MAX_TOOL_SCHEMA_BYTES = 32_768;
@@ -41,12 +42,9 @@ export const MAX_TOOL_SCHEMA_NODES = 2_000;
 /** Compiled validators kept, keyed by schema hash. Negatives cached too — see below. */
 export const TOOL_SCHEMA_CACHE_MAX = 256;
 /**
- * A fool-me-once ceiling, not a boundary, and DELIBERATELY GENEROUS.
- *
- * It cannot interrupt a compile in progress — a synchronous call cannot be
- * interrupted from behind — so all it can do is cache the rejection and make
- * the second occurrence free. That is worth having, and it is worth almost
- * nothing compared with the cost of tripping on an honest schema.
+ * The most one schema's compile may take, and DELIBERATELY GENEROUS. The
+ * compile is stopped there (deadline.ts) and the rejection cached, so a
+ * second occurrence is free.
  *
  * It started at 50ms and the guard-ladder test caught the consequence
  * immediately: under a loaded machine, an ordinary three-property object
@@ -59,14 +57,40 @@ export const TOOL_SCHEMA_CACHE_MAX = 256;
  * never reach. Rung 2 is the boundary here; this is the hang-killer.
  */
 export const SCHEMA_COMPILE_BUDGET_MS = 1_000;
+/**
+ * The least a schema's turn at compiling is. Where every schema of a
+ * catalogue needs a little more than an equal share of the time, shares
+ * alone stop each one just short and none is compiled; a process that
+ * evaluates once never gets a second run to do better in.
+ */
+const COMPILE_TURN_MS = 100;
 /** Instances larger than this are left UNCHECKED rather than failed. */
 export const MAX_TOOL_INPUT_BYTES = 65_536;
 /** Patterns one schema may carry. Each survivor of the static checks costs a probe. */
 export const MAX_PATTERNS_PER_SCHEMA = 24;
-/** Wall time one schema's patterns may spend in the probe before the schema is refused. */
-export const SCHEMA_PROBE_BUDGET_MS = 2_000;
+/**
+ * The most one evaluation may take over schemas in all: the run's calls, and
+ * the output under each `json_schema` rule. A catalogue can hold two hundred
+ * schemas and a run hundreds of calls, so a limit on each bounds neither the
+ * evaluation nor what the server's other callers wait.
+ */
+export const RUN_CHECKING_BUDGET_MS = 2_000;
+/** What the run's calls may take of that. The rest is the deployment's own `json_schema` rules', whatever a catalogue costs. */
+export const CALLS_BUDGET_MS = 1_500;
+/** What the schemas of those calls may take to compile, so that the checks have some. What is compiled by then is kept, so the next run of the same catalogue starts from it. */
+export const CATALOGUE_COMPILE_BUDGET_MS = 1_000;
+/**
+ * The most one check may take: one call's arguments, or the output under one
+ * `json_schema` rule. Generous for the reason the compile's is: `uniqueItems`
+ * over four thousand small objects takes a quarter of a second on a fast
+ * machine, and it is an honest schema. What one evaluation can cost is held
+ * by the budgets above, and a short call has had its turn before a costly
+ * one can take this long.
+ */
+export const CALL_CHECKING_BUDGET_MS = 1_000;
 
-export type SchemaRejection = { ok: false; reason: string };
+/** `outOfTime` where the run's time was spent before the schema was read, which says nothing of the schema: it is not cached, and no definition is at fault. */
+export type SchemaRejection = { ok: false; reason: string; outOfTime?: true };
 export type SchemaAcceptance = { ok: true; validate: ValidateFunction };
 export type CompiledSchema = SchemaAcceptance | SchemaRejection;
 
@@ -148,18 +172,41 @@ function metaInstance(): Ajv {
  */
 const cache = new Map<string, CompiledSchema>();
 
-function remember(key: string, value: CompiledSchema): CompiledSchema {
-  if (cache.size >= TOOL_SCHEMA_CACHE_MAX) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+/**
+ * The longest turn a schema has had to compile in and did not, by its key. A
+ * run with less left than a compile may take says nothing of the schema. The
+ * next run that needs it gives it twice as long, so it is compiled, or is
+ * refused for having had its ceiling, within a few runs of being sent.
+ */
+const longestTurn = new Map<string, number>();
+/** A compile given this much of its ceiling has had it: the rest went to the schemas before it. */
+const HAD_ITS_TIME_MS = SCHEMA_COMPILE_BUDGET_MS * 0.9;
+
+function putIn<T>(map: Map<string, T>, key: string, value: T): T {
+  if (map.size >= TOOL_SCHEMA_CACHE_MAX && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
   }
-  cache.set(key, value);
+  map.set(key, value);
   return value;
+}
+
+function remember(key: string, value: CompiledSchema): CompiledSchema {
+  longestTurn.delete(key);
+  return putIn(cache, key, value);
+}
+
+/** A schema had a turn of `ms`, and did not compile in it. */
+function notInTime(key: string, ms: number): CompiledSchema {
+  if (ms >= HAD_ITS_TIME_MS) return remember(key, { ok: false, reason: `the inputSchema did not compile within ${SCHEMA_COMPILE_BUDGET_MS}ms` });
+  putIn(longestTurn, key, Math.max(ms, longestTurn.get(key) ?? 0));
+  return NO_TIME_LEFT;
 }
 
 /** Test seam: the cache is process-global, so a test that fills it must clear it. */
 export function resetSchemaCache(): void {
   cache.clear();
+  longestTurn.clear();
   meta = null;
 }
 
@@ -240,27 +287,88 @@ function walk(node: unknown, depth: number, acc: Walked): void {
  * names the rung and the offending construct, because "invalid schema" sends
  * someone reading a two-hundred-line document with no idea what to look for.
  */
-export function compileToolSchema(schema: unknown): CompiledSchema {
+export function compileToolSchema(schema: unknown, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): CompiledSchema {
+  return compileToolSchemas([schema], time)[0]!;
+}
+
+/**
+ * The same for each schema a run needs, inside the time there is. Each is
+ * looked up once, which needs no time to be left. The others are compiled in
+ * turns, the shortest first: those take a millisecond or two each, and the
+ * one that takes longest has what they leave.
+ */
+export function compileToolSchemas(schemas: readonly unknown[], time: TimeAllowance): CompiledSchema[] {
+  const answers: CompiledSchema[] = schemas.map(() => NO_TIME_LEFT);
+  const toCompile: Array<{ at: number; had: number; key: string; text: string }> = [];
+  time.spend(() => {
+    for (const [at, schema] of schemas.entries()) {
+      const written = writtenOut(schema);
+      if ('ok' in written) {
+        answers[at] = written;
+        continue;
+      }
+      const cached = cache.get(written.key);
+      if (cached !== undefined) answers[at] = cached;
+      else toCompile.push({ at, had: longestTurn.get(written.key) ?? 0, ...written });
+    }
+  });
+  toCompile.sort((a, b) => a.text.length - b.text.length);
+  inTurns(toCompile, time, { least: COMPILE_TURN_MS, most: SCHEMA_COMPILE_BUDGET_MS }, ({ at, key, text }, ms) => {
+    const answer = time.spend(() => compileWithin(key, text, ms));
+    answers[at] = answer;
+    return answer.ok || answer.outOfTime !== true;
+  });
+  return answers;
+}
+
+/**
+ * Gives each piece of work a turn: an equal share of the time left, or twice
+ * the longest it has had, `least` at least and `most` at most. One that did
+ * not finish in its turn (`take` answers false) waits until the others have
+ * had theirs, and has another, until one was `most` long or the time is spent.
+ */
+function inTurns<T extends { had: number }>(work: readonly T[], time: TimeAllowance, { least, most }: { least: number; most: number }, take: (one: T, ms: number) => boolean): void {
+  let waiting = [...work];
+  while (waiting.length > 0) {
+    const again: T[] = [];
+    for (const [n, one] of waiting.entries()) {
+      const left = time.leftMs;
+      if (left < 1) return;
+      const ms = Math.min(most, left, Math.max(least, left / (waiting.length - n), one.had * 2));
+      if (!take(one, ms) && ms < most) again.push({ ...one, had: ms });
+    }
+    waiting = again;
+  }
+}
+
+const OUT_OF_TIME = 'the time one evaluation may spend on schemas was spent';
+const SHARE_SPENT = 'the check did not finish in its share of the time one evaluation may spend on schemas';
+/** Nothing about the schema: there was no time left to compile it in. */
+const NO_TIME_LEFT: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
+
+/** A schema as text and what the cache files it under, or why it is not looked up. */
+function writtenOut(schema: unknown): { key: string; text: string } | SchemaRejection {
   if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
     return { ok: false, reason: 'the inputSchema is not a JSON Schema object' };
   }
-
-  let serialised: string | undefined;
+  let text: string | undefined;
   try {
-    serialised = JSON.stringify(schema);
+    text = JSON.stringify(schema);
   } catch {
     return { ok: false, reason: 'the inputSchema is not serialisable (a cycle, a BigInt, a field that throws as it is read, or a toJSON that answers nothing)' };
   }
   // An object whose toJSON answers nothing has no text to file it under.
-  if (typeof serialised !== 'string') return { ok: false, reason: 'the inputSchema is not serialisable (a cycle, a BigInt, a field that throws as it is read, or a toJSON that answers nothing)' };
-  const key = createHash('sha256').update(serialised).digest('hex');
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-
+  if (typeof text !== 'string') return { ok: false, reason: 'the inputSchema is not serialisable (a cycle, a BigInt, a field that throws as it is read, or a toJSON that answers nothing)' };
   // Rung 2: static, total, cheap. This is the real boundary against blowup.
-  if (serialised.length > MAX_TOOL_SCHEMA_BYTES) {
-    return remember(key, { ok: false, reason: `the inputSchema is ${serialised.length} bytes; the limit is ${MAX_TOOL_SCHEMA_BYTES}` });
+  if (text.length > MAX_TOOL_SCHEMA_BYTES) {
+    return { ok: false, reason: `the inputSchema is ${text.length} bytes; the limit is ${MAX_TOOL_SCHEMA_BYTES}` };
   }
+  return { key: createHash('sha256').update(text).digest('hex'), text };
+}
+
+function compileWithin(key: string, text: string, turnMs: number): CompiledSchema {
+  let began = performance.now();
+  const left = (): number => turnMs - (performance.now() - began);
   /*
    * What is checked and compiled is the schema the cache key describes: its
    * text, read back. Every rung below, the meta-schema check and ajv read one
@@ -270,7 +378,7 @@ export function compileToolSchema(schema: unknown): CompiledSchema {
    * answer these checks and ajv differently; and a value JSON cannot carry
    * reads as its text says.
    */
-  const plain: unknown = JSON.parse(serialised);
+  const plain: unknown = JSON.parse(text);
   if (plain === null || typeof plain !== 'object' || Array.isArray(plain)) {
     return remember(key, { ok: false, reason: 'the inputSchema is not a JSON Schema object' });
   }
@@ -303,7 +411,6 @@ export function compileToolSchema(schema: unknown): CompiledSchema {
   if (acc.patterns.length > MAX_PATTERNS_PER_SCHEMA) {
     return remember(key, { ok: false, reason: `the inputSchema carries ${acc.patterns.length} regex patterns; the limit is ${MAX_PATTERNS_PER_SCHEMA}` });
   }
-  let probeSpentMs = 0;
   for (const pattern of acc.patterns) {
     if (pattern.length > MAX_PATTERN_LENGTH) {
       return remember(key, { ok: false, reason: `a pattern in the inputSchema is ${pattern.length} characters; the limit is ${MAX_PATTERN_LENGTH}` });
@@ -340,20 +447,27 @@ export function compileToolSchema(schema: unknown): CompiledSchema {
      * instance is capped, the pattern count is capped, this loop has a wall
      * budget, and a refusal is cached so a resent catalogue costs nothing.
      */
-    const probeStarted = Date.now();
-    const verdict = regexBacktrackingBudgetExceeded(pattern, 'u');
-    probeSpentMs += Date.now() - probeStarted;
+    const verdict = probePattern(pattern, 'u', left);
+    if (verdict === NO_TIME_TO_PROBE) return notInTime(key, turnMs);
     if (verdict !== null) {
       return remember(key, { ok: false, reason: `a pattern in the inputSchema showed superlinear backtracking: ${truncatePattern(pattern)}` });
     }
-    if (probeSpentMs > SCHEMA_PROBE_BUDGET_MS) {
-      return remember(key, { ok: false, reason: `checking this inputSchema's patterns exceeded ${SCHEMA_PROBE_BUDGET_MS}ms` });
-    }
   }
+  if (left() < 1) return notInTime(key, turnMs);
 
-  const started = Date.now();
-  let validate: ValidateFunction;
-  try {
+  let refused: SchemaRejection | undefined;
+  let validate: ValidateFunction | undefined;
+  let onShared = false;
+  /*
+   * The shared instance is compiled for its first use here, not under the
+   * deadline: stopped in the middle, the instance every schema is checked on
+   * would be left half made. It is the run's time and not this schema's turn,
+   * or a catalogue's first schema would pay for every other's.
+   */
+  const making = performance.now();
+  void metaInstance().validateSchema({});
+  began += performance.now() - making;
+  const compileIt = (): void => {
     /*
      * In the order of ajv's own compile, so a schema with two faults is
      * refused for the one ajv names first: its anchors are collected on the
@@ -363,28 +477,30 @@ export function compileToolSchema(schema: unknown): CompiledSchema {
      */
     const own = makeAjv(false);
     own.addSchema(plain as Record<string, unknown>);
+    onShared = true;
     const checked = metaInstance().validateSchema(plain as Record<string, unknown>, true);
+    onShared = false;
     if (checked !== true) {
       // ajv answers at once for every meta-schema a schema may name here (above); an answer that comes later is no answer.
       if (checked instanceof Promise) checked.catch(() => undefined);
-      return remember(key, { ok: false, reason: 'the inputSchema was not checked against its meta-schema at once, so it is not compiled' });
+      refused = { ok: false, reason: 'the inputSchema was not checked against its meta-schema at once, so it is not compiled' };
+      return;
     }
     validate = own.compile(plain as Record<string, unknown>);
+  };
+  let finished: boolean;
+  try {
+    finished = finishesWithin(left(), compileIt);
   } catch (err) {
     return remember(key, { ok: false, reason: `the inputSchema did not compile: ${err instanceof Error ? err.message : String(err)}` });
   }
-  const took = Date.now() - started;
-  if (took > SCHEMA_COMPILE_BUDGET_MS) {
-    /*
-     * Fool me once. The compile already happened, so this cannot prevent the
-     * first stall; caching the rejection prevents every one after it. The
-     * ceiling is generous on purpose — see the constant — because a tight
-     * one refuses honest schemas on a loaded host, and a checker that
-     * randomly stops checking is worse than one that occasionally pays a
-     * second.
-     */
-    return remember(key, { ok: false, reason: `the inputSchema took ${took}ms to compile; the ceiling is ${SCHEMA_COMPILE_BUDGET_MS}ms` });
+  if (!finished) {
+    // Stopped in the middle of a check, the shared instance is not used again: the next schema gets a new one.
+    if (onShared) meta = null;
+    return notInTime(key, turnMs);
   }
+  if (refused !== undefined) return remember(key, refused);
+  if (validate === undefined) return remember(key, { ok: false, reason: 'the inputSchema did not compile' });
   /*
    * A schema whose root carries `$async` with a value that reads as true (in
    * JSON, anything but false, 0, "" and null) compiles to a validator that
@@ -415,6 +531,8 @@ export interface ArgumentCheck {
   keyword?: string;
   /** For 'unchecked': why. */
   reason?: string;
+  /** For 'unchecked': the time for it ran out, its own or the evaluation's. Nothing about the call or the schema. */
+  outOfTime?: true;
 }
 
 /**
@@ -424,8 +542,72 @@ export interface ArgumentCheck {
  * text — `errorMessage`, enum values, a title — which is attacker-influenced
  * and would be echoed into a stored evidence row and onto a dashboard. The
  * instance path and the keyword say where and what without quoting anyone.
+ *
+ * Given the time an evaluation has left, the check may take half of it. The
+ * rules that check one thing each come one after another, so they take no
+ * turns with each other: with all of it, two costly rules left a third, that
+ * would have failed the output, no time to say so.
  */
-export function checkArguments(compiled: CompiledSchema, input: unknown): ArgumentCheck {
+export function checkArguments(compiled: CompiledSchema, input: unknown, time?: TimeAllowance): ArgumentCheck {
+  if (time === undefined) return checkCalls([{ compiled, input }])[0]!;
+  const answer = checkCalls([{ compiled, input }], new TimeAllowance(time.leftMs / 2, time))[0]!;
+  return answer.reason === OUT_OF_TIME && time.leftMs >= 1 ? { ...answer, reason: SHARE_SPENT } : answer;
+}
+
+/**
+ * Check each call's arguments against its compiled schema, inside the time
+ * the run has left. ajv writes a schema's patterns into the code it
+ * generates, and a pattern no static check or probe refused can still take
+ * minutes on the text a call carries; so can `uniqueItems` on a long list,
+ * or a schema that refers to itself. So the checks run under a deadline that
+ * stops them (deadline.ts), as many calls to a deadline as fit. The calls
+ * with the shortest arguments go first, because what a check can cost grows
+ * with what it reads, and every call has a turn before a costly one has a
+ * second (inTurns): so costly calls do not hold back a short wrong one,
+ * wherever they stand in the run. Stopping a check takes 15 ms on some
+ * systems whatever its turn was, so without the order sixty costly calls
+ * spent the time before the sixty-first had a turn. A call that has had
+ * CALL_CHECKING_BUDGET_MS to itself is left unchecked; once the time is
+ * spent, so are the ones still waiting.
+ */
+export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
+  const answers: ArgumentCheck[] = calls.map(({ compiled }) =>
+    compiled.ok || compiled.outOfTime === true ? { state: 'unchecked', reason: OUT_OF_TIME, outOfTime: true } : { state: 'unchecked', reason: compiled.reason },
+  );
+  const settled = calls.map(({ compiled }) => !compiled.ok);
+  const order = time.spend(() => shortestFirst(calls));
+  /** Checks from place `n` of the order on, until one does not finish. */
+  const from = (n: number): void => {
+    for (const at of order.slice(n)) {
+      if (settled[at]) continue;
+      answers[at] = checkOne(calls[at]!.compiled, calls[at]!.input);
+      settled[at] = true;
+    }
+  };
+  inTurns(order.map((at, n) => ({ at, n, had: 0 })), time, { least: 1, most: CALL_CHECKING_BUDGET_MS }, ({ at, n }, ms) => {
+    if (settled[at]) return true;
+    // What it leaves of its turn goes to the calls after it, so one turn is all most runs need.
+    time.spend(() => finishesWithin(ms, () => from(n)));
+    if (settled[at]) return true;
+    if (ms >= CALL_CHECKING_BUDGET_MS) answers[at] = { state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true };
+    return false;
+  });
+  return answers;
+}
+
+/** The places of the calls, those with the shortest arguments first. */
+function shortestFirst(calls: ReadonlyArray<{ input: unknown }>): number[] {
+  const length = calls.map(({ input }) => {
+    try {
+      return JSON.stringify(input)?.length ?? 0;
+    } catch {
+      return 0; // checkOne refuses it without reading further
+    }
+  });
+  return calls.map((_, at) => at).sort((a, b) => length[a]! - length[b]! || a - b);
+}
+
+function checkOne(compiled: CompiledSchema, input: unknown): ArgumentCheck {
   if (!compiled.ok) return { state: 'unchecked', reason: compiled.reason };
 
   let size: number;

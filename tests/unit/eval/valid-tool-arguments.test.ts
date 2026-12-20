@@ -11,6 +11,8 @@
  * where a skip is asserted as a skip.
  */
 import { describe, expect, it } from 'vitest';
+import { defaultConfig } from '../../../src/config/defaults.js';
+import { EvalEngine } from '../../../src/eval/engine.js';
 import { validToolArguments } from '../../../src/eval/rules/completeness.js';
 import { resetSchemaCache } from '../../../src/eval/schema-validator.js';
 import type { EvalContext } from '../../../src/types/eval.js';
@@ -132,5 +134,79 @@ describe('valid_tool_arguments — partial evidence is reported, not hidden', ()
     });
     expect(r.passed).toBe(false);
     expect(r.message).toContain('not in the catalogue');
+  });
+});
+
+describe('eval.validateToolArguments', () => {
+  const call = { output: 'done', toolCalls: [{ tool_name: 'read_file', input: { path: 7 }, output: 'ok' }], tools: [READ] };
+  const judge = (settings: { validateToolArguments?: boolean }, customConfig?: Record<string, unknown>) => {
+    const config = { ...defaultConfig.eval, ...settings };
+    const engine = new EvalEngine(config.defaultThreshold, config.ruleThresholds, config);
+    return engine.evaluate('completeness', { ...call, ...(customConfig ? { customConfig } : {}) });
+  };
+  const row = async (...asked: Parameters<typeof judge>) => (await judge(...asked)).rule_results.find((r) => r.ruleName === 'valid_tool_arguments');
+
+  it('a verdict made with the check off does not carry the configuration of one made with it on', async () => {
+    const hash = async (settings: { validateToolArguments?: boolean }) => (await judge(settings)).provenance?.configHash;
+    expect(await hash({ validateToolArguments: false })).not.toBe(await hash({}));
+    expect(await hash({ validateToolArguments: true })).toBe(await hash({}));
+  });
+
+  it('false in the configuration turns the check off in the engine, and no call turns it back on', async () => {
+    expect(await row({})).toMatchObject({ passed: false, message: expect.stringContaining('read_file (/path type)') });
+    expect((await row({ validateToolArguments: true }))?.skipped).not.toBe(true);
+    for (const asked of [undefined, { validate_tool_arguments: true }]) {
+      expect(await row({ validateToolArguments: false }, asked)).toMatchObject({ skipped: true, skipClass: 'not_applicable', message: 'Argument checking is turned off (eval.validateToolArguments)' });
+    }
+  });
+});
+
+describe('where the deployment made the rule critical', () => {
+  const REFUSED = { name: 'find', inputSchema: { type: 'object', properties: { q: { type: 'string', pattern: '(a+)+$' } } } };
+  const UNDECLARED = { name: 'ping' };
+  const good = { tool_name: 'read_file', input: { path: '/a' }, output: 'ok' };
+  const bad = { tool_name: 'read_file', input: { path: 7 }, output: 'ok' };
+  const unread = { tool_name: 'find', input: { q: 'x' }, output: 'ok' };
+  const ping = { tool_name: 'ping', input: {}, output: 'ok' };
+  const judge = async (critical: boolean, toolCalls: unknown[]) => {
+    const config = { ...defaultConfig.eval, ...(critical ? { criticalRules: ['valid_tool_arguments'] } : {}) };
+    const engine = new EvalEngine(config.defaultThreshold, config.ruleThresholds, config);
+    const result = await engine.evaluate('completeness', { output: 'The file is read and the search is done.', tools: [READ, REFUSED, UNDECLARED], toolCalls } as never);
+    return { result, row: result.rule_results.find((r) => r.ruleName === 'valid_tool_arguments') };
+  };
+
+  it('a pass over some of the calls is no pass: the rule could not answer, and says which call it did not check', async () => {
+    const { result, row } = await judge(true, [good, unread]);
+    expect(row).toMatchObject({ passed: false, skipped: true, skipClass: 'defeated', critical: true });
+    expect(row?.skipReason).toMatch(/^1 of 2 calls checked: find \(/);
+    expect(row?.message).toContain('Every checked call was callable (1 of 2 checked)');
+    expect(result.critical_skipped).toContain('valid_tool_arguments');
+    expect(result.passed).toBe(false);
+    expect(row).not.toHaveProperty('passedOnPart');
+  });
+
+  it('the reason names the call it did not check, and not the tools that declare no schema', async () => {
+    const { row } = await judge(true, [ping, good, unread]);
+    expect(row?.skipReason).toMatch(/^1 of 3 calls checked: find \(/);
+    expect(row?.skipReason).not.toContain('ping');
+  });
+
+  it('a call it found wrong fails, whatever else it could not check', async () => {
+    const { result, row } = await judge(true, [bad, unread]);
+    expect(row).toMatchObject({ passed: false });
+    expect(row?.skipped).not.toBe(true);
+    expect(result.critical_failures).toContain('valid_tool_arguments');
+  });
+
+  it('a call whose entry declares no schema had nothing to be checked against, so the rest is the whole', async () => {
+    const { result, row } = await judge(true, [good, ping]);
+    expect(row).toMatchObject({ passed: true });
+    expect(result.critical_skipped ?? []).not.toContain('valid_tool_arguments');
+  });
+
+  it('not critical, it passes on what it could check and says so, as before', async () => {
+    const { row } = await judge(false, [good, unread]);
+    expect(row).toMatchObject({ passed: true, message: expect.stringContaining('(1 call not checked: find)') });
+    expect(row).not.toHaveProperty('passedOnPart');
   });
 });

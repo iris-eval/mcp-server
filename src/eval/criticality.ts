@@ -71,6 +71,8 @@ export interface CriticalityOverrides {
   defaultsGate?: boolean;
   prior?: number;
   priorMode?: 'per-output' | 'per-class';
+  /** False turns `valid_tool_arguments` off: no schema a caller sends is compiled for it. */
+  validateToolArguments?: boolean;
   /** Recorded by loadConfig: the deployment set eval.prior. The shipped number and a deployment's own are different facts. */
   priorConfigured?: boolean;
 }
