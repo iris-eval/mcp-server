@@ -43,6 +43,7 @@ const styles = {
   } as CSSProperties,
   check: { display: 'flex', alignItems: 'center', gap: 'var(--space-1_5)', fontSize: 'var(--text-caption)', color: 'var(--text-muted)' } as CSSProperties,
   mono: { fontFamily: 'var(--font-mono)' } as CSSProperties,
+  agent: { display: 'block', whiteSpace: 'nowrap' } as CSSProperties,
   muted: { color: 'var(--text-muted)', fontSize: 'var(--text-caption)' } as CSSProperties,
   h2: { margin: 0, fontSize: 'var(--text-body)', fontWeight: 600 } as CSSProperties,
   rawNav: { display: 'flex', alignItems: 'baseline', gap: 'var(--space-3)', fontSize: 'var(--text-caption)' } as CSSProperties,
@@ -51,6 +52,25 @@ const styles = {
 function rate(run: RunSummaryRow): string {
   if (run.evaluated === 0) return 'no evaluations';
   return `${((run.passed / run.evaluated) * 100).toFixed(1)}%`;
+}
+
+/** How many agents a row names before it counts the rest. */
+const AGENTS_SHOWN = 2;
+
+/** A run can span many agents; a narrow column broke the list one word to a line and made each row 200px tall. */
+function AgentNames({ names }: { names: string[] }) {
+  if (names.length === 0) return <span style={styles.muted}>—</span>;
+  const more = names.length - AGENTS_SHOWN;
+  return (
+    <span title={names.join(', ')} data-run-agents={names.length}>
+      {names.slice(0, AGENTS_SHOWN).map((name) => (
+        <span key={name} style={styles.agent}>
+          {name}
+        </span>
+      ))}
+      {more > 0 && <span style={styles.muted}>and {more} more</span>}
+    </span>
+  );
 }
 
 export function RunsPage() {
@@ -144,7 +164,7 @@ export function RunsPage() {
       width: '15rem',
     },
     { key: 'rate', header: 'Pass rate', render: (r) => <span style={styles.mono}>{rate(r)}</span>, width: '8rem' },
-    { key: 'agents', header: 'Agents', render: (r) => r.agentNames.join(', ') || <span style={styles.muted}>—</span> },
+    { key: 'agents', header: 'Agents', render: (r) => <AgentNames names={r.agentNames} />, width: '15rem' },
     { key: 'engine', header: 'Engine', render: (r) => <span style={styles.mono}>{r.engineVersions.join(', ') || '—'}</span>, width: '7rem' },
     {
       key: 'started',

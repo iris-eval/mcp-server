@@ -31,6 +31,11 @@ export function formatTimeAgo(iso: string): string {
   return `${days}d ago`;
 }
 
+/** A polling interval as a page states it: "10s". Pass the cadence the query runs at, never a figure of your own. */
+export function formatCadence(ms: number): string {
+  return `${ms / 1000}s`;
+}
+
 export function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;

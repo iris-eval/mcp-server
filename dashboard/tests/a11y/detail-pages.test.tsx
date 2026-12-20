@@ -64,7 +64,7 @@ const momentFixture: DecisionMomentDetail = {
     kind: 'normal-pass',
     score: 0.1,
     label: 'Pass',
-    reason: 'All fired rules passed — operational data, not a moment requiring review.',
+    reason: 'All 2 rules that ran passed.',
   },
   costUsd: 0.0003,
   latencyMs: 145,

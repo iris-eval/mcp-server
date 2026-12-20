@@ -91,8 +91,8 @@ you report.
 | `compare_traces` | How reliably does the agent answer the same question? Per-case pass rates, flaky cases, and an interval that respects repeats. |
 | `evaluate_runs` | Re-score every trace in a run under the current rules into a new run, so a rules change is compared, not overwritten. |
 | `list_rules` | The rule inventory: every built-in rule with what it needs, its effective criticality and published accuracy, plus every deployed custom rule. |
-| `deploy_rule` | Deploy a custom rule that fires on every future evaluate_output call of its bundle — persisted, active immediately, audited. |
-| `delete_rule` | Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluate_output call. |
+| `deploy_rule` | Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited. |
+| `delete_rule` | Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation. |
 | `delete_trace` | Remove one stored trace by id; its spans go with it, and every evaluation linked to it keeps its verdict and loses its text. |
 | `evaluate_with_llm_judge` | Score an output with an LLM judge on your own key: a 0..1 score, a rationale, the spend. |
 | `verify_citations` | Is each citation in an output supported by its source? Extracts, fetches (opt-in, SSRF-guarded) and judges on your key. |
@@ -185,9 +185,9 @@ https://iris-eval.com/proof.
 
 ## Custom rules
 
-`deploy_rule` registers a custom eval rule that fires on every
-`evaluate_output` of its `evalType`. `list_rules` enumerates; `delete_rule`
-removes. A definition is `{ name, type, config, weight? }` where `type` is one
+`deploy_rule` registers a custom eval rule that runs on every evaluation that
+runs its `evalType`, whether `evaluate_output`, `log_trace`, HTTP or
+OpenTelemetry asked for it. `list_rules` enumerates; `delete_rule` removes. A definition is `{ name, type, config, weight? }` where `type` is one
 of `regex_match`, `regex_no_match`, `min_length`, `max_length`,
 `contains_keywords`, `excludes_keywords`, `json_schema`, `cost_threshold`,
 `action_policy`, and `config` holds that type's keys (`pattern`/`flags`,

@@ -64,7 +64,7 @@ export function cohortsOf(trend: EvalTrendPoint[] | null | undefined): { drawn: 
   return { drawn: sorted.slice(0, MAX_COHORT_PANELS), named: sorted.slice(MAX_COHORT_PANELS) };
 }
 
-function CohortPanel({ run, period, trend }: { run: string; period: Period; trend: EvalTrendPoint[] }) {
+function CohortPanel({ run, period, since, trend }: { run: string; period: Period; since?: string; trend: EvalTrendPoint[] }) {
   const { data, loading, error, refetch } = useDrift({ period, run });
   const verdict = !data ? null : !data.enoughEvidence || !data.difference ? 'same' : data.difference.significant ? (data.difference.delta < 0 ? 'worse' : 'better') : 'same';
   return (
@@ -83,7 +83,7 @@ function CohortPanel({ run, period, trend }: { run: string; period: Period; tren
             content={
               verdict === 'same'
                 ? data!.enoughEvidence
-                  ? `The interval on the difference includes zero: not distinguishable. A change smaller than ${data!.smallestDetectable === null ? 'this' : pct(data!.smallestDetectable)} would be missed more often than one time in five at these sizes.`
+                  ? `The interval on the difference includes zero: not distinguishable. A change smaller than ${data!.smallestDetectable === null ? 'this' : `${(data!.smallestDetectable * 100).toFixed(1)} pts`} would be missed more often than one time in five at these sizes.`
                   : `Below ${data!.minimumPerWindow} evaluations on a side, no direction is offered.`
                 : verdict === 'worse'
                   ? 'The pass rate fell, and the 95% interval on the difference excludes zero.'
@@ -119,12 +119,12 @@ function CohortPanel({ run, period, trend }: { run: string; period: Period; tren
           )}
         </dl>
       )}
-      <PassRateAreaChart trend={trend} periodLabel={period} title={`Pass rate · ${run}`} height={120} />
+      <PassRateAreaChart trend={trend} periodLabel={period} since={since} title={`Pass rate · ${run}`} height={120} />
     </section>
   );
 }
 
-export function CohortPanels({ period }: { period: Period }) {
+export function CohortPanels({ period, since }: { period: Period; since?: string }) {
   const trend = useEvalTrend(period, 'run');
   if (trend.error) return <QueryError error={trend.error} what="the trend by run" onRetry={trend.refetch} />;
   if (trend.loading && !trend.data) return <LoadingSpinner />;
@@ -140,7 +140,7 @@ export function CohortPanels({ period }: { period: Period }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
       <div style={styles.grid}>
         {drawn.map((run) => (
-          <CohortPanel key={run} run={run} period={period} trend={(trend.data ?? []).filter((b) => b.cohort === run)} />
+          <CohortPanel key={run} run={run} period={period} since={since} trend={(trend.data ?? []).filter((b) => b.cohort === run)} />
         ))}
       </div>
       {named.length > 0 && (

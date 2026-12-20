@@ -45,7 +45,7 @@ describe('IssuesList', () => {
     // The first example with a stored trace is the way in; an issue with none has no link.
     expect(container.querySelector('[data-issue-open="3f9a1c0b7e2d"]')?.getAttribute('href')).toBe('/traces/trc_2');
     expect(container.querySelector('[data-issue-open="a1b2c3d4e5f6"]')).toBeNull();
-    expect(container.textContent).toContain('over your last 2000 evaluations');
+    expect(container.textContent).toContain('over the newest evaluations, up to 2,000');
   });
 
   it('renders nothing when there are no issues', () => {

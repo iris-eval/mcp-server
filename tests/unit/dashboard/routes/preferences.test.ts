@@ -13,10 +13,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import {
-  registerPreferencesRoutes,
-  preferencesDisplayPath,
-} from '../../../../src/dashboard/routes/preferences.js';
+import { registerPreferencesRoutes } from '../../../../src/dashboard/routes/preferences.js';
+import { displayPathOf } from '../../../../src/utils/iris-home.js';
 import { createPreferenceStore } from '../../../../src/preferences.js';
 
 let tmpDir: string;
@@ -99,18 +97,18 @@ describe('displayPath', () => {
     // The vitest setup points IRIS_HOME at a scratch directory.
     const home = process.env.IRIS_HOME as string;
     expect(home).toBeTruthy();
-    expect(preferencesDisplayPath(join(home, 'demo-preferences.json'))).toBe('$IRIS_HOME/demo-preferences.json');
+    expect(displayPathOf(join(home, 'demo-preferences.json'))).toBe('$IRIS_HOME/demo-preferences.json');
     // Nested paths come out with forward slashes on every platform.
-    expect(preferencesDisplayPath(join(home, 'nested', 'preferences.json'))).toBe('$IRIS_HOME/nested/preferences.json');
+    expect(displayPathOf(join(home, 'nested', 'preferences.json'))).toBe('$IRIS_HOME/nested/preferences.json');
     // Anything OUTSIDE the home shows only its file name — no directory.
-    expect(preferencesDisplayPath(join(tmpDir, 'preferences.json'))).toBe('preferences.json');
+    expect(displayPathOf(join(tmpDir, 'preferences.json'))).toBe('preferences.json');
   });
 
   it('spells the default home as ~/.iris/<name> when IRIS_HOME is unset', () => {
     const saved = process.env.IRIS_HOME;
     delete process.env.IRIS_HOME;
     try {
-      expect(preferencesDisplayPath(join(homedir(), '.iris', 'preferences.json'))).toBe('~/.iris/preferences.json');
+      expect(displayPathOf(join(homedir(), '.iris', 'preferences.json'))).toBe('~/.iris/preferences.json');
     } finally {
       process.env.IRIS_HOME = saved;
     }

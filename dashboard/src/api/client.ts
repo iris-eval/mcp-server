@@ -11,6 +11,7 @@ import type {
   EvalStats,
   EvalTrendPoint,
   RuleBreakdown,
+  AgentCost,
   EvalFailure,
   MomentQueryResult,
   DecisionMomentDetail,
@@ -166,8 +167,12 @@ export const api = {
     return fetchJson<EvalTrendPoint[]>(`${API_BASE_URL}/eval-stats/trend`, Object.keys(params).length ? params : undefined);
   },
 
-  getEvalRules(): Promise<RuleBreakdown[]> {
-    return fetchJson<RuleBreakdown[]>(`${API_BASE_URL}/eval-stats/rules`);
+  getEvalRules(period?: string): Promise<RuleBreakdown[]> {
+    return fetchJson<RuleBreakdown[]>(`${API_BASE_URL}/eval-stats/rules`, period ? { period } : undefined);
+  },
+
+  getCostByAgent(period: string): Promise<{ rows: AgentCost[] }> {
+    return fetchJson<{ rows: AgentCost[] }>(`${API_BASE_URL}/views/cost_by_agent`, { period, limit: '500' });
   },
 
   getEvalFailures(limit?: number): Promise<EvalFailure[]> {

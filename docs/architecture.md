@@ -102,7 +102,7 @@ Browser               Dashboard API (Express)          SqliteAdapter
    |                         |   (aggregate SQL queries)    |
    |<-- JSON summary --------|                              |
    |                         |                              |
-   |   (5s polling interval) |                              |
+   |   (polls every 3-30s)   |                              |
    |-- GET /api/v1/traces -->|                              |
    |                         |-- queryTraces() ------------>|
    |<-- JSON trace list -----|                              |

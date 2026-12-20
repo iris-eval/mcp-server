@@ -61,7 +61,7 @@ export function registerDeleteRuleTool(
       title: 'Delete or Disable Custom Rule',
       description: describeTool({
         summary:
-          'Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluate_output call.',
+          'Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation.',
         does:
           'Without enabled: deletes the rule and writes an audit entry; deleted is false when no rule has that id. With enabled: false stops it firing and keeps it stored, true re-enables it. Past evaluations are untouched.',
         whenNot:

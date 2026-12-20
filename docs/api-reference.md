@@ -576,7 +576,7 @@ Enumerate deployed custom eval rules. Read-only; returns the full rule catalog w
 
 ### deploy_rule
 
-Register a new custom eval rule so it fires automatically on every `evaluate_output` call of its `evalType`. Writes to the shared custom-rule store; rule is immediately visible in the dashboard Make-This-A-Rule composer.
+Register a new custom eval rule so it fires automatically on every evaluation that runs the rules of its `evalType`, whichever door asked for it: `evaluate_output`, `log_trace` with `evaluate: true`, HTTP or OpenTelemetry. An evaluation that names no `eval_type` runs every one. Writes to the shared custom-rule store; rule is immediately visible in the dashboard Make-This-A-Rule composer.
 
 **Every server on the same Iris home runs it.** `install` gives each MCP client its own server process, and they share one rules file (`custom-rules.json`). Before an evaluation a server checks whether the file changed (one `stat`, no read, at most once every 20 ms) and re-reads it if so, so a rule deployed, switched off or deleted through one client applies in every other within 20 ms, and all of them stamp one `ruleset_hash`. A change is made under a lock file (`custom-rules.json.lock`) on what the file holds at that moment, so two servers changing rules at once lose neither change; a lock held longer than 5 seconds refuses the change with a message that says so, and one older than 30 seconds is treated as left by a process that died. Until 0.20.0 each process read the file once at start and wrote its own copy back: a rule deployed through one client was not applied by the others, and the next deploy from an older process deleted it.
 
@@ -651,7 +651,7 @@ Did this change make the agent worse? Reads every evaluation in each run — the
 
 When the two runs share case keys it **pairs** them and runs McNemar exact on the cases that disagreed, which sees a change an unpaired test of the same data cannot. Otherwise it compares two independent proportions with a Newcombe hybrid-score interval.
 
-It is allowed to say it cannot tell, and says so with a number attached: when the evidence cannot exclude "no change" it reports `smallest_detectable`, the smallest change that many cases would have detected four times in five (80% power for the one-sided 5% test, at a pass rate of one half). `worse` and `better` are separate booleans rather than one direction field, so *neither* is representable and is the default, and `call` is the one word to branch on: `worse`, `better`, `equivalent` or `undetermined`.
+It is allowed to say it cannot tell, and says so with a number attached: when the evidence cannot exclude "no change" it reports `smallest_detectable`, the smallest change that many cases would have detected four times in five (80% power for the one-sided 5% test, at a pass rate of one half). That figure is worked out for two independent samples. When the runs pair, the test reads only the cases that changed, so `summary` says that instead: how many changed, and that five, all in one direction, is the fewest that can settle it. `worse` and `better` are separate booleans rather than one direction field, so *neither* is representable and is the default, and `call` is the one word to branch on: `worse`, `better`, `equivalent` or `undetermined`.
 
 **A rule that did not run is neither a pass nor a failure (0.20.0).** A rule that skipped on a case said nothing about it. Each rule row carries `judged_before` and `judged_after`, the cases the rule ran on in each run; its pass rate, its `difference` and its test are over those, and when the runs pair, over the shared cases it ran on in both. A rule that ran in one run and on no case in the other has `difference`, `p` and `q` null. `coverage.lost` lists the rules that ran on fewer cases in the second run (paired: on any shared case; unpaired: when the 90% interval on the share of cases judged excludes zero), and `coverage.gained` the reverse. **`better` is never declared while `coverage.lost` has entries**: `improvement_withheld` is true instead, and the summary says the second run was judged on less. A rule that stopped running cannot fire, so a run that logs less evidence passes more cases without failing less. A regression is declared either way. Each discordant case carries `not_judged_after`, the rules that judged it before and not after. Until 0.20.0 a run row held only the rules that fired, a skip counted as a pass, and a run that stopped sending its tool calls read "12 of 12 passed … This is an improvement".
 
@@ -1798,6 +1798,7 @@ Dry-run a rule definition before deploying it: replay it against recent stored t
 ```json
 {
   "tracesEvaluated": 253,
+  "tracesInWindow": 253,
   "wouldPass": 240,
   "wouldFail": 11,
   "wouldSkip": 2,
@@ -1807,7 +1808,7 @@ Dry-run a rule definition before deploying it: replay it against recent stored t
 }
 ```
 
-`examples` lists up to 5 traces that would fail. Each stored trace is judged as the deployed rule would judge it: its output and input, its cost and token usage, and for an `action_policy` its tool calls, read from `tool_calls` or, for a trace that arrived over OTLP, from its TOOL spans. A trace with no output, or one with no tool calls under a policy, counts under `wouldSkip`. `sample` is present only when `sampleOutput` was sent; it carries `passed`, `score`, `message`, `skipped`, and `skipReason` when the rule skipped (for example a regex that exceeded the sandbox budget on that text). The replay shares one regex budget across all traces — a sandbox-defeating pattern shows up as `wouldSkip` almost immediately rather than freezing the server — while the sample is judged with a budget of its own.
+`tracesInWindow` is how many traces the window holds. It is above `tracesEvaluated` when the replay stopped at `maxTraces`, which reads the newest first. `examples` lists up to 5 traces that would fail. Each stored trace is judged as the deployed rule would judge it: its output and input, its cost and token usage, and for an `action_policy` its tool calls, read from `tool_calls` or, for a trace that arrived over OTLP, from its TOOL spans. A trace with no output, or one with no tool calls under a policy, counts under `wouldSkip`. `sample` is present only when `sampleOutput` was sent; it carries `passed`, `score`, `message`, `skipped`, and `skipReason` when the rule skipped (for example a regex that exceeded the sandbox budget on that text). The replay shares one regex budget across all traces — a sandbox-defeating pattern shows up as `wouldSkip` almost immediately rather than freezing the server — while the sample is judged with a budget of its own.
 
 #### Error Responses
 

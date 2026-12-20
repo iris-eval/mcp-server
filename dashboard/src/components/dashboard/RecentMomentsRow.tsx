@@ -1,16 +1,17 @@
 /*
  * RecentMomentsRow — dashboard Row 2 "NEEDS ATTENTION".
  *
- * Surfaces the top N significant Decision Moments since last visit.
- * Powered by useMoments({min_significance: 0.4}) which filters out
- * normal-pass and normal-fail (low-signal) classifications.
+ * Surfaces the newest significant Decision Moments in the window of the
+ * page it sits on. Powered by useMoments({min_significance: 0.4}), which
+ * leaves out passes and traces with no verdict.
  *
- * Empty state celebrates: "All systems healthy — no moments require
- * attention since {timestamp}."
+ * The empty state says nothing was flagged, not that all is well: a window
+ * of traces nobody evaluated flags nothing either.
  */
 import { Link } from 'react-router';
 import { Activity, ChevronRight } from 'lucide-react';
-import { useMoments } from '../../api/hooks';
+import { CADENCE, useMoments } from '../../api/hooks';
+import { drillToMoments } from '../../utils/drillThrough';
 import { Icon } from '../shared/Icon';
 import { Tooltip } from '../shared/Tooltip';
 import { getSignificanceVisual, getVerdictVisual, LOW_SIGNAL_KINDS } from '../moments/significance';
@@ -117,13 +118,6 @@ const styles = {
     color: 'var(--text-secondary)',
     fontSize: 'var(--text-body-sm)',
   } as const,
-  emptyDot: {
-    width: '8px',
-    height: '8px',
-    borderRadius: '50%',
-    background: 'var(--eval-pass)',
-    flexShrink: 0,
-  } as const,
   loading: {
     padding: 'var(--space-6) var(--space-4)',
     color: 'var(--text-muted)',
@@ -132,15 +126,26 @@ const styles = {
   } as const,
 };
 
-export function RecentMomentsRow() {
-  const { data, loading } = useMoments({
-    limit: String(MAX_ROWS * 3),
-    min_significance: '0.4',
-    // A filtered read covers a window of recent traces (#657). Until then
-    // this row read 4 x 12 = 48 traces and missed anything older; 200 is
-    // the window the Stream view's list reads beside it.
-    window: '200',
-  });
+export interface RecentMomentsRowProps {
+  /** Where the page's window starts; nothing older is listed. */
+  since: string;
+  periodLabel: string;
+}
+
+export function RecentMomentsRow({ since, periodLabel }: RecentMomentsRowProps) {
+  const { data, loading } = useMoments(
+    {
+      limit: String(MAX_ROWS * 3),
+      min_significance: '0.4',
+      since,
+      // A filtered read covers a window of recent traces (#657). Until then
+      // this row read 4 x 12 = 48 traces and missed anything older; 200 is
+      // the window the Stream view's tile reads beside it.
+      window: '200',
+    },
+    CADENCE.NORMAL,
+  );
+  const read = data?.window;
 
   // Filter to true significance (not normal-fail), take MAX_ROWS by recency
   const moments = (data?.moments ?? [])
@@ -152,9 +157,9 @@ export function RecentMomentsRow() {
       <div style={styles.header}>
         <div style={styles.title}>
           <Icon as={Activity} size={14} />
-          Needs attention
+          Needs attention · {periodLabel}
         </div>
-        <Link to="/moments" style={styles.link}>
+        <Link to={drillToMoments({ since })} style={styles.link}>
           View timeline <Icon as={ChevronRight} size={14} />
         </Link>
       </div>
@@ -163,8 +168,9 @@ export function RecentMomentsRow() {
 
       {!loading && moments.length === 0 && (
         <div style={styles.empty}>
-          <span style={styles.emptyDot} aria-hidden="true" />
-          All systems healthy. No Decision Moments require your attention right now.
+          {read && read.tracesInRange > read.scanned
+            ? `Nothing was flagged in the newest ${read.scanned.toLocaleString()} of ${read.tracesInRange.toLocaleString()} traces in the last ${periodLabel}.`
+            : `Nothing was flagged in the last ${periodLabel}.`}
         </div>
       )}
 

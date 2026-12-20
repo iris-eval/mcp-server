@@ -375,6 +375,13 @@ export function mcnemarOneSidedWorse(b: number, c: number): number {
   return Math.min(1, tail);
 }
 
+/** The fewest pairs that can change, all one way, and be found by the one-sided exact test at `alpha`: 5 at 0.05. */
+export function fewestDiscordantPairs(alpha: number): number {
+  let n = 1;
+  while (mcnemarOneSidedWorse(n, 0) > alpha) n += 1;
+  return n;
+}
+
 /**
  * Two independent proportions, one-sided in the regression direction: did
  * the after rate fall?

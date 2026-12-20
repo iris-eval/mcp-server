@@ -120,38 +120,38 @@ describe('FailuresView', () => {
     expect((await axe(container)).violations).toEqual([]);
   });
 
-  it('marks unvisited failures NEW and counts them in the header', () => {
+  it('marks failures nobody opened UNREAD and counts them of those listed, on a first visit too', () => {
     useFailuresMock.mockReturnValue(apiResult([makeFailure('t-1'), makeFailure('t-2')]));
     renderView();
 
-    expect(screen.getAllByText('NEW')).toHaveLength(2);
-    expect(screen.getByText('2 new since you last looked')).toBeInTheDocument();
+    expect(screen.getAllByText('UNREAD')).toHaveLength(2);
+    expect(screen.getByText('2 of the 2 listed unread')).toBeInTheDocument();
   });
 
-  it('clicking through a failure marks it seen — and it stays seen on remount', () => {
+  it('clicking through a failure marks it read — and it stays read on remount', () => {
     useFailuresMock.mockReturnValue(apiResult([makeFailure('t-1'), makeFailure('t-2')]));
     const { unmount } = renderView();
 
     fireEvent.click(screen.getByText('agent-t-1')); // inside the card's detail link
-    expect(screen.getAllByText('NEW')).toHaveLength(1);
-    expect(screen.getByText('1 new since you last looked')).toBeInTheDocument();
+    expect(screen.getAllByText('UNREAD')).toHaveLength(1);
+    expect(screen.getByText('1 of the 2 listed unread')).toBeInTheDocument();
 
     // Returning user: fresh mount, same localStorage — t-1 stays seen.
     unmount();
     renderView();
-    expect(screen.getAllByText('NEW')).toHaveLength(1);
+    expect(screen.getAllByText('UNREAD')).toHaveLength(1);
     expect(
       JSON.parse(window.localStorage.getItem(SEEN_FAILURES_STORAGE_KEY) ?? '[]'),
     ).toContain('t-1');
   });
 
-  it('"Mark all seen" clears every NEW tag', () => {
+  it('"Mark all read" clears every UNREAD tag', () => {
     useFailuresMock.mockReturnValue(apiResult([makeFailure('t-1'), makeFailure('t-2')]));
     renderView();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mark all seen' }));
-    expect(screen.queryByText('NEW')).not.toBeInTheDocument();
-    expect(screen.getByText('nothing new since you last looked')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all read' }));
+    expect(screen.queryByText('UNREAD')).not.toBeInTheDocument();
+    expect(screen.getByText('all 2 listed read')).toBeInTheDocument();
   });
 
   it('with no runs at all, points to demo mode and the quickstart', () => {

@@ -19,7 +19,7 @@ export const VERDICT_TEXT = {
   withheld:
     'Not called better: more cases passed than chance explains, and the second run was judged on less. A rule that did not run cannot fail, so passing more under fewer checks cannot be told from failing less.',
   equivalent: 'Equivalent within the margin you supplied: the 90% interval on the difference lies inside it, no critical rule fires on new cases, and both runs were judged on the same things.',
-  same: 'Not distinguishable: the test finds no change in either direction. The smallest change these runs would have detected four times in five is stated beside it.',
+  same: 'Not distinguishable: the test finds no change in either direction. The summary says what it would have taken to find one.',
   incomparable:
     'Not compared: the runs measure different things (ruleset, configuration, engine minor or agent). Force the comparison to see the numbers anyway — the reasons stay listed.',
 } as const;

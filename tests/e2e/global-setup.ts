@@ -8,7 +8,8 @@
  *   2. Open a second SqliteAdapter connection against the same DB file
  *      (SQLite WAL supports concurrent readers + one writer).
  *   3. Delete any existing e2e seed rows so reruns are idempotent.
- *   4. Insert 20 deterministic traces, 20 evals, 1 audit entry.
+ *   4. Insert 20 deterministic traces, 20 evals, 1 audit entry, and three
+ *      older runs of one agent, so the 30 days before these are not empty.
  *
  * Scope: LOCAL_TENANT only. Multi-tenant isolation is covered by the
  * unit test at tests/unit/storage/sqlite-adapter.test.ts.
@@ -191,6 +192,19 @@ export default async function globalSetup(): Promise<void> {
         raw
           .prepare('UPDATE eval_results SET created_at = ? WHERE id = ?')
           .run(trace.timestamp, evalResult.id);
+      }
+      // Biggest movers compares two periods, and shows an agent only when it
+      // has three judged runs in both: these are the earlier ones, in no run.
+      for (let k = 0; k < 3; k++) {
+        const trace: Trace = {
+          ...makeTrace(0),
+          trace_id: `e2e-earlier-${k}`,
+          timestamp: new Date(Date.now() - (45 * 24 + k) * 3_600_000).toISOString(),
+        };
+        await adapter.insertTrace(LOCAL_TENANT, trace);
+        const evalResult = { ...makeEval(trace, 1), id: `e2e-earlier-eval-${k}` };
+        await adapter.insertEvalResult(LOCAL_TENANT, evalResult);
+        raw.prepare('UPDATE eval_results SET created_at = ? WHERE id = ?').run(trace.timestamp, evalResult.id);
       }
     } finally {
       raw.close();

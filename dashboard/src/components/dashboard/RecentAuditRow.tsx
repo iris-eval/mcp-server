@@ -5,8 +5,8 @@
  * visit. Click any entry → /audit (with that entry highlighted via URL
  * fragment, future enhancement).
  *
- * Empty state surfaces the workflow-inversion entry point — same copy
- * pattern as RuleListByCategory's empty custom-rules section.
+ * Empty state points at the first rule — same copy pattern as
+ * RuleListByCategory's empty custom-rules section.
  */
 import { Link } from 'react-router';
 import { History, ChevronRight } from 'lucide-react';
@@ -132,8 +132,14 @@ export function RecentAuditRow() {
         <div style={styles.empty}>
           No rule changes yet. Deploy your first custom rule from any{' '}
           <Link to="/moments" style={styles.emptyCta}>Decision Moment</Link>{' '}
-          and the deploy event appears here. Every change is also written to{' '}
-          <code style={{ background: 'var(--bg-surface)', padding: '0 4px', borderRadius: '3px' }}>~/.iris/audit.log</code>.
+          and the deploy event appears here.
+          {data.displayPath && (
+            <>
+              {' '}
+              Every change is also written to{' '}
+              <code style={{ background: 'var(--bg-surface)', padding: '0 4px', borderRadius: '3px' }}>{data.displayPath}</code>.
+            </>
+          )}
         </div>
       )}
 

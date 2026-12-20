@@ -93,10 +93,14 @@ describe('VerdictPanel: the verdict with its basis, coverage and reasons', () =>
     const { container } = panel();
     const budget = container.querySelector('[data-question="within_budget"]');
     expect(budget?.getAttribute('data-question-status')).toBe('judged');
-    expect(budget?.querySelector('[data-evaluated]')?.textContent).toBe('1 of 1 rules ran');
+    expect(budget?.querySelector('[data-evaluated]')?.textContent).toBe('1 of 1 rules ran, 1 failed');
+    // Asked is not passed: the chip is not green over a rule that answered the question with a failure.
+    expect(budget?.querySelector<HTMLElement>('[data-status]')?.getAttribute('style')).toContain('--eval-fail');
+    expect(container.querySelector('[data-question="complete"] [data-status]')?.getAttribute('style')).toContain('--eval-pass');
     const safe = container.querySelector('[data-question="safe_output"]');
     expect(safe?.getAttribute('data-question-status')).toBe('unjudged');
-    expect(safe?.textContent).toContain('not supplied: output');
+    expect(safe?.textContent).toContain('output');
+    expect(safe?.querySelector('[data-question-why]')?.getAttribute('title')).toBe('not supplied: output');
     expect(safe?.textContent).toContain('Safe to show');
   });
 
@@ -152,7 +156,7 @@ describe('VerdictPanel: the verdict with its basis, coverage and reasons', () =>
     });
     expect(container.querySelector('[data-verdict-state]')?.textContent).toBe('FAIL');
     expect(container.querySelector('[data-basis]')?.getAttribute('data-basis')).toBe('risk_over_loss');
-    expect(container.querySelector('[data-by]')?.textContent).toBe('by pii_leak');
+    expect(container.querySelector('[data-by]')?.textContent).toBe('risk of pii_leak');
     expect(container.querySelector('[data-risk]')?.textContent).toBe('p(bad) 0.62 [0.41, 0.80]');
     expect(container.querySelector('[data-confidence="marginal"]')?.getAttribute('data-confidence-tone')).toBe('warn');
   });

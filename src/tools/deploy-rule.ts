@@ -7,8 +7,8 @@
  *
  * Writes to ~/.iris/custom-rules.json (single source of truth) and
  * appends to the audit log. Persisted rules auto-load on server boot
- * and fire on every future evaluate_output call whose eval_type equals
- * the rule's evalType (or eval_type="all").
+ * and run on every future evaluation that runs the rule's evalType,
+ * whichever door asked for it (eval_type="all", the default, runs them all).
  */
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -200,7 +200,7 @@ export function registerDeployRuleTool(
       title: 'Deploy Custom Rule',
       description: describeTool({
         summary:
-          'Deploy a custom rule that fires on every future evaluate_output call of its bundle — persisted, active immediately, audited.',
+          'Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited.',
         does:
           'Stores the rule and loads it into the running engine. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure does: low and medium lower the score, high and critical fail the verdict. definition.type picks the check, definition.config its keys. A taken name is refused unless replace is true.',
         whenNot:

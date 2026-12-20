@@ -20,14 +20,17 @@
  */
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
-import { CADENCE, useMoments, useDrift } from '../../api/hooks';
+import { CADENCE, useCostByAgent, useDrift, useEvalRules, useEvalStats, useEvalTrend, useMoments } from '../../api/hooks';
 import { useRuleCategoryMap } from '../../hooks/useRuleCategoryMap';
 import {
   resolvePeriod,
   periodToDays,
   PeriodSelector,
 } from './PeriodSelector';
-import { drillToMoments, isoDaysAgo } from '../../utils/drillThrough';
+import { usePeriodWindow } from '../../hooks/usePeriodWindow';
+import { drillToMoments } from '../../utils/drillThrough';
+import { comparePeriods } from '../../utils/periodComparison';
+import { MOMENTS_PER_READ, newestOf } from '../../utils/windowRead';
 import { SectionHeader } from './SectionHeader';
 import { panelId, tabId } from './ViewTabs';
 import { ChangeBanner } from './charts/ChangeBanner';
@@ -67,37 +70,43 @@ export function DriftView() {
   const [searchParams] = useSearchParams();
   const period = resolvePeriod(searchParams, '7d');
   const cohort = resolveCohort(searchParams);
-  const days = periodToDays(period);
-  const periodStartIso = isoDaysAgo(days);
-  const priorPeriodStartIso = isoDaysAgo(days * 2);
+  const doubledPeriod = `${periodToDays(period) * 2}d`;
+  const { since: periodStartIso, priorSince: priorPeriodStartIso } = usePeriodWindow(period);
 
-  const { data: currentMoments } = useMoments({ limit: '200', since: periodStartIso }, CADENCE.NORMAL);
+  const { data: currentMoments } = useMoments({ limit: String(MOMENTS_PER_READ), since: periodStartIso }, CADENCE.NORMAL);
   const { data: priorMoments } = useMoments(
-    { limit: '200', since: priorPeriodStartIso, until: periodStartIso },
+    { limit: String(MOMENTS_PER_READ), since: priorPeriodStartIso, until: periodStartIso },
     CADENCE.NORMAL,
   );
+  // Counted by the server over every evaluation and trace in the period, as the Health tiles are.
+  const { data: stats } = useEvalStats(period);
+  const { data: doubledStats } = useEvalStats(doubledPeriod);
+  const { data: trend } = useEvalTrend(period);
+  const { data: rules } = useEvalRules(period);
+  const { data: doubledRules } = useEvalRules(doubledPeriod);
+  const { data: agentCosts } = useCostByAgent(period);
   // The pass-rate comparison is computed server-side, with both
   // denominators and an interval — see ChangeBanner's header.
   const { data: drift } = useDrift({ period });
   const ruleCategories = useRuleCategoryMap();
 
-  const costBars = useMemo(() => {
-    const sums = new Map<string, number>();
-    for (const m of currentMoments?.moments ?? []) {
-      sums.set(m.agentName, (sums.get(m.agentName) ?? 0) + (m.costUsd ?? 0));
-    }
-    return Array.from(sums.entries()).map(([agent, total]) => ({
-      id: agent,
-      label: agent,
-      value: total,
-      href: drillToMoments({ agent, since: periodStartIso }),
-    }));
-  }, [currentMoments, periodStartIso]);
+  const costBars = useMemo(
+    () =>
+      (agentCosts ?? [])
+        .filter((a) => a.totalCostUsd > 0)
+        .map((a) => ({
+          id: a.agent,
+          label: a.agent,
+          value: a.totalCostUsd,
+          href: drillToMoments({ agent: a.agent, since: periodStartIso }),
+        })),
+    [agentCosts, periodStartIso],
+  );
 
   const failureBars = useMemo(() => {
     const counts: Partial<Record<MomentSignificanceKind, number>> = {};
     for (const m of currentMoments?.moments ?? []) {
-      if (m.verdict === 'pass') continue;
+      if (m.verdict !== 'fail' && m.verdict !== 'partial') continue;
       counts[m.significance.kind] = (counts[m.significance.kind] ?? 0) + 1;
     }
     return FAILURE_KINDS.filter((k) => (counts[k] ?? 0) > 0).map((k) => {
@@ -111,6 +120,7 @@ export function DriftView() {
       };
     });
   }, [currentMoments, periodStartIso]);
+  const newestCurrent = newestOf(currentMoments);
 
   return (
     <div style={styles.view} role="tabpanel" id={panelId('drift')} aria-labelledby={tabId('drift')}>
@@ -125,6 +135,8 @@ export function DriftView() {
         priorMoments={priorMoments?.moments}
         periodLabel={period}
         drift={drift ?? undefined}
+        costChange={stats ? comparePeriods(stats, doubledStats).cost : undefined}
+        note={newestCurrent || newestOf(priorMoments) ? `Failure categories are counted in the newest ${MOMENTS_PER_READ} traces of each period.` : undefined}
       />
 
       {/* §1b BY RUN — the split compare_runs tests, so the picture and the test agree on "before" */}
@@ -134,7 +146,7 @@ export function DriftView() {
         trailing={<CohortSelector />}
       />
       {cohort === 'run' ? (
-        <CohortPanels period={period} />
+        <CohortPanels period={period} since={periodStartIso} />
       ) : (
         <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 'var(--text-caption)' }} data-cohort-hint="true">
           Split by run to see each cohort's n and the interval on its pass rate, this {period} against the prior {period}.
@@ -146,8 +158,8 @@ export function DriftView() {
         question="Which days carried the load and which days carried the failures?"
       />
       <StackedBarByDay
-        moments={currentMoments?.moments}
-        days={days}
+        trend={trend ?? undefined}
+        since={periodStartIso}
         periodLabel={period}
       />
 
@@ -166,9 +178,9 @@ export function DriftView() {
         />
         <HorizontalBarChart
           title="Failures by category"
-          hint={`break down · ${period}`}
+          hint={newestCurrent ? `${newestCurrent} · ${period}` : `failed traces · ${period}`}
           bars={failureBars}
-          emptyMessage="No failures in this window — everything's passing."
+          emptyMessage="No evaluated trace failed in this window."
         />
       </div>
 
@@ -178,8 +190,10 @@ export function DriftView() {
         question={`How is each of the ${__IRIS_RULE_COUNT__} built-in rules performing, and which moved?`}
       />
       <PerRuleMeterGrid
-        currentMoments={currentMoments?.moments}
-        priorMoments={priorMoments?.moments}
+        rules={rules ?? undefined}
+        doubledRules={doubledRules ?? undefined}
+        evaluated={stats?.totalEvals ?? 0}
+        moments={currentMoments?.moments}
         periodStartIso={periodStartIso}
         periodLabel={period}
         ruleCategories={ruleCategories}

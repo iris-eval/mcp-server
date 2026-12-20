@@ -22,12 +22,16 @@ import {
   NO_VERDICT_TEXT,
   QUESTION_LABEL,
   QUESTION_STATUS_TEXT,
+  RISK_KINDS_TEXT,
   SEVERITY_TEXT,
   STATE_TEXT,
   composerFacts,
   confidenceChip,
+  coverageWhy,
   evidenceText,
   fmtRisk,
+  layerBy,
+  plainInputs,
 } from './verdictText';
 
 export interface VerdictPanelProps {
@@ -114,6 +118,15 @@ const STATUS_TONE: Record<Coverage['questions'][number]['status'], keyof typeof 
   not_applicable: 'muted',
 };
 
+function LayerBy({ basis, by }: { basis: Verdict['basis']; by: string[] }) {
+  const label = (
+    <span style={{ ...styles.muted, ...styles.mono }} data-by={by.join(',')} {...(basis === 'risk_over_loss' ? { tabIndex: 0 } : {})}>
+      {layerBy(basis, by)}
+    </span>
+  );
+  return basis === 'risk_over_loss' ? <Tooltip content={RISK_KINDS_TEXT}>{label}</Tooltip> : label;
+}
+
 export function VerdictPanel({
   evalType,
   passed,
@@ -148,9 +161,7 @@ export function VerdictPanel({
         </span>
         {verdict && <Chip label={verdict.basis} tone={state.tone} tooltip={BASIS_TEXT[verdict.basis]} attr={{ 'data-basis': verdict.basis }} />}
         {verdict && verdict.by.length > 0 && (
-          <span style={{ ...styles.muted, ...styles.mono }} data-by={verdict.by.join(',')}>
-            by {verdict.by.join(', ')}
-          </span>
+          <LayerBy basis={verdict.basis} by={verdict.by} />
         )}
         {verdict?.risk && (
           <Tooltip content="The composer's estimate that this output is bad, from the rules that fired at their published accuracy and the prior in force, with its 95% credible interval.">
@@ -183,7 +194,7 @@ export function VerdictPanel({
                 tooltip={`${BASIS_TEXT[l.basis]} ${ALSO_TEXT.tooltip}`}
                 attr={{ 'data-also-basis': l.basis, 'data-also-state': l.state }}
               />
-              {l.by.length > 0 && <span style={{ ...styles.muted, ...styles.mono }}>by {l.by.join(', ')}</span>}
+              {l.by.length > 0 && <LayerBy basis={l.basis} by={l.by} />}
             </span>
           ))}
         </div>
@@ -204,20 +215,28 @@ export function VerdictPanel({
 
       {coverage && coverage.questions.length > 0 && (
         <ul style={styles.list} aria-label="Coverage by question">
-          {coverage.questions.map((q) => (
-            <li key={q.id} style={styles.question} data-question={q.id} data-question-status={q.status}>
+          {coverage.questions.map((q) => {
+            // "judged" says the question was asked. A green chip beside a rule that answered it with a failure read as a pass.
+            const failed = ruleResults.filter((r) => r.question === q.id && !r.skipped && !r.passed).length;
+            return (
+            <li key={q.id} style={styles.question} data-question={q.id} data-question-status={q.status} data-question-failed={failed}>
               <Tooltip content={questionText?.get(q.id) ?? QUESTION_LABEL[q.id] ?? q.id}>
                 <span tabIndex={0}>{QUESTION_LABEL[q.id] ?? q.id}</span>
               </Tooltip>
-              <Chip label={q.status.replace('_', ' ')} tone={STATUS_TONE[q.status]} tooltip={QUESTION_STATUS_TEXT[q.status]} attr={{ 'data-status': q.status }} />
+              <Chip label={q.status.replace('_', ' ')} tone={q.status === 'judged' && failed > 0 ? 'fail' : STATUS_TONE[q.status]} tooltip={QUESTION_STATUS_TEXT[q.status]} attr={{ 'data-status': q.status }} />
               {q.of !== undefined && (
                 <span style={{ ...styles.muted, ...styles.mono }} data-evaluated={`${q.evaluated ?? 0}/${q.of}`}>
-                  {q.evaluated ?? 0} of {q.of} rules ran
+                  {q.evaluated ?? 0} of {q.of} rules ran{failed > 0 ? `, ${failed} failed` : ''}
                 </span>
               )}
-              {q.why && <span style={styles.muted}>{q.why}</span>}
+              {q.why && (
+                <span style={styles.muted} title={q.why} data-question-why="true">
+                  {coverageWhy(q.why)}
+                </span>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 
@@ -233,7 +252,7 @@ export function VerdictPanel({
             >
               <Chip label={it.severity} tone={SEVERITY_TONE[it.severity]} tooltip={SEVERITY_TEXT[it.severity]} attr={{ 'data-severity': it.severity }} />
               <Chip label={it.addressee} tone="muted" tooltip={ADDRESSEE_TEXT[it.addressee]} attr={{ 'data-addressee': it.addressee }} />
-              <span>{it.text}</span>
+              <span>{plainInputs(it.text)}</span>
               {it.configKey && (
                 <code style={{ ...styles.muted, ...styles.mono }}>{it.configKey}</code>
               )}

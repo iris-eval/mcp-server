@@ -47,6 +47,13 @@ describe('LocalPrecisionPanel', () => {
     expect(container.querySelector('[data-label-summary]')?.textContent).toBe('24 labels on 2 rules · in force on 1');
   });
 
+  it('a rule that fired once in hundreds does not read as never', () => {
+    useLabelStatsMock.mockReturnValue(query({ ...stats, rules: [{ ...stats.rules[0]!, fireRate: 1 / 227 }] }));
+    const { container } = render(<MemoryRouter><LocalPrecisionPanel /></MemoryRouter>);
+    expect(container.textContent).toContain('<1%');
+    expect(container.textContent).not.toMatch(/(?<!\d)0%/);
+  });
+
   it('shows the local precision with its interval and n, whether it is in force, and the distance to the floor', () => {
     const { container } = render(<MemoryRouter><LocalPrecisionPanel /></MemoryRouter>);
     expect(container.querySelector('[data-local-precision="no_stub_output"]')?.textContent).toBe('0.10 [0.03, 0.30] · n = 20');

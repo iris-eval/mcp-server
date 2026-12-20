@@ -30,7 +30,7 @@ import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { QueryError } from '../shared/QueryError';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
 import { Tooltip } from '../shared/Tooltip';
-import { TT } from '../shared/tooltipText';
+import { TT, whenRuleRuns } from '../shared/tooltipText';
 import { formatTimeAgo } from '../../utils/formatters';
 import { PageHeader } from '../layout/PageHeader';
 import { PageEmptyState } from '../layout/PageEmptyState';
@@ -143,9 +143,9 @@ export function RulesPage() {
       <PageHeader
         subtitle={
           <>
-            Custom rules deployed from Decision Moments. Each enabled rule fires on every future{' '}
-            <code style={{ fontFamily: 'var(--font-mono)' }}>evaluate_output</code> call of its
-            category. To deploy a new rule, click "Make this a rule" on any Decision Moment.
+            The rules Iris ships, and the ones you deployed. An enabled rule runs on every evaluation
+            that runs its category, and an evaluation runs every category unless it names one. To deploy
+            a new rule, click "Make this a rule" on any Decision Moment.
           </>
         }
         meta={
@@ -175,8 +175,7 @@ export function RulesPage() {
           title="No custom rules deployed yet"
           body={
             <>
-              Workflow inversion: rules are born from observed Decision Moments, not authored
-              from scratch. Open any{' '}
+              A rule starts from a run you saw, not from a blank form. Open any{' '}
               <Link to="/moments" style={{ textDecoration: 'underline' }}>
                 Decision Moment
               </Link>
@@ -212,7 +211,7 @@ export function RulesPage() {
                         {rule.severity}
                       </span>
                     </Tooltip>
-                    <Tooltip content={`Fires on every evaluate_output call with eval_type='${rule.evalType}'.`}>
+                    <Tooltip content={`Runs ${whenRuleRuns(rule.evalType)}`}>
                       <span className="rule-card__badge" tabIndex={0}>{rule.evalType}</span>
                     </Tooltip>
                     <Tooltip content={`Underlying check: ${rule.definition.type.replace(/_/g, ' ')}.`}>
@@ -243,7 +242,7 @@ export function RulesPage() {
                         tabIndex={0}
                         aria-live="polite"
                       >
-                        {enabled ? 'Enabled · fires on the next evaluation' : 'Disabled · kept for audit, does not fire'}
+                        {enabled ? 'Enabled · runs from the next evaluation' : 'Disabled · kept, does not run'}
                       </span>
                     </Tooltip>
                     <button

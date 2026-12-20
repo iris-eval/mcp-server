@@ -88,6 +88,15 @@ describe('RunsPage', () => {
     expect(container.textContent).toContain('80.0%');
   });
 
+  it('a run over many agents names two on lines of their own and counts the rest, with all of them in the title', () => {
+    const agentNames = ['support-triage', 'code-reviewer', 'report-writer', 'sales-researcher', 'data-analyst'];
+    useRunsMock.mockReturnValue({ data: { runs: [{ ...run('baseline', 8, 10), agentNames }], count: 1 }, loading: false, error: null, refetch: vi.fn(), rateLimitedUntil: null });
+    const cell = page().container.querySelector<HTMLElement>('[data-run-agents="5"]')!;
+    expect(cell.textContent).toBe('support-triagecode-reviewerand 3 more');
+    expect(cell.getAttribute('title')).toBe(agentNames.join(', '));
+    expect(cell.querySelector<HTMLElement>('span')?.style.whiteSpace).toBe('nowrap');
+  });
+
   it('the empty state explains what a run is and how to make one', () => {
     useRunsMock.mockReturnValue({ data: { runs: [], count: 0 }, loading: false, error: null, refetch: vi.fn(), rateLimitedUntil: null });
     page();
@@ -107,7 +116,7 @@ describe('RunsPage', () => {
     await waitFor(() => expect(container.querySelector('[data-comparison]')).not.toBeNull());
     expect(compareRunsMock).toHaveBeenCalledWith({ before: 'baseline', after: 'candidate', force: undefined });
     expect(container.querySelector('[data-comparison-verdict]')?.textContent).toBe('NOT DISTINGUISHABLE');
-    expect(container.querySelector('[data-smallest-detectable]')?.textContent).toBe('detects ≥ 42.0 pts');
+    expect(container.querySelector('[data-summary]')?.textContent).toContain('Not enough evidence');
   });
 
   it('compare: the force box reaches the request', async () => {

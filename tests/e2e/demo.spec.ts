@@ -36,10 +36,10 @@ test.describe('the demo is the engine\'s own output', () => {
       // Runs: the two seeded runs, compared with an interval; the bad deployment passed fewer.
       await page.goto(`${server.baseUrl}/runs`);
       await expect(page.locator('h1')).toHaveText('Runs');
-      await expect(page.locator('[data-run-link="release-0.14"]')).toBeVisible();
-      await expect(page.locator('[data-run-link="release-0.15"]')).toBeVisible();
-      await page.locator('[data-compare-before]').selectOption('release-0.14');
-      await page.locator('[data-compare-after]').selectOption('release-0.15');
+      await expect(page.locator('[data-run-link="deploy-212"]')).toBeVisible();
+      await expect(page.locator('[data-run-link="deploy-213"]')).toBeVisible();
+      await page.locator('[data-compare-before]').selectOption('deploy-212');
+      await page.locator('[data-compare-after]').selectOption('deploy-213');
       await page.locator('[data-compare-submit]').click();
       const cmp = page.locator('[data-comparison]');
       await expect(cmp).toBeVisible();

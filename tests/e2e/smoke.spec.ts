@@ -41,8 +41,8 @@ test.describe('dashboard smoke', () => {
     await expect(page.getByText('min_output_length').first()).toBeVisible();
     await expect(page.locator('a[href^="/moments/"]').first()).toBeVisible();
 
-    // Fresh browser context = nothing seen yet, so rows carry NEW tags.
-    await expect(page.getByText('NEW').first()).toBeVisible();
+    // Fresh browser context = nothing seen yet, so rows carry UNREAD tags.
+    await expect(page.getByText('UNREAD').first()).toBeVisible();
 
     // Tolerate 400/429 from background polling — they don't block the
     // visible UI. Hard failures that DO break rendering show up as

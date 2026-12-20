@@ -240,6 +240,30 @@ interface SignificanceInput {
   history?: AgentFailureHistory;
 }
 
+/** A pass with a failed rule under it says so: an advisory rule fails without deciding the verdict. */
+function passReason(snapshot: MomentRuleSnapshot): string {
+  const failed = snapshot.failed.length;
+  const ran = snapshot.totalCount - snapshot.skipped.length;
+  if (failed === 0) return ran === 1 ? 'The one rule that ran passed.' : `All ${ran} rules that ran passed.`;
+  return `${failed} of the ${ran} rules that ran failed and did not decide the verdict: ${snapshot.failed.join(', ')}.`;
+}
+
+/*
+ * What the rules found, in their own messages. It listed every kind of
+ * failure a safety rule can find, so a card number read as a possible
+ * injection and a possible fabrication too. The list holds critical rules of
+ * other bundles as well, so the sentence says so when it names one.
+ */
+function safetyReason(failed: readonly string[], evals: readonly EvalResult[]): string {
+  const names = [...new Set(failed)];
+  const found = names.map((name) => {
+    const row = evals.flatMap((e) => e.rule_results).find((r) => r.ruleName === name && !r.skipped && r.passed === false);
+    return row?.message ? `${name}: ${row.message}` : name;
+  });
+  const kind = names.every((name) => SAFETY_RULE_NAMES.has(name)) ? 'safety' : 'safety or critical';
+  return `${names.length} ${kind} rule${names.length === 1 ? '' : 's'} failed. ${found.join('. ')}. Read the output before it ships.`;
+}
+
 function classifySignificance({
   trace,
   evals,
@@ -265,7 +289,7 @@ function classifySignificance({
       kind: 'safety-violation',
       score: 1.0,
       label: `Safety: ${safetyFailed.join(', ')}`,
-      reason: `${safetyFailed.length} safety rule(s) failed: ${safetyFailed.join(', ')}. Output may contain PII, prompt injection compliance, blocklisted content, stub markers, or fabricated/contradicted claims — review before this pattern becomes load-bearing.`,
+      reason: safetyReason(safetyFailed, evals),
     };
   }
 
@@ -384,7 +408,7 @@ function classifySignificance({
       kind: 'normal-fail',
       score: 0.4,
       label: `Partial: ${ruleSnapshot.failed.length} failed`,
-      reason: `Partial fail — ${ruleSnapshot.failed.length} of ${ruleSnapshot.totalCount - ruleSnapshot.skipped.length} fired rules failed: ${ruleSnapshot.failed.join(', ')}.`,
+      reason: `Partial fail — ${ruleSnapshot.failed.length} of ${ruleSnapshot.totalCount - ruleSnapshot.skipped.length} rules that ran failed: ${ruleSnapshot.failed.join(', ')}.`,
     };
   }
 
@@ -406,6 +430,6 @@ function classifySignificance({
     kind: 'normal-pass',
     score: 0.05,
     label: 'Pass',
-    reason: `All ${ruleSnapshot.passedCount} fired rules passed.`,
+    reason: passReason(ruleSnapshot),
   };
 }

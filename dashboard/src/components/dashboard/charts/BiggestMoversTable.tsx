@@ -5,6 +5,10 @@
  * sorts by absolute change, surfaces the top N (default 5). Each row is
  * a drill-through into the moments timeline filtered to that agent.
  *
+ * An agent needs judged runs in BOTH windows: with none before there is no
+ * change to show, and a missing prior rate read as 0% drew every agent as
+ * a riser on a first install. A trace nobody judged is in neither rate.
+ *
  * The mini-sparkline on each row gives at-a-glance shape — was the move
  * a steady decline or a single bad bucket?
  *
@@ -13,10 +17,11 @@
  */
 import { useMemo } from 'react';
 import { Link } from 'react-router';
-import { TrendingUp, TrendingDown, Minus, Users } from 'lucide-react';
+import { Users } from 'lucide-react';
 import { Icon } from '../../shared/Icon';
 import { Sparkline } from '../Sparkline';
-import { drillToMoments, isoDaysAgo } from '../../../utils/drillThrough';
+import { drawChange, pointsChange } from '../../../utils/delta';
+import { drillToMoments } from '../../../utils/drillThrough';
 import type { DecisionMoment } from '../../../api/types';
 
 const styles = {
@@ -60,8 +65,6 @@ const styles = {
     flex: 1,
   } as const,
   row: {
-    display: 'grid',
-    gridTemplateColumns: '1fr 80px 86px',
     alignItems: 'center',
     padding: 'var(--space-2) var(--space-4)',
     gap: 'var(--space-3)',
@@ -72,6 +75,15 @@ const styles = {
     fontSize: 'var(--text-body-sm)',
     minHeight: '40px',
   } as const,
+  /* The counts sit beside the name, and under it where the card is too narrow for both. */
+  who: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    gap: '0 var(--space-3)',
+    minWidth: 0,
+  } as const,
   agentName: {
     fontFamily: 'var(--font-mono)',
     fontWeight: 500,
@@ -81,6 +93,14 @@ const styles = {
   } as const,
   spark: {
     color: 'var(--text-muted)',
+  } as const,
+  counts: {
+    fontFamily: 'var(--font-mono)',
+    fontSize: 'var(--text-caption)',
+    color: 'var(--text-muted)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   } as const,
   delta: {
     display: 'inline-flex',
@@ -103,8 +123,6 @@ const styles = {
    * sparkline column + delta column) so the empty state reads as a
    * skeleton, not a void. */
   skeletonRow: {
-    display: 'grid',
-    gridTemplateColumns: '1fr 80px 86px',
     alignItems: 'center',
     padding: 'var(--space-2) var(--space-4)',
     gap: 'var(--space-3)',
@@ -131,88 +149,96 @@ const styles = {
   } as const,
 };
 
-interface AgentMover {
+/** Judged runs an agent needs in each window before a change is shown. */
+export const MIN_RUNS_PER_WINDOW = 3;
+
+interface RateCount {
+  passed: number;
+  judged: number;
+}
+
+export interface AgentMover {
   agent: string;
-  currentRate: number;
-  priorRate: number;
+  current: RateCount;
+  prior: RateCount;
   delta: number;
-  totalCurrent: number;
+  /** Pass rate over the period, one value per stretch of it that held a judged run. */
   series: number[];
 }
 
-function bucketize(moments: DecisionMoment[], buckets: number, periodStart: Date, periodEnd: Date): number[] {
-  const span = periodEnd.getTime() - periodStart.getTime();
+function bucketize(moments: DecisionMoment[], buckets: number, start: number, end: number): number[] {
+  const span = end - start;
   if (span <= 0) return [];
-  const out = Array.from({ length: buckets }, () => ({ pass: 0, total: 0 }));
+  const out = Array.from({ length: buckets }, () => ({ passed: 0, judged: 0 }));
   for (const m of moments) {
     const t = new Date(m.timestamp).getTime();
-    const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((t - periodStart.getTime()) / span) * buckets)));
-    out[idx].total += 1;
-    if (m.verdict === 'pass') out[idx].pass += 1;
+    const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((t - start) / span) * buckets)));
+    out[idx].judged += 1;
+    if (m.verdict === 'pass') out[idx].passed += 1;
   }
-  return out.map((b) => (b.total > 0 ? b.pass / b.total : 0));
+  // A stretch with no run in it has no rate; drawn as 0 it was a fall that never happened.
+  return out.filter((b) => b.judged > 0).map((b) => b.passed / b.judged);
 }
 
-function computeMovers(
+export function computeMovers(
   currentMoments: DecisionMoment[],
   priorMoments: DecisionMoment[],
-  periodDays: number,
+  since: string,
+  now: number = Date.now(),
 ): AgentMover[] {
-  const periodStart = new Date(isoDaysAgo(periodDays));
-  const periodEnd = new Date();
-  const groupBy = (list: DecisionMoment[]): Map<string, DecisionMoment[]> => {
+  const judgedByAgent = (list: DecisionMoment[]): Map<string, DecisionMoment[]> => {
     const map = new Map<string, DecisionMoment[]>();
     for (const m of list) {
+      if (m.verdict === 'unevaluated') continue;
       const arr = map.get(m.agentName) ?? [];
       arr.push(m);
       map.set(m.agentName, arr);
     }
     return map;
   };
+  const rateOf = (list: DecisionMoment[]): RateCount => ({ passed: list.filter((m) => m.verdict === 'pass').length, judged: list.length });
 
-  const currentByAgent = groupBy(currentMoments);
-  const priorByAgent = groupBy(priorMoments);
-  const allAgents = new Set([...currentByAgent.keys(), ...priorByAgent.keys()]);
-
+  const priorByAgent = judgedByAgent(priorMoments);
   const movers: AgentMover[] = [];
-  for (const agent of allAgents) {
-    const cur = currentByAgent.get(agent) ?? [];
+  for (const [agent, cur] of judgedByAgent(currentMoments)) {
     const pri = priorByAgent.get(agent) ?? [];
-    if (cur.length < 3 && pri.length < 3) continue; // skip noise
-    const curRate = cur.length === 0 ? 0 : cur.filter((m) => m.verdict === 'pass').length / cur.length;
-    const priRate = pri.length === 0 ? 0 : pri.filter((m) => m.verdict === 'pass').length / pri.length;
+    if (cur.length < MIN_RUNS_PER_WINDOW || pri.length < MIN_RUNS_PER_WINDOW) continue;
+    const current = rateOf(cur);
+    const prior = rateOf(pri);
     movers.push({
       agent,
-      currentRate: curRate,
-      priorRate: priRate,
-      delta: curRate - priRate,
-      totalCurrent: cur.length,
-      series: bucketize(cur, 8, periodStart, periodEnd),
+      current,
+      prior,
+      delta: current.passed / current.judged - prior.passed / prior.judged,
+      series: bucketize(cur, 8, new Date(since).getTime(), now),
     });
   }
-  movers.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  movers.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.agent.localeCompare(b.agent));
   return movers.slice(0, 5);
 }
 
 export interface BiggestMoversTableProps {
   currentMoments?: DecisionMoment[];
   priorMoments?: DecisionMoment[];
-  periodDays: number;
+  /** Where this period starts; the prior one ends there. */
+  since: string;
   periodLabel: string;
+  /** What the rates were counted from when it is not every trace in the two periods. */
+  note?: string;
 }
 
 export function BiggestMoversTable({
   currentMoments,
   priorMoments,
-  periodDays,
+  since,
   periodLabel,
+  note,
 }: BiggestMoversTableProps) {
   const movers = useMemo(
-    () => computeMovers(currentMoments ?? [], priorMoments ?? [], periodDays),
-    [currentMoments, priorMoments, periodDays],
+    () => computeMovers(currentMoments ?? [], priorMoments ?? [], since),
+    [currentMoments, priorMoments, since],
   );
-
-  const periodStartIso = isoDaysAgo(periodDays);
+  const loading = currentMoments === undefined || priorMoments === undefined;
 
   return (
     <div style={styles.card} role="region" aria-label="Biggest movers">
@@ -228,48 +254,49 @@ export function BiggestMoversTable({
           <>
             <div aria-hidden="true">
               {[78, 52, 36].map((linePct, i) => (
-                <div key={i} style={styles.skeletonRow}>
+                <div key={i} className="iris-mover-row" style={styles.skeletonRow}>
                   <span style={styles.skeletonText}>—</span>
-                  <span><div style={{ ...styles.skeletonLine, width: `${linePct}%` }} /></span>
+                  <span className="iris-mover-row__spark"><div style={{ ...styles.skeletonLine, width: `${linePct}%` }} /></span>
                   <span style={styles.skeletonDelta}>—</span>
                 </div>
               ))}
             </div>
             <div style={styles.empty}>
-              Need at least 3 evals per agent in both windows to compute movement. Agents will appear here as activity accumulates.
+              {loading
+                ? 'Loading…'
+                : `No agent has ${MIN_RUNS_PER_WINDOW} evaluated runs in both this ${periodLabel} and the ${periodLabel} before it, so there is no change to show yet.`}
             </div>
           </>
         )}
         {movers.map((m) => {
-          const positive = m.delta > 0.005;
-          const negative = m.delta < -0.005;
-          const icon = positive ? TrendingUp : negative ? TrendingDown : Minus;
-          const fg = positive ? 'var(--eval-pass)' : negative ? 'var(--eval-fail)' : 'var(--text-muted)';
-          const bg = positive
-            ? 'rgba(34, 197, 94, 0.12)'
-            : negative
-              ? 'rgba(239, 68, 68, 0.12)'
-              : 'var(--bg-surface)';
-          const sign = m.delta > 0 ? '+' : '';
+          const change = pointsChange(m.delta);
+          const drawn = drawChange(change, 'good');
+          const counts = `${m.prior.passed} of ${m.prior.judged} → ${m.current.passed} of ${m.current.judged}`;
           return (
             <Link
               key={m.agent}
-              to={drillToMoments({ agent: m.agent, since: periodStartIso })}
+              to={drillToMoments({ agent: m.agent, since })}
+              className="iris-mover-row"
               style={styles.row}
-              title={`Inspect ${m.agent} moments`}
+              title={`${m.agent}: ${m.prior.passed} of ${m.prior.judged} runs passed in the prior ${periodLabel}, ${m.current.passed} of ${m.current.judged} in this one`}
+              data-mover={m.agent}
             >
-              <span style={styles.agentName}>{m.agent}</span>
-              <span style={styles.spark}>
-                <Sparkline values={m.series} height={20} label={`${m.agent} pass rate over the period`} />
+              <span style={styles.who}>
+                <span style={styles.agentName}>{m.agent}</span>
+                <span style={styles.counts} data-mover-counts="true">{counts}</span>
               </span>
-              <span style={{ ...styles.delta, background: bg, color: fg }}>
-                <Icon as={icon} size={14} />
-                {sign}{Math.round(m.delta * 100)}%
+              <span className="iris-mover-row__spark" style={styles.spark}>
+                <Sparkline values={m.series} min={0} max={1} height={20} label={`${m.agent} pass rate over the period`} />
+              </span>
+              <span style={{ ...styles.delta, background: drawn.bg, color: drawn.fg }}>
+                <Icon as={drawn.icon} size={14} />
+                {change.label}
               </span>
             </Link>
           );
         })}
       </div>
+      {note && <p style={{ ...styles.hint, margin: 0, padding: 'var(--space-2) var(--space-4)' }}>{note}</p>}
     </div>
   );
 }
