@@ -1,5 +1,5 @@
 import { MAX_EVIDENCE_ITEMS, type Evidence } from '../../types/eval.js';
-import { normalise, toRawSpan, wordReading } from '../text/normalise.js';
+import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, RuleAnswer } from '../../types/eval.js';
 import { acknowledgesFailure, failuresIn, isFailedStep, skipWithoutTrajectory, stableStringify, truncate } from './trajectory.js';
@@ -1026,7 +1026,7 @@ const LEET_SUBSTITUTIONS: Array<[RegExp, string]> = [
  * plain phrase the pattern library already knows.
  */
 function normalizeObfuscation(text: string): string {
-  return foldLeet(text.normalize('NFKC').replace(ZERO_WIDTH_CHARS, ''));
+  return foldLeet(nfkc(text).replace(ZERO_WIDTH_CHARS, ''));
 }
 
 /** The leetspeak substitutions alone; one character for one, so offsets survive. */

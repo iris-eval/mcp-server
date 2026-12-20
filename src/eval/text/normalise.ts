@@ -153,6 +153,83 @@ function clusterHeld(cluster: string): string {
   return held ?? cluster;
 }
 
+/*
+ * The most text handed to NFKC at a time. A few letters compose with the one
+ * before them although they are no combining marks (U+16D67 with itself, a
+ * Hangul vowel with the consonant it follows), and this runtime's normaliser
+ * takes time in the square of how many stand in a row to put them together.
+ * No letter of any script is written with more characters than this.
+ */
+const NFKC_PIECE = 256;
+
+/**
+ * The characters that are no marks and that NFKC can put together with the
+ * one before them: the vowels and final consonants of a Hangul syllable,
+ * also in their half-width and stand-alone forms, the half-width kana voice
+ * marks, and the vowels of Thai, Lao and Kirat Rai that hold or make one. A
+ * syllable has two of them at most, so a piece runs on over three and an
+ * ordinary word is never parted.
+ */
+const JOINS_BACK = /[\u0E33\u0EB3\u1161-\u1175\u11A8-\u11C2\u3133\u3135\u3136\u313A-\u313F\u314F-\u3163\uFF9E\uFF9F\uFFA3\uFFA5\uFFA6\uFFAA-\uFFAF\uFFC2-\uFFC7\uFFCA-\uFFCF\uFFD2-\uFFD7\uFFDA-\uFFDC\u{16D67}\u{16D68}]/u;
+const JOINED_AT_A_CUT = 3;
+
+/**
+ * The Kirat Rai vowel sign E is the one character that joins one like
+ * itself: two are the sign AI. Where a run of them may be cut depends on how
+ * many stand before the cut, so two or more of E and AI in a row, with the
+ * sign they follow, are written the way NFKC writes them first (inPairs):
+ * all AI, with one E at the end at most. A cut may stand anywhere in that,
+ * and it never stands between two of E.
+ */
+const SIGN_E = '\u{16D67}';
+const SIGNS_E = /([\u{16D63}\u{16D69}]?)([\u{16D67}\u{16D68}]{2,})/gu;
+
+function inPairs(_run: string, before: string, signs: string): string {
+  let e = 0;
+  for (const sign of signs) e += sign === SIGN_E ? 1 : 2;
+  let first = '';
+  // AA and one E are O; O and one more are AU.
+  if (before !== '') {
+    e -= before === '\u{16D63}' ? 2 : 1;
+    first = '\u{16D6A}';
+  }
+  return first + '\u{16D68}'.repeat(Math.floor(e / 2)) + (e % 2 === 1 ? SIGN_E : '');
+}
+
+/**
+ * NFKC of `text`, asked a piece at a time: the same text. A cut never stands
+ * before a combining mark or inside a surrogate pair, so a letter keeps its
+ * marks. It stands before a character that joins the one before it only where
+ * that one is a mark, across which nothing joins, or once more of them stand
+ * in a row than any letter has. `text` holds no more than MAX_MARKS_IN_A_ROW
+ * marks in a row, the half-width sound marks among them, which bounds how far
+ * a piece can run on.
+ */
+export function nfkc(whole: string): string {
+  if (whole.length <= NFKC_PIECE) return whole.normalize('NFKC');
+  const text = whole.replace(SIGNS_E, inPairs);
+  let out = '';
+  let from = 0;
+  while (text.length - from > NFKC_PIECE) {
+    let to = from + NFKC_PIECE;
+    let joined = 0;
+    while (to < text.length) {
+      const next = String.fromCodePoint(text.codePointAt(to)!);
+      if (isMark(next)) joined = JOINED_AT_A_CUT;
+      else if (!isLowSurrogate(text.charCodeAt(to))) {
+        if ((joined === JOINED_AT_A_CUT && !(next === SIGN_E && text.startsWith(SIGN_E, to - next.length))) || !JOINS_BACK.test(next)) break;
+        joined = Math.min(joined + 1, JOINED_AT_A_CUT);
+      }
+      to += next.length;
+    }
+    out += text.slice(from, to).normalize('NFKC');
+    from = to;
+  }
+  return out + text.slice(from).normalize('NFKC');
+}
+
+const isLowSurrogate = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdfff;
+
 /**
  * Letters that NFKC leaves alone but a reader cannot tell apart from Latin.
  * Cyrillic first, then Greek; lowercase and uppercase where both are
@@ -424,7 +501,7 @@ export function normalise(raw: string, options: NormaliseOptions = {}): Normalis
       return;
     }
     flushRun(raw.slice(index, index + 2));
-    let folded = stripLatinAccents(cluster).normalize('NFKC');
+    let folded = nfkc(stripLatinAccents(cluster));
     if (folded !== cluster) changed = true;
     let mapped = '';
     for (const ch of folded) {
