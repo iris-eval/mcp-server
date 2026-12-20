@@ -18,6 +18,8 @@ import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from '
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { toSteps } from './steps.js';
+import { TimeAllowance } from './deadline.js';
+import { RUN_CHECKING_BUDGET_MS } from './schema-validator.js';
 import { readStructured, spanInOutput, type StructuredOutput } from './text/structured.js';
 import { toolsHash } from './catalogue.js';
 import { buildProvenance, configHash, deriveCoverage, rulesetHash } from './verdict.js';
@@ -357,6 +359,7 @@ export class EvalEngine {
         priorMode: this.compose.priorMode,
       },
       localLabels: this.labelsInForce(),
+      validateToolArguments: this.criticalityOverrides?.validateToolArguments,
     });
   }
 
@@ -655,7 +658,16 @@ export class EvalEngine {
     const fileKeys = new Set(this.criticalityOverrides?.configuredThresholdKeys ?? []);
     context = {
       ...context,
-      ...(this.ruleThresholds ? { customConfig: { ...this.ruleThresholds, ...context.customConfig } } : {}),
+      ...(this.ruleThresholds || this.criticalityOverrides?.validateToolArguments === false
+        ? {
+            customConfig: {
+              ...this.ruleThresholds,
+              ...context.customConfig,
+              // The deployment's switch, and no threshold: a call cannot turn the check back on.
+              ...(this.criticalityOverrides?.validateToolArguments === false ? { validate_tool_arguments: false } : {}),
+            },
+          }
+        : {}),
       thresholdSourceOf: (key: string) => (callKeys.has(key) || fileKeys.has(key) ? 'config' : 'default'),
       thresholdSetBy: (key: string) => (callKeys.has(key) ? 'call' : fileKeys.has(key) ? 'config' : undefined),
     };
@@ -697,7 +709,7 @@ export class EvalEngine {
      * without running — one hostile output cannot stall the request once per
      * rule it carries.
      */
-    const evalContext: EvalContext = { ...context, regexBudget: { breaches: 0 }, steps: toSteps(context) };
+    const evalContext: EvalContext = { ...context, regexBudget: { breaches: 0 }, schemaTime: new TimeAllowance(RUN_CHECKING_BUDGET_MS), steps: toSteps(context) };
     // What the call carried, worked out once for the evaluation from the list just made: every rule's row and the coverage read it (stamp.ts).
     const present = inputsPresent(evalContext);
     /*
@@ -762,7 +774,7 @@ export class EvalEngine {
        * evaluation takes, so no tool can forget it and no future rule can
        * quietly opt itself in.
        */
-      const raw =
+      const answered =
         rule.kind === 'judgment' && evalContext.allowPaid !== true
           ? {
               ruleName: rule.name,
@@ -774,6 +786,7 @@ export class EvalEngine {
               skipReason: 'this evaluation may not spend (context.allowPaid is not set)',
             }
           : readingAs(rule, evalContext, structured);
+      const raw = this.criticality(rule).critical ? wholeOrNotAtAll(answered) : answered;
       const ruleId = this.idByRule.get(rule);
       /*
        * The bundle this rule ran under. `categories` is only supplied for
@@ -812,6 +825,8 @@ export class EvalEngine {
        * own silence count as a check the deployment had asked for.
        */
       for (const standing of ['advisory', 'critical', 'criticalSource', 'kind', 'role', 'state', 'thresholdSource', 'asked', 'lacked'] as const) delete rest[standing];
+      // Read above (wholeOrNotAtAll), and the engine's alone.
+      delete rest.passedOnPart;
       /*
        * The stamp (0.9.0): what kind of claim this is, which question it
        * answers, what it saw, why it skipped, and how wrong it tends to be —
@@ -1087,6 +1102,27 @@ export class EvalEngine {
     }
     return breakdown;
   }
+}
+
+/**
+ * A rule the deployment made critical, or that is critical as shipped,
+ * vetoes the verdict, so a pass from it says that everything it judges was
+ * judged. One that passed on what it could read (EvalRuleResult,
+ * passedOnPart) did not say that: its result becomes one the rule could not
+ * give, with the same evidence, and the verdict is what
+ * eval.onCriticalSkipped says. A part it found wrong still fails.
+ */
+function wholeOrNotAtAll(result: EvalRuleResult): EvalRuleResult {
+  if (result.skipped === true || !result.passed || result.passedOnPart === undefined) return result;
+  return {
+    ...result,
+    passed: false,
+    score: 0,
+    skipped: true,
+    skipClass: 'defeated',
+    skipReason: result.passedOnPart,
+    message: `${result.message}. This deployment made the rule critical, so a part it could not judge leaves it unanswered`,
+  };
 }
 
 /**

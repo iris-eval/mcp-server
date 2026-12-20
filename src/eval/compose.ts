@@ -41,6 +41,7 @@
  * shows a default says it is a recommendation.
  */
 import type { EvalResult, EvalRuleResult, EvidenceRecord, Interpretation, Need, Role, Verdict, VerdictLayer, VerdictNode } from '../types/eval.js';
+import { CALLS_OUT_OF_TIME } from '../types/eval.js';
 import { riskEstimate, detectorsOf, weighedByTheEstimate, DEFAULT_PRIOR, DEFAULT_PRIOR_MODE, DEFAULT_FALSE_PASS_COST, type PriorMode } from './risk.js';
 import { publishedAccuracyFor } from './accuracy.js';
 import { verdictConfidence, MIN_BIN_N, MIN_BIN_PATTERNS, type ConfidenceCall } from './confidence.js';
@@ -739,6 +740,24 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     } else if (j.sameFamily && j.agentModel) {
       out.push({ severity: 'warn', addressee: 'operator', rule: r.ruleName, text: sameFamilyWarning(j.model, j.agentModel).message, configKey: RELEVANCE_JUDGE_MODEL_VAR });
     }
+  }
+  /*
+   * A pass over the calls there was time to check. The calls are the
+   * agent's, and one whose arguments take minutes to check could otherwise
+   * stand in front of a wrong one with nothing but a clause in that rule's
+   * message to show for it.
+   */
+  for (const r of result.rule_results) {
+    if (r.skipped || !r.passed) continue;
+    const late = r.evidence?.find((e) => e.type === 'count' && e.stat === CALLS_OUT_OF_TIME);
+    if (late?.type !== 'count') continue;
+    out.push({
+      severity: 'warn',
+      addressee: 'operator',
+      rule: r.ruleName,
+      text: `${r.ruleName} passed without checking ${late.value} call${late.value === 1 ? '' : 's'}: the time for checking arguments ran out, and its message names the tools. Name the rule in eval.criticalRules to have a run like this read as not judged.`,
+      configKey: 'eval.criticalRules',
+    });
   }
   /*
    * The layers after the one that decided. `basis` names one layer and a

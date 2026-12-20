@@ -337,8 +337,28 @@ function normalizeDoiToUrl(doiOrUrl: string): string {
   return trimmed;
 }
 
-async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number): Promise<ResolvedSource> {
+/**
+ * Reads one source inside its timeout: the names looked up, every redirect
+ * and the whole body share it, so a page that answers at once and then sends
+ * its body a byte at a time ends where one that never answers does.
+ */
+async function fetchInTime(url: string, opts: ResolveOptions): Promise<ResolvedSource> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new CitationResolveError(`Fetch timed out after ${timeoutMs}ms`, 'timeout')), heldTimerMs(timeoutMs));
+  });
+  try {
+    return await Promise.race([doFetch(url, opts, opts.maxRedirects ?? 3, controller.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    // Whatever came of it, nothing is left open: a source given up on, or refused in the middle (its type, its size), goes on arriving until its connection is dropped.
+    controller.abort();
+  }
+}
+
+async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number, signal: AbortSignal): Promise<ResolvedSource> {
   const maxBytes = opts.maxBytes ?? 5 * 1024 * 1024;
 
   const parsed = new URL(url);
@@ -361,26 +381,14 @@ async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number)
   }
   await resolveAndCheckHost(parsed.hostname);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), heldTimerMs(timeoutMs));
-  let res;
-  try {
-    res = await fetch(url, {
-      signal: controller.signal,
-      redirect: 'manual',
-      headers: {
-        'user-agent': 'iris-eval-citation-verifier (+https://iris-eval.com)',
-        accept: 'text/html, text/plain, application/pdf, application/xhtml+xml, */*;q=0.1',
-      },
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new CitationResolveError(`Fetch timed out after ${timeoutMs}ms`, 'timeout');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await fetch(url, {
+    signal,
+    redirect: 'manual',
+    headers: {
+      'user-agent': 'iris-eval-citation-verifier (+https://iris-eval.com)',
+      accept: 'text/html, text/plain, application/pdf, application/xhtml+xml, */*;q=0.1',
+    },
+  });
 
   // Manual redirect chase — we re-check each target against SSRF rules.
   if (res.status >= 300 && res.status < 400) {
@@ -392,7 +400,7 @@ async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number)
       throw new CitationResolveError(`Exceeded max redirects (${opts.maxRedirects ?? 3})`, 'redirect_loop');
     }
     const next = new URL(loc, url).toString();
-    return doFetch(next, opts, redirectsLeft - 1);
+    return doFetch(next, opts, redirectsLeft - 1, signal);
   }
 
   if (res.status < 200 || res.status >= 300) {
@@ -475,7 +483,7 @@ export async function resolveSource(
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const fetched = await doFetch(url, opts, opts.maxRedirects ?? 3);
+  const fetched = await fetchInTime(url, opts);
   cacheSet(cacheKey, fetched);
   return fetched;
 }

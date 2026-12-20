@@ -1,6 +1,7 @@
 import type { CostEstimate, Span, Step, ToolCallRecord, ToolDescriptor, TraceCapture } from './trace.js';
 import type { TenantId } from './tenant.js';
 import type { JudgeRequest } from '../eval/llm-judge/budget.js';
+import type { TimeAllowance } from '../eval/deadline.js';
 
 export type EvalType = 'completeness' | 'relevance' | 'safety' | 'cost' | 'custom';
 
@@ -321,6 +322,13 @@ export interface EvalContext {
    */
   regexBudget?: { breaches: number };
   /**
+   * Internal — the time this evaluation may still spend on JSON Schemas: the
+   * catalogue's, and each `json_schema` rule's. Set by the engine per
+   * evaluation and shared, so that how many rules and calls apply a schema
+   * does not decide how long the server's other callers wait.
+   */
+  schemaTime?: TimeAllowance;
+  /**
    * Where a rule's threshold came from, installed by the engine on the one
    * path every evaluation takes: 'config' when the deployment's config file
    * or the caller's context set it, 'default' otherwise. Rules read it
@@ -452,6 +460,9 @@ export interface MeasuredValue {
 
 /** Evidence lists are capped so a pathological output cannot balloon a stored row. */
 export const MAX_EVIDENCE_ITEMS = 25;
+
+/** The count `valid_tool_arguments` carries of the calls there was no time to check. Said beside the verdict too (compose.ts, interpretations). */
+export const CALLS_OUT_OF_TIME = 'calls_out_of_time';
 
 /**
  * Which evaluation questions this evaluation judged, which it did not and
@@ -890,6 +901,15 @@ export interface EvalRuleResult {
    * instead of a clean bill of health.
    */
   evidenceIncomplete?: boolean;
+  /**
+   * On a rule that passed having read only part of what it judges: why the
+   * rest was not read. For most deployments that is a pass over what could
+   * be read, said in the message. Where the deployment made the rule
+   * critical it asked for every part, so the engine stores the result as
+   * one the rule could not give (skipClass "defeated") and not as a pass.
+   * Read by the engine and not stored.
+   */
+  passedOnPart?: string;
 
   /**
    * The rule threw while it judged this output, and the engine caught it:

@@ -232,6 +232,7 @@ export function configHash(config: {
   judge?: string;
   composer?: ComposerSettings;
   localLabels?: ReadonlyArray<{ rule: string; right: number; wrong: number }>;
+  validateToolArguments?: boolean;
 }): string {
   const moved = config.composer ? composerMoved(config.composer) : {};
   const stable = JSON.stringify({
@@ -248,6 +249,8 @@ export function configHash(config: {
     ...((config.localLabels?.length ?? 0) > 0
       ? { localLabels: config.localLabels!.map((l) => [l.rule, l.right, l.wrong] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) }
       : {}),
+    // The argument check, when the deployment turned it off; absent keeps every other hash as it was.
+    ...(config.validateToolArguments === false ? { validateToolArguments: false } : {}),
   });
   return createHash('sha256').update(stable).digest('hex').slice(0, 16);
 }

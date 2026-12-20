@@ -147,6 +147,9 @@ describe('deriveCriticalSkipped and the hashes', () => {
     const base = { threshold: 0.7, ruleThresholds: { a: 1, b: 2 }, criticalRules: ['x', 'y'] };
     expect(configHash(base)).toBe(configHash({ threshold: 0.7, ruleThresholds: { b: 2, a: 1 }, criticalRules: ['y', 'x'] }));
     expect(configHash({ ...base, threshold: 0.8 })).not.toBe(configHash(base));
+    // Off is a configuration of its own; on, which is the default, is the one there was.
+    expect(configHash({ ...base, validateToolArguments: false })).not.toBe(configHash(base));
+    expect(configHash({ ...base, validateToolArguments: true })).toBe(configHash(base));
   });
 
   it('provenance carries the release, both hashes, the thresholds and the corpus', async () => {
