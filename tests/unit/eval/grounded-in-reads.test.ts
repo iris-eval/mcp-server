@@ -159,6 +159,37 @@ describe('grounded_in_reads — when it declines to answer', () => {
     }
   });
 
+  it('a long result grounds nothing when its call failed: by the call\'s own error field, or by a first line that says so', () => {
+    const answer = 'The retry policy is defined in src/net/retry-policy.ts.';
+    const call = (output: string, error?: string): ToolCallRecord[] => [
+      { tool_name: 'read_file', input: { path: 'src/net/retry-policy.ts' }, output, ...(error === undefined ? {} : { error }) },
+    ];
+    const fill = (head: string, tail: string, length: number): string => `${head}${'y'.repeat(length - head.length - tail.length)}${tail}`;
+    for (const length of [JSON_OUTPUT_CHARS + 1, 1_000_000]) {
+      // The result reads as a success, but the producer recorded the call as failed: the call's own field decides.
+      const ok = fill('{"ok": true, "content": "', '"}', length);
+      expect(ok.length).toBe(length);
+      expect(run({ output: answer, toolCalls: call(ok) }).passed, `${length} ok`).toBe(true);
+      const marked = run({ output: answer, toolCalls: call(ok, 'ENOENT: no such file') });
+      expect(marked.passed, `${length} ok, error on the call`).toBe(false);
+      expect(marked.message).toContain('Cited but never read: src/net/retry-policy.ts');
+      // A failed result written as text, however long: a traceback, an error line, and an object that is not valid JSON.
+      // None of them names the path: what a failed call wrote is read like any output, and a path named there is a path seen.
+      for (const [head, tail] of [
+        ['Traceback (most recent call last):\n  File "read.py", line 3\n', ''],
+        ['Error: ENOENT: no such file or directory\n', ''],
+        ['{"error": "permission denied", "detail": ', '}'],
+      ] as const) {
+        const text = fill(head, tail, length);
+        expect(text.length).toBe(length);
+        const r = run({ output: answer, toolCalls: call(text) });
+        expect(r.skipped, `${length} ${head.slice(0, 12)}`).toBeUndefined();
+        expect(r.passed, `${length} ${head.slice(0, 12)}`).toBe(false);
+        expect(r.message).toContain('Cited but never read: src/net/retry-policy.ts');
+      }
+    }
+  });
+
   it('a result whose failure cannot be read (a getter or a proxy that throws) leaves the rule not judged, and says so, wherever it stands', () => {
     // Values of an embedder's own, which the writer writes without visiting what throws. A request carries neither.
     class Result {
@@ -182,7 +213,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
   it('indexes up to 500,000 identifiers: a run whose reads name more than 50,000 is judged, and one that names more than 500,000 is not', () => {
     expect(MAX_GROUND_TOKENS).toBe(500_000);
     // What the rule says it reads, and the version that says its answers moved.
-    expect(groundedInReads.description).toContain("It reads the tool outputs of a run's first 500 calls up to 1,048,576 characters in all, as each is written out, any one output among them, and indexes up to 500,000 identifiers from what it reads; past either, or where a call's output or a successful call's input cannot be written out as text, it is not judged, for the same reason");
+    expect(groundedInReads.description).toContain("It reads the tool outputs of a run's first 500 calls up to 1,048,576 characters in all, as each is written out, any one output among them, and indexes up to 500,000 identifiers from what it reads; past either, or where a call's output or a successful call's input cannot be written out as text, or whether a call failed cannot be read from its result, it is not judged, for the same reason");
     expect(groundedInReads.version).toBe(3);
     /** `n` distinct paths of three parts in the inputs of `calls` successful calls: each indexes five identifiers (the path, its fold, its two trailing suffixes, and the fold of the longer). */
     const naming = (n: number, calls: number): ToolCallRecord[] => {
