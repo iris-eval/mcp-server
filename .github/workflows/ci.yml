@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Once a day on main's head: the run that adds the macOS cells which gate no
+  # merge (each matrix below says which). A pull request and each push to main
+  # run the two macOS checks a merge needs, and leave the rest to this run.
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
 
 # Top-level least-privilege default. Individual jobs override when they
 # need more (e.g., security-exposure declares contents:read; no job in
@@ -215,9 +221,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         driver: [native, node]
         node-version: ['22.13.0', 24]
         exclude:
@@ -305,9 +312,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: [22, 24]
         exclude:
           # The node-gyp that ships with Node 22's npm 10 cannot identify the
@@ -452,9 +460,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -685,9 +694,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: ['22.13.0', 24]
     defaults:
       run:
@@ -751,9 +761,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Windows, and every push to main runs both.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Windows, and the daily run on
+        # main's head runs both.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-latest","windows-latest"]' || '["windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -1187,8 +1198,9 @@ jobs:
   # installed for WebKit, so there is no apt step here.
   e2e-webkit:
     name: e2e (webkit, macOS)
-    # Not a required check, and macOS runners are scarce: every push to main runs it.
-    if: github.event_name != 'pull_request'
+    # Not a required check, and macOS runners are scarce: the daily run on main's
+    # head runs it.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     # The same bound as e2e, for the same reason: a cache miss downloads the
     # browser from Playwright's server.
@@ -1512,9 +1524,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: [22, 24]
     defaults:
       run:
