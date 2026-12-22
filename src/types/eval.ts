@@ -631,9 +631,12 @@ export interface Provenance {
     /**
      * The version of the calibration table the confidence label was read
      * from (src/eval/published-calibration.ts, `version`). A read re-derives
-     * the label only under that same table; a row stamped under another
-     * table, or before this field existed, reads back without a label and
-     * with a note saying why, rather than silently taking today's.
+     * the label only under that same table, which this build carries for
+     * every table a release has shipped since 0.20.0
+     * (src/eval/calibration-history.ts), so a later table does not change a
+     * stored label. A row stamped under a table this build does not carry,
+     * or before this field existed, reads back without a label and with a
+     * note saying why, rather than silently taking today's.
      */
     calibration?: string;
     /**
