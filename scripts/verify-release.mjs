@@ -24,24 +24,29 @@
  *                install yet)
  *   F6 install   `npx -y <package>@<version> --self-test` passes in an empty directory
  *                with a scratch home
+ *   F7 demo      the README's first command, `npx -y <package>@<version> --demo`, in an
+ *                empty directory with a scratch home: the dashboard answers as the demo at
+ *                this version, its Failures query returns failures, and (on Linux) the
+ *                first run opens the dashboard's address
  *
  * Usage:
  *   node scripts/verify-release.mjs                # the version in package.json
  *   node scripts/verify-release.mjs --version 0.13.0
- *   node scripts/verify-release.mjs --skip-install # F1–F5 only
+ *   node scripts/verify-release.mjs --skip-install # F1–F5 only (no F6, no F7)
  *   node scripts/verify-release.mjs --latest       # the version npm's `latest` names
  *                                                  # (release-surfaces.yml, daily)
  *
  * Every row prints ✓ or ✗ with what it read; the exit code is 1 if any row
- * is ✗. Nothing here writes anywhere but a temp directory for F6.
+ * is ✗. Nothing here writes anywhere but a temp directory for F6 and F7.
  */
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -230,6 +235,126 @@ if (skipInstall) {
     row('F6 install', pass && versionLine === version, `npx ${npmPackage}@${version} --self-test → exit ${r.status}, self-test v${versionLine ?? '?'}`);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+// F7 — the README's first command serves a failure
+if (skipInstall) {
+  row('F7 demo', true, 'skipped (--skip-install)');
+} else {
+  const [ok, detail] = await demoRow();
+  row('F7 demo', ok, detail);
+}
+
+/*
+ * `npx <package>@<version> --demo` is the first command the README gives, so
+ * the release is read through it as a newcomer meets it: an empty directory,
+ * a scratch Iris home (the demo keeps its database and its first-run
+ * preferences there), a port nothing else holds. It passes when the dashboard
+ * answers as the demo at this version and the Failures page's own query
+ * returns failures. On Linux a stand-in xdg-open on PATH records what the
+ * first run opens, with CI unset, since CI=true turns the opener off
+ * (src/preferences.ts). Elsewhere the opener would open this machine's own
+ * browser, so it is off and the row says so.
+ */
+async function demoRow() {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-verify-demo-'));
+  const home = join(dir, 'home');
+  const opened = join(dir, 'opened.txt');
+  const linux = process.platform === 'linux';
+  const env = { ...process.env, IRIS_HOME: home };
+  // Inherited, these would point the demo at the caller's database or port.
+  delete env.IRIS_DB_PATH;
+  delete env.IRIS_DASHBOARD_PORT;
+  delete env.CI;
+  if (linux) {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'xdg-open'), `#!/bin/sh\nprintf '%s\\n' "$1" >> "${opened}"\n`, { mode: 0o755 });
+    env.PATH = `${bin}:${env.PATH}`;
+  } else {
+    env.IRIS_NO_AUTO_LAUNCH = '1';
+  }
+  const port = await freePort();
+  const base = `http://localhost:${port}`;
+  const argv = ['-y', `${npmPackage}@${version}`, '--demo', '--dashboard-port', String(port)];
+  const child =
+    process.platform === 'win32'
+      ? spawn(['npx', ...argv].join(' '), { cwd: dir, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn('npx', argv, { cwd: dir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  child.stdout.on('data', (d) => (said += d));
+  child.stderr.on('data', (d) => (said += d));
+  const exited = new Promise((done) => child.once('exit', (code) => done(code)));
+  let ended = null;
+  exited.then((code) => (ended = code));
+  try {
+    const health = await poll(async () => {
+      const res = await fetch(`${base}/api/v1/health`);
+      return res.ok ? res.json() : null;
+    }, 240_000, () => ended !== null);
+    if (!health) {
+      const last = said.trim().split('\n').pop() ?? '';
+      return [false, ended !== null ? `npx … --demo exited ${ended} before it answered: ${last}` : `nothing answered on ${base}/api/v1/health within 240 s`];
+    }
+    const listed = await getJson(`${base}/api/v1/failures`);
+    const failures = Array.isArray(listed?.failures) ? listed.failures.length : 0;
+    let opener = 'the opener is off here (it would open this machine\'s browser)';
+    let openerOk = true;
+    if (linux) {
+      const first = await poll(async () => (existsSync(opened) ? readFileSync(opened, 'utf-8').split('\n')[0].trim() || null : null), 10_000);
+      openerOk = first === base;
+      opener = first ? `the first run opened ${first}` : 'the first run opened nothing';
+    }
+    const ok = health.mode === 'demo' && health.version === version && failures > 0 && openerOk;
+    return [ok, `npx ${npmPackage}@${version} --demo → health mode ${health.mode}, v${health.version}; /api/v1/failures lists ${failures}; ${opener}`];
+  } catch (err) {
+    return [false, `could not read the demo on ${base}: ${err.message}`];
+  } finally {
+    stopTree(child);
+    await Promise.race([exited, new Promise((done) => setTimeout(done, 10_000))]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+}
+
+/** A port the OS just handed out and nothing holds. */
+function freePort() {
+  return new Promise((done, fail) => {
+    const s = createServer();
+    s.on('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+}
+
+/** `read()` until it gives a value, the time runs out, or `gaveUp()` says stop. Errors while it starts count as not yet. */
+async function poll(read, ms, gaveUp = () => false) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && !gaveUp()) {
+    try {
+      const got = await read();
+      if (got) return got;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+  return null;
+}
+
+/** npx starts the server as a child of its own: end the whole tree. */
+function stopTree(child) {
+  if (child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      child.kill('SIGTERM');
+    }
   }
 }
 
