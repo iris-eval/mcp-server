@@ -2,7 +2,7 @@
 title: "Self-Calibrating Eval: The End of Manual Threshold Tuning"
 description: "Static eval thresholds break over time. Self-calibrating eval is the pattern where the system monitors its own scoring distribution and recommends adjustments — always human-approved."
 date: 2026-03-31
-updated: 2026-09-03
+updated: 2026-12-21
 seoTitle: "Self-Calibrating Eval: Adaptive Thresholds"
 seoDescription: "Static eval thresholds break over time. Self-calibrating eval monitors its own scoring distribution and recommends adjustments — always human-approved."
 author: Ian Parent
@@ -84,6 +84,8 @@ Adaptive cruise control monitors the environment — distance to the car ahead, 
 Self-calibrating eval works the same way. The system monitors the scoring environment and adjusts its recommendations. But you set the quality bar. You approve every change. The eval system helps you maintain your standards in a shifting environment — it doesn't decide what those standards should be.
 
 ## Where This Is Going
+
+> **Editor's note (2026-12):** Where this went. Iris now answers the advisor's first question, whether a rule's failure rate really moved, with evidence. A CUSUM per agent and rule marks the evaluation at which a rule's fail rate crossed its alarm line, and reports it without gating. The dashboard's change banner compares two windows with both denominators and a 95% interval on the difference; `compare_runs` does the same for two runs, and `evaluate_runs` re-scores a run under the current rules, so a rule change is measured apart from the agent. At twenty of your own labels on a rule's fires, that rule's precision on your traffic is the one its verdicts use. Proposing the new threshold is not built: choosing it stays with you, with that evidence in front of you.
 
 Iris currently detects eval drift through scoring patterns — every eval result is persisted with a timestamp, and the dashboard surfaces trends over time. When your scores trend downward over the past 7 days, you can see it. The scoring distribution data that makes self-calibrating eval possible is already being collected.
 
