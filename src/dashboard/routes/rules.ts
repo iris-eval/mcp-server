@@ -16,6 +16,7 @@ import { schemaTimeForEvaluation, schemaTimeForRequest } from '../../eval/schema
 import { replacedRulesWarning, unregisterReplaced } from '../../tools/deploy-rule.js';
 import { strictBody } from '../validation.js';
 import { costContextOf } from '../../eval/cost-basis.js';
+import { withoutNulls } from '../../eval/without-nulls.js';
 import { validationErrorBody } from '../../utils/validation-errors.js';
 import { nestsDeeperThanEvaluated } from '../../utils/element-count.js';
 
@@ -404,13 +405,15 @@ async function previewRule(
   const readsCalls = (rule.needs ?? []).includes('tool_calls');
 
   for (const trace of traceResult.traces) {
-    if (trace.output === undefined) {
+    // The store reads an output a trace was logged without back as null (without-nulls.ts).
+    if (trace.output === undefined || trace.output === null) {
       wouldSkip++;
       continue;
     }
     // A trace that arrived over OTLP stores its calls as TOOL spans and no tool_calls, and a page of traces does not carry spans: one indexed read for such a trace, and only for a rule that reads the calls.
     const spans = readsCalls && (trace.tool_calls === undefined || trace.tool_calls.length === 0) ? (trace.spans ?? (await storage.getSpansByTraceId(tenantId, trace.trace_id))) : trace.spans;
-    const context = {
+    // Read as the engine reads a call: a field the trace was logged without, which the store gives back as null, is not sent.
+    const context = withoutNulls({
       output: trace.output,
       input: trace.input,
       /*
@@ -425,7 +428,7 @@ async function previewRule(
       ...costContextOf(trace),
       tokenUsage: trace.token_usage,
       regexBudget,
-    };
+    });
     /*
      * The rule is called here without an evaluation, so the measure the
      * engine takes before its first rule is taken here, of what the rule is

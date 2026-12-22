@@ -27,6 +27,7 @@ import { readStructured, spanInOutput, type StructuredOutput } from './text/stru
 import { toolsHash } from './catalogue.js';
 import { buildProvenance, configHash, deriveCoverage, judgedAlike, rulesetHash } from './verdict.js';
 import { evidenceOf } from './evidence.js';
+import { withoutNulls } from './without-nulls.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
 import { answersTheAsk } from './rules/relevance.js';
 import { agentModelOf } from './llm-judge/family.js';
@@ -913,8 +914,13 @@ export class EvalEngine {
     // treated as running the shipped defaults: a threshold is the
     // deployment's only when something recorded that the deployment set it.
     const fileKeys = new Set(this.criticalityOverrides?.configuredThresholdKeys ?? []);
+    /*
+     * A field set to null is a field not sent (without-nulls.ts). The store
+     * reads a field a trace was logged without back as null, so a trace
+     * scored again from it is read as it was when it came in.
+     */
     let call: EvalContext = {
-      ...context,
+      ...withoutNulls(context),
       ...(this.ruleThresholds || this.criticalityOverrides?.validateToolArguments === false
         ? {
             customConfig: {
