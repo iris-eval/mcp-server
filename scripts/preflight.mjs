@@ -4,8 +4,9 @@
  *
  * By default it runs the fast ones, in a few minutes: the claims and render
  * checks, lint, the type checks, the dashboard's and the website's checks
- * when the branch touches them, and the test files the branch adds or
- * changes. CI then runs everything, in parallel, in about eleven minutes.
+ * when the branch touches them, and the test files the change reaches: those
+ * that import a changed file and those that read one as text. CI then runs
+ * everything, in parallel, in about eleven minutes.
  *
  * Not the whole suite, and not every test a change reaches: on a Windows
  * desktop the suite takes 12 minutes (most of it starting git and node
@@ -33,9 +34,9 @@
  * when a job is neither.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -174,17 +175,52 @@ export function stepsFor(full, changed) {
   return STEPS.filter((s) => s.fast === true || prefixes(s).some((p) => changed.some((f) => f.startsWith(p))));
 }
 
+/** A test file of the root suite; the other folders run under their own CI jobs. */
+const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+
+/**
+ * The tests that read a changed file as text. vitest's import graph sees what
+ * a test imports, not what it reads, so a test that holds a page's sentence
+ * word for word (tests/site-says-what-the-code-does.test.ts reads
+ * website/src/app/proof/page.tsx) was left to CI, and CI failed it. A test is
+ * taken to read each file or folder it names in a string, from the
+ * repository's root or from its own folder, that exists or that the change
+ * deletes; a change to that file, or under that folder, reaches it. A path a
+ * test builds from parts is not seen.
+ */
+export function readersOf(changed, tests, readText, exists) {
+  const named = (test) => {
+    const found = new Set();
+    for (const [, lit] of readText(test).matchAll(/['"`]((?:\.{1,2}\/)*[\w.@[\]-]+(?:\/[\w.@[\]-]+)*)\/?['"`]/g)) {
+      if (!lit.includes('/') && !/\.\w+$/.test(lit)) continue;
+      const at = [posix.join(posix.dirname(test), lit)];
+      if (!/^\.{1,2}\//.test(lit)) at.push(posix.normalize(lit));
+      for (const p of at) if (p !== '.' && !p.startsWith('../') && (exists(p) || changed.includes(p))) found.add(p);
+    }
+    return found;
+  };
+  return tests.filter((test) => {
+    const paths = [...named(test)];
+    return changed.some((f) => paths.some((n) => f === n || f.startsWith(`${n}/`)));
+  });
+}
+
 /**
  * The root-suite test files the fast run executes: every file the change
- * reaches when there are at most REACHED_CAP of them, else only the
- * branch's own test files. Returns the files and a sentence saying which.
+ * reaches by import when there are at most REACHED_CAP of them, else only the
+ * branch's own test files; and, either way, the files that read a changed file
+ * as text (readersOf), which are few and quick. Returns the files and a
+ * sentence saying which.
  */
-export function testsToRun(reached, own) {
-  const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+export function testsToRun(reached, own, readers = []) {
   const mine = own.filter(rootSuite);
-  const all = [...new Set([...reached.filter(rootSuite), ...mine])].sort();
-  if (all.length <= REACHED_CAP) return { files: all, why: `${all.length} test file(s) this change reaches` };
-  return { files: mine, why: `this change reaches ${all.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}; CI runs the rest` };
+  const graph = [...new Set([...reached.filter(rootSuite), ...mine])];
+  const base = graph.length <= REACHED_CAP ? graph : mine;
+  const more = [...new Set(readers.filter(rootSuite))].filter((f) => !base.includes(f));
+  const files = [...base, ...more].sort();
+  const reading = more.length ? `, and ${more.length} more that read a changed file` : '';
+  if (graph.length <= REACHED_CAP) return { files, why: `${graph.length} test file(s) this change reaches${reading}` };
+  return { files, why: `this change reaches ${graph.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}${reading}; CI runs the rest` };
 }
 
 function main(scratch) {
@@ -215,12 +251,15 @@ function main(scratch) {
   const changed = git(['diff', '--name-only', `${base}...HEAD`]).split('\n').filter(Boolean);
   // The tests the change reaches (vitest's own import graph), capped; the dashboard runs its own, and the excluded folders run in their own CI jobs.
   let testFiles = [];
-  if (!full && changed.some((f) => /\.(ts|tsx|mts|mjs|js|json)$/.test(f))) {
-    const listed = spawnSync(`npx vitest list --filesOnly --changed ${base}`, { cwd: root, shell: true, encoding: 'utf-8' });
+  if (!full && changed.length) {
+    const code = changed.some((f) => /\.(ts|tsx|mts|mjs|js|json)$/.test(f));
+    const listed = code ? spawnSync(`npx vitest list --filesOnly --changed ${base}`, { cwd: root, shell: true, encoding: 'utf-8' }) : { status: 0, stdout: '' };
     const reached = listed.status === 0 ? listed.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
-    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))));
+    const suite = git(['ls-files', 'tests']).split('\n').filter(rootSuite);
+    const readers = readersOf(changed, suite, (t) => readFileSync(join(root, t), 'utf-8'), (p) => existsSync(join(root, p)));
+    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers);
     testFiles = chosen.files;
-    process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own ${chosen.files.length} test file(s)`}\n`);
+    if (code || testFiles.length) process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own and the ones that read a changed file, ${chosen.files.length} test file(s)`}\n`);
   }
   const steps = stepsFor(full, changed).filter((s) => !(s.run?.includes(TEST_FILES) && testFiles.length === 0));
   const started = Date.now();
