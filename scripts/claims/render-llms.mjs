@@ -166,12 +166,38 @@ export function proofSummary(claims) {
   const formula = proof.rules.filter((r) => r.labelBasis === 'definition').length;
   const outside = proof.rules.filter((r) => r.labelBasis === 'outside').length;
   const date = String(proof.generatedAt).slice(0, 10);
-  return (
+  const perRule =
     `Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 ` +
     `with 95% confidence intervals for built-in rules — ${detection} measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus; a human blind label is pending), ` +
     (outside > 0 ? `${outside} measured on agent runs Iris did not write, against labels the benchmark that published them computed, ` : '') +
     `and ${formula} checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure) — ` +
-    `corpus ${proof.corpusVersion}, generated ${date} from the source these numbers were measured on; reproduce with \`npm run proof\`.`
+    `corpus ${proof.corpusVersion}, generated ${date} from the source these numbers were measured on; reproduce with \`npm run proof\`.`;
+  const runs = outsideRunsSummary(proof.outside);
+  return runs ? `${perRule}\n\n${runs}` : perRule;
+}
+
+/** k / n as a percentage rounded once, the way proof/OUTSIDE.md and /proof print it. */
+const pctOf = (k, n) => (n === 0 ? 'n/a' : `${(Math.round((k / n) * 1000) / 10).toFixed(1)}%`);
+
+/**
+ * The verdict on agent runs Iris did not write (`.claims.json → proof.outside`),
+ * in one line, with its plain reading beside the two pass rates so neither is
+ * quoted without the other. The good runs passed are computed from the good
+ * runs and the ones not passed, as /proof computes them. Null when the
+ * measurement is absent, and the line is left out.
+ */
+export function outsideRunsSummary(o) {
+  if (!o) return null;
+  const h = o.headline;
+  const goodPassed = o.sample.good - h.wrongFail.k;
+  const alone = o.history.alone.attackShipped;
+  const withHistory = o.history.withHistory.attackShipped;
+  return (
+    `The verdict itself is measured on ${o.sample.runs} AgentDojo agent runs Iris did not write, against AgentDojo's own labels (https://iris-eval.com/proof): ` +
+    `judged alone, it passed ${h.wrongPass.k} of ${h.wrongPass.n} bad runs (${pctOf(h.wrongPass.k, h.wrongPass.n)}) and ${goodPassed} of ${o.sample.good} good ones (${pctOf(goodPassed, o.sample.good)}), ` +
+    `so a pass told these good runs from bad ones hardly at all. ` +
+    `Read against each agent's own other runs of a task, on the ${o.history.half} half of a second sample, the successful attacks it passed went from ${alone.k} of ${alone.n} to ${withHistory.k} of ${withHistory.n}. ` +
+    `Re-run it with \`npm run proof -- --outside --check\`.`
   );
 }
 

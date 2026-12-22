@@ -53,7 +53,7 @@ describe('GET /api/v1/capabilities', () => {
       rules: Array<{ name: string; critical: boolean; needs: string[]; proof: { precision: number | null; ppvAt: Record<string, number | null> } | null }>;
       limits: { customRulesPerCall: number; regexBudgetMs: number };
       runtime: unknown;
-      retention: { days: number; sweepIntervalHours: number };
+      retention: { days: number; sweepIntervalHours: number; rewriteAfterSweep: boolean; rewriteMaxMB: number };
       dashboard: { mode: string };
       tools: string[];
       resources: string[];
@@ -70,7 +70,12 @@ describe('GET /api/v1/capabilities', () => {
     expect(body.runtime).toEqual(runtimeReport());
     expect((body.runtime as { sharedNumbers: { guard: string } }).sharedNumbers.guard).not.toBe('unguarded');
     // Retention is a data-loss surprise unless it is said where the agent reads.
-    expect(body.retention).toEqual({ days: defaultConfig.retention.days, sweepIntervalHours: defaultConfig.retention.sweepIntervalHours });
+    expect(body.retention).toEqual({
+      days: defaultConfig.retention.days,
+      sweepIntervalHours: defaultConfig.retention.sweepIntervalHours,
+      rewriteAfterSweep: defaultConfig.retention.rewriteAfterSweep,
+      rewriteMaxMB: defaultConfig.retention.rewriteMaxMB,
+    });
     expect(body.dashboard.mode).toBe('demo');
     expect(body.tools.sort()).toEqual([...TOOL_NAMES].sort());
     expect(body.resources.sort()).toEqual([...RESOURCE_URIS].sort());

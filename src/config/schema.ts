@@ -116,7 +116,7 @@ export const configFileSchema = z.strictObject({
       asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'a date as YYYY-MM-DD').optional(),
     })
     .optional(),
-  retention: z.strictObject({ days: nonNegativeInt.optional(), sweepIntervalHours: nonNegative.optional() }).optional(),
+  retention: z.strictObject({ days: nonNegativeInt.optional(), sweepIntervalHours: nonNegative.optional(), rewriteAfterSweep: z.boolean().optional(), rewriteMaxMB: nonNegative.optional() }).optional(),
   notify: z
     .strictObject({
       webhook: z

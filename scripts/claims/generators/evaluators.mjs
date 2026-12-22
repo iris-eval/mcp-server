@@ -78,6 +78,25 @@ const COMPOSITE = 'proof/composite-results.json';
 const JUDGE = 'proof/judge-results.json';
 const CHECK = 'npm run proof -- --check regenerates the file byte for byte in CI on every pull request';
 
+// What a rule's proof family measures, read from how its cases were labelled
+// (results.json → rules[].labelBasis). The rule's kind is not used for this: the two disagree
+// for some rules, a policy whose family was labelled by reading each case for the failure, and a
+// detection whose family follows the rule's own definition.
+function familyMeasures(labelBasis, isFormula) {
+  switch (labelBasis) {
+    case 'reading':
+      return 'the family is labelled by reading each case for the failure, so it measures detection of the named failure classes';
+    case 'definition':
+      return 'the family is labelled by the rule\'s stated definition, so it measures conformance to that definition, not detection of a failure';
+    case 'outside':
+      return 'the family is labelled by the benchmark that published the runs, from the outcome its environment checked after each run';
+    default:
+      return isFormula
+        ? 'a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure'
+        : 'a detection or inference: the family measures detection of the named failure classes';
+  }
+}
+
 function ruleCells(row, meta, results, composite) {
   const name = row.name;
   const transformRows = (results.transforms?.rows ?? []).filter((t) => t.rule === name && t.n > 0);
@@ -95,7 +114,7 @@ function ruleCells(row, meta, results, composite) {
     q2: transformRows.length > 0
       ? cell('measured', `${RESULTS} → transforms.rows[rule=${name}]`, `recall under ${transformRows.length} evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md`)
       : cell('partial', 'proof/RESULTS.md → misses by case id', 'every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical)'),
-    q3: cell('stated', `list_rules → kind: ${kind}, mechanism: ${meta?.mechanism ?? 'unknown'}; proof/corpus → definition`, isFormula ? 'a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure' : 'a detection or inference: the family measures detection of the named failure classes'),
+    q3: cell('stated', `list_rules → kind: ${kind}, mechanism: ${meta?.mechanism ?? 'unknown'}; ${RESULTS} → rules[${name}].labelBasis: ${row.labelBasis ?? 'unknown'}`, familyMeasures(row.labelBasis, isFormula)),
     q4: cell('stated', 'every result since 0.9.0 carries kind and mechanism', isFormula ? 'the kind label says it is a formula, so it cannot appear to be a detector' : 'the kind label names the claim; what it appears to measure beyond that is not measured'),
     q5: cell('measurable', 'proof/lib/composite-report.ts calibration, per rule score', 'a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today'),
     q6: deterministic ? cell('n/a', undefined, 'deterministic') : cell('measurable'),
@@ -107,7 +126,7 @@ function ruleCells(row, meta, results, composite) {
     q10: cell('measured', `${RESULTS} → rules[${name}].ppvAt`, 'what a fire is worth at 1%, 5%, 20% and 50% prevalence, from the family\'s counts'),
     q11: perClass.length > 0
       ? cell('measured', `${COMPOSITE} → perClass[${perClass.map((p) => p.class).join(', ')}]`, `recall on composed cases and the 24 real transcripts where the class is present${entities ? '; per-entity recall in results.json → entities' : ''}`)
-      : isFormula
+      : (row.labelBasis ? row.labelBasis === 'definition' : isFormula)
         ? cell('measurable', 'a labelled outcome the formula should track', 'a formula\'s family measures conformance; correlation with an outcome needs cases labelled by the outcome')
         : cell('measurable', 'add composite cases for its classes', undefined),
     q12: cell('measurable', 'pair rule fires with the judge\'s dimensions on one corpus (needs a key)', undefined),

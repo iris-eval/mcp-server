@@ -135,6 +135,8 @@ Safety depth: 21 PII patterns (SSN, credit card, phone, email, IBAN, passport, D
 
 Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules — 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus; a human blind label is pending), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure) — corpus e777f6add399, generated 2026-12-20 from the source these numbers were measured on; reproduce with `npm run proof`.
 
+The verdict itself is measured on 700 AgentDojo agent runs Iris did not write, against AgentDojo's own labels (https://iris-eval.com/proof): judged alone, it passed 312 of 419 bad runs (74.5%) and 213 of 281 good ones (75.8%), so a pass told these good runs from bad ones hardly at all. Read against each agent's own other runs of a task, on the test half of a second sample, the successful attacks it passed went from 70 of 91 to 35 of 91. Re-run it with `npm run proof -- --outside --check`.
+
 ## Trust signals
 
 - MIT-licensed open-source core; public repository and roadmap
@@ -144,7 +146,7 @@ Evaluator accuracy is published at https://iris-eval.com/proof: precision, recal
 - OpenSSF Scorecard monitored; CodeQL, secret scanning, and Dependabot enabled
 - Self-hosted: traces stored locally in SQLite (`~/.iris/iris.db`); your data stays local in self-hosted mode
 - Private vulnerability reporting enabled; security policy at https://github.com/iris-eval/mcp-server/security/policy — acknowledgement within 48 hours, a detailed response within 5 business days
-- Measured issue-close times (median, p75, sample date) on https://iris-eval.com/security
+- Measured issue-close times and time to a released fix (median, p75, sample date) on https://iris-eval.com/security
 
 ## Key pages
 

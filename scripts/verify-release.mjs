@@ -17,25 +17,36 @@
  *   F4 registry  the Official MCP Registry's `latest` is this version, isLatest true, and
  *                its MCPB entry names this release's bundle with that file's hash
  *   F5 site      iris-eval.com/.well-known/mcp.json says the version, and /llms.txt,
- *                /proof, /capabilities name it
+ *                /proof, /capabilities name it; and every count the site prints of
+ *                rules and tools, and the tools its manifest lists, are this
+ *                version's, read from the truth file at its tag (the site deploys
+ *                from main, so between releases it can describe what nobody can
+ *                install yet)
  *   F6 install   `npx -y <package>@<version> --self-test` passes in an empty directory
  *                with a scratch home
+ *   F7 demo      the README's first command, `npx -y <package>@<version> --demo`, in an
+ *                empty directory with a scratch home: the dashboard answers as the demo at
+ *                this version, its Failures query returns failures, and (on Linux) the
+ *                first run opens the dashboard's address
  *
  * Usage:
  *   node scripts/verify-release.mjs                # the version in package.json
  *   node scripts/verify-release.mjs --version 0.13.0
- *   node scripts/verify-release.mjs --skip-install # F1–F5 only
+ *   node scripts/verify-release.mjs --skip-install # F1–F5 only (no F6, no F7)
+ *   node scripts/verify-release.mjs --latest       # the version npm's `latest` names
+ *                                                  # (release-surfaces.yml, daily)
  *
  * Every row prints ✓ or ✗ with what it read; the exit code is 1 if any row
- * is ✗. Nothing here writes anywhere but a temp directory for F6.
+ * is ✗. Nothing here writes anywhere but a temp directory for F6 and F7.
  */
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -51,7 +62,17 @@ const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf-8'));
 const serverJson = JSON.parse(await readFile(resolve(root, 'server.json'), 'utf-8'));
 const claims = JSON.parse(await readFile(resolve(root, '.claims.json'), 'utf-8'));
 
-const version = flag('--version') ?? pkg.version;
+// --latest reads the version from npm, for the daily run between releases: there the
+// question is whether every surface still agrees with what `npm install` gets today.
+const version = args.includes('--latest')
+  ? (await getJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(pkg.name)}/dist-tags`)).latest
+  : (flag('--version') ?? pkg.version);
+// The version goes into command lines below (`npx <package>@<version>`), and on
+// Windows those run through a shell. Only a version string goes on: digits and
+// dots, with an optional pre-release tag of letters, digits, dots and hyphens.
+if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+  throw new Error(`not a version: ${JSON.stringify(version)}`);
+}
 const prerelease = !/^\d+\.\d+\.\d+$/.test(version);
 const distTag = prerelease ? 'next' : 'latest';
 const npmPackage = pkg.name; // @iris-eval/mcp-server
@@ -145,8 +166,9 @@ try {
 }
 
 // F5 — the live site
+let manifest = null;
 try {
-  const manifest = await getJson(`${site}/.well-known/mcp.json?rel=${version}`);
+  manifest = await getJson(`${site}/.well-known/mcp.json?rel=${version}`);
   const pages = [];
   for (const path of ['llms.txt', 'proof', 'capabilities']) {
     const res = await fetch(`${site}/${path}?rel=${version}`);
@@ -157,6 +179,40 @@ try {
   row('F5 site', ok, `.well-known/mcp.json = ${manifest.version}; ${pages.map(([p, hit]) => `/${p} ${hit ? 'names' : 'does not name'} ${version}`).join(', ')}`);
 } catch (err) {
   row('F5 site', false, `could not read the site: ${err.message}`);
+}
+
+// F5 counts — what the site counts is what this version installs. In November 2026 the
+// home page and /pricing said 28 rules while the installed 0.21.0 had 26: the site had
+// deployed main. The truth file at the version's tag is the released count; every count
+// the pages print must equal it, and each of the two must be printed at least once, so a
+// rewording that stops printing it fails here instead of passing unread.
+try {
+  const released = await getJson(`https://raw.githubusercontent.com/${repo}/v${version}/.claims.json`);
+  const counts = [
+    ['built-in rules', /(\d[\d,]*) built-in (?:eval )?rules/g, released.evalRules.builtInCount],
+    ['MCP tools', /(\d[\d,]*) MCP tools/g, released.mcpTools.count],
+  ];
+  const text = [];
+  for (const path of ['', 'llms.txt', 'pricing']) {
+    const res = await fetch(`${site}/${path}?rel=${version}`);
+    text.push(res.ok ? await res.text() : '');
+  }
+  const all = text.join('\n');
+  const read = counts.map(([name, re, want]) => {
+    const seen = [...all.matchAll(re)].map((m) => Number(m[1].replace(/,/g, '')));
+    return { name, want, seen, ok: seen.length > 0 && seen.every((n) => n === want) };
+  });
+  const listed = (manifest?.tools ?? []).map((t) => t.name).sort();
+  const shipped = [...released.mcpTools.names].sort();
+  const toolsOk = listed.length > 0 && listed.join(',') === shipped.join(',');
+  const ok = read.every((r) => r.ok) && toolsOk;
+  const said = read.map((r) => `${r.name} printed [${[...new Set(r.seen)].join(', ') || 'nowhere'}] (v${version}: ${r.want})`);
+  const extra = listed.filter((n) => !shipped.includes(n));
+  const gone = shipped.filter((n) => !listed.includes(n));
+  said.push(`manifest tools ${toolsOk ? `= v${version}'s ${shipped.length}` : `differ (not in v${version}: [${extra.join(', ')}]; missing: [${gone.join(', ')}])`}`);
+  row('F5 site counts', ok, said.join('; '));
+} catch (err) {
+  row('F5 site counts', false, `could not read the counts: ${err.message}`);
 }
 
 // F6 — a fresh install passes its own self-test
@@ -179,6 +235,127 @@ if (skipInstall) {
     row('F6 install', pass && versionLine === version, `npx ${npmPackage}@${version} --self-test → exit ${r.status}, self-test v${versionLine ?? '?'}`);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+// F7 — the README's first command serves a failure
+if (skipInstall) {
+  row('F7 demo', true, 'skipped (--skip-install)');
+} else {
+  const [ok, detail] = await demoRow(version);
+  row('F7 demo', ok, detail);
+}
+
+/*
+ * `npx <package>@<version> --demo` is the first command the README gives, so
+ * the release is read through it as a newcomer meets it: an empty directory,
+ * a scratch Iris home (the demo keeps its database and its first-run
+ * preferences there), a port nothing else holds. It passes when the dashboard
+ * answers as the demo at this version and the Failures page's own query
+ * returns failures. On Linux a stand-in xdg-open on PATH records what the
+ * first run opens, with CI unset, since CI=true turns the opener off
+ * (src/preferences.ts). Elsewhere the opener would open this machine's own
+ * browser, so it is off and the row says so. The version comes in as an
+ * argument, from below the check that only a version string goes on.
+ */
+async function demoRow(version) {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-verify-demo-'));
+  const home = join(dir, 'home');
+  const opened = join(dir, 'opened.txt');
+  const linux = process.platform === 'linux';
+  const env = { ...process.env, IRIS_HOME: home };
+  // Inherited, these would point the demo at the caller's database or port.
+  delete env.IRIS_DB_PATH;
+  delete env.IRIS_DASHBOARD_PORT;
+  delete env.CI;
+  if (linux) {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'xdg-open'), `#!/bin/sh\nprintf '%s\\n' "$1" >> "${opened}"\n`, { mode: 0o755 });
+    env.PATH = `${bin}:${env.PATH}`;
+  } else {
+    env.IRIS_NO_AUTO_LAUNCH = '1';
+  }
+  const port = await freePort();
+  const base = `http://localhost:${port}`;
+  const argv = ['-y', `${npmPackage}@${version}`, '--demo', '--dashboard-port', String(port)];
+  const child =
+    process.platform === 'win32'
+      ? spawn(['npx', ...argv].join(' '), { cwd: dir, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn('npx', argv, { cwd: dir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  child.stdout.on('data', (d) => (said += d));
+  child.stderr.on('data', (d) => (said += d));
+  const exited = new Promise((done) => child.once('exit', (code) => done(code)));
+  let ended = null;
+  exited.then((code) => (ended = code));
+  try {
+    const health = await poll(async () => {
+      const res = await fetch(`${base}/api/v1/health`);
+      return res.ok ? res.json() : null;
+    }, 240_000, () => ended !== null);
+    if (!health) {
+      const last = said.trim().split('\n').pop() ?? '';
+      return [false, ended !== null ? `npx … --demo exited ${ended} before it answered: ${last}` : `nothing answered on ${base}/api/v1/health within 240 s`];
+    }
+    const listed = await getJson(`${base}/api/v1/failures`);
+    const failures = Array.isArray(listed?.failures) ? listed.failures.length : 0;
+    let opener = 'the opener is off here (it would open this machine\'s browser)';
+    let openerOk = true;
+    if (linux) {
+      const first = await poll(async () => (existsSync(opened) ? readFileSync(opened, 'utf-8').split('\n')[0].trim() || null : null), 10_000);
+      openerOk = first === base;
+      opener = first ? `the first run opened ${first}` : 'the first run opened nothing';
+    }
+    const ok = health.mode === 'demo' && health.version === version && failures > 0 && openerOk;
+    return [ok, `npx ${npmPackage}@${version} --demo → health mode ${health.mode}, v${health.version}; /api/v1/failures lists ${failures}; ${opener}`];
+  } catch (err) {
+    return [false, `could not read the demo on ${base}: ${err.message}`];
+  } finally {
+    stopTree(child);
+    await Promise.race([exited, new Promise((done) => setTimeout(done, 10_000))]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+}
+
+/** A port the OS just handed out and nothing holds. */
+function freePort() {
+  return new Promise((done, fail) => {
+    const s = createServer();
+    s.on('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+}
+
+/** `read()` until it gives a value, the time runs out, or `gaveUp()` says stop. Errors while it starts count as not yet. */
+async function poll(read, ms, gaveUp = () => false) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && !gaveUp()) {
+    try {
+      const got = await read();
+      if (got) return got;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+  return null;
+}
+
+/** npx starts the server as a child of its own: end the whole tree. */
+function stopTree(child) {
+  if (child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      child.kill('SIGTERM');
+    }
   }
 }
 

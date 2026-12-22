@@ -52,6 +52,7 @@ import type {
   LabelTallyRow,
   RuleFireStat,
   VerdictLabel,
+  FileRewrite,
 } from '../types/query.js';
 import type { Trace, Span, TraceCapture } from '../types/trace.js';
 import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence } from '../types/eval.js';
@@ -3599,6 +3600,78 @@ export class SqliteAdapter implements IStorageAdapter {
     await this.eraseFromFile(true);
   }
 
+  /**
+   * Rewrite iris.db from the rows it keeps, then copy the log into it and
+   * empty it (#758): what the retention sweep runs after it deleted rows
+   * (src/retention.ts, retention.rewriteAfterSweep).
+   *
+   * secure_delete zeroes a row where it is when it is deleted. But SQLite's
+   * b-tree moves rows between pages as pages fill and empty, and a page a
+   * row left can keep the old copy in its unused space, readable with
+   * `strings`, for as long as that page holds other rows. No delete reaches
+   * that copy. VACUUM builds the file again from the live rows, so no
+   * such copy is carried over, and the TRUNCATE checkpoint after it puts the
+   * rebuilt pages over the old ones and empties iris.db-wal.
+   *
+   * It runs once the store's own background writes are done (the index
+   * build, the risk fill, a merge the sweep owed), on the checkpoint
+   * worker's connection, so the event loop is free while it runs. It holds
+   * the write lock from start to end and counts as a TRUNCATE in flight
+   * (checkpointer.ts, vacuum), so every write of this process that waits
+   * for a TRUNCATE (log_trace, an ingest batch, delete_trace, the
+   * background steps) waits for it the same way, off the event loop, and
+   * cannot time out on the lock. A writer that does not wait there, another
+   * process or the judge's spend ledger, waits in its busy handler, at most
+   * BUSY_TIMEOUT_MS: retention.rewriteMaxMB is set from what a rewrite
+   * takes, so that one ends well inside that. Without a worker, it runs on
+   * this connection and holds the event loop for its length, as the
+   * upgrade's copy does without one.
+   *
+   * VACUUM keeps a rowid where the table has an INTEGER PRIMARY KEY or an
+   * index, and every rowid table here has one or the other (a test reads
+   * the schema for it), so the rowids the search index walks are the same
+   * after it.
+   */
+  async rewriteFile(maxBytes: number): Promise<FileRewrite> {
+    if (this.dbPath === ':memory:') return { rewritten: false, reason: 'in-memory' };
+    if (this.closing) return { rewritten: false, reason: 'closing' };
+    const bytes = this.fileBytes();
+    if (bytes > maxBytes) return { rewritten: false, reason: 'over-size', bytes };
+    return this.tracked(this.rewriteNow(bytes));
+  }
+
+  private async rewriteNow(bytesBefore: number): Promise<FileRewrite> {
+    const began = performance.now();
+    while (this.filterIndex || this.readPaths || this.searchBuild || this.merging || this.riskFill) await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill]);
+    this.ensureCheckpointer();
+    const worker = this.checkpointer;
+    const onWorker = worker !== undefined && (await worker.whenStarted()) && worker.active;
+    if (this.closing) return { rewritten: false, reason: 'closing' };
+    let on: 'worker' | 'connection' = 'connection';
+    if (onWorker) {
+      try {
+        await worker.vacuum();
+        on = 'worker';
+      } catch (err) {
+        // Refused there: thrown as SQLite said it. A worker that stopped mid-way rolled its VACUUM back, and this connection runs it instead.
+        if (worker.active) throw err;
+      }
+    }
+    if (on === 'connection') {
+      // After any TRUNCATE in flight (insertTraces says why).
+      while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
+      this.db.exec('VACUUM');
+    }
+    const logEmptied = await this.eraseFromFile(true);
+    return { rewritten: true, ms: performance.now() - began, bytesBefore, bytesAfter: this.fileBytes(), on, logEmptied };
+  }
+
+  /** The file's size as this connection reads it: its pages times the page size. */
+  private fileBytes(): number {
+    const out = this.db.pragma('page_count') as Array<{ page_count: number }> | { page_count: number };
+    return Number((Array.isArray(out) ? out[0] : out).page_count) * this.pageBytes();
+  }
+
   async deleteTrace(tenantId: TenantId, traceId: string): Promise<boolean> {
     assertTenant(tenantId);
     // Tenant-scoped: a trace id owned by a different tenant is
@@ -3649,9 +3722,11 @@ export class SqliteAdapter implements IStorageAdapter {
    * machine in the changelog). So it is tried without waiting, and while a
    * reader holds it off, tried again every ERASE_RETRY_MS, off the event
    * loop's back; close() makes the last try, after the worker has closed.
+   * Whether the WAL was emptied before it returned.
    */
-  private async eraseFromFile(onWorker = false): Promise<void> {
-    if (this.dbPath === ':memory:' || this.closing || (await this.truncateCheckpointNow(onWorker))) return;
+  private async eraseFromFile(onWorker = false): Promise<boolean> {
+    if (this.dbPath === ':memory:' || this.closing) return false;
+    if (await this.truncateCheckpointNow(onWorker)) return true;
     /*
      * Held off. The checkpoint worker's own work can do that: its
      * connection opening (it starts at the store's first write, so a delete
@@ -3675,7 +3750,7 @@ export class SqliteAdapter implements IStorageAdapter {
       const until = performance.now() + ERASE_WAIT_MS;
       for (;;) {
         if (this.closing) break;
-        if (await this.truncateCheckpointNow(true)) return;
+        if (await this.truncateCheckpointNow(true)) return true;
         if (performance.now() + ERASE_RETRY_MS > until) break;
         await new Promise((r) => setTimeout(r, ERASE_RETRY_MS));
       }
@@ -3691,6 +3766,7 @@ export class SqliteAdapter implements IStorageAdapter {
         this.eraseRetry = undefined;
       });
     }, ERASE_RETRY_MS).unref();
+    return false;
   }
 
   /**

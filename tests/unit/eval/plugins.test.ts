@@ -141,6 +141,32 @@ describe('loadPlugins', () => {
     expect(loose).toEqual([]);
   });
 
+  it('a judgment plugin is not run on a path that may not spend, and the verdict says it was not checked rather than pass', async () => {
+    // Each would fail every run it judged. Before, both rows read "nothing to judge" and the verdict was pass / clean, the same as no plugin.
+    const judge = (name: string, critical: boolean) =>
+      write(`${name}.mjs`, `export default { name: '${name}', kind: 'judgment', mechanism: 'model', version: 1, needs: ['output'], critical: ${critical}, evaluate() { return { ruleName: '${name}', passed: false, score: 0, message: 'unacceptable' }; } };\n`);
+    const run = { output: 'Hello, team.', input: 'Say hello to the team.' };
+    for (const critical of [true, false]) {
+      __resetPluginsForTests();
+      const name = critical ? 'critical_judge' : 'plain_judge';
+      const e = engine();
+      await registerPlugins(e, { eval: { ...defaultConfig.eval, plugins: [judge(name, critical)] } }, { home });
+      const result = await e.evaluateAll(run);
+      expect(result.rule_results.find((r) => r.ruleName === name), name).toMatchObject({ skipped: true, skipClass: 'defeated', skipReason: 'this evaluation may not spend (context.allowPaid is not set)', role: 'gate' });
+      expect(result.verdict, name).toMatchObject({ state: 'unknown', by: [name] });
+      expect(result.passed, name).toBe(false);
+    }
+    // The control: the same run with no plugin passes, so the unknown above is the plugin's.
+    __resetPluginsForTests();
+    const bare = await engine().evaluateAll(run);
+    expect(bare.verdict).toMatchObject({ state: 'pass' });
+    // A deployment that accepts a check that could not run keeps the verdict it had.
+    __resetPluginsForTests();
+    const accepting = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, onCriticalSkipped: 'pass' });
+    await registerPlugins(accepting, { eval: { ...defaultConfig.eval, onCriticalSkipped: 'pass', plugins: [judge('accepted_judge', true)] } }, { home });
+    expect((await accepting.evaluateAll(run)).verdict).toMatchObject({ state: 'pass' });
+  }, 30_000);
+
   it('an absolute path is taken as given; a relative one resolves against the home; no plugins is no work', async () => {
     expect(resolvePluginPath('./rules/a.mjs', '/iris/home')).toMatch(/[\\/]iris[\\/]home[\\/]rules[\\/]a\.mjs$/);
     const abs = join(home, 'rules', 'abs.mjs');

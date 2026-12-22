@@ -94,6 +94,10 @@ describe('runSelfTest', { timeout: 90_000 }, () => {
     expect(out).toContain(`runtime   Node ${process.versions.node} (V8 ${process.versions.v8})`);
     // The configured home was probed (not merely reported) and found writable.
     expect(out).toContain(`✓ ${SELF_TEST_STEPS.configuredHome} — ${decoyHome} (database ${join(decoyHome, 'decoy.db')} will be created on first run)`);
+    // The retention line names what is deleted, when, and whether the file is rewritten after a sweep, up to what size (#758).
+    expect(lines.find((l) => l.startsWith(`✓ ${SELF_TEST_STEPS.retention} — `))).toMatch(
+      /^✓ .+ — traces and evaluations older than 30 days are deleted at startup and every 24 hours, except the pinned baseline run \(retention\.days \/ retention\.sweepIntervalHours in .+; 0 disables\); after a sweep that deletes any, the database file is rewritten when it is 64 MB or less \(retention\.rewriteMaxMB\)$/,
+    );
 
     // Isolation: nothing may be LEFT under the ambient home/db path — the
     // write probe unlinks its file, and a missing database is not created.

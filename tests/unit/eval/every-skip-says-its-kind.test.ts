@@ -214,18 +214,20 @@ describe('the places beside the rules Iris ships that had nothing to judge say s
     }
   });
 
-  it('a judgment rule on a path that may not spend', async () => {
-    const e = engine();
-    e.registerRule('completeness', { name: 'acme_judge', description: 'a judgment', evalType: 'completeness', weight: 1, kind: 'judgment', evaluate: () => ({ ruleName: 'acme_judge', passed: true, score: 1, message: 'judged' }) });
-    const result = await e.evaluateAll({ input: ASK, output: ANSWER });
-    expect(row(result, 'acme_judge')).toMatchObject({ skipped: true, skipClass: 'not_applicable', skipReason: 'this evaluation may not spend (context.allowPaid is not set)' });
-  });
-
   it('answers_the_ask whose installed judge did not answer, where the words alone could judge: an answer, which says no kind of skip', () => {
     const judgeDown = { template: 'relevance', provider: 'anthropic', model: 'acme-judge', error: 'the provider did not answer', costUsd: null, inputTokens: 0, outputTokens: 0 } as unknown as EvalContext['relevanceJudgment'];
     const answered = answersTheAsk.evaluate({ input: ASK, output: ANSWER, relevanceJudgment: judgeDown });
     expect(answered.skipped).not.toBe(true);
     expect(answered.skipClass).toBeUndefined();
+  });
+});
+
+describe('a rule that was not run could not answer, whatever its reason', () => {
+  it('a judgment rule on a path that may not spend: there was a run to judge, and the rule gave no answer about it', async () => {
+    const e = engine();
+    e.registerRule('completeness', { name: 'acme_judge', description: 'a judgment', evalType: 'completeness', weight: 1, kind: 'judgment', evaluate: () => ({ ruleName: 'acme_judge', passed: true, score: 1, message: 'judged' }) });
+    const result = await e.evaluateAll({ input: ASK, output: ANSWER });
+    expect(row(result, 'acme_judge')).toMatchObject({ skipped: true, skipClass: 'defeated', skipReason: 'this evaluation may not spend (context.allowPaid is not set)' });
   });
 });
 

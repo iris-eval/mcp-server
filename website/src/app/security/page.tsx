@@ -80,11 +80,23 @@ function hoursAndDays(hours: number | null): string {
   return `${hours.toFixed(1)} h (${days.toFixed(1)} d)`;
 }
 
+function daysOrNone(days: number | null): string {
+  return days === null ? "n/a" : `${days.toFixed(1)} days`;
+}
+
+// The card figure, short like the hour figures beside it: one decimal, then "d".
+function daysShort(days: number | null): string {
+  return days === null ? "n/a" : `${days.toFixed(1)}\u00a0d`;
+}
+
 export default function Security(): React.ReactElement {
   const m = MAINTENANCE;
   const closedIssuesUrl = `${PUBLIC_REPO_URL}/issues?q=is%3Aissue+is%3Aclosed+sort%3Aupdated-desc`;
   const openIssuesUrl = `${PUBLIC_REPO_URL}/issues?q=is%3Aissue+is%3Aopen`;
   const smallSample = m.issues.closedInWindow < 20;
+  const closedBugsUrl = `${PUBLIC_REPO_URL}/issues?q=is%3Aissue+is%3Aclosed+label%3Abug+sort%3Aupdated-desc`;
+  const releasesUrl = `${PUBLIC_REPO_URL}/releases`;
+  const bugsNotLookedUp = m.issues.bugsClosedInWindow - m.issues.bugsSampled;
 
   return (
     <>
@@ -325,10 +337,11 @@ export default function Security(): React.ReactElement {
               >
                 {m.repo}
               </a>{" "}
-              and re-sampled by hand, so the sample date matters more than the
-              numbers: an old date means nobody has looked lately.
+              and its release tags, and re-sampled by hand, so the sample date
+              matters more than the numbers: an old date means nobody has
+              looked lately.
             </p>
-            <dl className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <dl className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-border-default bg-bg-card p-4">
                 <dt className="min-h-[2.75em] text-[11px] font-bold uppercase leading-snug tracking-[0.15em] text-text-muted">
                   Issues closed
@@ -357,6 +370,26 @@ export default function Security(): React.ReactElement {
               </div>
               <div className="rounded-xl border border-border-default bg-bg-card p-4">
                 <dt className="min-h-[2.75em] text-[11px] font-bold uppercase leading-snug tracking-[0.15em] text-text-muted">
+                  Median time to a released fix
+                </dt>
+                <dd className="mt-1 font-mono text-2xl font-semibold text-text-primary">
+                  {daysShort(m.issues.medianDaysToReleasedFix)}
+                </dd>
+                <dd className="mt-1 text-[12px] text-text-muted">
+                  bugs, n = {m.issues.bugsFixedAndReleased}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-border-default bg-bg-card p-4">
+                <dt className="min-h-[2.75em] text-[11px] font-bold uppercase leading-snug tracking-[0.15em] text-text-muted">
+                  Open now
+                </dt>
+                <dd className="mt-1 font-mono text-2xl font-semibold text-text-primary">
+                  {m.issues.openNow}
+                </dd>
+                <dd className="mt-1 text-[12px] text-text-muted">issues, not PRs</dd>
+              </div>
+              <div className="rounded-xl border border-border-default bg-bg-card p-4">
+                <dt className="min-h-[2.75em] text-[11px] font-bold uppercase leading-snug tracking-[0.15em] text-text-muted">
                   p75 time to close
                 </dt>
                 <dd className="mt-1 font-mono text-2xl font-semibold text-text-primary">
@@ -372,12 +405,14 @@ export default function Security(): React.ReactElement {
               </div>
               <div className="rounded-xl border border-border-default bg-bg-card p-4">
                 <dt className="min-h-[2.75em] text-[11px] font-bold uppercase leading-snug tracking-[0.15em] text-text-muted">
-                  Open now
+                  p75 time to a released fix
                 </dt>
                 <dd className="mt-1 font-mono text-2xl font-semibold text-text-primary">
-                  {m.issues.openNow}
+                  {daysShort(m.issues.p75DaysToReleasedFix)}
                 </dd>
-                <dd className="mt-1 text-[12px] text-text-muted">issues, not PRs</dd>
+                <dd className="mt-1 text-[12px] text-text-muted">
+                  bugs, n = {m.issues.bugsFixedAndReleased}
+                </dd>
               </div>
             </dl>
             <p className="mt-4 text-[13px] leading-relaxed text-text-muted">
@@ -412,6 +447,42 @@ export default function Security(): React.ReactElement {
               </a>
               ; the generator is{" "}
               <code className={code}>scripts/claims/generators/issues.mjs</code>.
+            </p>
+            <p className="mt-3 text-[13px] leading-relaxed text-text-muted">
+              Time to a released fix stops the clock at the earliest release a
+              user can install with the fix in it. Time to close stops it
+              sooner, when the issue closes, which for a fixed bug is usually
+              when the fix merges. Both come from the sample of{" "}
+              {longDate(m.sampledAt)}. Of the {m.issues.bugsClosedInWindow}{" "}
+              issues labelled bug closed in the same {m.windowDays} days
+              {bugsNotLookedUp > 0
+                ? ` (${bugsNotLookedUp} not looked up, because the sample ran without an API token)`
+                : ""}
+              : {m.issues.bugsFixedAndReleased} fixed in a release,{" "}
+              {m.issues.bugsFixedNotReleased} fixed but in no release yet, and{" "}
+              {m.issues.bugsWithNoLinkedFix} with no linked fix. The median
+              and p75 are taken over the {m.issues.bugsFixedAndReleased} in a
+              release: {daysOrNone(m.issues.medianDaysToReleasedFix)} and{" "}
+              {daysOrNone(m.issues.p75DaysToReleasedFix)}. Method:{" "}
+              {m.releasedFixMethod} Check it against{" "}
+              <a
+                href={closedBugsUrl}
+                className="font-semibold text-text-accent hover:underline"
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                the closed bug reports
+              </a>{" "}
+              and{" "}
+              <a
+                href={releasesUrl}
+                className="font-semibold text-text-accent hover:underline"
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                the releases
+              </a>
+              .
             </p>
           </section>
 

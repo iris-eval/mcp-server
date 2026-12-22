@@ -41,6 +41,10 @@ describe('CostDisplay', () => {
       act(() => {
         fireEvent.focus(mark);
       });
+      // The tooltip a reader meets: shown after its delay.
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
       const tip = screen.getByRole('tooltip');
       expect(tip.textContent).toBe(
         'Estimated by Iris: 150,000 input and 10,000 output tokens at gpt-4o-mini list price as of 2026-09-28. The trace reported no cost. Batch discounts and negotiated rates are not applied.',

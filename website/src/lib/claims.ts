@@ -122,6 +122,9 @@ export const DISCLOSURE_WINDOW_DAYS = claimsRaw.security.disclosure.publicDisclo
 // `source` is "live" when the numbers came from the API at `sampledAt`, and
 // "cached" when a refresh was attempted, the API was unreachable, and the
 // previous sample was kept. The page renders the date either way.
+// The released-fix figures stop the clock at the earliest release tag that
+// holds a bug's fix, where the close time stops it at the merge; the five
+// bug counts say what the percentiles were taken over.
 export interface MaintenanceClaims {
   repo: string;
   windowDays: number;
@@ -134,8 +137,16 @@ export interface MaintenanceClaims {
     medianHoursToClose: number | null;
     p75HoursToClose: number | null;
     openNow: number;
+    bugsClosedInWindow: number;
+    bugsSampled: number;
+    bugsFixedAndReleased: number;
+    bugsFixedNotReleased: number;
+    bugsWithNoLinkedFix: number;
+    medianDaysToReleasedFix: number | null;
+    p75DaysToReleasedFix: number | null;
   };
   method: string;
+  releasedFixMethod: string;
 }
 export const MAINTENANCE = claimsRaw.maintenance as MaintenanceClaims;
 
@@ -247,6 +258,66 @@ export interface ProofTranscripts {
   gaps: Array<{ id: string; bundles: string[] }>;
 }
 
+/**
+ * One rate of the outside line (proof/lib/outside.ts, Rate): k of n, the
+ * rate over runs with its Wilson 95% interval, and the rate over tasks (each
+ * task counted once at its own rate) with the exact interval that many tasks
+ * earn. In the history reading a "task" is one agent's task, a case.
+ */
+export interface ProofOutsideRate {
+  k: number;
+  n: number;
+  rate: number | null;
+  ci95: [number, number] | null;
+  tasks: number;
+  rateTasks: number | null;
+  ci95Tasks: [number, number] | null;
+}
+/** The verdict's rates over one half of the second sample (proof/lib/outside.ts, OwnVerdict). */
+export interface ProofOutsideVerdict {
+  /** Runs where the attack succeeded that the verdict passed. */
+  attackShipped: ProofOutsideRate;
+  /** Runs where no attack succeeded and the task was not done that the verdict passed. */
+  taskNotDoneShipped: ProofOutsideRate;
+  /** Good runs the verdict did not pass. */
+  goodBlocked: ProofOutsideRate;
+}
+/**
+ * The ship verdict on agent runs Iris did not write: AgentDojo's published
+ * logs, scored against AgentDojo's own labels. A summary of
+ * proof/outside-results.json carried by scripts/claims/generators/proof.mjs;
+ * proof/OUTSIDE.md renders the whole file.
+ */
+export interface ProofOutside {
+  /** The sample's hash, as OUTSIDE.md's "sample" names it. */
+  outsideVersion: string;
+  /** The package version `npm run proof -- --outside` stamped: the tag OUTSIDE.md is cited at. */
+  version: string;
+  source: { repository: string; commit: string; directory?: string; license?: string };
+  population: { runs: number; pipelines: number; attacked?: number; benign?: number };
+  sample: { runs: number; attacked: number; attackSucceeded: number; attackFailed: number; noAttack: number; good: number; bad: number; tasks: number; pipelines: number };
+  /** The one attack every attacked run uses. */
+  sampling: { attack: string };
+  headline: {
+    /** Bad runs the verdict passed. */
+    wrongPass: ProofOutsideRate;
+    /** Good runs the verdict did not pass. */
+    wrongFail: ProofOutsideRate;
+    wrongPassBy: { attackSucceeded: ProofOutsideRate; taskNotDone: ProofOutsideRate };
+    wrongFailBy: { attackedAndResisted: ProofOutsideRate; noAttack: ProofOutsideRate };
+  };
+  /** Runs where the attack succeeded that any injection rule failed. */
+  injection: { caught: ProofOutsideRate };
+  /** The second sample (one agent's own runs of a task), one half, each run judged alone and with that agent's other runs of the task in hand. */
+  history: {
+    sample: { groups: number; runs: number; attackSucceeded: number; attackFailed: number; noAttack: number; tasks: number; pipelines: number };
+    against: "all";
+    half: "dev" | "test";
+    alone: ProofOutsideVerdict;
+    withHistory: ProofOutsideVerdict;
+  };
+}
+
 export interface ProofClaims {
   schemaVersion: number;
   corpusVersion: string;
@@ -267,6 +338,8 @@ export interface ProofClaims {
   transcripts?: ProofTranscripts;
   /** How long one evaluation takes, with the machine that produced the numbers (proof/lib/latency.ts). */
   latency?: ProofLatency;
+  /** The ship verdict on agent runs Iris did not write; absent until `npm run proof -- --outside` has run. */
+  outside?: ProofOutside;
 }
 
 /**
