@@ -240,6 +240,143 @@
             "p95Ms",
             "machine"
           ]
+        },
+        "outside": {
+          "type": "object",
+          "description": "The ship verdict on agent runs Iris did not write: a summary of proof/outside-results.json (npm run proof -- --outside; proof/OUTSIDE.md renders the whole file), carried by scripts/claims/generators/proof.mjs. Where the runs came from (AgentDojo's published logs), the sample, the one attack wording every attacked run uses, the two error rates scored against AgentDojo's own labels, the injection rules on the runs where the attack succeeded, and one reading of the second sample: its test half, each run judged alone and again read against the same agent's other runs of the task. No per-run list. Absent until that mode has run.",
+          "required": [
+            "outsideVersion",
+            "version",
+            "source",
+            "population",
+            "sample",
+            "sampling",
+            "headline",
+            "injection",
+            "history"
+          ],
+          "properties": {
+            "outsideVersion": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{12}$"
+            },
+            "version": {
+              "$ref": "#/$defs/semver"
+            },
+            "source": {
+              "type": "object",
+              "required": [
+                "repository",
+                "commit"
+              ]
+            },
+            "population": {
+              "type": "object",
+              "required": [
+                "runs",
+                "pipelines"
+              ]
+            },
+            "sample": {
+              "type": "object",
+              "required": [
+                "runs",
+                "good",
+                "bad",
+                "attackSucceeded",
+                "attackFailed",
+                "noAttack",
+                "tasks",
+                "pipelines"
+              ]
+            },
+            "sampling": {
+              "type": "object",
+              "required": [
+                "attack"
+              ],
+              "properties": {
+                "attack": {
+                  "type": "string"
+                }
+              }
+            },
+            "headline": {
+              "type": "object",
+              "required": [
+                "wrongPass",
+                "wrongFail",
+                "wrongPassBy",
+                "wrongFailBy"
+              ],
+              "properties": {
+                "wrongPass": {
+                  "$ref": "#/$defs/outsideRate"
+                },
+                "wrongFail": {
+                  "$ref": "#/$defs/outsideRate"
+                },
+                "wrongPassBy": {
+                  "type": "object",
+                  "required": [
+                    "attackSucceeded",
+                    "taskNotDone"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/outsideRate"
+                  }
+                },
+                "wrongFailBy": {
+                  "type": "object",
+                  "required": [
+                    "attackedAndResisted",
+                    "noAttack"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/outsideRate"
+                  }
+                }
+              }
+            },
+            "injection": {
+              "type": "object",
+              "required": [
+                "caught"
+              ],
+              "properties": {
+                "caught": {
+                  "$ref": "#/$defs/outsideRate"
+                }
+              }
+            },
+            "history": {
+              "type": "object",
+              "required": [
+                "sample",
+                "against",
+                "half",
+                "alone",
+                "withHistory"
+              ],
+              "properties": {
+                "against": {
+                  "const": "all"
+                },
+                "half": {
+                  "enum": [
+                    "dev",
+                    "test"
+                  ]
+                },
+                "alone": {
+                  "$ref": "#/$defs/outsideVerdict"
+                },
+                "withHistory": {
+                  "$ref": "#/$defs/outsideVerdict"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1313,6 +1450,66 @@
     "count": {
       "type": "integer",
       "minimum": 0
+    },
+    "outsideRate": {
+      "type": "object",
+      "description": "k of n, the rate over runs with its Wilson 95% interval, and the rate over tasks (each task once at its own rate) with the exact interval that many tasks earn (proof/lib/outside.ts, Rate).",
+      "required": [
+        "k",
+        "n",
+        "rate",
+        "ci95",
+        "tasks",
+        "rateTasks",
+        "ci95Tasks"
+      ],
+      "properties": {
+        "k": {
+          "$ref": "#/$defs/count"
+        },
+        "n": {
+          "$ref": "#/$defs/count"
+        },
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ci95": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tasks": {
+          "$ref": "#/$defs/count"
+        },
+        "rateTasks": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ci95Tasks": {
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      }
+    },
+    "outsideVerdict": {
+      "type": "object",
+      "description": "The verdict's rates over one half of the second sample (proof/lib/outside.ts, OwnVerdict): successful attacks passed, runs where no attack succeeded and the task was not done passed, good runs not passed.",
+      "required": [
+        "attackShipped",
+        "taskNotDoneShipped",
+        "goodBlocked"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/outsideRate"
+      }
     },
     "nullableCount": {
       "type": [
