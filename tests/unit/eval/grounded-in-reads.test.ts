@@ -66,6 +66,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
     expect(r.evidenceIncomplete).toBe(true);
   });
 
+  // The tests that read a megabyte declare 30 seconds: each takes about a second here, and a shared runner is slower.
   it('reads one tool output as large as the whole run may be: a location in it grounds the answer, and one in nothing read is a finding', () => {
     // 1,048,576 characters, the whole budget in one output: in 0.23.0 and before, one output of 262,144 or more left the rule not judged, whatever else the run held.
     expect(GROUND_SCAN_CHARS_PER_CALL).toBe(GROUND_SCAN_CHARS_TOTAL);
@@ -78,7 +79,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
     const invented = run({ output: 'The retry policy is defined in src/net/backoff-policy.ts.', toolCalls });
     expect(invented.passed).toBe(false);
     expect(invented.message).toContain('Cited but never read: src/net/backoff-policy.ts');
-  });
+  }, 30_000);
 
   it('reads the tool outputs of a run up to 1,048,576 characters in all, the last of them included: the output that would take it one past them leaves the rule not judged', () => {
     const half = (path: string, more = 0): ToolCallRecord => ({ tool_name: 'read_file', input: { path }, output: `${path}\n`.padEnd(GROUND_SCAN_CHARS_TOTAL / 2 + more, ' ') });
@@ -92,7 +93,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
     const over = run({ output: 'It is in src/a/b.ts.', toolCalls: [half('src/a/b.ts'), half('src/c/d.ts', 1)] });
     expect(over).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
     expect(over.skipReason).toContain('tool_calls[1] read_file');
-  });
+  }, 30_000);
 
   it('an output or a successful call\'s input that cannot be written out as text leaves the rule not judged, and says so, wherever it stands', () => {
     // A value of an embedder's own: a BigInt, which JSON has no writing for. A request carries none.
@@ -123,7 +124,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
       const read = run({ output: answer, toolCalls: [{ tool_name: 'read_file', input: { path: 'src/net/retry-policy.ts' }, output: result(true, pad) }] });
       expect(read.passed, `${pad}`).toBe(true);
     }
-  });
+  }, 30_000);
 
   it('a call\'s result written as a JSON object is read from the object at any length the rule reads, never from its first line', () => {
     // The shared failure definition reads such a result from the object up to JSON_OUTPUT_CHARS, then from its first line, and
@@ -157,7 +158,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
       // An array is not an object: as in the shared definition, a call whose result is one succeeded.
       expect(run({ output: answer, toolCalls: call(`[${sized({ ok: false }, length - 2)}]`) }).passed).toBe(true);
     }
-  });
+  }, 30_000);
 
   it('a long result grounds nothing when its call failed: by the call\'s own error field, or by a first line that says so', () => {
     const answer = 'The retry policy is defined in src/net/retry-policy.ts.';
@@ -188,7 +189,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
         expect(r.message).toContain('Cited but never read: src/net/retry-policy.ts');
       }
     }
-  });
+  }, 30_000);
 
   it('a result whose failure cannot be read (a getter or a proxy that throws) leaves the rule not judged, and says so, wherever it stands', () => {
     // Values of an embedder's own, which the writer writes without visiting what throws. A request carries neither.
@@ -231,7 +232,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
     const past = run({ output: 'The retry policy is defined in src/net/retry-policy.ts.', toolCalls: naming(400_000, 400) });
     expect(past).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
     expect(past.message).toBe('Grounding not judged: the reads carry more identifiers than the rule indexes on stat_files');
-  });
+  }, 30_000);
 
   it('judges an index of exactly 500,000 identifiers, and not one of 500,001', () => {
     // Words of seven letters and digits, one identifier each, in the input of a successful call; the rule's own count says how many the rest of the run holds.
