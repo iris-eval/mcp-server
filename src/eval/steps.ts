@@ -312,6 +312,50 @@ export function stepsOf(context: EvalContext): readonly Step[] {
 }
 
 /**
+ * The texts of each step's output and arguments (text/tool-values.ts, read
+ * to TOOL_VALUE_CHARS), each read at most once in one evaluation and handed
+ * to every reader that reads the whole value: whether the call failed, what
+ * a command reported, what grounds an answer, what an ask's parts were done
+ * by. Read by each of them alone, a command's output was walked five times
+ * in one evaluation (tests/unit/eval/step-reads.test.ts).
+ *
+ * The engine makes one for each evaluation, beside its steps, and a reading
+ * belongs to those Step objects: nothing is kept from one evaluation to the
+ * next, and nothing is found by what a value holds. A rule run without the
+ * engine (the proof runner, a test) gets one of its own from stepReadsOf.
+ * A value that throws as it is read is read again by the next reader that
+ * asks, and throws there, as it did when each read it alone.
+ */
+export interface StepReads {
+  /** What the step returned, as its texts; null when it returned nothing (undefined or null). */
+  output(step: Step): ToolTexts | null;
+  /** What the step was given, as its texts; null when it was given nothing (undefined or null). */
+  input(step: Step): ToolTexts | null;
+}
+
+/** A StepReads for one evaluation. */
+export function newStepReads(): StepReads {
+  const outputs = new Map<Step, ToolTexts | null>();
+  const inputs = new Map<Step, ToolTexts | null>();
+  const readOnce = (kept: Map<Step, ToolTexts | null>, step: Step, value: unknown): ToolTexts | null => {
+    const known = kept.get(step);
+    if (known !== undefined) return known;
+    const read = value === undefined || value === null ? null : textsOf(value);
+    kept.set(step, read);
+    return read;
+  };
+  return Object.freeze({
+    output: (step: Step) => readOnce(outputs, step, step.output),
+    input: (step: Step) => readOnce(inputs, step, step.input),
+  });
+}
+
+/** The readings of this evaluation's steps: the engine's, or one of its own for a rule run alone. */
+export function stepReadsOf(context: EvalContext): StepReads {
+  return context.stepReads ?? newStepReads();
+}
+
+/**
  * Whether every call the record carries has its result: what it returned
  * (blank included), or the error it failed with. Over ALL of them, not the
  * first MAX_STEPS_DERIVED the trajectory rules read: a capture source's

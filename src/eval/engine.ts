@@ -19,7 +19,7 @@ import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_
 import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
-import { toSteps } from './steps.js';
+import { newStepReads, toSteps } from './steps.js';
 import { nextTurn, type TimeAllowance } from './deadline.js';
 import { schemaTimeForEvaluation } from './schema-validator.js';
 import { hasTheWholeTime, isLeft, rowAfter, settleUnfinished, usesUpTheWaits, withNothingLeft, type HadForChecks } from './unfinished.js';
@@ -955,7 +955,8 @@ export class EvalEngine {
      */
     const time = schemaTimeForEvaluation(call.requestSchemaTime);
     const regexBudget = { breaches: 0, undone: 0 };
-    const read: EvalContext = { ...call, regexBudget, schemaTime: time, steps: toSteps(call) };
+    // The steps, and their outputs' and arguments' texts, read once for every rule of this evaluation (steps.ts, StepReads).
+    const read: EvalContext = { ...call, regexBudget, schemaTime: time, steps: toSteps(call), stepReads: newStepReads() };
     // What the call carried, worked out once for the evaluation from the list just made: every rule's row and the coverage read it (stamp.ts).
     const present = inputsPresent(read);
     /*

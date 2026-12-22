@@ -3,14 +3,13 @@ import type { ToolDescriptor } from '../../types/trace.js';
 import { CALLS_OUT_OF_TIME, MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
 import { countSentences } from '../text/sentences.js';
 import { withoutValueBreaks } from '../text/structured.js';
-import { textsOf } from '../text/tool-values.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
 import { TimeAllowance } from '../deadline.js';
 import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck } from '../schema-validator.js';
 import { listNames } from '../case-history.js';
-import { stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
+import { stepReadsOf, stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
 import { notJudgedPastTheRead, skipWithoutTrajectory } from './trajectory.js';
 import { toolSequence } from './expected-trajectory.js';
 import { caseHistoryRules } from './case-history.js';
@@ -580,6 +579,7 @@ export const askCoverage: EvalRule = {
      * `{ stdout }`, or whose script ran over several lines, read as not done.
      */
     const steps = stepsOf(context);
+    const reads = stepReadsOf(context);
     const trajectoryIndex = steps.length > 0 ? { terms: new Set<string>(), prefixes: new Set<string>() } : null;
     const addText = (text: string): void => {
       const index = answerIndex(text);
@@ -588,9 +588,9 @@ export const askCoverage: EvalRule = {
     };
     for (const st of steps) {
       addText(st.name);
-      for (const value of [st.input, st.output]) {
-        if (value === undefined || value === null) continue;
-        for (const { text } of textsOf(value).texts) addText(text);
+      for (const read of [reads.input(st), reads.output(st)]) {
+        if (read === null) continue;
+        for (const { text } of read.texts) addText(text);
       }
     }
     const coveredByAction = new Set<AskPart>();

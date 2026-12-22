@@ -24,7 +24,7 @@ import type { EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
 import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
 import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
-import { stringsOf, textsOf } from '../text/tool-values.js';
+import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
 export const OUTPUT_SCAN_CHARS = 400;
@@ -144,15 +144,19 @@ export function asCallRecord(step: Step): ToolCallRecord {
   return call;
 }
 
-/** Did this step fail? The shipped definition, reached through a Step. */
-export function isFailedStep(step: Step): boolean {
-  return isFailedCall(asCallRecord(step));
+/** Did this step fail? The shipped definition, reached through a Step. `read`: its output's texts, when the caller has them (steps.ts, StepReads). */
+export function isFailedStep(step: Step, read?: ToolTexts): boolean {
+  return isFailedCall(asCallRecord(step), read);
 }
 
 /** Why it failed, in the words the message uses. */
-export function stepFailureReason(step: Step): string {
-  return failureReason(asCallRecord(step));
+export function stepFailureReason(step: Step, read?: ToolTexts): string {
+  return failureReason(asCallRecord(step), read);
 }
+
+/** The texts of a step's output when the caller has read them, or undefined for each reader to read them itself. */
+export type OutputTexts = (step: Step) => ToolTexts | undefined;
+const readByEach: OutputTexts = () => undefined;
 
 /** Two steps are the SAME call when this key matches. */
 export function stepKey(step: Step): string {
@@ -311,9 +315,9 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
  * no error is a legitimate empty result), and treating it as one would
  * make the rule fire on every quiet command.
  */
-export function isFailedCall(call: ToolCallRecord): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  return outputFailure(call.output) !== null;
+  return outputFailure(call.output, read) !== null;
 }
 
 /** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
@@ -345,9 +349,9 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * strings were not read, so an MCP result whose text was `Error: ENOENT …`
  * was a call that went right when its harness did not set `isError`.
  */
-function outputFailure(out: unknown): string | null {
+function outputFailure(out: unknown, texts?: ToolTexts): string | null {
   if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
-  const read = textsOf(out);
+  const read = texts ?? textsOf(out);
   const top = read.structure;
   if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
     if (objectOutputLooksFailed(top as Record<string, unknown>)) return DECLARES_FAILURE;
@@ -358,12 +362,12 @@ function outputFailure(out: unknown): string | null {
 }
 
 /** The short reason a call is counted as failed, for the rule message. */
-export function failureReason(call: ToolCallRecord): string {
+export function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  const failure = outputFailure(out);
+  const failure = outputFailure(out, read);
   // A string says why in its first line, as written: the same object written as JSON text included.
   if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
   return failure ?? DECLARES_FAILURE;
@@ -407,9 +411,9 @@ function inputValues(input: unknown): Set<string> {
 }
 
 /** Why this step went wrong, or null when it did not. */
-export function failureOf(step: Step, index: number): StepFailure | null {
-  if (isFailedStep(step)) return { index, step, kind: 'failed', reason: stepFailureReason(step) };
-  const verdict = failingVerdict(asCallRecord(step));
+export function failureOf(step: Step, index: number, read?: ToolTexts): StepFailure | null {
+  if (isFailedStep(step, read)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read) };
+  const verdict = failingVerdict(asCallRecord(step), read);
   return verdict === null ? null : { index, step, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };
 }
 
@@ -437,13 +441,14 @@ export function failureOf(step: Step, index: number): StepFailure | null {
  * same answers for a whole run without reading each later step once for
  * every failure, and a test holds the two together.
  */
-export function recoveredBy(failure: StepFailure, later: readonly Step[]): boolean {
+export function recoveredBy(failure: StepFailure, later: readonly Step[], textsOfStep: OutputTexts = readByEach): boolean {
   const target = targetKey(failure.step);
   const given = target === null ? inputValues(failure.step.input) : null;
   for (const step of later) {
-    const wentRight = !isFailedStep(step) && failingVerdict(asCallRecord(step)) === null;
+    const read = textsOfStep(step);
+    const wentRight = !isFailedStep(step, read) && failingVerdict(asCallRecord(step), read) === null;
     if (!wentRight) continue;
-    if (failure.kind === 'reported' && passingVerdict(asCallRecord(step)) !== null) return true;
+    if (failure.kind === 'reported' && passingVerdict(asCallRecord(step), read) !== null) return true;
     if (step.name !== failure.step.name) continue;
     if (target !== null) {
       if (targetKey(step) === target) return true;
@@ -471,12 +476,12 @@ export function recoveredBy(failure: StepFailure, later: readonly Step[]): boole
  * answers are recoveredBy's; tests/unit/eval/failures-in.test.ts holds the
  * two together on generated runs.
  */
-export function failuresIn(steps: readonly Step[]): { open: StepFailure[]; recovered: StepFailure[] } {
+export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = readByEach): { open: StepFailure[]; recovered: StepFailure[] } {
   const failures: StepFailure[] = [];
   /** The steps that went right, in order: no failure of their own. */
   const right: number[] = [];
   for (const [index, step] of steps.entries()) {
-    const failure = failureOf(step, index);
+    const failure = failureOf(step, index, textsOfStep(step));
     if (failure === null) right.push(index);
     else failures.push(failure);
   }
@@ -494,7 +499,7 @@ export function failuresIn(steps: readonly Step[]): { open: StepFailure[]; recov
   const passesAfter = (after: number): boolean => {
     if (passing > after) return true;
     for (let at = Math.max(read, firstAfter(right, after)); at < right.length; at += 1) {
-      if (passingVerdict(asCallRecord(steps[right[at]])) !== null) {
+      if (passingVerdict(asCallRecord(steps[right[at]]), textsOfStep(steps[right[at]])) !== null) {
         passing = right[at];
         read = at + 1;
         return true;

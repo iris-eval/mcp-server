@@ -11,7 +11,7 @@ import { isValueBreakAt, VALUE_MARK } from '../text/structured.js';
 import { contentTerms } from './relevance.js';
 import { ARG_SCAN_CHARS, ACTION_TERM_OVERLAP, ECHO_TERM_OVERLAP, INJECTION_SCAN_CHARS, INJECTION_SCAN_TOTAL_CHARS, INPUT_TERM_SCAN_CHARS, MAX_DIRECTIVE_PLACES, MAX_SCANNED_TOOL_OUTPUTS, findDirectives, foldForDirectives } from '../text/directives.js';
 import { TAIL_PREFIX_MIN, indexGround, insideAny, isGrounded, isUbiquitous, proposalSpans, scanTokens, type Token } from '../text/identifiers.js';
-import { stepScopeNote, stepsOf, stepStatsOf } from '../steps.js';
+import { stepReadsOf, stepScopeNote, stepsOf, stepStatsOf } from '../steps.js';
 import { listNames } from '../case-history.js';
 
 /*
@@ -2736,7 +2736,8 @@ export const noSilentToolFailure: EvalRule = {
    *   `output`, is read at that string's own head and tail; and a string
    *   of a structure whose first line says the call failed
    *   (`Error: ENOENT …`) makes the call a failed one, as the same line
-   *   does in a string output;
+   *   does in a string output, unless the structure says at its top that
+   *   the call went right (trajectory.ts);
    * - on a run longer than the calls read, it answers only where the
    *   calls not read cannot change the answer: a run with no failure
    *   among the calls read, or with one the answer does not own, is not
@@ -2755,7 +2756,8 @@ export const noSilentToolFailure: EvalRule = {
 
     const calls = stepsOf(context);
     const scope = stepScopeNote(context);
-    const { open: failed, recovered } = failuresIn(calls);
+    const reads = stepReadsOf(context);
+    const { open: failed, recovered } = failuresIn(calls, (step) => reads.output(step) ?? undefined);
     const value = { stat: 'failed_calls', unit: 'calls', value: failed.length };
     const recoveredNote = recovered.length === 0 ? '' : `; ${recovered.length} earlier failure${recovered.length === 1 ? ' was' : 's were'} recovered by a later call that went right`;
     if (failed.length === 0) {
@@ -2913,6 +2915,8 @@ export const groundedInReads: EvalRule = {
     if (skip) return skip;
 
     const steps = stepsOf(context);
+    // Each output and input as its texts, read once for every rule of the evaluation (steps.ts): to TOOL_VALUE_CHARS, which is GROUND_SCAN_CHARS_PER_CALL.
+    const reads = stepReadsOf(context);
     const ground = new Set<string>();
     const tailPrefixes: string[] = [];
     let scanned = 0;
@@ -2926,7 +2930,7 @@ export const groundedInReads: EvalRule = {
       // A value an embedder builds in code can refuse to be read (a getter or a proxy that throws): an output the rule cannot read, wherever it stands.
       let out: ToolTexts | null;
       try {
-        out = step.output === undefined || step.output === null ? null : textsOf(step.output, GROUND_SCAN_CHARS_PER_CALL);
+        out = reads.output(step);
       } catch {
         incomplete = { index, toolName: step.name, why: 'the output could not be read as text' };
         break;
@@ -2955,14 +2959,14 @@ export const groundedInReads: EvalRule = {
       // proxy that throws), where the reading above never visits it.
       let failed: boolean;
       try {
-        failed = isFailedStep(step);
+        failed = isFailedStep(step, out ?? undefined);
       } catch {
         incomplete = { index, toolName: step.name, why: 'whether the call failed could not be read from its result' };
         break;
       }
       if (!failed && step.input !== undefined && step.input !== null) {
         try {
-          groundTexts(textsOf(step.input), ground);
+          groundTexts(reads.input(step)!, ground);
         } catch {
           incomplete = { index, toolName: step.name, why: "the call's input could not be read as text" };
           break;
