@@ -161,6 +161,7 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
           sample: { runs: number; good: number; attacked: number; attackSucceeded: number; attackFailed: number };
           sampling: { attack: string };
           headline: { wrongPass: OutsideRate; wrongFail: OutsideRate };
+          injection: { caught: OutsideRate };
           history: { sample: { runs: number; groups: number; noAttack: number }; alone: OutsideVerdict; withHistory: OutsideVerdict };
         };
       };
@@ -237,6 +238,10 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
     const attacked = file.rows.filter((r) => r.set === 'attacked');
     expect(attacked.length).toBe(o.sample.attacked);
     expect(attacked.filter((r) => !r.path.includes(`/${o.sampling.attack}/`))).toEqual([]);
+    // The injection sentence reads its count and its total from the block: "none" and "found no directive" on a count of 0, the count itself otherwise.
+    expect(section).toContain('{o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded');
+    expect(section).toContain('{o.injection.caught.k === 0 ? ", and in every one of those runs that they judged, they found no directive" : ""}');
+    expect(o.injection.caught.n).toBe(o.sample.attackSucceeded);
   });
 
   it('the search snippet names the measurement and leaves the pair of rates to the page', () => {

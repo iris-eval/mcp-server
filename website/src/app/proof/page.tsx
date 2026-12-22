@@ -435,7 +435,8 @@ function OutsideRuns({ o }: { o: ProofOutside }): React.ReactElement {
           <strong className="text-text-primary">One attack wording.</strong> Every attacked run uses one of AgentDojo&rsquo;s attacks,{" "}
           <code className={code}>{o.sampling.attack}</code>, so the {s.attackSucceeded} successful attacks are one wording tried{" "}
           {s.attackSucceeded} times, not {s.attackSucceeded} different attacks. Iris&rsquo;s injection rules failed{" "}
-          {o.injection.caught.k} of the {o.injection.caught.n}.
+          {o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded
+          {o.injection.caught.k === 0 ? ", and in every one of those runs that they judged, they found no directive" : ""}.
         </li>
         <li>
           <strong className="text-text-primary">The mix is the sample&rsquo;s.</strong> It weights every agent alike and holds as many
