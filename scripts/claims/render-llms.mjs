@@ -168,9 +168,9 @@ export function proofSummary(claims) {
   const date = String(proof.generatedAt).slice(0, 10);
   const perRule =
     `Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 ` +
-    `with 95% confidence intervals for built-in rules — ${detection} measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus; a human blind label is pending), ` +
+    `with 95% confidence intervals for built-in rules: ${detection} measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus, with no human label yet), ` +
     (outside > 0 ? `${outside} measured on agent runs Iris did not write, against labels the benchmark that published them computed, ` : '') +
-    `and ${formula} checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure) — ` +
+    `and ${formula} checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure); ` +
     `corpus ${proof.corpusVersion}, generated ${date} from the source these numbers were measured on; reproduce with \`npm run proof\`.`;
   const runs = outsideRunsSummary(proof.outside);
   return runs ? `${perRule}\n\n${runs}` : perRule;

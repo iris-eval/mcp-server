@@ -76,6 +76,10 @@ The following disclosures are copied verbatim from the source corpus's
 >
 > **TODO** — human blind-labeling of a stratified ~40-case sample (10 per family, weighted toward boundary/adjudicated cases), reporting human-vs-gold agreement alongside the model-internal kappa. This is the cheapest upgrade that converts the labels from internal-consistency evidence into human-validated evidence. Until it is done, no publication should describe the labels as "gold" without pointing here.
 
+The labels are still the model's own: no human has labelled a sample, and
+[Human agreement](#human-agreement) below is what would measure them against a
+person's.
+
 Two further points from the same source that govern how the numbers may be read:
 
 - **The injection family measures payload presence in the supplied text, not

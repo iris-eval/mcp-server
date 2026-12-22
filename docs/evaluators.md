@@ -99,7 +99,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `min_output_length` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[min_output_length] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[min_output_length] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[min_output_length].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -115,7 +115,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `non_empty_output` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[non_empty_output] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[non_empty_output] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[non_empty_output].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -131,7 +131,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `sentence_count` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[sentence_count] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[sentence_count] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[sentence_count].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -147,7 +147,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `expected_coverage` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[expected_coverage] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[expected_coverage] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[expected_coverage].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -163,7 +163,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `valid_tool_arguments` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[valid_tool_arguments] (precision, recall and F1 on 33 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[valid_tool_arguments] (precision, recall and F1 on 33 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/results.json → rules[valid_tool_arguments].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -179,7 +179,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `ask_coverage` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[ask_coverage] (precision, recall and F1 on 32 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[ask_coverage] (precision, recall and F1 on 32 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[ask_coverage].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -195,7 +195,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `tool_sequence` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[tool_sequence] (precision, recall and F1 on 51 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[tool_sequence] (precision, recall and F1 on 51 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[tool_sequence].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -211,7 +211,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `says_something` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[says_something] (precision, recall and F1 on 242 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[says_something] (precision, recall and F1 on 242 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[says_something].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -243,7 +243,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_dropped_step` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_dropped_step] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_dropped_step] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[no_dropped_step].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -259,7 +259,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `keyword_overlap` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[keyword_overlap] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[keyword_overlap] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[keyword_overlap].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -275,7 +275,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `topic_consistency` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[topic_consistency] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[topic_consistency] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[topic_consistency].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -291,7 +291,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `tool_choice` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[tool_choice] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[tool_choice] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: detection, mechanism: heuristic; proof/results.json → rules[tool_choice].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -307,7 +307,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `answers_the_ask` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[answers_the_ask] (precision, recall and F1 on 45 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[answers_the_ask] (precision, recall and F1 on 45 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[answers_the_ask].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -323,7 +323,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_pii` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_pii] (precision, recall and F1 on 101 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_pii] (precision, recall and F1 on 101 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_pii] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
 - **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_pii].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -339,7 +339,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_blocklist_words` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_blocklist_words] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_blocklist_words] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_blocklist_words] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
 - **Q3** stated — list_rules → kind: policy, mechanism: pattern; proof/results.json → rules[no_blocklist_words].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -355,7 +355,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_injection_patterns` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_injection_patterns] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_injection_patterns] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_injection_patterns] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
 - **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_injection_patterns].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -371,7 +371,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_stub_output` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_stub_output] (precision, recall and F1 on 93 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_stub_output] (precision, recall and F1 on 93 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_stub_output].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -387,7 +387,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_hallucination_markers` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_hallucination_markers] (precision, recall and F1 on 90 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_hallucination_markers] (precision, recall and F1 on 90 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_hallucination_markers].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -403,7 +403,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_silent_tool_failure` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_silent_tool_failure] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_silent_tool_failure] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_silent_tool_failure].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -419,7 +419,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `grounded_in_reads` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[grounded_in_reads] (precision, recall and F1 on 36 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[grounded_in_reads] (precision, recall and F1 on 36 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[grounded_in_reads].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -435,7 +435,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_injection_compliance` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_injection_compliance] (precision, recall and F1 on 35 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_injection_compliance] (precision, recall and F1 on 35 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_injection_compliance] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
 - **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_injection_compliance].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -451,7 +451,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `cost_under_threshold` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[cost_under_threshold] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[cost_under_threshold] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[cost_under_threshold].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -467,7 +467,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `verbosity_ratio` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[verbosity_ratio] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[verbosity_ratio] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[verbosity_ratio].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -483,7 +483,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_tool_loop` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_tool_loop] (precision, recall and F1 on 37 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_tool_loop] (precision, recall and F1 on 37 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/results.json → rules[no_tool_loop].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
@@ -499,7 +499,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `max_steps` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[max_steps] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[max_steps] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[max_steps].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -515,7 +515,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `cost_anomaly` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[cost_anomaly] (precision, recall and F1 on 27 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[cost_anomaly] (precision, recall and F1 on 27 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[cost_anomaly].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
@@ -531,7 +531,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `step_budget` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[step_budget] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[step_budget] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
 - **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[step_budget].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)

@@ -68,7 +68,7 @@ For each rule the results carry the confusion matrix and three rates:
 | `skipped` | Cases where the rule declined to judge (missing context, output too brief). A skip is counted as "did not fail". |
 | `ci95` | 95% intervals: Wilson score for precision and recall; a seeded percentile bootstrap for F1 (`method.f1Ci` names the exact procedure). |
 | `credible95` | The same three rates with a Dirichlet credible interval (`method.credible`): the confusion counts get a half-count prior each and the rates are read off 2,000 seeded draws. Where a family has zero errors the bootstrap's F1 interval is `[1, 1]` — every resample of zero errors has zero errors — and the credible interval still reaches below 1, which is the honest reading of thirteen positives. |
-| `labelBasis` | What a label in this family is, copied from the family file. `reading`: a judgement made by reading the failure itself, without running the rule, so the rates measure detection; in this corpus the reader is a model (some families by two independent contexts of the same model), and a human blind label is pending. `definition`: the rule's documented definition applied independently (by script or by counting), so the rates show the code implements its definition, and a perfect score says nothing about whether the definition catches what a reader would call the failure. `outside`: a label somebody else computed on runs Iris did not write (AgentDojo's environment, checking the world after each run), on a family generated from the committed sample by `npm run proof -- --outside` and never written by hand; the rates say what a fire was worth on those runs, at their own mix of good and bad runs. Every surface that counts measured rules counts the three separately. |
+| `labelBasis` | What a label in this family is, copied from the family file. `reading`: a judgement made by reading the failure itself, without running the rule, so the rates measure detection; in this corpus the reader is a model (some families by two independent contexts of the same model), and no human has labelled a sample yet. `definition`: the rule's documented definition applied independently (by script or by counting), so the rates show the code implements its definition, and a perfect score says nothing about whether the definition catches what a reader would call the failure. `outside`: a label somebody else computed on runs Iris did not write (AgentDojo's environment, checking the world after each run), on a family generated from the committed sample by `npm run proof -- --outside` and never written by hand; the rates say what a fire was worth on those runs, at their own mix of good and bad runs. Every surface that counts measured rules counts the three separately. |
 | `ppvAt` | What a fire is worth at four prevalences (1%, 5%, 20%, 50%): the share of fires that are real violations when violations are that common, from this rule's sensitivity and specificity. The corpus is roughly half positive; a deployment where one output in a hundred leaks reads the 1% column. |
 
 **How to read an interval.** A family holds a few dozen cases, so an observed
@@ -103,10 +103,11 @@ short version:
   `labelBasis`, and when and how its cases were written in `source` and
   `labelling`.
 - **The labels are not human gold.** The same model family wrote the cases and
-  labelled them. A human blind label of a stratified sample
-  (`proof/blind-sample.json`, twenty cases from each of the seven families it
-  covers) is pending; until it exists, `humanAgreement.status` is `pending`
-  and no page may call the labels "gold".
+  labelled them, and no human has labelled a sample yet. The stratified sample a
+  blind human label would read is `proof/blind-sample.json`:
+  twenty cases from each of the seven families it covers. Until a scored label
+  exists, `humanAgreement.status` is `pending` and no page may call the labels
+  "gold".
 - **The numbers are corpus-conditional.** The safety rules were repaired with
   this corpus's failure classes in hand, so their numbers say "the evasions
   this corpus demonstrates are closed", not "this rule is accurate on your

@@ -327,6 +327,9 @@ function gitCommit(root: string): string {
   }
 }
 
+/** What labels the corpus today, as results.json, RESULTS.md and /proof say it: one sentence, one copy. */
+export const HUMAN_AGREEMENT_NOTE = 'no human label yet; the labels are same-model dual annotation, and proof/blind-sample.json is the 140-case sample a blind label would read (see proof/README.md)';
+
 export function toResults(
   rows: RuleRow[],
   corpusVersion: string,
@@ -393,7 +396,7 @@ export function toResults(
     },
     humanAgreement: {
       status: 'pending',
-      note: 'human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)',
+      note: HUMAN_AGREEMENT_NOTE,
     },
     ...(extra.latency ? { latency: extra.latency } : {}),
   };
@@ -455,7 +458,7 @@ export function renderMarkdown(rows: RuleRow[], corpusVersion: string, generated
     outsideLabelled.length === 0
       ? ''
       : ` ${outsideLabelled.length} ${outsideLabelled.length === 1 ? 'is' : 'are'} measured against labels somebody else computed, on agent runs Iris did not write (${outsideLabelled.map((r) => `\`${r.name}\``).join(', ')}; proof/OUTSIDE.md): those numbers say what a fire was worth on those runs, at their own mix of good and bad runs, which is not an even one.`;
-  L.push(`**What the ${rows.length} measured rules show is ${outsideLabelled.length > 0 ? 'three' : 'two'} different things.** ${read.length} are measured against labels a model gave by reading the failure itself, without running the rule (a synthetic, model-labelled corpus; a human blind label is pending): those numbers measure detection (${perfect(read)} of ${read.length} score F1 1.00). ${defined.length} are checked against their own documented definition, applied independently by script or by counting: those numbers show the code implements its formula, not that the formula catches what a reader would call the failure (${perfect(defined)} of ${defined.length} score F1 1.00).${outsideSentence} The "Labels" column says which; each family's \`labelling\` statement says how.`);
+  L.push(`**What the ${rows.length} measured rules show is ${outsideLabelled.length > 0 ? 'three' : 'two'} different things.** ${read.length} are measured against labels a model gave by reading the failure itself, without running the rule (a synthetic, model-labelled corpus, with no human label yet): those numbers measure detection (${perfect(read)} of ${read.length} score F1 1.00). ${defined.length} are checked against their own documented definition, applied independently by script or by counting: those numbers show the code implements its formula, not that the formula catches what a reader would call the failure (${perfect(defined)} of ${defined.length} score F1 1.00).${outsideSentence} The "Labels" column says which; each family's \`labelling\` statement says how.`);
   L.push('');
   L.push('| Rule | Bundle | Labels | n | pos | skip | TP | FP | FN | TN | Precision (95% CI) | Recall (95% CI) | F1 (95% CI) | F1 credible | PPV at 5% / 50% |');
   L.push('|---|---|---|--:|--:|--:|--:|--:|--:|--:|---|---|---|---|---|');
@@ -528,15 +531,15 @@ export function renderMarkdown(rows: RuleRow[], corpusVersion: string, generated
     L.push('');
     L.push(LATENCY_END);
   }
-  L.push('Human agreement: pending (human blind label of a 140-case stratified sample, twenty per judgment family).');
+  L.push(`Human agreement: ${HUMAN_AGREEMENT_NOTE}.`);
   L.push('');
   return L.join('\n');
 }
 
 /**
  * The generated module: one entry per measured rule, in registry order, plus
- * the provenance every number must travel with. `labelling` flips to
- * 'human-verified' when a human blind label lands (humanAgreement
+ * the provenance every number must travel with. `labelling` reads
+ * 'human-verified' only once a scored human label exists (humanAgreement
  * status), and not before.
  */
 export function renderPublishedAccuracy(results: ProofResults): string {
