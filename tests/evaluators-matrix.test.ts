@@ -109,6 +109,23 @@ describe('evaluator-of-evaluators matrix', () => {
     expect(committed.evaluators.evaluators.map((e) => [e.id, e.measured])).toEqual(m.evaluators.map((e) => [e.id, e.measured]));
   });
 
+  it('what a rule\'s family measures (Q3) is read from how its cases were labelled, not from the rule\'s kind', async () => {
+    // A rule's kind and its family's label basis disagree for some rules: a policy whose family was labelled by
+    // reading each case for the failure, a detection whose family follows the rule's own definition.
+    const results = JSON.parse(await readFile(resolve(root, 'proof/results.json'), 'utf-8')) as {
+      rules: Array<{ name: string; labelBasis: 'reading' | 'definition' | 'outside' }>;
+    };
+    const rows = matrix.evaluators.filter((e) => e.group === 'rules');
+    expect(rows.length).toBe(results.rules.length);
+    for (const r of results.rules) {
+      const q3 = rows.find((e) => e.name === r.name)?.cells.q3;
+      expect(q3?.evidence, r.name).toContain(`rules[${r.name}].labelBasis: ${r.labelBasis}`);
+      if (r.labelBasis === 'definition') expect(q3?.note, r.name).toMatch(/measures conformance to that definition, not detection/);
+      if (r.labelBasis === 'reading') expect(q3?.note, r.name).toMatch(/measures detection of the named failure classes/);
+      if (r.labelBasis === 'outside') expect(q3?.note, r.name).toMatch(/benchmark that published the runs/);
+    }
+  });
+
   it('the judge rows stay measurable, not measured, while proof/judge-results.json is pending', async () => {
     const judge = JSON.parse(await readFile(resolve(root, 'proof/judge-results.json'), 'utf-8')) as { status: string };
     const m = matrix;
