@@ -1,6 +1,6 @@
 # What a verdict does when evidence is taken away, a failure is added, or the output is written another way
 
-Generated 2026-12-20T20:29:16.722Z for v0.23.0 (local generating commit `4d103162` — branch commits are squashed on merge, so cite the version).
+Generated 2026-12-22T09:18:20.959Z for v0.24.0 (local generating commit `c1dfac68` — branch commits are squashed on merge, so cite the version).
 Composite version `caa13e5c9488`, 145 labelled cases, the shipped configuration. Reproduce with `npm run proof -- --invariants`; CI runs `npm run proof -- --check --invariants`.
 
 ## Sending less, at the shipped configuration

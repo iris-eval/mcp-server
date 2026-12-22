@@ -1,6 +1,6 @@
 # Iris on 24 real agent transcripts
 
-Generated for v0.23.0 at 2026-12-20T20:28:55.322Z by `npm run proof -- --transcripts` (local generating commit `4d103162` — branch commits are squashed on merge, so cite the version), transcripts cc79a661de5f.
+Generated for v0.24.0 at 2026-12-22T09:18:02.349Z by `npm run proof -- --transcripts` (local generating commit `c1dfac68` — branch commits are squashed on merge, so cite the version), transcripts cc79a661de5f.
 
 each transcript runs through the real engine exactly as evaluate_output does, at the shipped defaults. BUNDLE verdicts are compared to the answer key written when the transcript was captured; the SHIP verdict is compared to "no failure class is present"; CLASSES CAUGHT counts the classes a person said were present that some rule declaring that class actually failed on. The three are different questions and the class number is the one that stays meaningful as rules are added, because it needs no relabelling. Gaps are MEASURED here and read by tests/real-transcripts.test.ts, so a gap that closes cannot stay recorded as open.
 
