@@ -683,6 +683,7 @@
       "required": [
         "issues",
         "method",
+        "releasedFixMethod",
         "repo",
         "sampledAt",
         "source",
@@ -692,14 +693,56 @@
         "issues": {
           "type": "object",
           "required": [
+            "bugsClosedInWindow",
+            "bugsFixedAndReleased",
+            "bugsFixedNotReleased",
+            "bugsSampled",
+            "bugsWithNoLinkedFix",
             "closedAsCompleted",
             "closedAsNotPlanned",
             "closedInWindow",
+            "medianDaysToReleasedFix",
             "medianHoursToClose",
             "openNow",
+            "p75DaysToReleasedFix",
             "p75HoursToClose"
           ],
           "properties": {
+            "bugsClosedInWindow": {
+              "$ref": "#/$defs/count",
+              "description": "Issues labelled bug whose closed_at falls inside the last windowDays days. Equals bugsSampled plus the bugs not looked up; bugsSampled equals bugsFixedAndReleased + bugsFixedNotReleased + bugsWithNoLinkedFix."
+            },
+            "bugsFixedAndReleased": {
+              "$ref": "#/$defs/count",
+              "description": "Bugs whose fix is in a release tag (v*, no hyphen); the n behind the two released-fix percentiles."
+            },
+            "bugsFixedNotReleased": {
+              "$ref": "#/$defs/count",
+              "description": "Bugs with a linked fix that no release tag contains yet."
+            },
+            "bugsSampled": {
+              "$ref": "#/$defs/count",
+              "description": "Bugs whose fix was looked up. Smaller than bugsClosedInWindow when the sample ran without an API token and the window held more bugs than it looks up; releasedFixMethod says how they were chosen."
+            },
+            "bugsWithNoLinkedFix": {
+              "$ref": "#/$defs/count",
+              "description": "Bugs with no merged closing pull request (or, when sampled without a token, no commit on the closed event)."
+            },
+            "medianDaysToReleasedFix": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Median days from a bug's created_at to the date of the earliest release tag containing its fix; null when bugsFixedAndReleased is 0."
+            },
+            "p75DaysToReleasedFix": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
             "closedAsCompleted": {
               "$ref": "#/$defs/count"
             },
@@ -733,6 +776,10 @@
         },
         "method": {
           "type": "string"
+        },
+        "releasedFixMethod": {
+          "type": "string",
+          "description": "How the released-fix figures were taken: which issues, where each fix commit came from, and whether every bug in the window was read or a sample."
         },
         "repo": {
           "type": "string",
