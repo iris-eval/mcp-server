@@ -6,7 +6,7 @@ The **send is the listing owner's act** — a sign-in, a form, a PR from the org
 
 | Directory | File | How it refreshes |
 |---|---|---|
-| Glama | `glama.md` | Build & Release (runs the server, reads `tools/list`), then Sync Server |
+| Glama | `glama.md` | Sync Server first when Glama's head commit is behind `main` (Build & Release builds that commit), then Build & Release (runs the server, reads `tools/list`) |
 | mcp.so | `mcp-so.md` | ingests the Official MCP Registry; hand edit only as the claimed owner |
 | PulseMCP | `pulsemcp.md` | ingests the Official MCP Registry; re-check before editing |
 | Smithery | `smithery.md` | MCPB bundle: each release attaches `iris-eval.mcpb`, and the listing owner uploads it with `smithery mcp publish` (the steps are in the copy); the old `smithery.yaml` stdio form is retired and the copy says why |
