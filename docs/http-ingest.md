@@ -28,8 +28,13 @@ Two things to know before pointing production traffic at it:
 - **Stored text is verbatim.** `input` and `output` land in `iris.db` exactly as sent,
   including anything `no_pii` goes on to flag. Traces and evaluations older than
   `retention.days` (default 30, `0` disables, in `config.json`) are deleted at startup,
-  except those of the pinned baseline run, which are kept until it is unpinned;
-  `--purge` removes everything stored and compacts the file. There is no other redaction.
+  except those of the pinned baseline run, which are kept until it is unpinned. After a
+  sweep that deleted anything, the file is rewritten from the rows it keeps when it is 64 MB
+  or less (`retention.rewriteAfterSweep`, `retention.rewriteMaxMB`); a batch that arrives
+  meanwhile waits for it, up to about 1.5 s at that size on a laptop. The README's
+  [Your data on disk](../README.md#your-data-on-disk) says what the rewrite removes and what
+  is left without it. `--purge` removes everything stored and compacts the file. There is no
+  other redaction.
 - **Demo mode refuses ingest.** A server started with `--demo` answers `403` here, so
   demo data never mixes with yours — start the real server (`--dashboard`) to store
   your own traces.
