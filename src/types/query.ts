@@ -323,6 +323,28 @@ export interface DashboardSummary {
   top_agents: Array<{ agent_name: string; count: number }>;
 }
 
+/** What IStorageAdapter.rewriteFile did. */
+export type FileRewrite =
+  | {
+      rewritten: true;
+      /** From the call until the log was emptied, or until it was left to empty once a reader is done, in milliseconds. */
+      ms: number;
+      /** The file's size before and after, in bytes. */
+      bytesBefore: number;
+      bytesAfter: number;
+      /** Where VACUUM ran: on the checkpoint worker's connection, or on the store's own, holding the event loop, when the worker is not running. */
+      on: 'worker' | 'connection';
+      /**
+       * Whether the log was copied into the file and emptied before the call
+       * returned. False when something was reading the file then (a search, or
+       * another process): the file keeps its old pages until that reader is
+       * done, and the store copies the log over them then.
+       */
+      logEmptied: boolean;
+    }
+  | { rewritten: false; reason: 'over-size'; bytes: number }
+  | { rewritten: false; reason: 'in-memory' | 'closing' };
+
 /*
  * IStorageAdapter — tenant-aware contract.
  *
@@ -486,6 +508,14 @@ export interface IStorageAdapter {
    * iris.db-wal.
    */
   checkpoint(): Promise<void>;
+  /**
+   * Rewrite the file from the rows it keeps (VACUUM), then copy the log into
+   * it and empty it (#758): called after a retention sweep that deleted rows
+   * (retention.rewriteAfterSweep). A file over `maxBytes` is left as it is.
+   * Writes of this process that arrive meanwhile wait for it, off the event
+   * loop. Throws with SQLite's message when VACUUM failed.
+   */
+  rewriteFile(maxBytes: number): Promise<FileRewrite>;
   /**
    * Delete a single trace by id. Cascades to spans via FK ON DELETE
    * CASCADE; eval_results get their trace_id set to NULL (so score

@@ -70,8 +70,8 @@ export interface Capabilities {
     httpRateLimitPerMin: number;
     citationsPerCall: number;
   };
-  /** What the sweep deletes and how often; 0 days disables it. A data-loss surprise unless said here. */
-  retention: { days: number; sweepIntervalHours: number };
+  /** What the sweep deletes and how often; 0 days disables it. A data-loss surprise unless said here. And whether the file is rewritten after a sweep that deleted rows, up to what size in MB (#758). */
+  retention: { days: number; sweepIntervalHours: number; rewriteAfterSweep: boolean; rewriteMaxMB: number };
   /** The outbound webhook: the events and the receiver's host, never the URL's token or the secret; null when none. */
   notify: { webhook: WebhookSettings | null };
   /** The Node and V8 this server runs on, and what stands between it and the engine defect that can make two results share their numbers (runtime-guard.ts). */
@@ -142,7 +142,12 @@ export function buildCapabilities(ctx: CapabilitiesContext): Capabilities {
       httpRateLimitPerMin: config.security.rateLimit.mcp,
       citationsPerCall: MAX_CITATIONS_PER_CALL,
     },
-    retention: { days: config.retention.days, sweepIntervalHours: config.retention.sweepIntervalHours },
+    retention: {
+      days: config.retention.days,
+      sweepIntervalHours: config.retention.sweepIntervalHours,
+      rewriteAfterSweep: config.retention.rewriteAfterSweep,
+      rewriteMaxMB: config.retention.rewriteMaxMB,
+    },
     notify: { webhook: webhookSettings(config.notify?.webhook) },
     runtime: runtimeReport(),
     tools: TOOL_NAMES,

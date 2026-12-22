@@ -41,7 +41,9 @@
  * copy of what was deleted, answering when it is done or that a reader
  * held it off, in which case the adapter tries again while the reader
  * reads. A TRUNCATE holds the write lock while it runs: a request that
- * writes meanwhile waits for it.
+ * writes meanwhile waits for it. So does the rewrite of the file after a
+ * retention sweep that deleted rows (VACUUM, sqlite-adapter.ts
+ * rewriteFile), which the worker runs too.
  *
  * Until the worker says it is ready, and again if it ever fails, the
  * adapter's connection checkpoints by itself as before (the default 1,000
@@ -235,6 +237,30 @@ export class Checkpointer {
   }
 
   /**
+   * Rewrite the file from the rows it keeps (VACUUM) on the worker's
+   * connection, off the event loop: after a retention sweep
+   * (sqlite-adapter.ts, rewriteFile). It holds the write lock from start to
+   * end, as a TRUNCATE does, so it counts as one: truncateInProgress is true
+   * while it runs, and a write of the adapter's waits for it in
+   * whenTruncated(), not in the busy handler on the event loop. The thread
+   * answers requests in the order they came, so a TRUNCATE asked for
+   * meanwhile ends after it. Throws with SQLite's message when it failed.
+   */
+  async vacuum(): Promise<void> {
+    const run = (async () => {
+      const reply = await this.request({ type: 'exec', sql: 'VACUUM' });
+      if (reply.error) throw new Error(reply.error);
+      return true;
+    })();
+    this.truncating = run;
+    try {
+      await run;
+    } finally {
+      if (this.truncating === run) this.truncating = undefined;
+    }
+  }
+
+  /**
    * The log's size on disk. A TRUNCATE empties the file, so after one this
    * is the log itself; a restart by the adapter's own checkpoint reuses the
    * file without shrinking it, so it can read high until the next TRUNCATE.
@@ -247,12 +273,12 @@ export class Checkpointer {
     }
   }
 
-  /** Whether a TRUNCATE is in flight on the worker's connection. */
+  /** Whether a TRUNCATE, or a rewrite of the file (vacuum), is in flight on the worker's connection. */
   get truncateInProgress(): boolean {
     return this.truncating !== undefined;
   }
 
-  /** Resolves when no TRUNCATE is in flight: a write step waits for it here rather than on the lock. */
+  /** Resolves when no TRUNCATE or rewrite is in flight: a write step waits for it here rather than on the lock. */
   async whenTruncated(): Promise<void> {
     while (this.truncating) await this.truncating.catch(() => undefined);
   }

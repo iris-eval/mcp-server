@@ -5,7 +5,9 @@
  * The retention sweep deletes a few traces per transaction and then merges
  * the index in steps, with the event loop turning between them; it can be
  * stopped by close() at any step and finishes on the next sweep or start,
- * and every route leaves none of the swept words in the file. An index
+ * and every route leaves none of the swept words in the file once the file
+ * is rewritten after the sweep, as the retention sweep does (#758): before
+ * the rewrite, none in a row, a freeblock, a free page or the log. An index
  * retired at the start (#695) is erased a bounded number of rows at a time
  * before the rebuild indexes anything, with a one-statement fallback for a
  * connection that refuses the writes. And the build says what it is doing.
@@ -20,6 +22,7 @@ import { deleteOwingMerge, deletesKept, eraseRetiredStep, levelMergeStep, mergeO
 import { LOCAL_TENANT, asTenantId, type TenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
+import { heldOutsideUnusedSpace, placesHolding } from './places-holding.js';
 
 // File-backed stores, several opens per test (see trace-search.test.ts).
 vi.setConfig({ testTimeout: 60_000 });
@@ -58,57 +61,11 @@ async function closed(s: SqliteAdapter): Promise<void> {
 }
 
 const dbOf = (s: SqliteAdapter) => (s as unknown as { db: Driver }).db;
-/**
- * The pages of a database file that hold `word`: each page's number, the
- * first byte of its b-tree header (2, 5, 10, 13 for b-tree pages), whether
- * the file's free list names it, and on a b-tree page where in it the word
- * is: in a cell, in a freeblock, or in the unused space between the cell
- * pointers and the cells (where a row the b-tree moved to another page can
- * leave its old copy). Read from the file itself, so it says where the
- * bytes are, not what the connection believes.
- */
-const pagesHolding = (file: string, word: string): Array<{ page: number; type: number; free: boolean; at?: string }> => {
-  if (!existsSync(file)) return [];
-  const buf = readFileSync(file);
-  if (buf.length < 100) return [];
-  const raw = buf.readUInt16BE(16);
-  const pageSize = raw === 1 ? 65536 : raw;
-  const free = new Set<number>();
-  // The free list: trunk pages from the header (offset 32), each naming the next trunk and its leaves.
-  for (let trunk = buf.readUInt32BE(32), seen = 0; trunk !== 0 && seen < 100_000; seen++) {
-    free.add(trunk);
-    const base = (trunk - 1) * pageSize;
-    if (base + 8 > buf.length) break;
-    const leaves = buf.readUInt32BE(base + 4);
-    for (let i = 0; i < leaves && base + 12 + 4 * i <= buf.length; i++) free.add(buf.readUInt32BE(base + 8 + 4 * i));
-    trunk = buf.readUInt32BE(base);
-  }
-  const out: Array<{ page: number; type: number; free: boolean; at?: string }> = [];
-  const needle = Buffer.from(word);
-  for (let at = buf.indexOf(needle); at !== -1 && out.length < 8; at = buf.indexOf(needle, at + 1)) {
-    const page = Math.floor(at / pageSize) + 1;
-    if (out.some((p) => p.page === page)) continue;
-    const base = (page - 1) * pageSize;
-    const header = base + (page === 1 ? 100 : 0);
-    const type = buf[header];
-    const entry: { page: number; type: number; free: boolean; at?: string } = { page, type, free: free.has(page) };
-    if ([2, 5, 10, 13].includes(type) && !entry.free) {
-      const offset = at - base;
-      const pointersEnd = header - base + (type === 2 || type === 5 ? 12 : 8) + 2 * buf.readUInt16BE(header + 3);
-      const cellsStart = buf.readUInt16BE(header + 5) || 65536;
-      let inFreeblock = false;
-      for (let fb = buf.readUInt16BE(header + 1), n = 0; fb !== 0 && n < 1000; fb = buf.readUInt16BE(base + fb), n++) if (offset >= fb && offset < fb + buf.readUInt16BE(base + fb + 2)) inFreeblock = true;
-      entry.at = offset >= pointersEnd && offset < cellsStart ? 'unused space' : inFreeblock ? 'freeblock' : 'cell';
-    }
-    out.push(entry);
-  }
-  return out;
-};
 /** Where a word left on disk is, and the store's state: the message when an erasure assertion fails. */
 const residue = (s: SqliteAdapter, path: string, word: string): string => {
   const w = (s as unknown as { checkpointer?: { active: boolean; stopped: string; truncateInProgress: boolean } }).checkpointer;
   const has = (file: string) => existsSync(file) && readFileSync(file).includes(Buffer.from(word));
-  return JSON.stringify({ inDb: has(path), inWal: has(`${path}-wal`), walBytes: existsSync(`${path}-wal`) ? readFileSync(`${path}-wal`).length : -1, worker: w ? { active: w.active, stopped: w.stopped, truncating: w.truncateInProgress } : null, retrying: (s as unknown as { eraseRetry?: unknown }).eraseRetry !== undefined, passive: dbOf(s).pragma('wal_checkpoint(PASSIVE)'), pages: pagesHolding(path, word).map((p) => ({ ...p, table: tableOf(s, p.page) })), secureDelete: dbOf(s).pragma('secure_delete'), freelist: dbOf(s).pragma('freelist_count'), owedMerge: owedRows(s) });
+  return JSON.stringify({ inDb: has(path), inWal: has(`${path}-wal`), walBytes: existsSync(`${path}-wal`) ? readFileSync(`${path}-wal`).length : -1, worker: w ? { active: w.active, stopped: w.stopped, truncating: w.truncateInProgress } : null, retrying: (s as unknown as { eraseRetry?: unknown }).eraseRetry !== undefined, passive: dbOf(s).pragma('wal_checkpoint(PASSIVE)'), pages: placesHolding(path, word).map((p) => ({ ...p, table: tableOf(s, p.page) })), secureDelete: dbOf(s).pragma('secure_delete'), freelist: dbOf(s).pragma('freelist_count'), owedMerge: owedRows(s) });
 };
 /** The table or index a page belongs to, from SQLite's dbstat table, or null where this SQLite has none. */
 const tableOf = (s: SqliteAdapter, page: number): string | null => {
@@ -129,6 +86,21 @@ const owedRows = (s: SqliteAdapter): number | null => {
 const fileHolds = (path: string, needle: string): boolean => existsSync(path) && readFileSync(path).includes(needle);
 /** Whether the word is in iris.db or its WAL. FTS5 stores a term after the prefix it shares with the term before it, so look for its tail. */
 const onDisk = (path: string, word: string) => fileHolds(path, word.slice(4)) || fileHolds(`${path}-wal`, word.slice(4));
+/**
+ * The erasure a retention sweep makes after its deletes (src/retention.ts):
+ * the checkpoint, then the rewrite of the file. After the checkpoint, none
+ * of the swept words is in a row, a freeblock, a free page or the log; a
+ * copy the b-tree left in the unused space of a page when it moved a row
+ * can be (#758), and the rewrite is what removes it. After the rewrite,
+ * none is anywhere in the file or the log.
+ */
+async function erased(s: SqliteAdapter, path: string, word: string): Promise<void> {
+  await s.checkpoint();
+  const outside = [...heldOutsideUnusedSpace(path, word.slice(4)), ...(fileHolds(`${path}-wal`, word.slice(4)) ? ['the log'] : [])];
+  expect(outside, residue(s, path, word)).toEqual([]);
+  expect(await s.rewriteFile(Number.POSITIVE_INFINITY)).toMatchObject({ rewritten: true, logEmptied: true });
+  expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+}
 const OLD = '2020-01-01T00:00:00.000Z';
 const recent = () => new Date().toISOString();
 
@@ -231,8 +203,7 @@ describe('the retention sweep runs in steps', () => {
     // Steps start at one trace and at most double: 300 traces take at least nine, and the loop turned between each.
     expect(turns).toBeGreaterThanOrEqual(8);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
     expect((await s.queryTraces(LOCAL_TENANT, { search: word })).total).toBe(0);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'ordinary' })).total).toBe(300);
@@ -250,8 +221,7 @@ describe('the retention sweep runs in steps', () => {
     expect(sweepEraseMode(2, 400)).toBe('rows');
     expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(2);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
   });
 
@@ -278,8 +248,7 @@ describe('the retention sweep runs in steps', () => {
     await next.whenIdle();
     expect(owed(next)).toBe(0);
     expect(await next.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(299);
-    await next.checkpoint();
-    expect(onDisk(path, word), residue(next, path, word)).toBe(false);
+    await erased(next, path, word);
     integrity(next);
   });
 
@@ -300,8 +269,7 @@ describe('the retention sweep runs in steps', () => {
 
     const next = await started(path);
     expect(owed(next)).toBe(0);
-    await next.checkpoint();
-    expect(onDisk(path, word), residue(next, path, word)).toBe(false);
+    await erased(next, path, word);
     integrity(next);
   });
 
@@ -328,8 +296,7 @@ describe('the retention sweep runs in steps', () => {
     expect(owed(s)).toBe(0);
     expect(deletesKept(db, 'trace_search')).toBe(false);
     expect(onlyLast(levels())).toBe(true);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'kept' })).total).toBe(1);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'pad0' })).total).toBe(0);
@@ -370,8 +337,7 @@ describe('the retention sweep runs in steps', () => {
     expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(300);
     expect(fault.thrown()).toBe(2);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     expect(log.filter(([level]) => level === 'warn')).toEqual([]);
     integrity(s);
   });
@@ -394,8 +360,7 @@ describe('the retention sweep runs in steps', () => {
     fault.restore();
     expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(0);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
   });
 

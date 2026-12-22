@@ -252,6 +252,14 @@ export interface IrisConfig {
     days: number;
     /** How often the sweep re-runs after boot, in hours; 0 disables the timer (the boot sweep still runs). Default 24. */
     sweepIntervalHours: number;
+    /**
+     * After a sweep that deleted rows, rewrite the database file from the
+     * rows it keeps (VACUUM), so no copy of a deleted row is left in it or
+     * in its write-ahead log (#758). Default true.
+     */
+    rewriteAfterSweep: boolean;
+    /** The largest database file, in MB (1,048,576 bytes), rewritten after a sweep; a larger one is left as it is, and the sweep says so. */
+    rewriteMaxMB: number;
   };
   security: {
     /** The primary key, in plaintext (IRIS_API_KEY / --api-key). Its id is `primary`. */

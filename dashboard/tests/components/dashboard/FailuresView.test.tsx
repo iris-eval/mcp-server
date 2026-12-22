@@ -114,6 +114,26 @@ describe('FailuresView', () => {
     expect(links.some((l) => l.getAttribute('href') === '/moments/t-2')).toBe(true);
   });
 
+  it('labels a run that was evaluated and could not be checked NOT CHECKED, as the trace tail does', () => {
+    useFailuresMock.mockReturnValue(
+      apiResult([
+        makeFailure('t-fail'),
+        makeFailure('t-not-checked', {
+          verdict: 'unevaluated',
+          evalCount: 1,
+          ruleSnapshot: { failed: [], skipped: [], passed: ['min_output_length'], passedCount: 1, totalCount: 1 },
+          significance: { kind: 'unevaluated', score: 0.1, label: 'No verdict', reason: 'An evaluation was recorded but reached no verdict.' },
+          rankScore: 0.09,
+        }),
+      ]),
+    );
+    renderView();
+
+    expect(screen.getByText('NOT CHECKED')).toBeInTheDocument();
+    expect(screen.queryByText('UNEVALUATED')).not.toBeInTheDocument();
+    expect(screen.getByText('SAFETY FAIL')).toBeInTheDocument();
+  });
+
   it('has no axe violations with failures listed', async () => {
     useFailuresMock.mockReturnValue(apiResult([makeFailure('t-1'), makeFailure('t-2')]));
     const { container } = renderView();

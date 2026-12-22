@@ -97,7 +97,7 @@ Safety depth: {{piiPatterns}} PII patterns (SSN, credit card, phone, email, IBAN
 - OpenSSF Scorecard monitored; CodeQL, secret scanning, and Dependabot enabled
 - Self-hosted: traces stored locally in SQLite (`~/.iris/iris.db`); your data stays local in self-hosted mode
 - Private vulnerability reporting enabled; security policy at {{repoUrl}}/security/policy — acknowledgement within {{disclosureAckHours}} hours, a detailed response within {{disclosureResponseBusinessDays}} business days
-- Measured issue-close times (median, p75, sample date) on {{websiteUrl}}/security
+- Measured issue-close times and time to a released fix (median, p75, sample date) on {{websiteUrl}}/security
 
 ## Key pages
 

@@ -6,7 +6,7 @@
  * single stated job ("something is wrong → show me the bad output") is
  * left to manual filtering everywhere. This view does that job directly:
  *
- *   - Ranked failure list from GET /failures — recent failed/flagged
+ *   - Ranked failure list from GET /failures — recent failed, not checked and flagged
  *     moments, severity × recency (server-side; see failure-rank.ts).
  *   - Each row: which rules failed, on which agent, the offending
  *     output, and when. Click-through to the moment detail view.
@@ -50,7 +50,7 @@ export function FailuresView() {
 
       <SectionHeader
         title="What failed"
-        question="Recent failed and flagged runs, worst and newest first. Click one to see why."
+        question="Recent runs that failed, could not be checked, or were flagged, worst and newest first. Click one to see why."
         trailing={
           data && failures.length > 0 ? (
             <span className="iris-row">
@@ -113,7 +113,7 @@ export function FailuresView() {
           <PageEmptyState
             icon={AlertTriangle}
             title="No failures in your recent runs"
-            body={`None of the newest ${data.scanned.toLocaleString()} runs failed or was flagged. Health (one tab over) has the aggregates.`}
+            body={`None of the newest ${data.scanned.toLocaleString()} runs failed, went unchecked or was flagged. Health (one tab over) has the aggregates.`}
           />
         )
       )}

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 export interface Column<T> {
   key: string;
@@ -9,6 +9,11 @@ export interface Column<T> {
 }
 
 const styles = {
+  /** The table scrolls sideways inside its own box, so a narrow window moves the table and not the page around it. */
+  scroll: {
+    overflowX: 'auto',
+    maxWidth: '100%',
+  } as const,
   table: {
     width: '100%',
     borderCollapse: 'collapse',
@@ -58,6 +63,30 @@ const styles = {
  * was unreachable, and axe reports it as nested-interactive (serious).
  */
 
+/**
+ * Whether the box is narrower than what it holds. While it is, the box is a
+ * tab stop, so a keyboard reader can scroll it with the arrow keys.
+ */
+function useOverflowsX(ref: RefObject<HTMLElement | null>, ...deps: unknown[]): boolean {
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setOverflows(el.scrollWidth > el.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-measure when what the box holds changes
+  }, [ref, ...deps]);
+  return overflows;
+}
+
 export function DataTable<T>({
   columns,
   data,
@@ -72,56 +101,61 @@ export function DataTable<T>({
   rowActionLabel?: (item: T) => string;
   emptyMessage?: string;
 }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const overflows = useOverflowsX(boxRef, data, columns);
+
   if (data.length === 0) {
     return <div style={styles.empty as React.CSSProperties}>{emptyMessage}</div>;
   }
 
   return (
-    <table style={styles.table}>
-      <thead>
-        <tr>
-          {columns.map((col) => (
-            <th key={col.key} style={{ ...styles.th, width: col.width }}>
-              {col.header}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {data.map((item, i) => (
-          <tr
-            key={i}
-            style={{ ...styles.tr, cursor: onRowClick ? 'pointer' : 'default' }}
-            onClick={() => onRowClick?.(item)}
-            onMouseOver={(e) => {
-              (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)';
-            }}
-            onMouseOut={(e) => {
-              (e.currentTarget as HTMLElement).style.background = 'transparent';
-            }}
-          >
-            {columns.map((col, ci) => (
-              <td key={col.key} style={styles.td}>
-                {onRowClick && ci === 0 ? (
-                  <button
-                    type="button"
-                    style={styles.rowAction}
-                    aria-label={rowActionLabel?.(item)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRowClick(item);
-                    }}
-                  >
-                    {col.render(item)}
-                  </button>
-                ) : (
-                  col.render(item)
-                )}
-              </td>
+    <div ref={boxRef} style={styles.scroll} data-table-scroll="" tabIndex={overflows ? 0 : undefined}>
+      <table style={styles.table}>
+        <thead>
+          <tr>
+            {columns.map((col) => (
+              <th key={col.key} style={{ ...styles.th, width: col.width }}>
+                {col.header}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {data.map((item, i) => (
+            <tr
+              key={i}
+              style={{ ...styles.tr, cursor: onRowClick ? 'pointer' : 'default' }}
+              onClick={() => onRowClick?.(item)}
+              onMouseOver={(e) => {
+                (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)';
+              }}
+              onMouseOut={(e) => {
+                (e.currentTarget as HTMLElement).style.background = 'transparent';
+              }}
+            >
+              {columns.map((col, ci) => (
+                <td key={col.key} style={styles.td}>
+                  {onRowClick && ci === 0 ? (
+                    <button
+                      type="button"
+                      style={styles.rowAction}
+                      aria-label={rowActionLabel?.(item)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRowClick(item);
+                      }}
+                    >
+                      {col.render(item)}
+                    </button>
+                  ) : (
+                    col.render(item)
+                  )}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

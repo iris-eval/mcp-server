@@ -13,7 +13,9 @@
  *   - Telemetry: anonymized "playground used" event for product metrics
  *
  * Rate limit: 30 requests / minute / IP. Hashed with RATE_LIMIT_SALT so
- * the IP itself is never persisted to KV. When KV is unconfigured or fails, the same limit
+ * the IP itself is never persisted to KV; the count expires with its window.
+ * The hash is logged only when an address goes over the limit, and only
+ * when it is salted. When KV is unconfigured or fails, the same limit
  * is enforced per server instance (lib/rate-limit.ts) instead of not at all.
  */
 import { Redis } from '@upstash/redis';
@@ -193,7 +195,7 @@ export async function POST(request: Request) {
   if (decision.limited) {
     // Anonymized rate-limit log (ip hash, never the raw IP). Surfaces
     // sustained abuse patterns in Vercel logs without exfiltrating PII.
-    console.warn(`[playground] rate-limit hit ip_hash=${ipHash} count=${decision.count} source=${decision.source}`);
+    console.warn(`[playground] rate-limit hit ip_hash=${process.env.RATE_LIMIT_SALT ? ipHash : 'unsalted'} count=${decision.count} source=${decision.source}`);
     return NextResponse.json(
       { error: 'Too many requests. Try again in a minute.' },
       { status: 429, headers: { ...headers, 'Retry-After': String(RATE_LIMIT_WINDOW_SEC) } },
@@ -224,8 +226,8 @@ export async function POST(request: Request) {
     );
   }
 
-  // Anonymized success telemetry: anonymous ip hash, category, output
-  // length bucket, pass/fail, eval duration. No content captured.
+  // Success telemetry: category, output length bucket, pass/fail, eval
+  // duration. No content and no address hash: the hash is for the limit only.
   const durationMs = Date.now() - startMs;
   const lengthBucket =
     data.output.length < 200
@@ -236,7 +238,7 @@ export async function POST(request: Request) {
           ? 'lg'
           : 'xl';
   console.log(
-    `[playground] eval ip_hash=${ipHash} category=${data.category} len=${lengthBucket} passed=${summary.passed} duration_ms=${durationMs}`,
+    `[playground] eval category=${data.category} len=${lengthBucket} passed=${summary.passed} duration_ms=${durationMs}`,
   );
 
   return NextResponse.json(

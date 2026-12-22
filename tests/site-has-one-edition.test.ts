@@ -6,9 +6,10 @@
  * that does not exist, offers a waitlist, or claims a certification or a
  * customer. No page or README says something that would have to be
  * retracted if a hosted edition were offered later ("all of Iris",
- * "forever", "the only way", "none is being built"). The two operator
- * routes over the addresses the old waitlist collected stay, and the
- * privacy policy says what is still held and why.
+ * "forever", "the only way", "none is being built"). The operator's count
+ * of the addresses the old waitlist collected stays; no route on the public
+ * site returns the addresses themselves, and the privacy policy says what is
+ * still held and why.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -29,8 +30,8 @@ function files(dir: string): string[] {
 
 /** What a reader sees: pages and components. Not the vendors' own words on the compare pages, and not the rendered release notes. */
 const pages = files('website/src').filter((f) => !f.startsWith('website/src/lib/compare/') && !f.endsWith('changelog.generated.json'));
-/** The operator's routes over addresses already collected, and the policy that says they are held. */
-const HOLDS_THE_OLD_LIST = /^website\/src\/(app\/api\/waitlist-(count|export)\/|lib\/(waitlist-count|admin-auth)\.ts$|app\/privacy\/page\.tsx$)/;
+/** The operator's count of addresses already collected, and the policy that says they are held. */
+const HOLDS_THE_OLD_LIST = /^website\/src\/(app\/api\/waitlist-count\/|lib\/(waitlist-count|admin-auth)\.ts$|app\/privacy\/page\.tsx$)/;
 /** A code comment may say what was removed; nothing rendered may. */
 const rendered = (f: string): string => read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
@@ -50,12 +51,13 @@ describe('the site promises only what exists', () => {
     expect(read('README.md')).not.toMatch(closes);
   });
 
-  it('the signup route is gone, a sponsor link never points at a waitlist, and the operator routes over the old list remain', () => {
+  it('the signup route and the export are gone, a sponsor link never points at a waitlist, and the operator count of the old list remains', () => {
     expect(existsSync(join(root, 'website/src/app/api/waitlist/route.ts'))).toBe(false);
     const funding = join(root, '.github/FUNDING.yml');
     if (existsSync(funding)) expect(readFileSync(funding, 'utf8')).not.toMatch(/waitlist/i);
     expect(existsSync(join(root, 'website/src/app/api/waitlist-count/route.ts'))).toBe(true);
-    expect(existsSync(join(root, 'website/src/app/api/waitlist-export/route.ts'))).toBe(true);
+    // The addresses are read from the store's own console, never from a public route.
+    expect(existsSync(join(root, 'website/src/app/api/waitlist-export/route.ts'))).toBe(false);
     // An old link still lands somewhere that answers it.
     expect(read('website/next.config.ts')).toMatch(/source: "\/waitlist",\s+destination: "\/pricing"/);
   });

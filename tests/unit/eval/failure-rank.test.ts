@@ -92,6 +92,21 @@ describe('isFailureMoment', () => {
     expect(m.verdict).toBe('unevaluated');
     expect(isFailureMoment(m)).toBe(false);
   });
+
+  it('includes a NOT CHECKED moment: an evaluation was recorded and could not reach a verdict', () => {
+    // The capture source declared every tool output and one call arrived without its own: the verdict is unknown.
+    const m = deriveMoment(makeTrace(), [
+      makeEval({
+        passed: false,
+        verdict: { state: 'unknown', passed: false, basis: 'required_evidence_missing', by: ['tool_outputs'], risk: null },
+        rule_results: [{ ruleName: 'min_output_length', passed: true, score: 1, message: 'OK' }],
+      }),
+    ]);
+    expect(m.verdict).toBe('unevaluated');
+    expect(m.evalCount).toBe(1);
+    expect(m.significance.kind).toBe('unevaluated');
+    expect(isFailureMoment(m)).toBe(true);
+  });
 });
 
 describe('rankFailureScore', () => {

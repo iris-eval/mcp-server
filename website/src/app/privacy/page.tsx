@@ -50,7 +50,7 @@ export default function Privacy(): React.ReactElement {
             <ul className="list-disc space-y-2 pl-6">
               <li><strong>Waitlist email address:</strong> The site had a waitlist form for a hosted version until October 2026. The form is removed and no new addresses are collected. If you joined while it was open, we still hold the email address you gave, and nothing else about you.</li>
               <li><strong>Playground text:</strong> What you paste into the live playground is sent to our server, scored and returned. It is not stored and not logged.</li>
-              <li><strong>Hashed IP address:</strong> For rate limiting only. We store a one-way SHA-256 hash of your IP — we cannot reverse this to identify you.</li>
+              <li><strong>Hashed IP address:</strong> For rate limiting only. The playground counts your requests under a SHA-256 hash of your IP address keyed with a secret, never under the address itself, and the count expires after one minute. The hash is written to the server&rsquo;s log only when an address goes over the limit.</li>
               <li><strong>Analytics:</strong> We use Vercel Web Analytics, which collects anonymous page view data. No cookies, no personal data, no cross-site tracking.</li>
             </ul>
             <h3 className="mb-2 mt-4 text-[16px] font-semibold text-text-primary">Self-hosted Iris software</h3>
@@ -64,7 +64,7 @@ export default function Privacy(): React.ReactElement {
             <h2 className="mb-3 font-display text-xl font-bold text-text-primary">How we use your data</h2>
             <ul className="list-disc space-y-2 pl-6">
               <li><strong>Waitlist emails:</strong> Solely to tell you if a hosted version is offered. We do not sell, share, or use your email for any other purpose, and we delete it when you ask.</li>
-              <li><strong>IP hashes:</strong> Solely for rate limiting to prevent abuse. Automatically expire after 1 hour.</li>
+              <li><strong>IP hashes:</strong> Solely for rate limiting to prevent abuse. Each count expires one minute after it starts.</li>
             </ul>
           </section>
 
