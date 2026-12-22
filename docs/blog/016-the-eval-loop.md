@@ -76,7 +76,7 @@ Deterministic eval rules — pattern matching, threshold checks, structural vali
 - You can see exactly which rule failed and why.
 - You can diff the calibration: "We changed the cost threshold from $0.50 to $0.25 on March 15th because production data showed runaway calls clustering at $0.30."
 - You can audit the entire history of calibrations.
-- You can reproduce any eval result from any point in time.
+- You can reproduce any eval result, given the run and the rules it was judged by.
 
 Iris runs a library of deterministic eval rules across four categories — completeness, relevance, safety, and cost. Every rule result is persisted with a timestamp. When you calibrate a threshold, the before-and-after is fully traceable. This is [eval-driven development](/blog/eval-driven-development) in practice: the rules are the specification, and calibrating them is how the specification evolves with production reality.
 

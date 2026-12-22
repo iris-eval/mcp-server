@@ -466,8 +466,8 @@ export default function AgentEvalGuide(): React.ReactElement {
 
               <p>
                 Heuristic evaluation uses deterministic, pattern-based rules to score agent outputs.
-                These rules are fast (milliseconds per output), free (no API calls), and perfectly consistent —
-                the same input always produces the same score.
+                These rules are fast (milliseconds per output), free (no API calls), and consistent:
+                the same input produces the same score.
               </p>
 
               <p className="mt-4">Common heuristic eval rules include:</p>

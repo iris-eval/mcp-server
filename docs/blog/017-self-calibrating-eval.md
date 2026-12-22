@@ -29,7 +29,7 @@ Every hardcoded threshold has an expiration date. The environment around your ag
 
 **Input distribution shifts.** Your users don't send the same queries month over month. Seasonal patterns, feature launches, and user growth all change the distribution of inputs your agent handles. A cost threshold calibrated on developer queries breaks when your agent starts handling customer support.
 
-**Pricing changes.** Token costs are not static. When Anthropic, OpenAI, or Google adjust pricing — sometimes mid-quarter — every cost threshold in your eval system is instantly stale. Your $0.50 threshold might have been the 95th percentile at launch. After a price increase, it could be the 60th percentile. Same dollar figure, completely different meaning.
+**Pricing changes.** Token costs are not static. When Anthropic, OpenAI, or Google adjust pricing, every cost threshold in your eval system is instantly stale. Your $0.50 threshold might have been the 95th percentile at launch. After a price increase, it could be the 60th percentile. Same dollar figure, completely different meaning.
 
 The result is [eval drift](/blog/eval-drift-the-silent-quality-killer) manifesting not in the agent itself, but in the eval system that's supposed to catch it. Your quality gate is decaying alongside the thing it's measuring. The [LangChain State of Agent Engineering survey](https://www.langchain.com/2026-state-of-agent-engineering) (1,340 responses, November 18 to December 2, 2025) found that 37.3% of respondents run online evals.
 

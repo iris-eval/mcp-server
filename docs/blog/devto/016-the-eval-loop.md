@@ -67,7 +67,7 @@ Deterministic eval rules — pattern matching, threshold checks, structural vali
 - You can see exactly which rule failed and why.
 - You can diff the calibration: "We changed the cost threshold from $0.50 to $0.25 on March 15th because production data showed runaway calls clustering at $0.30."
 - You can audit the entire history of calibrations.
-- You can reproduce any eval result from any point in time.
+- You can reproduce any eval result, given the run and the rules it was judged by.
 
 ## The Self-Calibrating Eval — Where This Goes Next
 

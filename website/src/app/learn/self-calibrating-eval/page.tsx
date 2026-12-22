@@ -65,7 +65,7 @@ export default function LearnSelfCalibratingEval(): React.ReactElement {
           A completeness threshold set at 0.7 might be perfect today — passing genuinely good outputs and catching bad ones. Three weeks later, the same threshold passes everything (because model quality improved) or fails everything (because input patterns shifted). The threshold didn&apos;t change. The world around it did. This is <Link href="/learn/eval-drift" className="text-iris-400 hover:text-iris-300">eval drift</Link> at the threshold level.
         </p>
         <CalloutBox variant="stat">
-          A 100% pass rate is not a sign of quality — it&apos;s a sign your thresholds need tightening. A 100% fail rate is not a sign of failure — it&apos;s a sign your thresholds need loosening. Both are calibration problems.
+          A 100% pass rate is not by itself a sign of quality: it can mean a threshold is too loose to fail anything. A 100% fail rate is not by itself a sign of failure: it can mean a threshold is too tight to pass anything. Either can be a calibration problem.
         </CalloutBox>
 
         <SectionHeading id="the-pattern" level={2}>The Pattern</SectionHeading>

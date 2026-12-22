@@ -102,7 +102,7 @@ export default function LearnEvalGap(): React.ReactElement {
 
         <SectionHeading id="related-concepts" level={2}>Related Concepts</SectionHeading>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <VocabularyCard term="The Eval Tax" definition="The eval gap is where the eval tax accumulates fastest." href="/learn/eval-tax" />
+          <VocabularyCard term="The Eval Tax" definition="The eval gap is where the eval tax accumulates." href="/learn/eval-tax" />
           <VocabularyCard term="Eval-Driven Development" definition="Define eval rules before prompts — closes the gap by design." href="/learn/eval-driven-development" />
           <VocabularyCard term="Eval Coverage" definition="100% coverage means no output goes unscored — the gap becomes visible." href="/learn/eval-coverage" />
           <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
