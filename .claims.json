@@ -5316,8 +5316,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T03:45:25.430Z",
-  "generatedFromCommit": "f067eb22",
+  "generatedAt": "2026-12-22T03:58:51.414Z",
+  "generatedFromCommit": "2d84d21c",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5401,9 +5401,9 @@
       "p75HoursToClose": 360.3
     },
     "method": "GitHub REST /repos/iris-eval/mcp-server/issues; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
-    "releasedFixMethod": "Issues labelled \"bug\" whose closed_at falls in the same 90 days, from GitHub GraphQL search. The fix is the merge commit of each merged pull request in iris-eval/mcp-server that GitHub lists as closing the issue (closedByPullRequestsReferences); with more than one, the clock stops when the last of them is in a release. An issue with no merged closing pull request is counted as having no linked fix. days = the date of the earliest tag named v* with no hyphen (so no pre-release) that contains the fix, read with git from the repository's tags, minus the issue's created_at; median and p75 by the same interpolation. A fix in no such tag yet is counted as not released.",
+    "releasedFixMethod": "Issues labelled \"bug\" whose closed_at falls in the same 90 days, from GitHub GraphQL search. The fix is the merge commit of each merged pull request in iris-eval/mcp-server that GitHub lists as closing the issue (closedByPullRequestsReferences); with more than one, the clock stops when the last of them is in a release. An issue with no merged closing pull request is counted as having no linked fix. Days run from the issue's created_at to the date of the earliest tag named v* with no hyphen (so no pre-release) that contains the fix, read with git from the repository's tags; median and p75 by the same interpolation. A fix in no such tag yet is counted as not released.",
     "repo": "iris-eval/mcp-server",
-    "sampledAt": "2026-12-22T02:22:19.989Z",
+    "sampledAt": "2026-12-22T03:58:42.263Z",
     "source": "live",
     "windowDays": 90
   },

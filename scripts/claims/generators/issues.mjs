@@ -77,8 +77,8 @@ export const METHOD =
   `order statistics; window = issues whose closed_at falls in the last ${WINDOW_DAYS} days.`;
 
 const RELEASED_FIX_CLOCK =
-  `days = the date of the earliest tag named v* with no hyphen (so no pre-release) that contains the fix, ` +
-  `read with git from the repository's tags, minus the issue's created_at; median and p75 by the same ` +
+  `Days run from the issue's created_at to the date of the earliest tag named v* with no hyphen (so no ` +
+  `pre-release) that contains the fix, read with git from the repository's tags; median and p75 by the same ` +
   `interpolation. A fix in no such tag yet is counted as not released.`;
 
 export const RELEASED_FIX_METHOD_GRAPHQL =
