@@ -183,7 +183,9 @@ export interface IrisConfig {
      * Whether a threshold IRIS ships decides the verdict, or only advises.
      * A default is our guess about a deployment we have never seen; a
      * threshold you set is your decision. A policy with no number in it —
-     * "the output is empty" — gates either way.
+     * "the output is empty" — gates either way. It is about Iris's numbers
+     * alone: a custom rule is decided by its severity, and a plugin's policy
+     * gates, whatever this says (composer rules 4, #1057).
      */
     defaultsGate?: boolean;
     /** Check tool-call arguments against the catalogue's schemas. See defaults.ts. */

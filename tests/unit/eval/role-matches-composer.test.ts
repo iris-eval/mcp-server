@@ -14,7 +14,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EvalEngine } from '../../../src/eval/engine.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
-import { decides } from '../../../src/eval/compose.js';
+import { COMPOSER_RULES, decides } from '../../../src/eval/compose.js';
 import { publishedAccuracyFor } from '../../../src/eval/accuracy.js';
 import type { EvalRuleResult } from '../../../src/types/eval.js';
 
@@ -27,7 +27,7 @@ function expectedRole(r: EvalRuleResult, defaultsGate: boolean): string {
   // A result that reports only, by the deployment's list or for the rule's own reason, is in no layer.
   if (r.advisory === true) return 'advisory';
   if (r.kind === 'judgment') return 'gate';
-  if (r.kind === 'policy') return decides(r, defaultsGate) ? 'gate' : 'advisory';
+  if (r.kind === 'policy') return decides(r, defaultsGate, COMPOSER_RULES) ? 'gate' : 'advisory';
   if (r.critical === true) return 'veto';
   // Weighed by its published accuracy; with none, no layer reads it.
   if (r.kind === 'detection' || r.kind === 'inference') return publishedAccuracyFor(r.ruleName) !== null ? 'risk' : 'advisory';

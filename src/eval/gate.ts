@@ -32,7 +32,19 @@ export const couldNotAnswer = (r: EvalRuleResult): boolean => r.skipped === true
  * gate (they resolve to critical); medium and low advise, which is the
  * contract `deploy_rule` has always had. An inline rule passed in the call
  * takes the same `severity` field (2026-09-23): high or critical gates, and
- * without one it advises, for the same reason.
+ * without one it advises, for the same reason. From composer rules 4 that
+ * holds whatever `eval.defaultsGate` says, because that setting is about the
+ * numbers Iris ships, and a custom rule has none. Until then the setting was
+ * read first, so under it every custom rule gated and nothing let one
+ * advise: the severity the tools promise governs was ignored, and
+ * `eval.advisoryRules` refuses a custom rule (#1057).
+ *
+ * A PLUGIN's policy gates, from composer rules 4, whatever its evidence
+ * carries. Iris ships no number for a plugin. Until then a count it returned
+ * against a threshold that named no source, or named `default`, was read as
+ * a number Iris ships, and its fire advised and was told so, while the same
+ * plugin that could not answer was a gate (#1057). A plugin that is to
+ * report is declared a measurement or a detection.
  *
  * A result that COULD NOT ANSWER carries no evidence, so nothing in its
  * answer says whose number the rule stood at. Read by the evidence alone, a
@@ -44,9 +56,18 @@ export const couldNotAnswer = (r: EvalRuleResult): boolean => r.skipped === true
  * (`asked`). The fact is the row's own. Nothing here looks a rule up, so a
  * rule object that carries a built-in policy's name is read by what it
  * declares, and a stored row by what was written when it was judged.
+ *
+ * `rules` is the composer rules the row is read under (compose.ts,
+ * COMPOSER_RULES): this build's when judging now, and the number a stored
+ * row was stamped with when reading it back, so a row stored before rules 4
+ * reads as its caller was given it.
  */
-export function decides(r: EvalRuleResult, defaultsGate: boolean): boolean {
+export function decides(r: EvalRuleResult, defaultsGate: boolean, rules: number): boolean {
   if (isCritical(r)) return true;
+  if (rules >= 4) {
+    if (r.origin === 'custom') return false;
+    if (r.origin === 'plugin') return true;
+  }
   if (defaultsGate) return true;
   if (r.origin === 'custom') return false;
   if (couldNotAnswer(r) && r.thresholdSource !== undefined) return r.thresholdSource !== 'default' || r.asked !== undefined;
