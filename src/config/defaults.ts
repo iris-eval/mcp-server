@@ -260,6 +260,19 @@ export const defaultConfig: IrisConfig = {
   retention: {
     days: 30,
     sweepIntervalHours: 24,
+    rewriteAfterSweep: true,
+    /*
+     * The largest file rewritten after a sweep. A rewrite holds the write
+     * lock from start to end, and a write from another connection (an
+     * `iris-eval ingest`, a second server) waits for it in SQLite's busy
+     * handler for at most BUSY_TIMEOUT_MS, 5 s, then fails. At 62 MB a
+     * rewrite took 0.6 to 1.2 s on the machine in the changelog, on both
+     * drivers, with and without agent-loop spans, and such a write waited
+     * at most 0.9 s; at 139 MB it took 1.3 to 3.7 s, at 274 MB 2.6 to 2.7 s
+     * (scripts/bench-rewrite-after-sweep.ts). A larger file is left as it
+     * is, and the sweep says so.
+     */
+    rewriteMaxMB: 64,
   },
   security: {
     apiKey: undefined,

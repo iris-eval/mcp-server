@@ -61,10 +61,10 @@ const CONTEXTS: Record<'pass' | 'fail' | 'unsent', EvalContext> = {
 };
 
 let seq = 0;
-async function put(store: SqliteAdapter, kind: keyof typeof CONTEXTS, at: { run: string; caseKey: string }): Promise<EvalResult> {
+async function put(store: SqliteAdapter, kind: keyof typeof CONTEXTS, at: { run: string; caseKey: string; when?: number }): Promise<EvalResult> {
   seq += 1;
   const id = `${kind}-${seq}`;
-  const timestamp = new Date(Date.now() - 60_000 + seq * 1000).toISOString();
+  const timestamp = new Date(at.when ?? Date.now() - 60_000 + seq * 1000).toISOString();
   await store.insertTrace(LOCAL_TENANT, { trace_id: `t-${id}`, agent_name: 'support-bot', input: ASK, output: CONTEXTS[kind].output, timestamp, run_id: at.run, case_key: at.caseKey });
   const r = await engine.evaluateAll(CONTEXTS[kind]);
   const result = { ...r, id: `e-${id}`, trace_id: `t-${id}`, created_at: timestamp };
@@ -254,7 +254,15 @@ describe('rows from before the state was stored', () => {
 describe('the trend holds the same evaluations as the totals beside it', () => {
   it('its buckets add up to the stats of the same period: how many, how many passed, how many were not checked', async () => {
     const store = await memory();
-    for (const [i, kind] of (['pass', 'pass', 'fail', 'unsent', 'pass'] as const).entries()) await put(store, kind, { run: 'a', caseKey: `case-${i}` });
+    // The 7-day trend is cut into six-hour slices (00, 06, 12 and 18 UTC). The five evaluations are written
+    // across one slice's edge, in the past and inside the seven days, so the line for the run spans two
+    // buckets every time this runs. Written a minute before now, as they were, they straddled an edge only
+    // when the test ran across one (2026-12-22, 05:57 to 06:03 UTC on macOS: [a, 4, 2, 1] and [a, 1, 1, 0]).
+    const slice = 6 * 60 * 60 * 1000;
+    const edge = Math.floor(Date.now() / slice) * slice - slice;
+    for (const [i, kind] of (['pass', 'pass', 'fail', 'unsent', 'pass'] as const).entries()) {
+      await put(store, kind, { run: 'a', caseKey: `case-${i}`, when: edge + (i - 2) * 1000 });
+    }
 
     const stats = await store.getEvalStats(LOCAL_TENANT, '7d');
     const trend = await store.getEvalStatsTrend(LOCAL_TENANT, '7d');
@@ -262,8 +270,14 @@ describe('the trend holds the same evaluations as the totals beside it', () => {
     expect([sum('evalCount'), sum('passed'), sum('notChecked')]).toEqual([5, 3, 1]);
     expect([stats.totalEvals, stats.passed, stats.notChecked]).toEqual([5, 3, 1]);
 
-    // Cut by run, each line still holds its own.
+    // Cut by run, each line still holds its own: summed over its buckets, run a has all five.
     const byRun = await store.getEvalStatsTrend(LOCAL_TENANT, '7d', 'run');
-    expect(byRun.map((b) => [b.cohort, b.evalCount, b.passed, b.notChecked])).toEqual([['a', 5, 3, 1]]);
+    expect(byRun.length).toBe(2);
+    const perRun = new Map<string, [number, number, number]>();
+    for (const b of byRun) {
+      const [n, passed, notChecked] = perRun.get(b.cohort ?? '') ?? [0, 0, 0];
+      perRun.set(b.cohort ?? '', [n + b.evalCount, passed + b.passed, notChecked + b.notChecked]);
+    }
+    expect([...perRun].map(([cohort, counts]) => [cohort, ...counts])).toEqual([['a', 5, 3, 1]]);
   });
 });

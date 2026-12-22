@@ -23,9 +23,18 @@
  * sweep that keeps some of it says so in the log, with the run and the
  * counts, so the window is never quietly longer than its number. Dataset
  * cases and labels are not traces or evaluations and were never swept.
+ *
+ * After a sweep that deleted rows, the file is rewritten from the rows it
+ * keeps (retention.rewriteAfterSweep, on by default for a file up to
+ * retention.rewriteMaxMB; SqliteAdapter.rewriteFile). Deleting a row zeroes
+ * it where it is, but SQLite moves rows between pages as they fill and
+ * empty, and a page a row left can keep its old copy in its unused space
+ * (#758). No delete reaches that copy, and a rewrite does not carry it
+ * over. Every sweep that deleted rows says in its line whether the file
+ * was rewritten, how long that took, and when it was not, why.
  */
 import type { IrisConfig } from './types/config.js';
-import type { IStorageAdapter } from './types/query.js';
+import type { FileRewrite, IStorageAdapter } from './types/query.js';
 import { LOCAL_TENANT } from './types/tenant.js';
 import { pruneBackups } from './storage/backup.js';
 import { heldTimerMs } from './utils/timer.js';
@@ -42,6 +51,49 @@ export interface SweepOutcome {
   deletedBackups: number;
   /** What is older than the window and was kept: the pinned baseline run's traces and evaluations. Null when there is none. */
   kept: { runId: string; traces: number; evaluations: number } | null;
+  /** Whether iris.db was rewritten after the sweep, and when it was not, why. */
+  rewrite: SweepRewrite;
+}
+
+/** The rewrite after a sweep: what rewriteFile did, or why it was not asked. */
+export type SweepRewrite = FileRewrite | { rewritten: false; reason: 'off' | 'nothing-deleted' } | { rewritten: false; reason: 'failed'; error: string };
+
+/** A megabyte in retention.rewriteMaxMB: 1,048,576 bytes. */
+export const MB = 2 ** 20;
+const mb = (bytes: number) => `${(bytes / MB).toFixed(1)} MB`;
+
+/** After the sweep's deletes: rewrite the file unless the setting is off; a failure is reported, not thrown. */
+async function rewriteAfterSweep(storage: IStorageAdapter, config: IrisConfig): Promise<SweepRewrite> {
+  if (!config.retention.rewriteAfterSweep) return { rewritten: false, reason: 'off' };
+  try {
+    return await storage.rewriteFile(config.retention.rewriteMaxMB * MB);
+  } catch (err) {
+    return { rewritten: false, reason: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The end of the sweep's line: what the rewrite did, and when it did not run, why and what that leaves in the file. */
+function rewriteClause(r: SweepRewrite, config: IrisConfig): string {
+  const moved = 'where SQLite moved a row inside the file before it was deleted, a copy of its text can stay readable in the file';
+  if (r.rewritten) {
+    const where = r.on === 'worker' ? '' : " on the server's own connection, which held requests meanwhile (the checkpoint worker is not running)";
+    const tail = r.logEmptied
+      ? ': no copy of a deleted row is left in it or in its write-ahead log'
+      : ': something was reading the file or the server was closing, so its old pages leave the file as soon as the write-ahead log can be emptied';
+    return `; the database file was rewritten from the rows it keeps in ${(r.ms / 1000).toFixed(2)} s${where} (${mb(r.bytesBefore)} before, ${mb(r.bytesAfter)} after)${tail}`;
+  }
+  switch (r.reason) {
+    case 'off':
+      return `; the database file was not rewritten (retention.rewriteAfterSweep is false): ${moved} until --purge`;
+    case 'over-size':
+      return `; the database file was not rewritten: it is ${mb(r.bytes)}, over retention.rewriteMaxMB (${config.retention.rewriteMaxMB} MB): ${moved} until a sweep rewrites it or --purge`;
+    case 'failed':
+      return `; rewriting the database file failed (${r.error}): ${moved} until a sweep rewrites it or --purge. The next sweep that deletes rows tries again`;
+    case 'closing':
+      return '; the database file was not rewritten: the server was closing';
+    default:
+      return '';
+  }
 }
 
 /**
@@ -59,11 +111,17 @@ export async function runRetentionSweep(storage: IStorageAdapter, config: IrisCo
      * window indefinitely while the traces around it were swept.
      */
     const deletedEvals = await storage.deleteEvalResultsOlderThan(LOCAL_TENANT, config.retention.days);
+    let rewrite: SweepRewrite = { rewritten: false, reason: 'nothing-deleted' };
     if (deletedTraces + deletedEvals > 0) {
       // Fold the WAL into the main file and truncate it, so the swept
       // rows do not survive as readable text in iris.db-wal.
       await storage.checkpoint();
-      logger.info(`Retention cleanup: deleted ${deletedTraces} trace(s) and ${deletedEvals} evaluation(s) older than ${config.retention.days} days`);
+      rewrite = await rewriteAfterSweep(storage, config);
+      const line = `Retention cleanup: deleted ${deletedTraces} trace(s) and ${deletedEvals} evaluation(s) older than ${config.retention.days} days${rewriteClause(rewrite, config)}`;
+      if (!rewrite.rewritten && rewrite.reason === 'failed') logger.warn(line);
+      else logger.info(line);
+    } else {
+      logger.info(`Retention cleanup: nothing older than ${config.retention.days} days was deleted, so the database file was not rewritten`);
     }
     /*
      * A copy taken before a migration holds every trace as it was then, so
@@ -85,7 +143,7 @@ export async function runRetentionSweep(storage: IStorageAdapter, config: IrisCo
           'Unpin the run and the next sweep deletes them.',
       );
     }
-    return { deletedTraces, deletedEvals, deletedBackups, kept };
+    return { deletedTraces, deletedEvals, deletedBackups, kept, rewrite };
   } catch (err) {
     logger.warn(`Retention cleanup skipped: ${err instanceof Error ? err.message : String(err)}`);
     return null;
