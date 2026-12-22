@@ -59,7 +59,8 @@
  * server's label can then deny a call, which is the direction this file
  * resolves every doubt in.
  */
-import { patternReadings, readingsOf, type Readings } from './argument-readings.js';
+import { addressRule, heldToAddress, heldToRemote, listedAddresses, LISTED_MOST, plainTwin, type AddressRule } from './allowed-address.js';
+import { patternReadings, readingsOf, type Readings, type UrlSpread } from './argument-readings.js';
 import { ownToolName } from './catalogue.js';
 import { keywordArguments } from './steps.js';
 
@@ -85,10 +86,21 @@ interface GlobSegment {
   text: string;
   /** The pieces of text between its `*`s, in order; one piece where it has none. Null where it holds a `?`, which is one character and no text to be found. */
   pieces: readonly string[] | null;
+  /** The longest text that stands in every segment this one matches; '' where none does. */
+  holds: string;
+  /** For the glob's last `**`, how many segments come after it: they are held against the end of a path. Null for any other segment. */
+  ending: number | null;
 }
 
 export function readyGlob(glob: string): ReadyGlob {
-  return glob.split('/').map((text) => ({ text, pieces: text.includes('?') ? null : text.split('*') }));
+  const texts = glob.split('/');
+  const last = texts.lastIndexOf('**');
+  return texts.map((text, at) => ({
+    text,
+    pieces: text.includes('?') ? null : text.split('*'),
+    holds: text.split(/[*?]/).reduce((longest, piece) => (piece.length > longest.length ? piece : longest), ''),
+    ending: at === last ? texts.length - 1 - at : null,
+  }));
 }
 
 /**
@@ -100,14 +112,19 @@ export function readyGlob(glob: string): ReadyGlob {
  * last, and hold the others between them in order. Each is looked for after
  * the one before it, and the first place it stands is the best one, so there
  * is nothing to come back to.
+ *
+ * The segment stands in the path from `from` to `to`, and is taken out of it
+ * only where a piece may stand anywhere in it.
  */
-function matchSegment({ text, pieces }: GlobSegment, value: string): boolean {
-  if (pieces === null) return matchByCharacter(text, value);
+function matchSegment({ text, pieces }: GlobSegment, path: string, from: number, to: number): boolean {
+  if (pieces === null) return matchByCharacter(text, path.slice(from, to));
   const last = pieces.length - 1;
-  if (last === 0) return text === value;
+  if (last === 0) return text.length === to - from && path.startsWith(text, from);
+  if (pieces[0].length + pieces[last].length > to - from || !path.startsWith(pieces[0], from) || !path.startsWith(pieces[last], to - pieces[last].length)) return false;
+  if (last === 1) return true;
+  const value = path.slice(from, to);
   const end = value.length - pieces[last].length;
   let at = pieces[0].length;
-  if (at > end || !value.startsWith(pieces[0]) || !value.endsWith(pieces[last])) return false;
   for (let i = 1; i < last; i += 1) {
     const found = value.indexOf(pieces[i], at);
     if (found === -1 || found + pieces[i].length > end) return false;
@@ -160,25 +177,39 @@ function matchByCharacter(pattern: string, value: string): boolean {
  * matches `/workspace` itself, which is the denial-favouring reading of
  * "everything under here".
  *
- * Same single-backtrack shape as the character matcher, one level up.
+ * Same single-backtrack shape as the character matcher, one level up. From a
+ * place in the glob, what is left of it. The path is a value's, and may be as
+ * long as a value is, so its segments are found where they stand and not
+ * taken apart, and those a `**` takes are not gone through one by one: what
+ * comes after the last `**` is held against the end of the path, and what
+ * comes after an earlier one is looked for by the text it holds. `none` is a
+ * path of no segments, which '' is not: that is one, and empty.
  */
-function matchReady(glob: ReadyGlob, value: readonly string[]): boolean {
-  let p = 0;
-  let v = 0;
+function matchReady(glob: ReadyGlob, path: string, place = 0, none = false): boolean {
+  const endOf = (from: number): number => {
+    const slash = path.indexOf('/', from);
+    return slash === -1 ? path.length : slash;
+  };
+  let p = place;
+  let v = none ? path.length + 1 : 0;
   let star = -1;
   let mark = 0;
-  while (v < value.length) {
+  while (v <= path.length) {
     if (p < glob.length && glob[p].text === '**') {
+      const { ending } = glob[p];
+      if (ending !== null) return endsWith(glob, ending, path, v);
       star = p;
       p += 1;
-      mark = v;
-    } else if (p < glob.length && matchSegment(glob[p], value[v])) {
+      mark = v = placeOf(glob[p].holds, path, v);
+      continue;
+    }
+    const end = endOf(v);
+    if (p < glob.length && matchSegment(glob[p], path, v, end)) {
       p += 1;
-      v += 1;
+      v = end + 1;
     } else if (star >= 0) {
       p = star + 1;
-      mark += 1;
-      v = mark;
+      mark = v = placeOf(glob[p].holds, path, (mark === v ? end : endOf(mark)) + 1);
     } else {
       return false;
     }
@@ -187,9 +218,91 @@ function matchReady(glob: ReadyGlob, value: readonly string[]): boolean {
   return p === glob.length;
 }
 
+/** Where the first segment at or after `from` that holds a text begins; past the end where none does. */
+function placeOf(text: string, path: string, from: number): number {
+  if (text === '' || from > path.length) return from;
+  const at = path.indexOf(text, from);
+  return at === -1 ? path.length + 1 : at === 0 ? 0 : Math.max(from, path.lastIndexOf('/', at - 1) + 1);
+}
+
+/** The last `count` segments of a glob against as many at the end of a path, none of them begun before `from`. */
+function endsWith(glob: ReadyGlob, count: number, path: string, from: number): boolean {
+  let end = path.length;
+  for (let p = glob.length - 1; p >= glob.length - count; p -= 1) {
+    if (end < from) return false;
+    const start = end === 0 ? 0 : path.lastIndexOf('/', end - 1) + 1;
+    if (start < from || !matchSegment(glob[p], path, start, end)) return false;
+    end = start - 1;
+  }
+  return true;
+}
+
 /** A path against a glob, both as they are written. */
 export function matchGlob(pattern: string, value: string): boolean {
-  return matchReady(readyGlob(pattern), value.split('/'));
+  return matchReady(readyGlob(pattern), value);
+}
+
+/** The places in a glob a match can stand at, with each `**` taking none of the pieces too. */
+function closed(glob: ReadyGlob, places: Iterable<number>): number[] {
+  const out = new Set<number>();
+  for (let p of places) {
+    out.add(p);
+    while (p < glob.length && glob[p].text === '**') out.add((p += 1));
+  }
+  return [...out];
+}
+
+/**
+ * The places in a glob a match can stand at after these pieces: the glob's
+ * own matcher, a piece at a time, kept at every place at once. A place just
+ * after a `**` that is a place too is left out: from the `**`, the rest of
+ * the glob is matched from there and further on.
+ */
+function placesAfter(glob: ReadyGlob, pieces: readonly string[]): number[] {
+  let at = closed(glob, [0]);
+  for (const piece of pieces) {
+    const next: number[] = [];
+    for (const p of at) {
+      if (p >= glob.length) continue;
+      if (glob[p].text === '**') next.push(p);
+      else if (matchSegment(glob[p], piece, 0, piece.length)) next.push(p + 1);
+    }
+    at = closed(glob, next);
+    if (at.length === 0) return at;
+  }
+  return at.filter((p) => p === 0 || glob[p - 1].text !== '**' || !at.includes(p - 1));
+}
+
+/** A URL's readings for a deny rule, folded once: those read whole, and the rest each head can stand before, each written once. */
+interface FoldedUrl {
+  wholes: readonly string[];
+  rests: readonly string[];
+  spreads: readonly { heads: readonly Pieces[]; rests: readonly number[] }[];
+}
+
+/**
+ * A glob against a URL's readings: each head takes the glob to the places it
+ * can stand at, and from each the rest of the glob is matched against each
+ * rest once, however many heads stand before it. The same answer as each
+ * head and rest written out whole, and each new spelling of a host or a
+ * version of a path adds to the text matched instead of multiplying it.
+ */
+function matchUrl(glob: ReadyGlob, { wholes, rests, spreads }: FoldedUrl): boolean {
+  if (wholes.some((whole) => matchReady(glob, whole))) return true;
+  const tried = new Set<number>();
+  for (const spread of spreads) {
+    const places = new Set<number>();
+    for (const head of spread.heads) for (const at of placesAfter(glob, head)) places.add(at);
+    for (const at of places) {
+      for (const rest of spread.rests) {
+        const pair = at * rests.length + rest;
+        if (tried.has(pair)) continue;
+        tried.add(pair);
+        if (matchReady(glob, rests[rest], at, rests[rest] === '')) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /* ------------------------------------------------------------------ *
@@ -265,10 +378,107 @@ export function valueAsString(value: unknown): string | null {
 type ReadAs = 'text' | 'url' | 'reach';
 type Pieces = readonly string[];
 
+/** One value as an allow rule is held to it: each reading as it is written, a URL's parted into the hosts and what follows them. */
+class Allowable {
+  private readonly forms: readonly string[];
+  private readonly sent: readonly string[];
+  private readonly url: { heads: Pieces[]; rest: number; parsed: boolean }[];
+  private readonly rests: string[] = [];
+  private within?: Allowable;
+  private readonly twins = new Map<string, Allowable>();
+  private listed?: { many: boolean; parts: Allowable[] } | null;
+
+  constructor(private readonly read: Readings) {
+    this.forms = read.forms;
+    // A value that is all ASCII was sent as it is read, and a glob that asks for an accent does not hold it.
+    this.sent = read.sent.length > 0 ? read.sent : read.forms;
+    this.url = read.url.map(({ heads, rest, parsed }) => {
+      const at = this.rests.indexOf(rest);
+      return { heads: heads.map((head) => head.split('/')), rest: at === -1 ? this.rests.push(rest) - 1 : at, parsed };
+    });
+  }
+
+  /**
+   * An allow rule is satisfied only by every reading of a value, each as it
+   * is written: a miss by its case fails safe. The rule that is the value,
+   * character for character, takes it, and so does one that takes any text.
+   *
+   * One that writes a URL is held first to where the value may send a client
+   * (allowed-address.ts), and one that writes a host before a colon to what
+   * the value writes there, where git reads its host. A URL the parser does
+   * not read is met by no rule for a host but one that writes that host
+   * itself, or a user and no host as the value does, and by that one where a
+   * plain host in its place would be (ownAddress in allowed-address.ts).
+   * What is inside a pair of angle
+   * brackets or after `URL:` is a value of its own, for the rule or for what
+   * the rule writes inside the same.
+   */
+  meets(glob: ReadyBinding): boolean {
+    if (this.read.value === glob.written) return true;
+    const listed = this.addresses();
+    const { url: rule } = glob.address;
+    // Each address of a list is held to the rule by itself, or to the one at its place in a rule that writes a list; a rule for any host takes the list as before.
+    if (listed !== null && !glob.address.anyText && rule !== undefined && heldToAddress(rule, this.read.value, matchGlob) !== 'whole') {
+      const each = glob.listed ?? [];
+      const { many, parts } = listed;
+      if (many) return false;
+      return each.length > 0 ? each.length === parts.length && parts.every((part, i) => part.meets(each[i])) : parts.every((part) => part.meets(glob));
+    }
+    if (!this.forms.every((form) => matchReady(glob.text, form)) || !this.sent.every((form) => glob.sent.some((written) => matchReady(written, form)))) return false;
+    const { anyText, url, remote } = glob.address;
+    const held = anyText ? 'whole' : url === undefined || heldToAddress(url, this.read.value, matchGlob);
+    if (held === 'whole') return this.namedBy(glob, this.url.filter(({ parsed }) => parsed));
+    if (!held) return false;
+    if (remote !== undefined && !(this.forms.every((form) => heldToRemote(remote.read, form, matchGlob)) && this.read.sent.every((form) => remote.sent.some((rule) => heldToRemote(rule, form, matchGlob))))) return false;
+    if (this.read.inside !== undefined) {
+      // What such a client takes off is taken off once.
+      this.within ??= new Allowable({ ...readingsOf(this.read.inside), inside: undefined });
+      if (!this.within.meets(glob) && (glob.inside === undefined || !this.within.meets(glob.inside))) return false;
+    }
+    return this.read.unreadable ? this.ownHostMeets(glob) : this.namedBy(glob, this.url);
+  }
+
+  /** The addresses of a list in the value, each read once (listedAddresses), or null for one address. A list longer than LISTED_MOST is read no further. */
+  private addresses(): { many: boolean; parts: Allowable[] } | null {
+    if (this.listed === undefined) {
+      const parts = listedAddresses(this.read.value);
+      this.listed = parts === undefined ? null : parts.length > LISTED_MOST ? { many: true, parts: [] } : { many: false, parts: parts.map((part) => new Allowable(readingsOf(part))) };
+    }
+    return this.listed;
+  }
+
+  /** The value begins with the address the glob writes, and with a plain host in both the glob takes it. Each such value is read once, whatever the rules that ask. */
+  private ownHostMeets({ address: { own }, plain }: ReadyBinding): boolean {
+    const twin = own === undefined ? undefined : plainTwin(own, this.read.value);
+    if (twin === undefined || plain === undefined) return false;
+    let read = this.twins.get(twin);
+    if (read === undefined) this.twins.set(twin, (read = new Allowable(readingsOf(twin))));
+    return read.meets(plain);
+  }
+
+  /**
+   * Each address a URL names is met in one of its spellings, and what
+   * follows the host is matched once from each place a spelling takes the
+   * glob to, however many hosts stand before it, as a deny rule matches a
+   * URL (matchUrl).
+   */
+  private namedBy(glob: ReadyBinding, url: typeof this.url): boolean {
+    const { rests } = this;
+    const met = glob.url.map(() => new Map<number, boolean>());
+    const meets = (g: number, at: number, rest: number): boolean => {
+      const pair = at * rests.length + rest;
+      let hit = met[g].get(pair);
+      if (hit === undefined) met[g].set(pair, (hit = matchReady(glob.url[g], rests[rest], at, rests[rest] === '')));
+      return hit;
+    };
+    return url.every(({ heads, rest }) => glob.url.some((written, g) => heads.some((head) => placesAfter(written, head).some((at) => meets(g, at, rest)))));
+  }
+}
+
 /** What one pointer addresses on one call: each value there in every way it can be read (argument-readings.ts), and none where the pointer addresses nothing, or nothing with a text of its own. */
 class ReadArgument {
-  private written?: { forms: Pieces[]; sent: Pieces[]; url: Pieces[][] };
-  private folded?: { text: Pieces[]; url: Pieces[]; reach: Pieces[] };
+  private allowable?: Allowable[];
+  private folded?: { text: string[]; url: FoldedUrl; reach: string[] };
 
   constructor(private readonly values: readonly Readings[]) {}
 
@@ -281,40 +491,60 @@ class ReadArgument {
     return this.values.some((value) => value.escaping);
   }
 
-  /** An allow rule is satisfied only by every reading of every value, each as it is written: a miss by its case fails safe. */
+  /** An allow rule is satisfied only by every value. */
   allowedBy(glob: ReadyBinding): boolean {
-    const pieces = (reading: string): Pieces => reading.split('/');
-    this.written ??= {
-      forms: this.values.flatMap((value) => value.forms.map(pieces)),
-      // A value that is all ASCII was sent as it is read, and a glob that asks for an accent does not hold it.
-      sent: this.values.flatMap((value) => (value.sent.length > 0 ? value.sent : value.forms).map(pieces)),
-      url: this.values.flatMap((value) => value.url.map((spellings) => spellings.map(pieces))),
-    };
-    const { forms, sent, url } = this.written;
-    return (
-      forms.every((form) => matchReady(glob.text, form)) &&
-      sent.every((form) => glob.sent.some((written) => matchReady(written, form))) &&
-      url.every((spellings) => spellings.some((form) => glob.url.some((written) => matchReady(written, form))))
-    );
+    this.allowable ??= this.values.map((value) => new Allowable(value));
+    return this.allowable.every((value) => value.meets(glob));
   }
 
-  /** A deny rule fires on any reading of any value, its case folded: case is the cheapest evasion of a deny rule. */
+  /** A deny rule fires on any reading of any value, its case folded: case is the cheapest evasion of a deny rule. A reading that folds to one already read is not read again. */
   deniedBy(glob: ReadyBinding): ReadAs | null {
-    const pieces = (reading: string): Pieces => reading.toLowerCase().split('/');
     this.folded ??= {
-      text: this.values.flatMap((value) => value.forms.map(pieces)),
-      url: this.values.flatMap((value) => [...value.url.flat(), ...value.urlReach].map(pieces)),
-      reach: this.values.flatMap((value) => value.reach.map(pieces)),
+      text: distinctFolded(this.values.flatMap((value) => value.forms)),
+      url: foldedUrl(this.values.flatMap((value) => value.urlReach)),
+      reach: distinctFolded(this.values.flatMap((value) => value.reach)),
     };
     const { text, url, reach } = this.folded;
     if (text.some((form) => matchReady(glob.text, form))) return 'text';
-    if (url.some((form) => glob.url.some((written) => matchReady(written, form)))) return 'url';
+    if (glob.url.some((written) => matchUrl(written, url))) return 'url';
     if (reach.some((form) => matchReady(glob.text, form))) return 'reach';
     const { driveless } = glob;
     // "/Windows" is the folder of that name on whichever drive is the current one.
-    if (driveless !== undefined && [...text, ...reach].some((form) => form.length > 1 && form[0] === '' && matchReady(driveless, form))) return 'reach';
+    if (driveless !== undefined && [...text, ...reach].some((form) => form.startsWith('/') && matchReady(driveless, form))) return 'reach';
     return null;
   }
+}
+
+/** Readings with their case folded, each once. A "/" has no case and is no letter, so a reading folds as its pieces do. */
+function distinctFolded(readings: readonly string[]): string[] {
+  return [...new Set(readings.map((reading) => reading.toLowerCase()))];
+}
+
+/** A URL's readings with their case folded: a head and a rest that fold to ones already read are not read again, and a rest is one for every spread it stands in. */
+function foldedUrl(spreads: readonly UrlSpread[]): FoldedUrl {
+  const wholes: string[] = [];
+  const restAt = new Map<string, number>();
+  const rests: string[] = [];
+  const out: { heads: Pieces[]; rests: number[] }[] = [];
+  for (const spread of spreads) {
+    if (spread.rests.length === 1 && spread.rests[0] === '') {
+      wholes.push(...spread.heads);
+      continue;
+    }
+    const at = new Set<number>();
+    for (const rest of spread.rests) {
+      const folded = rest.toLowerCase();
+      let index = restAt.get(folded);
+      if (index === undefined) {
+        index = rests.length;
+        restAt.set(folded, index);
+        rests.push(folded);
+      }
+      at.add(index);
+    }
+    out.push({ heads: distinctFolded(spread.heads).map((head) => head.split('/')), rests: [...at] });
+  }
+  return { wholes: distinctFolded(wholes), rests, spreads: out };
 }
 
 /** One call as the rules of a policy read it: the name it was made by, and its arguments. */
@@ -325,16 +555,14 @@ export interface PolicyCall {
   climbing: ReadonlySet<string>;
 }
 
-/** A tool's name, as it was called and, for a deny rule, with its case folded: each as its "/"-separated pieces. */
+/** A tool's name, as it was called and, for a deny rule, with its case folded. */
 interface ReadName {
-  called: readonly string[];
+  called: string;
   folded: string;
-  foldedPieces: readonly string[];
 }
 
 function readName(toolName: string): ReadName {
-  const folded = toolName.toLowerCase();
-  return { called: toolName.split('/'), folded, foldedPieces: folded.split('/') };
+  return { called: toolName, folded: toolName.toLowerCase() };
 }
 
 /**
@@ -435,16 +663,42 @@ export interface PolicyBindingSpec {
 
 /** A binding's glob, ready for each kind of reading: as it is written for an allow rule, its case folded for a deny rule. */
 interface ReadyBinding {
+  /** As the author wrote it, and as to where a client goes, for an allow rule. */
+  written: string;
+  address: AddressRule;
   text: ReadyGlob;
   sent: readonly ReadyGlob[];
   url: readonly ReadyGlob[];
   driveless?: ReadyGlob;
+  /** For an allow rule that writes what a client takes off a URL: the glob inside that. */
+  inside?: ReadyBinding;
+  /** For an allow rule that writes a whole host the parser refuses, or a user and no host: the glob with a plain host there. */
+  plain?: ReadyBinding;
+  /** For an allow rule that writes a list of addresses (listedAddresses): each of them. */
+  listed?: readonly ReadyBinding[];
 }
 
-function readyBinding(glob: string, favourDenial: boolean): ReadyBinding {
-  const { text, sent, url, driveless } = patternReadings(glob);
+function readyBinding(written: string, favourDenial: boolean): ReadyBinding {
+  const address = addressRule(written);
+  const { text, sent, url, urlAddress, urlAllow, driveless } = patternReadings(written);
   const ready = (pattern: string): ReadyGlob => readyGlob(favourDenial ? pattern.toLowerCase() : pattern);
-  return { text: ready(text), sent: sent.map(ready), url: url.map(ready), ...(driveless !== undefined ? { driveless: ready(driveless) } : {}) };
+  // A deny rule reads the glob's host as the address it spells too, as it reads a value's; an allow rule is held to the host it writes, in each way a client may read one.
+  return {
+    written,
+    address,
+    text: ready(text),
+    sent: sent.map(ready),
+    url: [...url, ...(favourDenial ? urlAddress : urlAllow)].map(ready),
+    ...(driveless !== undefined ? { driveless: ready(driveless) } : {}),
+    ...(!favourDenial && address.inside !== undefined ? { inside: readyBinding(address.inside, false) } : {}),
+    ...(!favourDenial && address.own !== undefined ? { plain: readyBinding(address.own.glob, false) } : {}),
+    ...(!favourDenial ? listedGlobs(written) : {}),
+  };
+}
+
+function listedGlobs(written: string): { listed?: ReadyBinding[] } {
+  const parts = listedAddresses(written);
+  return parts === undefined ? {} : { listed: parts.map((part) => readyBinding(part, false)) };
 }
 
 export interface PolicyRule {
@@ -638,8 +892,8 @@ const OWN_NAME_READINGS = 32;
  */
 function toolFormMatched({ ready }: PolicyRule, name: ReadName, favourDenial: boolean): { by: 'called' | 'own'; read?: string } | null {
   if (!favourDenial) return matchReady(ready.glob, name.called) ? { by: 'called' } : null;
-  if (matchReady(ready.folded, name.foldedPieces)) return { by: 'called' };
-  if (!name.folded.startsWith(MCP_PREFIX) || !ready.own.some((glob) => matchReady(glob, name.foldedPieces))) return null;
+  if (matchReady(ready.folded, name.folded)) return { by: 'called' };
+  if (!name.folded.startsWith(MCP_PREFIX) || !ready.own.some((glob) => matchReady(glob, name.folded))) return null;
   const read = ownNameRead(ready.folded, name.folded);
   return { by: 'own', ...(read !== null ? { read } : {}) };
 }
@@ -666,7 +920,7 @@ function ownNameRead(folded: ReadyGlob, called: string): string | null {
     const at = called.indexOf('__', from);
     if (at === -1) return null;
     const rest = called.slice(at + 2);
-    if (rest !== '' && matchReady(folded, rest.split('/'))) return rest;
+    if (rest !== '' && matchReady(folded, rest)) return rest;
     // One character on, so "___" is read at both of its places.
     from = at + 1;
   }

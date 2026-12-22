@@ -10,6 +10,7 @@
  * attacker who can shape an argument can switch the policy off, and a
  * policy an attacker can switch off is worse than no policy.
  */
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -690,7 +691,7 @@ describe('action_policy — an argument is read whole', () => {
     expect(reads).toBe(1);
   });
 
-  it('a megabyte of argument is read inside a CPU budget, by ten rules, in the shapes that cost most', () => {
+  it('a megabyte of argument is read inside a CPU budget, by ten rules', () => {
     const bound = (pointer: string) => (glob: string) => ({ tool: '*', args: { [pointer]: glob } });
     const globs = ['/etc/**', '/var/**', '**/.env', '**/*.pem', '*delete_*', '*rm -rf*', '**/secrets/**', 'https://internal.*/**', '/root/*', '**/id_rsa'];
     const N = 1_000_000;
@@ -707,6 +708,33 @@ describe('action_policy — an argument is read whole', () => {
     const values = Array.from({ length: 200_000 }, () => 'ab');
     expect(cpuMs(() => run({ deny: globs.map(bound('/values/-')) }, [read({ values })], 'critical'))).toBeLessThan(5_000);
   }, 30_000);
+
+  it('and so is a megabyte of a URL read in many ways, and of a list of hosts wherever a client reads one', () => {
+    // In a process of its own (tests/fixtures/argument-cost.ts), where coverage does not run.
+    const env = { ...process.env };
+    delete env['NODE_V8_COVERAGE'];
+    const root = resolve(__dirname, '../../..');
+    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests/fixtures/argument-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 60_000, env });
+    expect(child.status, child.stderr).toBe(0);
+    const measured = JSON.parse(child.stdout) as { shape: string; passed: boolean; skipped: boolean; cpu: number }[];
+    expect(measured.map(({ shape, passed, skipped }) => [shape, passed, skipped])).toEqual([
+      ['a URL of two hosts before climbs', true, false],
+      ['a URL that is almost all path', true, false],
+      ['a SQL Server URL of many hosts before a path', true, false],
+      ['the same in full-width letters', true, false],
+      ['a PostgreSQL URL of many hosts before a path', true, false],
+      ['the same of PostgreSQL in full-width letters', true, false],
+      ['a list of hosts', false, false],
+      ['a list of hosts parted by %2C', false, false],
+      ['a list in host=', false, false],
+      ['a list in hostaddr=', false, false],
+      ['a list of hosts, allowed', true, false],
+      ['a list of the shortest hosts', false, false],
+      ['a list of the shortest hosts, allowed', true, false],
+      ['a list of the shortest hosts in host=', false, false],
+    ]);
+    for (const { shape, cpu } of measured) expect(cpu, shape).toBeLessThan(5_000);
+  }, 90_000);
 });
 
 describe('action_policy — the policy cannot be switched off by the thing it governs', () => {

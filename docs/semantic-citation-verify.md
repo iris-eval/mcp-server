@@ -157,7 +157,7 @@ Set when `resolve_status` is `skipped` or `error`.
 | `unresolvable_kind`       | Numbered or author-year citation with no URL/DOI to fetch                 |
 | `fetch_disabled`          | `IRIS_CITATION_ALLOW_FETCH` is not 1, the call passed `allow_fetch: false`, or its `domain_allowlist` left no domain the operator allows |
 | `bad_scheme`              | Citation URL uses `file:` / `data:` / unusual scheme                      |
-| `ssrf`                    | Hostname resolves to a private / localhost / cloud-metadata range         |
+| `ssrf`                    | Hostname is, or resolves to, a private / localhost / cloud-metadata address, or does not resolve (a host over 1,024 characters, written outside ASCII or in `xn--`, is refused before any lookup) |
 | `not_allowed_domain`      | Host not in configured allowlist                                          |
 | `timeout`                 | Fetch exceeded `per_source_timeout_ms`                                    |
 | `too_large`               | (rare — we truncate; only thrown on pathological streams)                 |
