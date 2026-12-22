@@ -44,8 +44,9 @@ import type { EvalResult, EvalRuleResult, EvidenceRecord, Interpretation, Need, 
 import { CALLS_OUT_OF_TIME } from '../types/eval.js';
 import { riskEstimate, detectorsOf, weighedByTheEstimate, DEFAULT_PRIOR, DEFAULT_PRIOR_MODE, DEFAULT_FALSE_PASS_COST, type PriorMode } from './risk.js';
 import { publishedAccuracyFor } from './accuracy.js';
-import { verdictConfidence, MIN_BIN_N, MIN_BIN_PATTERNS, type ConfidenceCall } from './confidence.js';
+import { verdictConfidence, MIN_BIN_N, MIN_BIN_PATTERNS, type CalibrationTable, type ConfidenceCall } from './confidence.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
+import { CALIBRATION_HISTORY } from './calibration-history.js';
 import { couldNotAnswer, decides, isCritical } from './gate.js';
 import { LOCAL_LABEL_MIN } from './labels.js';
 import { RELEVANCE_JUDGE_MODEL_VAR } from './llm-judge/relevance-judge.js';
@@ -81,12 +82,12 @@ export interface ComposeConfig {
   /** How that prior is spread over the failure classes the detectors examine. */
   priorMode: PriorMode;
   /**
-   * The calibration table the confidence label is read from, by composite
+   * The calibration table the confidence label is read from, by the table's
    * version. Absent when judging now: the table this build ships. A stored
    * row passes the version it was stamped with (null when it carries none),
-   * and its label is re-derived only when that is the table this build
-   * ships — a label read from a different table would be a different
-   * statement than the one the caller was given.
+   * and its label is re-derived under that same table when this build
+   * carries it (calibrationOf) — a label read from a different table would
+   * be a different statement than the one the caller was given.
    */
   calibration?: string | null;
   /**
@@ -429,26 +430,43 @@ function evidenceNode(result: Pick<EvalResult, 'rule_results' | 'provenance'>, c
   return { node: 'evidence', by: missing, decided: missing.length > 0 };
 }
 
+/** Every calibration table a verdict can have been labelled under, by version: the tables releases shipped, and this build's. */
+const CALIBRATION_BY_VERSION: ReadonlyMap<string, CalibrationTable> = new Map([
+  ...CALIBRATION_HISTORY.map((t) => [t.version, t] as const),
+  [PUBLISHED_CALIBRATION.version, PUBLISHED_CALIBRATION as CalibrationTable],
+]);
+
 /**
- * Whether a verdict's confidence label can be derived under this
- * configuration: always when judging now, and on a stored row only when it
- * was stamped with the calibration table this build ships. The stamp is the
- * table's own version, which changes with its content, not the corpus's:
- * the table is regenerated whenever a rule moves a verdict, and the corpus
- * stays the same.
+ * The calibration table a verdict's confidence label is read from: this
+ * build's when judging now, and on a stored row the table it was stamped
+ * with, so the row reads back with the label its caller was given after a
+ * later release ships another table (./calibration-history.ts keeps every
+ * one). Undefined when the row carries no stamp, or one this build does not
+ * carry: a table it does not know, or the corpus version 0.19.0 stamped,
+ * which named more than one table in turn. The stamp is the table's own
+ * version, which changes with its content, not the corpus's: the table is
+ * regenerated whenever a rule moves a verdict, and the corpus stays the same.
  */
-export function calibrationAvailable(cfg: Pick<ComposeConfig, 'calibration'>): boolean {
-  return cfg.calibration === undefined || cfg.calibration === PUBLISHED_CALIBRATION.version;
+export function calibrationOf(cfg: Pick<ComposeConfig, 'calibration'>): CalibrationTable | undefined {
+  if (cfg.calibration === undefined) return PUBLISHED_CALIBRATION as CalibrationTable;
+  if (cfg.calibration === null) return undefined;
+  return CALIBRATION_BY_VERSION.get(cfg.calibration);
 }
 
-/** The confidence label and why, for a verdict that came through the risk node. */
+/** Whether a verdict's confidence label can be derived under this configuration (calibrationOf). */
+export function calibrationAvailable(cfg: Pick<ComposeConfig, 'calibration'>): boolean {
+  return calibrationOf(cfg) !== undefined;
+}
+
+/** The confidence label and why, for a verdict that came through the risk node, read from the table calibrationOf names. */
 export function confidenceCall(
   result: Pick<EvalResult, 'rule_results'>,
   risk: { pBad: number; lo: number; hi: number },
-  cfg: Pick<ComposeConfig, 'prior' | 'priorMode' | 'falsePassCost'>,
+  cfg: Pick<ComposeConfig, 'prior' | 'priorMode' | 'falsePassCost' | 'calibration'>,
 ): ConfidenceCall {
   const localLabels = detectorsOf(result as EvalResult).some((d) => d.local !== undefined);
-  return verdictConfidence(risk, tau(cfg.falsePassCost), { prior: cfg.prior, priorMode: cfg.priorMode, localLabels });
+  const table = calibrationOf(cfg) ?? (PUBLISHED_CALIBRATION as CalibrationTable);
+  return verdictConfidence(risk, tau(cfg.falsePassCost), { prior: cfg.prior, priorMode: cfg.priorMode, localLabels }, table);
 }
 
 /**
@@ -584,7 +602,8 @@ export function compose(
   /*
    * Decisive only where the composite corpus measured the estimate to hold
    * (./confidence.ts), and only under the table the verdict was given with:
-   * a stored row labelled under another table carries no label on read.
+   * a stored row is labelled again under that table, and carries no label
+   * on read when this build does not carry it.
    */
   const confidence: Verdict['confidence'] = calibrationAvailable(cfg) ? confidenceCall(result, risk, cfg).confidence : undefined;
   if (head === null) return { state: 'pass', passed: true, basis: 'clean', by: [], risk, confidence };
