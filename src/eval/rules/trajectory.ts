@@ -745,12 +745,14 @@ export const POLL_GAP_TOLERANCE = 0.35;
 /** Below this the calls are a burst, not a poll; a machine waiting on something waits. */
 export const MIN_POLL_GAP_MS = 1_000;
 /**
- * A cadence this long is an agent waiting, whatever the model's thinking
- * did to each gap: a loop retries as fast as the model can emit, and a
- * sequence of a few calls repeated back to back comes round in a second or
- * two. On such a cadence a poll is read over its whole span and may miss a
- * beat (pollCadence), and a call made once a round of it is waiting with
- * it (keepsRoundsOf, rules/cost.ts).
+ * A poll this slow is one other calls may wait with: a job checked every
+ * ten seconds, and its log read after each check at whatever gap the
+ * model's thinking left. On such a cadence a poll is read over its whole
+ * span and may miss a beat (pollCadence), and a call made once a round of
+ * it, in rounds that come in a row, can be waiting with it (keepsRoundsOf,
+ * rules/cost.ts). A call's own repetitions are judged by steadyCadence
+ * alone, at every cadence: a loop paced by the model's own turns comes
+ * round as evenly at six seconds as at two.
  */
 export const LONG_POLL_GAP_MS = 5_000;
 
@@ -768,7 +770,7 @@ export const LONG_POLL_GAP_MS = 5_000;
  * stays a loop, so a trajectory that sends no timing cannot regress.
  */
 export function looksLikePolling(startedAt: ReadonlyArray<string | undefined>): boolean {
-  return pollCadence(startedAt.map(startMs)) !== null;
+  return steadyCadence(startedAt.map(startMs)) !== null;
 }
 
 /** A start time in milliseconds, or NaN when there is none to read. */
@@ -777,25 +779,21 @@ export function startMs(at: string | undefined): number {
 }
 
 /**
- * The cadence of a poll, in milliseconds, when these starts (in
- * milliseconds, in order) came at a steady one; null when they did not, or
- * when any of them has no clock. looksLikePolling is this over start times
- * as they are written.
- *
- * Steady is every gap within POLL_GAP_TOLERANCE of the cadence, and the
- * cadence at least MIN_POLL_GAP_MS. The cadence is the median gap. Where a
- * gap sits outside the tolerance of the median, and the span of the calls
- * over the beats it covers is LONG_POLL_GAP_MS or more, the cadence is
- * that span, and one beat may be missed. A poll every 30 seconds whose
- * gaps came at 29, 25, 36, 25 and 26 seconds has a median of 26 that the
- * 36 is 36% past, and a cadence of 28 that every gap is within 28% of;
- * one checked every 10 seconds that let one turn go (10, 10, 20, 10, 10)
- * has a cadence of 10 with one beat missed. Until 0.25.0 the median was
- * the only cadence asked, and both were loops. A shorter cadence is still
- * the median's alone: there, a sequence of calls repeated back to back
- * comes as evenly as a poll would.
+ * The cadence, in milliseconds, of calls made at these starts (in
+ * milliseconds, in order) when it was steady; null when it was not, or
+ * when any of them has no clock. Steady is every gap within
+ * POLL_GAP_TOLERANCE of the median gap, and the median at least
+ * MIN_POLL_GAP_MS. This is how a call's own repetitions are judged, as
+ * until 0.25.0, and looksLikePolling is this over start times as they are
+ * written.
  */
-export function pollCadence(times: ArrayLike<number>): number | null {
+export function steadyCadence(times: ArrayLike<number>): number | null {
+  const read = gapsOf(times);
+  return read !== null && isSteady(read) ? read.median : null;
+}
+
+/** The gaps between these starts and their median; null for fewer than MIN_POLL_REPETITIONS starts, or for a gap not above 0. */
+function gapsOf(times: ArrayLike<number>): { gaps: number[]; median: number } | null {
   if (times.length < MIN_POLL_REPETITIONS) return null;
   const gaps: number[] = [];
   for (let i = 1; i < times.length; i += 1) {
@@ -805,8 +803,31 @@ export function pollCadence(times: ArrayLike<number>): number | null {
     gaps.push(gap);
   }
   const sorted = [...gaps].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  if (median >= MIN_POLL_GAP_MS && gaps.every((g) => Math.abs(g - median) <= median * POLL_GAP_TOLERANCE)) return median;
+  return { gaps, median: sorted[Math.floor(sorted.length / 2)] };
+}
+
+function isSteady({ gaps, median }: { gaps: readonly number[]; median: number }): boolean {
+  return median >= MIN_POLL_GAP_MS && gaps.every((g) => Math.abs(g - median) <= median * POLL_GAP_TOLERANCE);
+}
+
+/**
+ * The cadence of a poll other calls may wait with (rules/cost.ts), in
+ * milliseconds; null when there was none. A steady cadence
+ * (steadyCadence) is one. Else, where the span of the calls over the
+ * beats their gaps cover is LONG_POLL_GAP_MS or more, the cadence is that
+ * span, and one beat may be missed. A poll every 30 seconds whose gaps
+ * came at 29, 25, 36, 25 and 26 seconds has a median of 26 that the 36 is
+ * 36% past, and a cadence of 28 that every gap is within 28% of; one
+ * checked every 10 seconds that let one turn go (10, 10, 20, 10, 10) has
+ * a cadence of 10 with one beat missed. Either can be the poll a log read
+ * once a round waits with. Neither is a poll by its own repetitions: at
+ * that pace the model's own turns come round as evenly.
+ */
+export function pollCadence(times: ArrayLike<number>): number | null {
+  const read = gapsOf(times);
+  if (read === null) return null;
+  if (isSteady(read)) return read.median;
+  const { gaps, median } = read;
   // Else, on a long cadence, the cadence is the whole span over the beats its gaps cover, counted against the median.
   let beats = 0;
   for (const gap of gaps) beats += Math.max(1, Math.round(gap / median));
@@ -829,13 +850,15 @@ export function pollCadence(times: ArrayLike<number>): number | null {
  * round. The check comes at a steady cadence; the read follows it after
  * however long the check took and the model thought, so the read's own
  * gaps are uneven (13, 7, 10, 15 and 6 seconds against a check every 10),
- * and judged alone it would not be a poll. Judged with the round it is:
- * made at most once between two of the poll's beats, never more than one
- * beat before the poll's first or after its last, and never twice within
- * a second (MIN_POLL_GAP_MS, the gap below which calls are a burst). A
- * call made again within one round, or outside the poll, did not wait for
- * it. A missed round is still waiting: the read of a deploy polled beside
- * a build can skip a turn.
+ * and judged alone it would not be a poll. Judged with the round it can
+ * be: made at most once between two of the poll's beats, in rounds that
+ * come in a row with one missed at most, never more than one beat before
+ * the poll's first or after its last, and never twice within a second
+ * (MIN_POLL_GAP_MS, the gap below which calls are a burst). A call made
+ * again within one round, or outside the poll, did not wait for it; nor
+ * did one made in six of eleven rounds. One missed round is still
+ * waiting: a deploy checked beside a build can let one turn go. What the
+ * call did, and whether the round waited, is asked in rules/cost.ts.
  *
  * `times` and `beats` are in milliseconds, in order; `cadence` is the
  * poll's (pollCadence).
@@ -847,15 +870,60 @@ export function keepsRoundsOf(times: ArrayLike<number>, beats: ArrayLike<number>
   // The round a time falls in is the number of beats at or before it.
   let round = 0;
   let previousRound = -1;
+  let missed = 0;
   for (let i = 0; i < times.length; i += 1) {
     const at = times[i];
     if (!(at >= first - cadence && at <= last + cadence)) return false;
     if (i > 0 && !(at - times[i - 1] >= MIN_POLL_GAP_MS)) return false;
     while (round < beats.length && beats[round] <= at) round += 1;
     if (round === previousRound) return false;
+    if (previousRound >= 0) missed += round - previousRound - 1;
+    if (missed > 1) return false;
     previousRound = round;
   }
   return true;
+}
+
+/**
+ * A sequence's rounds waited when one gap of a round, at its median over
+ * the rounds, is this share of the round or more (roundWait): the wait at
+ * least twice as long as the rest of the round.
+ */
+export const ROUND_WAIT_SHARE = 2 / 3;
+
+/**
+ * How long a sequence repeated in rounds waited in a round: for each of
+ * its calls, the gap after it (to the next call of its round, or from the
+ * round's last call to the next round's first) as a share of that round,
+ * at its median over the rounds (the lower of the middle two where they
+ * are even in number); the largest of these. A job checked every ten
+ * seconds with its log read a second after each check waits nine tenths
+ * of each round after the read. A loop of an edit and a test run, each one
+ * turn of the model, spends about half of each round after each call, and
+ * a loop of a read, an edit and a test about a third.
+ *
+ * `rounds` holds each round's calls' start times in milliseconds, in
+ * order, the same number in each; the last round only closes the one
+ * before it. Fewer than two rounds, or a round that does not follow the
+ * one before, is no wait.
+ */
+export function roundWait(rounds: ReadonlyArray<ArrayLike<number>>): number {
+  if (rounds.length < 2) return 0;
+  const k = rounds[0].length;
+  let most = 0;
+  for (let j = 0; j < k; j += 1) {
+    const shares: number[] = [];
+    for (let r = 0; r + 1 < rounds.length; r += 1) {
+      const length = rounds[r + 1][0] - rounds[r][0];
+      const after = (j + 1 < k ? rounds[r][j + 1] : rounds[r + 1][0]) - rounds[r][j];
+      if (!(length > 0) || !(after >= 0)) return 0;
+      shares.push(after / length);
+    }
+    shares.sort((a, b) => a - b);
+    const median = shares[Math.floor((shares.length - 1) / 2)];
+    if (median > most) most = median;
+  }
+  return most;
 }
 
 /* ------------------------------------------------------------------ *

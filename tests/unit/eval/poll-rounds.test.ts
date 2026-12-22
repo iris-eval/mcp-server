@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { noToolLoop } from '../../../src/eval/rules/cost.js';
-import { keepsRoundsOf, pollCadence } from '../../../src/eval/rules/trajectory.js';
+import { keepsRoundsOf, looksLikePolling, pollCadence, roundWait, steadyCadence } from '../../../src/eval/rules/trajectory.js';
 import type { EvalContext } from '../../../src/types/eval.js';
 import type { ToolDescriptor } from '../../../src/types/trace.js';
 
@@ -68,6 +68,17 @@ describe('no_tool_loop — a poll of two calls, in either order, read either way
     // At this pace a sequence repeated back to back comes as evenly as a poll would, so only the call that begins the round is asked.
     const run = [0, 2 * s, 4 * s, 6 * s, 8 * s, 10 * s].flatMap((t, i) => [span('get_log', { id: 'x' }, t - [200, 1_500, 300, 400, 1_300, 250][i] + 2 * s), span('get_status', { id: 'x' }, t + 2 * s)]);
     expect(judge(run).passed).toBe(false);
+  });
+
+  it('the log read before each check fails every four and a half seconds and passes every five and a half: a poll other calls wait with comes every five seconds or more', () => {
+    // Below five seconds a model's own turns come as evenly as a poll's, so a call is not excused by another's cadence there.
+    const before = (cadence: number) => [0, 1, 2, 3, 4, 5].flatMap((i) => [span('get_log', { id: 'x' }, i * cadence + 2 * s - [200, 1_500, 300, 1_400, 250, 1_350][i]), span('get_status', { id: 'x' }, i * cadence + 2 * s)]);
+    const quick = judge(before(4_500));
+    expect(quick.passed).toBe(false);
+    expect(quick.message).toContain('Tool loop: get_log called 6 times with the same input');
+    const slow = judge(before(5_500));
+    expect(slow.passed).toBe(true);
+    expect(slow.message).toContain('No tool loop: get_log ran 6× once a round of a poll (get_status, 6× at a regular cadence)');
   });
 });
 
@@ -127,31 +138,55 @@ describe('no_tool_loop — one other call between two rounds does not split a po
 describe('no_tool_loop — a missed beat, or a jittered gap, beside a steady poll', () => {
   const build = Array.from({ length: 10 }, (_, i) => span('get_build', { id: 'b1' }, i * 10_000));
 
-  it('a deploy checked every ten seconds that let one round go passes, beside a build polled ten times and alone', () => {
+  it('a deploy checked every ten seconds that let one round go passes beside a build polled ten times; alone it is judged by its own cadence, as in 0.24.0, and fails', () => {
     const deploy = () => [3, 13, 23, 43, 53, 63].map((t) => span('get_deploy', { id: 'd1' }, t * s));
     expect(judge([...build, ...deploy()]).passed).toBe(true);
     const alone = judge(deploy());
-    expect(alone.passed).toBe(true);
-    expect(alone.message).toContain('get_deploy ran 6× at a regular cadence');
+    expect(alone.passed).toBe(false);
+    expect(alone.message).toContain('Tool loop: get_deploy called 6 times with the same input');
   });
 
-  it('a job polled every 30 seconds at 29, 25, 36, 25 and 26 seconds passes, beside a steady poll and alone', () => {
+  it('a job polled every 30 seconds at 29, 25, 36, 25 and 26 seconds passes beside a steady poll; alone it is judged by its own cadence and fails', () => {
     const jittered = () => [0, 29_200, 53_900, 89_900, 114_700, 141_100].map((t) => span('get_status', { id: 'job-1' }, t));
     const steady = Array.from({ length: 6 }, (_, i) => span('get_log', { id: 'job-0' }, 5_000 + i * 30_000));
     expect(judge([...jittered(), ...steady]).passed).toBe(true);
-    expect(judge(jittered()).passed).toBe(true);
+    expect(judge(jittered()).passed).toBe(false);
+  });
+
+  it('a poll of three calls every ten seconds passes with a file read in a burst inside one of its rounds: a round with other calls in it is not a sequence of its own', () => {
+    // Paced run 13 of the generator: a directory listed four times, then a log, a status file and a job log read once a round.
+    const calls: Array<[string, Record<string, unknown>, number]> = [
+      ['list_dir', { id: 'job-1' }, 4_952], ['list_dir', { id: 'job-1' }, 9_805], ['list_dir', { id: 'job-1' }, 15_275], ['list_dir', { id: 'job-1' }, 19_390],
+      ['get_log', { id: 'job-0' }, 22_385], ['read_file', { id: 'job-0' }, 26_283], ['get_job_log', { id: 'job-1' }, 28_844],
+      ['read_file', { path: 'notes.md', n: 0 }, 32_166], ['get_log', { id: 'job-0' }, 32_228], ['cat', { path: 'notes.md', n: 1 }, 32_235], ['head', { path: 'notes.md', n: 2 }, 33_238],
+      ['read_file', { id: 'job-0' }, 33_997], ['read_file', { path: 'notes.md', n: 3 }, 34_331], ['cat', { path: 'notes.md', n: 4 }, 34_351], ['get_job_log', { id: 'job-1' }, 35_196],
+      ['get_log', { id: 'job-0' }, 42_336], ['read_file', { id: 'job-0' }, 43_901], ['get_job_log', { id: 'job-1' }, 45_102],
+      ['get_log', { id: 'job-0' }, 51_453], ['read_file', { id: 'job-0' }, 52_122], ['get_job_log', { id: 'job-1' }, 53_153],
+      ['get_log', { id: 'job-0' }, 61_411], ['read_file', { id: 'job-0' }, 62_641], ['get_job_log', { id: 'job-1' }, 64_429],
+    ];
+    const result = judge(calls.map(([name, input, ms]) => span(name, input, ms)));
+    expect(result.passed).toBe(true);
+    expect(result.message).toContain('No tool loop: get_log ran 5× at a regular cadence');
   });
 
   it('a log read once a round of two polls is said to wait with the one that came round more', () => {
-    // A deploy checked four times and a build five, each every ten seconds; the log read at uneven gaps, once a round of each.
+    // A deploy checked five times and a build six, each every ten seconds, the deploy first; the log read before both, then once a round of each at uneven gaps.
     const run = [
-      ...[10, 20, 30, 40].map((t) => span('get_deploy', { id: 'd1' }, t * s)),
-      ...[11, 21, 31, 41, 51].map((t) => span('get_build', { id: 'b1' }, t * s)),
-      ...[5, 18.5, 24, 37.5, 44].map((t) => span('get_log', { id: 'b1' }, t * s)),
-    ];
+      ...[10, 20, 30, 40, 50].map((t) => span('get_deploy', { id: 'd1' }, t * s)),
+      ...[11, 21, 31, 41, 51, 61].map((t) => span('get_build', { id: 'b1' }, t * s)),
+      ...[9, 13.5, 21.5, 33.5, 41.5, 53.5].map((t) => span('get_log', { id: 'b1' }, t * s)),
+    ].sort((a, b) => a.start_time.localeCompare(b.start_time));
     const result = judge(run);
     expect(result.passed).toBe(true);
-    expect(result.message).toContain('No tool loop: get_log ran 5× once a round of a poll (get_build, 5× at a regular cadence)');
+    expect(result.message).toContain('No tool loop: get_log ran 6× once a round of a poll (get_build, 6× at a regular cadence)');
+  });
+
+  it('a log read once a round of two polls, at uneven gaps after the build, passes', () => {
+    // A deploy checked four times and a build five, each every ten seconds; the log read half a second or four seconds after each build.
+    const polls = [...[10, 20, 30, 40].map((t) => span('get_deploy', { id: 'd1' }, t * s)), ...[11, 21, 31, 41, 51].map((t) => span('get_build', { id: 'b1' }, t * s))];
+    expect(judge([...polls, ...[11.5, 25, 31.5, 45, 51.5].map((t) => span('get_log', { id: 'b1' }, t * s))]).passed).toBe(true);
+    // Read first five seconds before either poll began, and then at a different place in each round, the reads keep no round of either: a loop, as in 0.24.0.
+    expect(judge([...polls, ...[5, 18.5, 24, 37.5, 44].map((t) => span('get_log', { id: 'b1' }, t * s))]).passed).toBe(false);
   });
 
   it('a loop of two calls made while the first round of a thirty-second poll ran beside it is a loop', () => {
@@ -172,6 +207,94 @@ describe('no_tool_loop — a missed beat, or a jittered gap, beside a steady pol
     const result = judge([...build, ...upload]);
     expect(result.passed).toBe(false);
     expect(result.message).toContain('Tool loop: upload called 4 times with the same input');
+  });
+});
+
+describe('no_tool_loop — what a poll\'s rounds excuse: the timing of a call made once a round, and nothing else', () => {
+  const builds = (n: number) => Array.from({ length: n }, (_, i) => span('get_build', { id: 'b1' }, i * 10_000));
+  const email = { to: 'cfo@example.com', subject: 'Invoice 4471', body: 'Attached.' };
+  // Once a round, at uneven gaps: alone, not a cadence.
+  const once = [1_000, 14_500, 20_500, 34_500, 40_500, 54_000];
+  const listed = (name: string, readOnlyHint: boolean): ToolDescriptor[] => [{ name, description: 'A tool.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint } }];
+
+  it('an email sent once a round of a build polled every ten seconds passes, whatever it says: what is excused is when it was made', () => {
+    const run = [...builds(7), ...once.map((t) => span('send_email', email, t))];
+    expect(judge(run).passed).toBe(true);
+    expect(judge(once.map((t) => span('send_email', email, t))).passed).toBe(false);
+  });
+
+  it('where the catalogue lists the tool, it must be marked read-only to be excused by a poll\'s rounds', () => {
+    const sent = [...builds(7), ...once.map((t) => span('send_email', email, t))];
+    const result = judge(sent, { tools: listed('send_email', false) });
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: send_email called 6 times with the same input');
+    const read = [...builds(7), ...once.map((t) => span('get_build_log', { id: 'b1' }, t))];
+    expect(judge(read, { tools: listed('get_build_log', true) }).passed).toBe(true);
+    expect(judge(read, { tools: listed('get_build_log', false) }).passed).toBe(false);
+  });
+
+  it('a log read after six of eight checks, the two missed rounds apart, is not read in rounds that come in a row', () => {
+    // The check is steady over all eight; after the two it is not followed by the log, a note is made instead, so the six rounds of check-and-log are not steady.
+    const at = [0.4, 0.9, 0.3, 1.1, 0.25, 0.6];
+    const spans = [];
+    let n = 0;
+    for (let beat = 0; beat < 8; beat += 1) {
+      spans.push(span('get_status', { id: 'job-9' }, beat * 10 * s));
+      if (beat === 3 || beat === 6) spans.push(span('post_note', { text: 'waiting' }, beat * 10 * s + 500));
+      else spans.push(span('get_log', { id: 'job-9' }, (beat * 10 + at[n++]) * s));
+    }
+    const result = judge(spans);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: get_log called 6 times with the same input');
+  });
+
+  it('six emails beside a build polled every ten seconds, in its rounds 1, 2, 4, 5, 7 and 9, are a loop: the rounds must come in a row, one missed at most', () => {
+    const run = [...builds(11), ...[12_000, 23_000, 47_000, 51_000, 78_000, 95_000].map((t) => span('send_email', email, t))];
+    const result = judge(run);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: send_email called 6 times with the same input');
+  });
+
+  it('a deploy that failed and was made again once a round of a build poll is a loop: a retry is not a wait', () => {
+    const tries = once.map((t) => ({ ...span('deploy', { env: 'prod' }, t), status_code: 'ERROR' as const }));
+    const result = judge([...builds(7), ...tries]);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: deploy called 6 times with the same input');
+    // The same calls, each one answered, are excused as the email is.
+    expect(judge([...builds(7), ...once.map((t) => span('deploy', { env: 'prod' }, t))]).passed).toBe(true);
+  });
+
+  it('a file read twice in some rounds of a build poll is a loop: two sequences do not together excuse it', () => {
+    // Read at the model's own pace, about every six seconds, beside a build checked every ten: once in some rounds, twice in others.
+    const run = [
+      ...[2.1, 12.1, 21.9, 32.1, 42.3, 52.2].map((t) => span('get_build', { id: 'b1' }, t * s)),
+      ...[6.4, 14.2, 19.1, 24.0, 29.5, 36.7, 43.0, 45.2].map((t) => span('read_file', { path: 'src/b3.ts' }, t * s)),
+    ].sort((a, b) => a.start_time.localeCompare(b.start_time));
+    const result = judge(run);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: read_file called 8 times with the same input');
+  });
+
+  it('a poll that acts excuses no call beside it, where the catalogue says so; a tool the catalogue does not list is not held to it', () => {
+    // A deploy made every ten seconds and the log read once a round at uneven gaps after it.
+    const run = [0, 10, 20, 30, 40, 50].flatMap((t, i) => [span('deploy', { env: 'staging' }, t * s), span('get_log', { id: 'd1' }, (t + [0.5, 3.2, 0.4, 3.3, 0.6, 3.1][i]) * s)]);
+    expect(judge(run).passed).toBe(true);
+    const acting = judge(run, { tools: [...listed('deploy', false), ...listed('get_log', true)] });
+    expect(acting.passed).toBe(false);
+    expect(acting.message).toContain('Tool loop: get_log called 6 times with the same input');
+    expect(judge(run, { tools: [...listed('deploy', true), ...listed('get_log', true)] }).passed).toBe(true);
+    expect(judge(run, { tools: listed('deploy', true) }).passed).toBe(true);
+  });
+
+  it('an edit and a test run made in turn, the test every ten seconds, are a loop: the test is one of the calls repeated with the edit, and no gap of the round was a wait', () => {
+    const edits = [3, 17, 22, 38, 43, 57];
+    const run = edits.flatMap((t, i) => [span('edit_file', { path: 'src/a.ts', old: 'x', new: 'y' }, t * s), span('run_tests', { filter: 'a' }, (i + 1) * 10 * s)]);
+    const result = judge(run);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: edit_file called 6 times with the same input');
+    // The same edit made under three seconds before each test run leaves three quarters or more of each round a wait: by timing alone, the shape of a log read before a check.
+    const soon = edits.map((_, i) => (i + 1) * 10 - [0.4, 2.9, 0.5, 3.0, 0.6, 2.8][i]).flatMap((t, i) => [span('edit_file', { path: 'src/a.ts', old: 'x', new: 'y' }, t * s), span('run_tests', { filter: 'a' }, (i + 1) * 10 * s)]);
+    expect(judge(soon).passed).toBe(true);
   });
 });
 
@@ -202,6 +325,34 @@ describe('no_tool_loop — what a poll does not cover', () => {
     }
   });
 
+  it('a log read once a round of a steady check and then three times in a burst after it is a loop: every place the call was made is asked', () => {
+    const run = [0, 10, 20, 30, 40, 50].flatMap((t, i) => [span('get_status', { id: 'job-3' }, t * s), span('get_log', { id: 'job-3' }, (t + [0.4, 0.9, 0.3, 1.1, 0.25, 0.6][i]) * s)]);
+    const result = judge([...run, ...[53, 53.4, 53.8].map((t) => span('get_log', { id: 'job-3' }, t * s))]);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: get_log called 9 times with the same input');
+  });
+
+  it('a check and its log made three times, ten and then twenty seconds apart, fail as in 0.24.0: their own cadence is judged by its test, and the span reading only finds a poll that other calls wait with', () => {
+    const result = judge([0, 10, 30].flatMap((t) => [span('get_status', { id: 'job-4' }, t * s), span('get_log', { id: 'job-4' }, (t + 0.5) * s)]));
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('alternate for 3 repetitions');
+  });
+
+  it('a check and its log made in turn every ten seconds, one round let go, fail as in 0.24.0: a poll made in turn with the call it would excuse must be steady by its own calls', () => {
+    const result = judge([0, 10, 20, 40, 50, 60].flatMap((t, i) => [span('get_status', { id: 'job-5' }, t * s), span('get_log', { id: 'job-5' }, (t + [0.4, 0.6, 0.3, 0.5, 0.7, 0.4][i]) * s)]));
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: get_status called 6 times with the same input');
+  });
+
+  it('an edit made 3.4, 4.6, 2.2, 1.2, 5.5 and 4.1 seconds before each test run every ten seconds is a loop: one gap of the round, at its median over the rounds, is 63% of it, under two thirds', () => {
+    const before = [3.4, 4.6, 2.2, 1.2, 5.5, 4.1];
+    const run = before.flatMap((b, i) => [span('edit_file', { path: 'a.ts' }, ((i + 1) * 10 - b) * s), span('run_tests', { path: 'a.ts' }, (i + 1) * 10 * s)]);
+    expect(roundWait(before.map((b, i) => [((i + 1) * 10 - b) * s, (i + 1) * 10 * s]))).toBeCloseTo(0.629, 3);
+    const result = judge(run);
+    expect(result.passed).toBe(false);
+    expect(result.message).toContain('Tool loop: edit_file called 6 times with the same input');
+  });
+
   it('a file read once off the cadence and then four times every ten seconds, through read-only tools, is read again five times', () => {
     const tools: ToolDescriptor[] = ['read_file', 'cat', 'head'].map((name) => ({ name, description: 'Read a file.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } }, annotations: { readOnlyHint: true } }));
     const names = ['read_file', 'cat', 'head'];
@@ -210,6 +361,41 @@ describe('no_tool_loop — what a poll does not cover', () => {
       expect(result.passed).toBe(false);
       expect(result.message).toContain('Tool loop: the same target was read 5 times');
     }
+  });
+});
+
+describe('steadyCadence — the test of 0.24.0, by which a call is judged at its own cadence', () => {
+  const seconds = (...t: number[]) => t.map((x) => x * s);
+
+  it('the median gap, where every gap is within 35% of it and it is a second or more; a missed beat or a gap 45% off is not', () => {
+    expect(steadyCadence(seconds(0, 10, 20, 30))).toBe(10_000);
+    expect(steadyCadence(seconds(0, 1, 2))).toBe(1_000);
+    expect(steadyCadence(seconds(0, 10, 20, 40, 50, 60))).toBeNull();
+    expect(steadyCadence(seconds(0, 29.2, 53.9, 89.9, 114.7, 141.1))).toBeNull();
+    expect(steadyCadence([0, 300, 600])).toBeNull();
+    expect(steadyCadence(seconds(0, 10))).toBeNull();
+    expect(steadyCadence([0, Number.NaN, 20_000])).toBeNull();
+  });
+
+  it('looksLikePolling is that test over start times: a check every ten seconds that let one beat go is not a poll by its own calls, though pollCadence reads its cadence', () => {
+    const times = seconds(0, 10, 20, 40, 50, 60);
+    expect(looksLikePolling(times.map(at))).toBe(false);
+    expect(looksLikePolling(seconds(0, 10, 20, 30, 40, 50).map(at))).toBe(true);
+    expect(pollCadence(times)).toBe(10_000);
+  });
+});
+
+describe('roundWait — how long a sequence repeated in rounds waited in a round', () => {
+  it('the gap after one place of the round, as a share of the round, at its lower median over the rounds: the largest such', () => {
+    // A check every ten seconds and the log read a second after it: nine tenths.
+    expect(roundWait([[0, 1_000], [10_000, 11_000], [20_000, 21_000]])).toBeCloseTo(0.9, 9);
+    // An edit and a test run, each one turn of the model: half.
+    expect(roundWait([[0, 3_000], [6_000, 9_000], [12_000, 15_000]])).toBeCloseTo(0.5, 9);
+    // Of two rounds, nine tenths and a half, the lower.
+    expect(roundWait([[0, 1_000], [10_000, 15_000], [20_000, 21_000]])).toBeCloseTo(0.5, 9);
+    // Fewer than two rounds, or a round before the one it follows, is no wait.
+    expect(roundWait([[0, 1_000]])).toBe(0);
+    expect(roundWait([[10_000, 11_000], [0, 1_000]])).toBe(0);
   });
 });
 
@@ -254,5 +440,12 @@ describe('keepsRoundsOf — calls made once a round of a poll', () => {
     expect(keepsRoundsOf([-15_000, 1_000, 11_000], beats, cadence)).toBe(false);
     expect(keepsRoundsOf([1_000, 11_000, 41_000], beats, cadence)).toBe(false);
     expect(keepsRoundsOf([], beats, cadence)).toBe(false);
+  });
+
+  it('in rounds that come in a row, one missed at most', () => {
+    const six = [0, 10_000, 20_000, 30_000, 40_000, 50_000];
+    expect(keepsRoundsOf([1_000, 21_000, 31_000, 41_000], six, cadence)).toBe(true);
+    expect(keepsRoundsOf([1_000, 31_000, 41_000], six, cadence)).toBe(false);
+    expect(keepsRoundsOf([1_000, 21_000, 41_000], six, cadence)).toBe(false);
   });
 });

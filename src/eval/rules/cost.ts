@@ -1,6 +1,6 @@
 import { MAX_EVIDENCE_ITEMS, type EvalRule, type EvalContext, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { LONG_POLL_GAP_MS, MIN_POLL_REPETITIONS, describeInput, internKeys, keepsRoundsOf, longestCycleIn, pollCadence, skipWithoutTrajectory, startMs, stepKey, stretchThrough, targetKey } from './trajectory.js';
+import { LONG_POLL_GAP_MS, MIN_POLL_REPETITIONS, ROUND_WAIT_SHARE, describeInput, internKeys, keepsRoundsOf, longestCycleIn, pollCadence, roundWait, skipWithoutTrajectory, startMs, steadyCadence, stepKey, stretchThrough, targetKey } from './trajectory.js';
 import { stepScopeNote, stepsOf } from '../steps.js';
 import { stepBudget } from './expected-trajectory.js';
 import { READ_TOKENS, catalogueIndex, catalogueMatch, readOnlyWordNotTaken } from '../catalogue.js';
@@ -160,6 +160,8 @@ export function repeatedPastAllowance(keys: readonly string[], counts: ReadonlyM
 
 /** A long poll the run made: one call, or one target's reads, at a steady cadence of LONG_POLL_GAP_MS or more. */
 interface RunPoll {
+  /** The places of its calls in the run. */
+  at: ReadonlySet<number>;
   /** When it came round, in milliseconds. */
   beats: number[];
   /** pollCadence of the beats. */
@@ -178,29 +180,39 @@ type Wait = { how: 'cadence' } | { how: 'rounds'; poll: RunPoll } | { how: 'sequ
  * the poll is the round, not each call alone. A repetition of one call,
  * or of one target's reads, is a poll when
  *
- * - its calls came at a steady cadence (pollCadence);
- * - or they kept the rounds (keepsRoundsOf) of a long poll the run made:
- *   a call, or a target read through a tool the catalogue calls
- *   read-only, at a steady cadence of LONG_POLL_GAP_MS or more. The log
- *   read after each check of a job, at whatever gap the check and the
- *   model's thinking left, and a second job checked beside the first that
- *   let one round go, are waiting with it;
- * - or each of them fell in a round of a sequence of calls whose rounds
- *   were a poll, made once a round (inPolledRounds).
+ * - its calls came at a steady cadence (steadyCadence, the test of 0.24.0);
+ * - or it could wait in rounds (mayWaitInRounds: where the catalogue lists
+ *   the tool it marks it read-only, and no call before the last failed)
+ *   and either kept the rounds (keepsRoundsOf) of a long poll the run made,
+ *   one that is not the repetition itself (longPollKeptBy), or fell, each
+ *   call of it, in a round of one sequence whose rounds were a poll, once
+ *   a round (inPolledRounds).
+ *
+ * A long poll is a call, or a target read through a tool the catalogue
+ * calls read-only, at a cadence of LONG_POLL_GAP_MS or more (pollCadence,
+ * which may read it over its span and let one beat go), read-only where
+ * the catalogue lists the tool, as each call of a polled sequence that
+ * excuses another must be. Where it is made once a round of a sequence
+ * repeated in turn with the repetition kept beside it, it must be steady
+ * by its own calls and that sequence's rounds must have waited
+ * (waitedBeside, roundWait): a check and the log read after it leave
+ * most of each round empty, and a loop of an edit and a test, each one
+ * turn of the model, does not, however evenly one of them comes round.
  *
  * A repeated sequence is a poll when its rounds, every one the run made,
- * came at a steady cadence read at the sequence's first call, or, read at
- * any of its calls, kept a long poll's rounds. So the calls of a round are
- * judged with it, and a poll broken by another call between two rounds is
- * judged whole.
- *
- * A round is asked at its first call, and kept to long polls otherwise,
+ * came at a steady cadence read at the sequence's first call (the test of
+ * 0.24.0), or one of its calls kept a long poll's rounds as above. So the
+ * calls of a round are judged with it, and a poll broken by another call
+ * between two rounds is judged whole. A round is asked at its first call
  * because a sequence repeated back to back has every call at the pace of
- * the sequence: one of them falls evenly often enough, and a run of calls
- * a second or two apart can keep the rounds of anything as quick.
+ * the sequence, and one of them falls evenly often enough.
  *
  * Until 0.25.0 each call was asked alone, so a call that followed a poll
- * at an uneven gap was a loop beside the poll it followed.
+ * at an uneven gap was a loop beside the poll it followed. What a call
+ * made once a round is excused for is its timing and nothing else: an
+ * email sent once a round of a poll, in rounds that come in a row with a
+ * wait in each, is waiting by this, and the catalogue, where it lists the
+ * tool, is what says otherwise.
  *
  * What it needs is found once for a run and only when asked: a run with no
  * clock, or with nothing repeated past the allowance, costs nothing here.
@@ -213,12 +225,11 @@ class Waiting {
   private starts: Float64Array | null = null;
   private interned: Int32Array | null = null;
   private reads: TargetReads | null | undefined = undefined;
+  private index: ReadonlyMap<string, { annotations?: { readOnlyHint?: boolean } }> | null | undefined = undefined;
   private polls: RunPoll[] | null = null;
   private placesById: Map<number, number[]> | null = null;
-  /** Each place found in a round of a sequence whose rounds were a poll. */
-  private marks: Uint8Array | null = null;
-  /** The runs of a sequence already asked (inPolledRounds). */
-  private asked: Set<number> | null = null;
+  /** The rounds of each sequence asked (inPolledRounds), by its first place and length: null where they were not a poll. */
+  private sequences: Map<number, number[] | null> | null = null;
 
   constructor(calls: readonly Step[], keys: readonly string[], counts: ReadonlyMap<string, number>, context: EvalContext) {
     this.calls = calls;
@@ -243,9 +254,9 @@ class Waiting {
     // A call with no clock is no poll, as until 0.25.0.
     if (places.some((i) => this.calls[i].startedAt === undefined)) return null;
     const times = this.timesOf(places);
-    if (pollCadence(times) !== null) return { how: 'cadence' };
-    if (times.some(Number.isNaN)) return null;
-    const poll = this.longPollKeptBy(times);
+    if (steadyCadence(times) !== null) return { how: 'cadence' };
+    if (times.some(Number.isNaN) || !this.mayWaitInRounds(places)) return null;
+    const poll = this.longPollKeptBy(places, times);
     if (poll !== null) return { how: 'rounds', poll };
     return this.inPolledRounds(places) ? { how: 'sequence' } : null;
   }
@@ -253,19 +264,49 @@ class Waiting {
   /**
    * Whether the sequence of k calls repeated from `start` was a poll:
    * these repetitions came at a steady cadence read at its first call, as
-   * until 0.25.0, or its rounds did as above. A job checked at a steady
-   * cadence and its log read before each check is a poll, as the other way
-   * round is, though read at the log the rounds come at the log's uneven
-   * pace; and a poll broken by one other call is a poll in both its
-   * pieces, though a piece of three rounds alone can have an uneven gap.
+   * until 0.25.0, or each of its calls could wait in rounds and its rounds
+   * were a poll, as above. A job checked at a steady cadence and its log
+   * read before each check is a poll, as the other way round is, though
+   * read at the log the rounds come at the log's uneven pace; and a poll
+   * broken by one other call is a poll in both its pieces, though a piece
+   * of three rounds alone can have an uneven gap.
    */
   roundsWaited(start: number, k: number, repetitions: number): boolean {
     const times: number[] = [];
     for (let r = 0; r < repetitions; r += 1) times.push(startMs(this.calls[start + r * k].startedAt));
-    if (pollCadence(times) !== null) return true;
+    if (steadyCadence(times) !== null) return true;
     // A sequence with no clock is no poll, as until 0.25.0.
     if (times.some(Number.isNaN)) return false;
+    for (let j = 0; j < k; j += 1) {
+      const places: number[] = [];
+      for (let r = 0; r < repetitions; r += 1) places.push(start + r * k + j);
+      if (!this.mayWaitInRounds(places)) return false;
+    }
     return this.polledRoundsOf(start, k) !== null;
+  }
+
+  /**
+   * Whether the calls at these places, one call's or one target's reads,
+   * could be waiting in a poll's rounds rather than at a cadence of their
+   * own: where the catalogue lists the tool it marks it read-only, since a
+   * send or a deploy made once a round did not wait for anything; and none
+   * of them but the last failed, since a call made again after it failed
+   * is a retry.
+   */
+  private mayWaitInRounds(places: readonly number[]): boolean {
+    for (let n = 0; n + 1 < places.length; n += 1) if (this.calls[places[n]].status === 'error') return false;
+    return this.listedReadOnly(places);
+  }
+
+  /** Whether the catalogue, where it lists the tool of a call at these places, marks it read-only; true without a catalogue. */
+  private listedReadOnly(places: Iterable<number>): boolean {
+    if (this.index === undefined) this.index = catalogueIndex(this.context);
+    if (this.index === null) return true;
+    for (const i of places) {
+      const entry = this.index.get(this.calls[i].name);
+      if (entry !== undefined && entry.annotations?.readOnlyHint !== true) return false;
+    }
+    return true;
   }
 
   /** The starts of the calls at these places, each read once and only when asked (-Infinity is a start not read yet). */
@@ -274,15 +315,15 @@ class Waiting {
     return places.map((i) => (at[i] === Number.NEGATIVE_INFINITY ? (at[i] = startMs(this.calls[i].startedAt)) : at[i]));
   }
 
-  /** The long polls the run made, the one with the most beats first. */
+  /** The long polls the run made, the one with the most beats first: read-only where the catalogue lists the tool, since a call made at a steady cadence that acts is no wait another call can keep. */
   private longPolls(): RunPoll[] {
     if (this.polls !== null) return this.polls;
     const found: Array<RunPoll & { count: number }> = [];
     const consider = (places: readonly number[], label: string): void => {
       const beats = this.timesOf(places);
       const cadence = pollCadence(beats);
-      if (cadence === null || cadence < LONG_POLL_GAP_MS) return;
-      found.push({ beats, cadence, label, count: places.length });
+      if (cadence === null || cadence < LONG_POLL_GAP_MS || !this.listedReadOnly(places)) return;
+      found.push({ at: new Set(places), beats, cadence, label, count: places.length });
     };
     const placesOfKey = new Map<string, number[]>();
     for (let i = 0; i < this.keys.length; i += 1) {
@@ -298,10 +339,47 @@ class Waiting {
     return this.polls;
   }
 
-  /** The long poll whose rounds calls made at these times kept, or null. */
-  private longPollKeptBy(times: readonly number[]): RunPoll | null {
-    for (const poll of this.longPolls()) if (keepsRoundsOf(times, poll.beats, poll.cadence)) return poll;
+  /**
+   * The long poll whose rounds the calls at these places, made at these
+   * times, kept; or null. A poll made by these calls is not one they kept.
+   * Where the poll is one of the calls repeated in turn with them, the
+   * rounds of that sequence must have waited (waitedBeside).
+   */
+  private longPollKeptBy(places: readonly number[], times: readonly number[]): RunPoll | null {
+    for (const poll of this.longPolls()) {
+      if (places.some((i) => poll.at.has(i))) continue;
+      if (keepsRoundsOf(times, poll.beats, poll.cadence) && this.waitedBeside(places, poll)) return poll;
+    }
     return null;
+  }
+
+  /**
+   * Whether calls at these places, kept beside this poll, waited with it:
+   * true unless the poll is made once a round of a sequence repeated in
+   * turn with them, and either the poll was not steady by its own calls
+   * (steadyCadence) or that sequence's rounds did not wait (roundWait under
+   * ROUND_WAIT_SHARE). A check and the log read after it, every ten
+   * seconds, wait most of each round; an edit and a test run, each one
+   * model turn after the other, are a loop whatever one of them looks like
+   * alone.
+   */
+  private waitedBeside(places: readonly number[], poll: RunPoll): boolean {
+    const all = this.ids();
+    const longest = maxCycleLength(all.length);
+    const seen = new Set<number>();
+    for (let i = 1; i < places.length; i += 1) {
+      const k = places[i] - places[i - 1];
+      if (k < 2 || k > longest) continue;
+      const stretch = stretchThrough(all, k, places[i]);
+      if (stretch === null || seen.has(stretch.start * (longest + 1) + k)) continue;
+      seen.add(stretch.start * (longest + 1) + k);
+      let made = 0;
+      for (let j = 0; j < k; j += 1) if (poll.at.has(stretch.start + j)) made += 1;
+      // A poll made twice in the sequence does not come round with it.
+      if (made !== 1) continue;
+      if (steadyCadence(poll.beats) === null || !this.waitedIn(this.roundsOfSequence(stretch.start, k), k)) return false;
+    }
+    return true;
   }
 
   /** The rounds of the sequence of k calls at `start`: every place it is made in the run, left to right, none inside the one before. */
@@ -327,43 +405,66 @@ class Waiting {
     return rounds;
   }
 
+  /** Whether these rounds of a sequence of k calls, each given by the place of its first call, waited (roundWait). */
+  private waitedIn(rounds: readonly number[], k: number): boolean {
+    return roundWait(rounds.map((s) => this.timesOf(Array.from({ length: k }, (_, j) => s + j)))) >= ROUND_WAIT_SHARE;
+  }
+
   /** The rounds of the sequence of k calls at `start`, every one in the run, when they were a poll; else null. */
   private polledRoundsOf(start: number, k: number): number[] | null {
     const rounds = this.roundsOfSequence(start, k);
-    if (pollCadence(this.timesOf(rounds)) !== null) return rounds;
+    if (steadyCadence(this.timesOf(rounds)) !== null) return rounds;
     for (let j = 0; j < k; j += 1) {
-      const times = this.timesOf(rounds.map((s) => s + j));
+      const places = rounds.map((s) => s + j);
+      const times = this.timesOf(places);
       if (times.some(Number.isNaN)) return null;
-      if (this.longPollKeptBy(times) !== null) return rounds;
+      if (this.longPollKeptBy(places, times) !== null) return rounds;
     }
     return null;
   }
 
   /**
-   * Whether each of these places, one call's, fell in a round of a
-   * sequence whose rounds were a poll, the sequence making the call once a
-   * round. Where it runs, the call's places are k calls apart: the runs to
-   * ask are found from the gaps between its own places, not by reading the
-   * run for every period. A call made twice a round has no such gap, and
-   * is judged by its own cadence: it did not wait between the two.
+   * Whether these places, one call's or one target's reads, fell in the
+   * rounds of one sequence whose rounds were a poll, one place a round,
+   * every call of the sequence read-only where the catalogue lists its
+   * tool. Where it runs, the places are k calls apart: the sequences to ask
+   * are found from the gaps between them, not by reading the run for every
+   * period. A call made twice a round is judged by its own cadence: it did
+   * not wait between the two; and two sequences do not together excuse a
+   * call made twice in some rounds of a poll.
    */
   private inPolledRounds(places: readonly number[]): boolean {
     const all = this.ids();
     const longest = maxCycleLength(all.length);
-    const marked = (this.marks ??= new Uint8Array(all.length));
-    const asked = (this.asked ??= new Set<number>());
+    const known = (this.sequences ??= new Map<number, number[] | null>());
     for (let i = 1; i < places.length; i += 1) {
       const k = places[i] - places[i - 1];
       if (k < 2 || k > longest) continue;
       const stretch = stretchThrough(all, k, places[i]);
       if (stretch === null) continue;
       const id = stretch.start * (longest + 1) + k;
-      if (asked.has(id)) continue;
-      asked.add(id);
-      for (const s of this.polledRoundsOf(stretch.start, k) ?? []) marked.fill(1, s, s + k);
+      let rounds = known.get(id);
+      if (rounds === undefined) {
+        rounds = this.polledRoundsOf(stretch.start, k);
+        if (rounds !== null && !this.listedReadOnly(rounds.flatMap((s) => Array.from({ length: k }, (_, j) => s + j)))) rounds = null;
+        known.set(id, rounds);
+      }
+      if (rounds !== null && onceARound(rounds, k, places)) return true;
     }
-    return places.every((i) => marked[i] === 1);
+    return false;
   }
+}
+
+/** Whether every one of these places, in order, falls in one of these rounds of a sequence of k calls, each given by its first place, one place a round at most. */
+function onceARound(rounds: readonly number[], k: number, places: readonly number[]): boolean {
+  let r = 0;
+  let last = -1;
+  for (const p of places) {
+    while (r < rounds.length && rounds[r] + k <= p) r += 1;
+    if (r === rounds.length || rounds[r] > p || r === last) return false;
+    last = r;
+  }
+  return true;
 }
 
 /** How a message says a repetition was a poll. */
@@ -472,7 +573,7 @@ export const noToolLoop: EvalRule = {
   question: 'tool_use_correct',
   classes: ['tool_loop'],
   // 2 (0.24.0): a repeated call is found by its whole input, where it was found by the input's first 500 characters and its length (#1037)
-  // 3: each of its three readings passes over a repetition that was a poll and asks the next one, where a poll that was the most repeated call, the longest sequence of its length or the most-read target ended that reading; and a poll is judged by its rounds (a call made once a round of it, a sequence read at its first call over every round, one beat missed on a cadence of LONG_POLL_GAP_MS or more), where each call was judged alone
+  // 3: each of its three readings passes over a repetition that was a poll and asks the next one, where a poll that was the most repeated call, the longest sequence of its length or the most-read target ended that reading; and a call not steady by 0.24.0's test can be waiting in a poll's rounds, where each call was judged alone: made once a round of a poll every 5 s or slower, in rounds that come in a row with one missed at most, or once in each round of a sequence whose first call is steady over every round of it in the run; a poll repeated in turn with the call must be steady and its rounds must have waited (ROUND_WAIT_SHARE); a call that failed and was made again, or one the catalogue lists without readOnlyHint, is not excused by a poll's rounds
   version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const skip = skipWithoutTrajectory('no_tool_loop', context);
