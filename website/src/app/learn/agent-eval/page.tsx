@@ -342,7 +342,7 @@ export default function AgentEvalGuide(): React.ReactElement {
                 An agent&apos;s behavior changes without any change to its code. Model providers update their
                 models without notice. A{" "}
                 <a
-                  href="https://arxiv.org/abs/2307.09009"
+                  href="https://arxiv.org/abs/2307.09009v3"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-iris-400 hover:text-iris-300 transition-colors"
@@ -402,7 +402,7 @@ export default function AgentEvalGuide(): React.ReactElement {
                   rel="noopener noreferrer"
                   className="text-iris-400 hover:text-iris-300 transition-colors"
                 >
-                  LangChain&apos;s survey of over 1,100 professionals
+                  LangChain&apos;s 2027 State of Agent Engineering survey of over 1,100 professionals
                 </a>
                 , only <strong>31%</strong> use production data to catch regressions, and only{" "}
                 <strong>12%</strong> are very confident they would quickly detect a drop in quality in
@@ -651,13 +651,14 @@ export default function AgentEvalGuide(): React.ReactElement {
               </div>
 
               <p>
-                Advanced systems implement{" "}
+                A further step is{" "}
                 <Link href="/blog/self-calibrating-eval" className="text-iris-400 hover:text-iris-300 transition-colors font-medium">
                   self-calibrating evaluation
                 </Link>
                 : the system monitors its own scoring distributions and recommends threshold
-                adjustments when the environment shifts. This closes the loop automatically,
-                reducing the manual burden of maintaining eval rules over time.
+                adjustments when the environment shifts, for a person to approve. Iris does the
+                monitoring: once one agent has enough evaluations of a rule, a regression alarm
+                marks where that rule&apos;s fail rate moved. The threshold change stays yours.
               </p>
 
               {/* ---- Section 8: Getting Started ---- */}
@@ -666,8 +667,9 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <p>
-                Iris is the agent eval server for MCP. Any MCP-compatible agent discovers it
-                automatically and can call its tools — no SDK, no code changes. Add it to your MCP configuration:
+                Iris is an agent eval server for MCP. Once it is in your MCP configuration and the
+                client has restarted, every session lists Iris&apos;s tools on connect, and the agent
+                can call them, with no SDK and no code changes. The configuration:
               </p>
 
               <pre className="my-6 overflow-x-auto rounded-xl border border-border-default bg-bg-card p-5 font-mono text-[13px] leading-relaxed text-text-secondary">
@@ -716,16 +718,16 @@ export default function AgentEvalGuide(): React.ReactElement {
 
               <ul className="space-y-2 text-[13px] text-text-muted">
                 <li>Stanford AI Index Report 2025 — reported AI-related incidents, 2024 against 2023</li>
-                <li>Chen, L. et al. (2023) &ldquo;How Is ChatGPT&apos;s Behavior Changing over Time?&rdquo; — Stanford/Berkeley GPT-4 drift study (arXiv:2307.09009)</li>
+                <li>Chen, L. et al. (2023) &ldquo;How Is ChatGPT&apos;s Behavior Changing over Time?&rdquo; — Stanford/Berkeley GPT-4 drift study (arXiv:2307.09009v3, revised 31 October 2023)</li>
                 <li>Nagappan, N. et al. (2008) &ldquo;Realizing quality improvement through test driven development&rdquo; — Four teams at Microsoft and IBM</li>
                 <li>Vela, D. et al. (2022) &ldquo;Temporal quality degradation in AI models&rdquo; — Scientific Reports</li>
                 <li>Gartner (25 June 2025) — Over 40% of agentic AI projects predicted to be canceled by the end of 2027</li>
-                <li>LangChain, 2027 State of Agent Engineering — How teams evaluate agents in production</li>
+                <li>LangChain, 2027 State of Agent Engineering (surveyed 3 November to 7 December 2026) — How teams evaluate agents in production</li>
                 <li>EU AI Act — Article 14 human oversight requirements for high-risk systems, applying from 2 December 2027 (Annex III) and 2 August 2028 (Annex I)</li>
               </ul>
 
               <p className="mt-8 text-[13px] text-text-muted">
-                Last updated December 2026. This guide is maintained by the Iris team and
+                Last updated December 2026. This guide is maintained in the Iris repository and
                 updated as the agent eval landscape evolves.
               </p>
             </article>

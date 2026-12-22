@@ -2,7 +2,7 @@
 title: "Self-Calibrating Eval: The End of Manual Threshold Tuning"
 description: "Static eval thresholds break over time. Self-calibrating eval is the pattern where the system monitors its own scoring distribution and recommends adjustments — always human-approved."
 date: 2026-03-31
-updated: 2026-12-21
+updated: 2026-12-22
 seoTitle: "Self-Calibrating Eval: Adaptive Thresholds"
 seoDescription: "Static eval thresholds break over time. Self-calibrating eval monitors its own scoring distribution and recommends adjustments — always human-approved."
 author: Ian Parent
@@ -25,13 +25,15 @@ This is the static threshold problem. And it's the reason most eval systems degr
 
 Every hardcoded threshold has an expiration date. The environment around your agent is constantly shifting:
 
-**Model provider changes.** Upstream providers update pricing, model weights, and decoding parameters without announcement. A [Stanford/Berkeley study](https://arxiv.org/abs/2307.09009) (Chen et al., 2023) found that GPT-4's rate of directly executable code generations dropped from 52% to 10% in just three months — with no changelog, no API version bump. If your quality thresholds were calibrated to March outputs, they were wrong by June.
+**Model provider changes.** Upstream providers update pricing, model weights, and decoding parameters without announcement. A [Stanford/Berkeley study](https://arxiv.org/abs/2307.09009v3) (Chen et al., 2023, revised October 2023) found that the share of GPT-4's answers that ran as written fell from 52.0% in March 2023 to 10.0% in June 2023. The paper's explanation is formatting: the June model wrapped its code in Markdown fences, and with that text removed, GPT-4's score went from 52% in March to 70% in June. If your quality thresholds were calibrated to March outputs, they were wrong by June.
 
 **Input distribution shifts.** Your users don't send the same queries month over month. Seasonal patterns, feature launches, and user growth all change the distribution of inputs your agent handles. A cost threshold calibrated on developer queries breaks when your agent starts handling customer support.
 
 **Pricing changes.** Token costs are not static. When Anthropic, OpenAI, or Google adjust pricing — sometimes mid-quarter — every cost threshold in your eval system is instantly stale. Your $0.50 threshold might have been the 95th percentile at launch. After a price increase, it could be the 60th percentile. Same dollar figure, completely different meaning.
 
-The result is [eval drift](/blog/eval-drift-the-silent-quality-killer) manifesting not in the agent itself, but in the eval system that's supposed to catch it. Your quality gate is decaying alongside the thing it's measuring. The [LangChain State of Agent Engineering survey](https://www.langchain.com/state-of-agent-engineering) (1,340 respondents, late 2025) found only 37% of teams run online evals on production traffic — and the tooling ecosystem offers little support for revisiting those configurations after deployment.
+The result is [eval drift](/blog/eval-drift-the-silent-quality-killer) manifesting not in the agent itself, but in the eval system that's supposed to catch it. Your quality gate is decaying alongside the thing it's measuring. The [LangChain State of Agent Engineering survey](https://www.langchain.com/2026-state-of-agent-engineering) (1,340 responses, November 18 to December 2, 2025) found that 37.3% of respondents run online evals.
+
+> **Correction (2026-12-22):** The study figure in this section first read as a drop in GPT-4's code generation over three months with no changelog and no API version bump; it now gives the figure and its cause as the paper's revised version (v3) reports them. The survey sentence first ended with a claim about how teams revisit their configurations after deployment, which had no source and is cut.
 
 ## Threshold Drift vs. Actual Quality Drift
 
@@ -95,8 +97,8 @@ The broader principle: an eval system that can't explain its own judgments is ju
 
 If you're running agent eval today with static thresholds, start tracking your scoring distributions over time. When the failure rate changes, ask: is the agent getting worse, or is the threshold stale? That question — and the infrastructure to answer it — is the difference between eval as a gate and eval as a co-pilot.
 
-*For the complete picture, see our [Agent Eval: The Definitive Guide](/learn/agent-eval).*
+*For the complete picture, see our [Agent Eval: A Guide to Evaluating AI Agents](/learn/agent-eval).*
 
 ---
 
-*Iris is an open-source MCP server that scores every agent output for quality, safety, and cost. Start scoring agent outputs inline and see how your eval distributions trend over time. Try it: [iris-eval.com/playground](https://iris-eval.com/playground)*
+*Iris is an open-source MCP server: send it an agent run and ask for a verdict on quality, safety, and cost. Ask for a verdict on each run and see how pass rates and scores move over time. Try it: [iris-eval.com/playground](https://iris-eval.com/playground)*

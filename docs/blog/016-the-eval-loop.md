@@ -2,7 +2,7 @@
 title: "The Eval Loop: Why Evals Are the Loss Function for Agent Quality"
 description: "Most teams treat eval as a one-time gate. The real pattern is a continuous loop: score, diagnose, calibrate, re-score. This is the eval loop — and it changes how you build agents."
 date: 2026-03-29
-updated: 2026-09-03
+updated: 2026-12-22
 seoTitle: "The Eval Loop: Evals as the Loss Function"
 seoDescription: "Eval is not a one-time gate. The eval loop — score, diagnose, calibrate, re-score — runs for the life of the agent and changes how you build it."
 author: Ian Parent
@@ -29,7 +29,9 @@ Six weeks later, quality is degrading. Users are complaining. But nothing change
 
 What changed is everything outside the codebase. The model provider updated weights silently. The input distribution shifted as real users replaced test data. The edge cases multiplied. This is [eval drift](/blog/eval-drift-the-silent-quality-killer) — and it's invisible to teams that treated eval as a one-time event.
 
-A [Stanford/Berkeley study](https://arxiv.org/abs/2307.09009) (Chen et al., 2023) measured this directly: GPT-4's rate of directly executable code generations dropped from 52% to 10% between March and June 2023, with no changelog and no API version bump. Teams that "passed eval" in March were shipping degraded outputs in June without knowing it.
+A [Stanford/Berkeley study](https://arxiv.org/abs/2307.09009v3) (Chen et al., 2023, revised October 2023) measured this directly: the share of GPT-4's answers that ran as written fell from 52.0% in March 2023 to 10.0% in June 2023. The paper's explanation is formatting: the June model wrapped its code in Markdown fences, and with that text removed, GPT-4's score went from 52% in March to 70% in June. The paper warns that a shift like that "can be particularly challenging to detect when LLM's generated code is used inside a larger software pipeline."
+
+> **Correction (2026-12-22):** This paragraph first gave the 52% to 10% figure without its cause, said it came with no changelog and no API version bump, and said teams that passed eval in March were shipping degraded outputs in June. It now gives the figure and its cause as the paper's revised version (v3) reports them.
 
 One-shot eval creates a false sense of security. The score you got on Tuesday is not the score you have on Friday.
 
@@ -59,7 +61,7 @@ In model training, the loss function serves three purposes: it quantifies how wr
 
 Evals serve the same three purposes for agent quality:
 
-- **Quantify the gap.** An [output quality score](/blog/eval-coverage-the-metric-your-agents-are-missing) tells you exactly how far your agent's output is from your quality bar — across completeness, relevance, safety, and cost.
+- **Quantify the gap.** An [output quality score](/blog/output-quality-score) tells you exactly how far your agent's output is from your quality bar — across completeness, relevance, safety, and cost.
 - **Provide a signal.** Granular rule-level results tell you *what* to fix. A completeness rule failing on 30% of outputs points directly at the problem. This is the diagnostic signal that "users are complaining" does not give you.
 - **Run continuously.** The score is only meaningful if it's current. A score from last month is as useful as a loss value from epoch 1 — it tells you where you were, not where you are.
 
@@ -98,7 +100,7 @@ After three months, Team A's agent has silently degraded through eval drift. The
 
 Team B's agent has been continuously scored. When quality dipped in week 4, they tightened the relevance threshold. When a new failure pattern appeared in week 8, they added a rule. Their agent is measurably better in month 3 than it was at launch, not because the model improved, but because the eval loop caught problems early and calibration addressed them.
 
-The [LangChain State of Agent Engineering survey](https://www.langchain.com/state-of-agent-engineering) (1,340 respondents, late 2025) found that only 37% of teams run online evals on production traffic. That means 63% of teams are flying without a continuous quality signal. They shipped an agent that passed a test once. They have no loop.
+The [LangChain State of Agent Engineering survey](https://www.langchain.com/2026-state-of-agent-engineering) (1,340 responses, November 18 to December 2, 2025) found that 37.3% of respondents run online evals. That leaves about 63% flying without a continuous quality signal. They shipped an agent that passed a test once. They have no loop.
 
 The teams that build the eval loop into their agent infrastructure will compound quality improvements over time. The teams that don't will compound [the eval tax](/blog/the-ai-eval-tax) — the silent cost of every unscored output.
 
@@ -114,7 +116,7 @@ But the insight is bigger than any single tool: **evals are not a gate. They are
 
 Stop treating evaluation as a tollbooth. Start treating it as a loss function. Score, diagnose, calibrate, re-score. Repeat.
 
-*For the complete picture, see our [Agent Eval: The Definitive Guide](/learn/agent-eval).*
+*For the complete picture, see our [Agent Eval: A Guide to Evaluating AI Agents](/learn/agent-eval).*
 
 ---
 

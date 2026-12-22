@@ -81,7 +81,7 @@ export default function LearnEvalGap(): React.ReactElement {
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Small Sample Size</h3>
-            <p className="text-sm text-text-secondary">10 demo runs look great. 10,000 production runs reveal the long tail of failures that sampling never catches.</p>
+            <p className="text-sm text-text-secondary">10 demo runs look great. 10,000 production runs reveal the long tail of failures that a small sample can miss.</p>
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Implicit Oversight</h3>
