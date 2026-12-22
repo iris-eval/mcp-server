@@ -773,6 +773,14 @@ export class EvalEngine {
        * evaluation path never does. Enforced here, on the one path every
        * evaluation takes, so no tool can forget it and no future rule can
        * quietly opt itself in.
+       *
+       * Not running it is not "nothing to judge": the run was there, and
+       * the rule gave no answer about it. So the skip is the kind that
+       * could not answer, and a judgment, which gates, leaves the verdict
+       * unknown (compose.ts, the third layer) rather than passing a run
+       * its deployment declared it must judge. Until this was so, a plugin
+       * declared `kind: 'judgment'` and `critical: true` that failed every
+       * run read the same verdict as no plugin at all.
        */
       const answered =
         rule.kind === 'judgment' && evalContext.allowPaid !== true
@@ -782,7 +790,7 @@ export class EvalEngine {
               score: 0,
               message: 'Judgment rules are not run on this path: it may not call a paid provider.',
               skipped: true,
-              skipClass: 'not_applicable' as const,
+              skipClass: 'defeated' as const,
               skipReason: 'this evaluation may not spend (context.allowPaid is not set)',
             }
           : readingAs(rule, evalContext, structured);
