@@ -26,8 +26,12 @@ import { validToolArguments } from '../../src/eval/rules/completeness.js';
 import { __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
-/** Each match starts this long after it was posted: a probe's twenty wait three seconds, longer than a whole evaluation may spend on schemas. */
-const SLOW_START_MS = 150;
+/**
+ * Each match starts this long after it was posted: a probe's twenty wait 2.2 seconds, longer than the two seconds a whole
+ * evaluation may spend on schemas (RUN_CHECKING_BUDGET_MS), and short of the five one read, deploy or request waits in all
+ * (START_WAIT_MS) by enough for a slow runner's own waits: on CI's macOS runners those added about two seconds to twenty matches.
+ */
+const SLOW_START_MS = 110;
 /** And here eight seconds: more than one read, deploy or request waits in all. */
 const TOO_SLOW_MS = 400;
 
