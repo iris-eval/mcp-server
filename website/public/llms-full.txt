@@ -146,7 +146,7 @@ The verdict itself is measured on 700 AgentDojo agent runs Iris did not write, a
 - OpenSSF Scorecard monitored; CodeQL, secret scanning, and Dependabot enabled
 - Self-hosted: traces stored locally in SQLite (`~/.iris/iris.db`); your data stays local in self-hosted mode
 - Private vulnerability reporting enabled; security policy at https://github.com/iris-eval/mcp-server/security/policy — acknowledgement within 48 hours, a detailed response within 5 business days
-- Measured issue-close times (median, p75, sample date) on https://iris-eval.com/security
+- Measured issue-close times and time to a released fix (median, p75, sample date) on https://iris-eval.com/security
 
 ## Key pages
 

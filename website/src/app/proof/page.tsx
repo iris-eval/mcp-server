@@ -735,7 +735,8 @@ git diff proof/results.json`}
                 <Link href="/security" className={link}>
                   Security
                 </Link>{" "}
-                — the controls in place, and measured issue-close times.
+                — the controls in place, measured issue-close times, and the
+                time from a bug report to a released fix.
               </li>
               <li>
                 <Link href="/#roadmap" className={link}>
