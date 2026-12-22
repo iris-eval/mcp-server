@@ -6,6 +6,7 @@ import { getSignificanceVisual, getVerdictVisual } from './significance';
 import { Tooltip } from '../shared/Tooltip';
 import { TT } from '../shared/tooltipText';
 import { EstimatedMark } from '../shared/CostDisplay';
+import { STATE_TEXT } from '../evals/verdictText';
 
 /* Map significance kind → tooltip text. */
 const SIG_TOOLTIP: Record<string, string> = {
@@ -51,7 +52,9 @@ export function MomentCard({
   // The list row only carries the significance kind (veto detail lives on
   // the moment detail); a safety violation is enough to make the chip
   // read SAFETY FAIL instead of the count-based PARTIAL.
-  const verdict = getVerdictVisual(moment.verdict, { significanceKind: moment.significance.kind });
+  const visual = getVerdictVisual(moment.verdict, { significanceKind: moment.significance.kind });
+  // An evaluation that reached no verdict reads as the trace tail reads it (tailVerdict): NOT CHECKED, which is not a pass.
+  const verdict = moment.verdict === 'unevaluated' && moment.evalCount > 0 ? { ...visual, label: STATE_TEXT.unknown.label } : visual;
   const outputPreview = moment.output?.slice(0, 140) ?? '';
   const selectable = onToggleSelected !== undefined;
 
