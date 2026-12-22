@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Tooltip, fitLeft } from '../../../src/components/shared/Tooltip';
+import { Tooltip, fitLeft, placeAbove } from '../../../src/components/shared/Tooltip';
 
 beforeEach(() => {
   vi.useRealTimers();
@@ -236,6 +236,30 @@ describe('the tooltip keeps its text readable', () => {
       tip = showAt(box(960, 720, 40, 20), 280, 60);
       expect(tip.style.left).toBe('736px');
       expect(tip.style.top).toBe('652px');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('goes on the side asked for when it fits, else the side it fits, else the side with more room', () => {
+    expect(placeAbove('bottom', 60, 700, 300)).toBe(false);
+    expect(placeAbove('bottom', 60, 700, 20)).toBe(true);
+    expect(placeAbove('top', 30, 680, 40)).toBe(true);
+    expect(placeAbove('top', 30, 10, 400)).toBe(false);
+    expect(placeAbove('bottom', 1022, 0, 856)).toBe(false);
+    expect(placeAbove('top', 1022, 856, 0)).toBe(true);
+  });
+
+  it('a tooltip taller than the viewport starts under its trigger, never above the top of the page', () => {
+    vi.useFakeTimers();
+    try {
+      // The header's judge chip, 7 px from the top, with its 1,022 px of enable steps.
+      const tip = showAt(box(436, 7, 75, 21), 280, 1022);
+      expect(tip.style.top).toBe('36px');
+      cleanup();
+      // Asked for above, with no room there either: still not above the page.
+      const above = showAt(box(436, 7, 75, 21), 280, 1022, 'top');
+      expect(above.style.top).toBe('36px');
     } finally {
       vi.useRealTimers();
     }

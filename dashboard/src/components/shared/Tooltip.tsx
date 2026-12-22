@@ -14,8 +14,10 @@
  * Placement: the tooltip is drawn in a portal on document.body with fixed
  * positioning, placed from the trigger's box when it shows, so no ancestor
  * that clips its overflow cuts it off (the main pane scrolls; the collapsed
- * sidebar is a 64 px rail). Below the trigger by default, above it when the
- * room below is short; moved sideways to stay 8 px inside the viewport. We
+ * sidebar is a 64 px rail). On the side asked for (below by default) when it
+ * fits there, else on the other side when it fits there, else on the side
+ * with more room, never above the top of the viewport; moved sideways to stay
+ * 8 px inside it. We
  * don't need a full positioning engine (popper/floating-ui) for short
  * explanations; the cost-of-a-dep tradeoff isn't worth it.
  *
@@ -39,7 +41,6 @@ import { createPortal } from 'react-dom';
 const SHOW_DELAY_MS = 350;
 const FONT_OFFSET_PX = 8;
 const EDGE_MARGIN_PX = 8;
-const MIN_ROOM_BELOW_PX = 80;
 
 const styles = {
   wrapper: {
@@ -73,6 +74,20 @@ const styles = {
     opacity: 1,
   } as const,
 };
+
+/**
+ * Whether a tooltip `height` tall goes above its trigger: on the side asked
+ * for when it fits there, else on the other side when it fits there, else on
+ * the side with more room. `roomAbove` and `roomBelow` are what is left
+ * between the trigger and each edge of the viewport, less the gap and margin.
+ */
+export function placeAbove(asked: 'top' | 'bottom', height: number, roomAbove: number, roomBelow: number): boolean {
+  const fitsAbove = height <= roomAbove;
+  const fitsBelow = height <= roomBelow;
+  if (asked === 'top' ? fitsAbove : fitsBelow) return asked === 'top';
+  if (asked === 'top' ? fitsBelow : fitsAbove) return asked !== 'top';
+  return roomAbove > roomBelow;
+}
 
 /**
  * Where a tooltip `width` wide, centred on `center`, starts so it sits
@@ -141,14 +156,15 @@ export function Tooltip({
         const rect = wrapper.getBoundingClientRect();
         const width = tooltipRef.current?.offsetWidth ?? 0;
         const height = tooltipRef.current?.offsetHeight ?? 0;
-        const roomBelow = window.innerHeight - rect.bottom;
-        const above =
-          placement === 'top' ||
-          roomBelow < Math.max(MIN_ROOM_BELOW_PX, height + FONT_OFFSET_PX + EDGE_MARGIN_PX);
+        const roomAbove = rect.top - FONT_OFFSET_PX - EDGE_MARGIN_PX;
+        const roomBelow = window.innerHeight - rect.bottom - FONT_OFFSET_PX - EDGE_MARGIN_PX;
+        const above = placeAbove(placement, height, roomAbove, roomBelow);
         const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
         setPlace({
           left: fitLeft(rect.left + rect.width / 2, width, viewportWidth),
-          top: above ? rect.top - FONT_OFFSET_PX - height : rect.bottom + FONT_OFFSET_PX,
+          // A box taller than either room runs past the bottom rather than the top,
+          // so its first lines show.
+          top: Math.max(EDGE_MARGIN_PX, above ? rect.top - FONT_OFFSET_PX - height : rect.bottom + FONT_OFFSET_PX),
           above,
         });
       }
