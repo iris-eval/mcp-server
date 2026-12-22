@@ -63,7 +63,7 @@ export function registerDeleteRuleTool(
         summary:
           'Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation.',
         does:
-          'Without enabled: deletes the rule and writes an audit entry; deleted is false when no rule has that id. With enabled: false stops it firing and keeps it stored, true re-enables it. Past evaluations are untouched.',
+          'Without enabled: deletes the rule, or the entry in quarantine with that id (list_rules shows both), and writes an audit entry; deleted is false when neither has that id. With enabled: false stops it firing and keeps it stored, true re-enables it. Past evaluations are untouched.',
         whenNot:
           'On built-in rules (they are not in the store). To replace a rule (deploy_rule with replace: true).',
         returns: deleteRuleOutputSchema,

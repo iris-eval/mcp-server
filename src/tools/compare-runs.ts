@@ -7,6 +7,7 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { compareRuns, RULE_ALPHA } from '../eval/compare.js';
+import type { JudgedUnder } from '../types/eval.js';
 import { irisError } from './errors.js';
 
 /*
@@ -44,6 +45,7 @@ const runSummarySchema = z.looseObject({
   ruleset_hashes: z.array(z.string()),
   config_hashes: z.array(z.string()),
   superseded: z.number().describe('older evaluations collapsed away, so a re-run case is not counted twice'),
+  unfinished: z.number().describe('of n, the verdicts left without some checks for want of time that evaluate_runs can finish in this run; summary names the call'),
 });
 
 const differenceSchema = z.looseObject({ delta: z.number(), lo: z.number(), hi: z.number(), significant: z.boolean().describe('the interval excludes zero') });
@@ -66,7 +68,7 @@ const equivalenceSchema = z.looseObject({
   margin: z.number().describe('δ, a pass-rate difference'),
   margin_source: z.enum(['caller']).describe('always the margin the caller supplied'),
   interval: z.looseObject({ lo: z.number(), hi: z.number() }).describe('the 90% Newcombe interval on the difference, over every case (the paired method when the runs pair)'),
-  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ)'),
+  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ), as the runs stand and with the cases left unfinished counted the other way'),
 });
 
 const coverageChangeSchema = z.looseObject({
@@ -95,9 +97,9 @@ const discordantSchema = z.looseObject({
 });
 
 export const compareRunsOutputSchema = z.looseObject({
-  comparable: z.boolean().describe('false when the runs measure different things'),
-  incomparable_because: z.array(z.string()).describe('one sentence per reason; empty when comparable'),
-  forced: z.boolean().describe('true when force compared across a boundary'),
+  comparable: z.boolean().describe('false when the runs measure different things, and nothing is compared unless forced; and when the first run is not finished and no word is settled without it, or passes of the second that were left without checks could make it worse: the numbers are then given as the runs stand'),
+  incomparable_because: z.array(z.string()).describe('one sentence per reason, with the call to make when a run is not finished; empty when comparable'),
+  forced: z.boolean().describe('true when force compared runs that are not comparable'),
   method: z.enum(['paired-mcnemar', 'unpaired-newcombe', 'none']).describe('paired when the runs share case keys'),
   before: runSummarySchema.describe('the baseline run and its provenance'),
   after: runSummarySchema.describe('the run compared against it'),
@@ -122,8 +124,8 @@ export const compareRunsOutputSchema = z.looseObject({
     .nullable()
     .describe('McNemar exact on the disagreeing cases; null unpaired'),
   worse: z.boolean().describe('true ONLY when a one-sided test shows the rate fell; NOT better inverted'),
-  better: z.boolean().describe('the same, in the other direction, and only when the second run was judged on no less'),
-  improvement_withheld: z.boolean().describe('the rate rose by more than chance and better was not declared, because coverage was lost'),
+  better: z.boolean().describe('the same, in the other direction, and only when the second run was judged on no less, and with every case the first was left unfinished on counted as passed'),
+  improvement_withheld: z.boolean().describe('the rate rose by more than chance and better was not declared: coverage was lost, or a run was left unfinished'),
   call: z.enum(['worse', 'better', 'equivalent', 'undetermined']).describe('the one word to branch on'),
   smallest_detectable: z
     .number()
@@ -146,7 +148,7 @@ export const compareRunsOutputSchema = z.looseObject({
     .describe('the dataset both runs were restricted to; null when none'),
 });
 
-export function registerCompareRunsTool(server: McpServer, storage: IStorageAdapter): void {
+export function registerCompareRunsTool(server: McpServer, storage: IStorageAdapter, judgesUnder?: () => Promise<JudgedUnder>): void {
   server.registerTool(
     'compare_runs',
     {
@@ -195,7 +197,7 @@ export function registerCompareRunsTool(server: McpServer, storage: IStorageAdap
         openWorldHint: false,
       },
     },
-    guarded(async (args) => respond(compareRunsOutputSchema, await compareStoredRuns(storage, LOCAL_TENANT, args))),
+    guarded(async (args) => respond(compareRunsOutputSchema, await compareStoredRuns(storage, LOCAL_TENANT, args, judgesUnder))),
   );
 }
 
@@ -219,6 +221,8 @@ export async function compareStoredRuns(
   storage: IStorageAdapter,
   tenantId: TenantId,
   args: CompareStoredRunsArgs,
+  /** What a verdict is reached under now, for what finishes a run whose verdicts were left without some checks (eval/unfinished.ts). Asked only for such a run: it reads the stored rules and labels. */
+  judgesUnder?: () => Promise<JudgedUnder>,
 ): Promise<z.infer<typeof compareRunsOutputSchema>> {
   const beforeId = args.before ?? (await storage.getBaselineRun(tenantId));
   if (beforeId === null || beforeId === undefined) {
@@ -255,7 +259,8 @@ export async function compareStoredRuns(
     afterRows = allAfter.filter((r) => r.caseKey !== null && keys.has(r.caseKey));
     dataset = { id: found.id, label: found.label, version: found.version, cases: found.cases, matched_before: beforeRows.length, matched_after: afterRows.length };
   }
-  const c = compareRuns(beforeId, beforeRows, args.after, afterRows, { force: args.force === true, equivalenceMargin: args.equivalence_margin });
+  const toFinish = [...beforeRows, ...afterRows].some((r) => r.unfinished === 'left');
+  const c = compareRuns(beforeId, beforeRows, args.after, afterRows, { force: args.force === true, equivalenceMargin: args.equivalence_margin, ...(toFinish ? { under: await judgesUnder?.() } : {}) });
 
   const summary = (s: typeof c.before): z.infer<typeof runSummarySchema> => ({
     run_id: s.runId,
@@ -269,6 +274,7 @@ export async function compareStoredRuns(
     ruleset_hashes: s.rulesetHashes,
     config_hashes: s.configHashes,
     superseded: s.superseded,
+    unfinished: s.unfinished.left,
   });
   const coverageChange = (x: (typeof c.coverage.lost)[number]): z.infer<typeof coverageChangeSchema> => ({
     rule: x.rule,

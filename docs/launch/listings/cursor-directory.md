@@ -27,11 +27,11 @@ Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality,
 
 ## The check before you save
 
-The listing must say **v0.23.0**, **12 tools**, **28 rules**, and the identifier **`iris-eval`** (the config key, the plugin and the command are all `iris-eval`; `iris` and `iris-mcp` are retired names). If any field on the form still shows an older number or the word "first", replace it — a live listing is not historical content.
+The listing must say **v0.24.0**, **12 tools**, **28 rules**, and the identifier **`iris-eval`** (the config key, the plugin and the command are all `iris-eval`; `iris` and `iris-mcp` are retired names). If any field on the form still shows an older number or the word "first", replace it — a live listing is not historical content.
 
 ## Links
 
 - Repository: https://github.com/iris-eval/mcp-server
 - Site: https://iris-eval.com · capabilities: https://iris-eval.com/capabilities · proof: https://iris-eval.com/proof
 - npm: https://www.npmjs.com/package/@iris-eval/mcp-server
-- Release notes: https://github.com/iris-eval/mcp-server/blob/main/CHANGELOG.md (current: v0.23.0, 2026-12-20 — A policy reads an argument as a path, a URL and a Windows file name, the injection check no longer passes a run it read in part, and each page of the dashboard says what it counted)
+- Release notes: https://github.com/iris-eval/mcp-server/blob/main/CHANGELOG.md (current: v0.24.0, 2026-12-22 — An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again)

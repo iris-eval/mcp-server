@@ -126,7 +126,7 @@ const openai = wrapOpenAI(new OpenAI(), { agentName: 'support-bot' });
 
 Wrap the provider client once and each model call becomes one OpenTelemetry GenAI span sent to the OTLP door, stored with its input, output, token usage and tool calls, and scored: capture that does not depend on the model calling a tool. `wrap_openai` / `wrap_anthropic` in the Python client; `wrapOpenAI`, `wrapAnthropic` and `irisMiddleware` for the Vercel AI SDK in `@iris-eval/sdk`. The Python wrappers are in `iris-eval` 0.2.0 and later on PyPI (`pip install iris-eval`); `@iris-eval/sdk` is built from source until its first npm release. Streams, the SDKs' stream helpers and tool calls are covered, the original client is not changed, and Iris being down never breaks a call — [packages/sdk/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/sdk/README.md), [packages/python/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/python/README.md#record-every-openai-and-anthropic-call).
 
-### Score every LangChain and LangGraph run
+### A verdict for each LangChain and LangGraph run
 
 ```python
 from iris_eval.langchain import IrisCallbackHandler
@@ -143,7 +143,7 @@ npx -y @iris-eval/mcp-server ingest --file traces.ndjson --evaluate --fail-on an
 
 `any` fails the job on every verdict that is not a pass: a failure, and a verdict that was not checked. Name one basis instead (`--fail-on detector_veto`) to fail only on that one.
 
-Or the GitHub Action (0.16.0), which fails the job on the verdicts you name, writes the receipt to the job summary and posts it as one pull-request comment updated in place: `uses: iris-eval/mcp-server/.github/actions/gate@v0.23.0` with `traces: traces.ndjson` — [docs/ci-gate.md](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160).
+Or the GitHub Action (0.16.0), which fails the job on the verdicts you name, writes the receipt to the job summary and posts it as one pull-request comment updated in place: `uses: iris-eval/mcp-server/.github/actions/gate@v0.24.0` with `traces: traces.ndjson` — [docs/ci-gate.md](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160).
 
 A fourth door (0.15.0): `POST /v1/traces` on the dashboard port takes the OTLP/HTTP JSON or protobuf your OpenTelemetry instrumentation already emits (the Python SDK's exporter speaks protobuf only, so this is the Python door too), and each OTLP trace becomes an Iris trace with its spans — [docs/otel-integration.md](https://github.com/iris-eval/mcp-server/blob/main/docs/otel-integration.md#traces-arrive-by-otlp); one recipe per framework (Pydantic AI, Google ADK, LangGraph via LangSmith, CrewAI, the OpenAI Agents SDK in Python and JavaScript, LlamaIndex, AutoGen, Microsoft Agent Framework, Semantic Kernel, the Vercel AI SDK and Mastra), each proved by a fixture, in [docs/otel-recipes.md](https://github.com/iris-eval/mcp-server/blob/main/docs/otel-recipes.md). `ingest` reads one JSON trace (or NDJSON, one per line) from stdin or a file, stores it, evaluates it under exactly the rules `evaluate_output` runs, prints one JSON line per trace with the verdict and its basis, and exits 1 when a verdict matches `--fail-on`. `--dataset <id|label>` restricts that gate to the case keys in a dataset (`POST /api/v1/datasets` promotes a run's case keys into one), so a job fails only on the cases you chose. The full recipe, the exit codes and the eight bases are in [docs/ci-gate.md](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md).
 
@@ -328,7 +328,7 @@ The container image, and the MCP directories that list Iris:
 | **Web Dashboard** | Dark-mode UI that lands on the failures, worst and newest first — trace visualization with full-text search over every trace's text, eval results, cost breakdowns, and a command palette (⌘K) that searches your own rules, traces, and evals. |
 | **Local-first** | Everything lives in SQLite on your disk. The self-hosted server needs no account or sign-up and sends no telemetry. Outbound HTTP happens only where you opt in: your own LLM-judge key, citation fetching, an OTel exporter you configure, or a webhook you set. |
 
-Where this is going next: [the capability map](https://iris-eval.com/capabilities) — every question Iris can be asked about every subject, with what it has and what it lacks — and [the three tracks](https://iris-eval.com/#roadmap).
+Where this is going next: [the capability map](https://iris-eval.com/capabilities) — every question Iris can be asked about every subject, with what it has and what it lacks — and [what each release changed](https://iris-eval.com/#roadmap).
 
 ### Measured, not claimed
 
@@ -494,7 +494,7 @@ Every variable `--help` documents. CLI flags take precedence over environment va
 | `IRIS_RELEVANCE_JUDGE_MODEL` | A priced judge model id (e.g. `claude-haiku-4-5`). When set, with that provider's key, `answers_the_ask` asks this LLM judge on every evaluation that carries an input and gates on its relevance verdict — one judge call per evaluation, under the cost cap above and the two limits below. **Each such evaluation's input and output are sent to that model's provider (Anthropic or OpenAI) on your key**, with the personal data and credentials `no_pii` flags replaced first. Unset (the default), `answers_the_ask` reads the ask lexically and advises, and nothing is sent ([docs/llm-as-judge.md](https://github.com/iris-eval/mcp-server/blob/main/docs/llm-as-judge.md#the-relevance-judge-behind-answers_the_ask)) |
 | `IRIS_LLM_JUDGE_DAILY_BUDGET_USD` | What every judge call together may spend per UTC day, per tenant (default `1`): the relevance judge, `evaluate_with_llm_judge` and `verify_citations` share it. Kept in the database, so a restart does not reset it. A call is made only if its worst case fits in what is left; past that, `answers_the_ask` reads the ask lexically (`judge.withheld: "daily_budget"`) and the judge tools answer `IRIS_BUDGET_EXCEEDED` (a citation, `daily_budget_reached`). `0` stops every call |
 | `IRIS_RELEVANCE_JUDGE_DAILY_BUDGET_USD` | The name of `IRIS_LLM_JUDGE_DAILY_BUDGET_USD` before 0.21.0, when it limited the relevance judge only. Read when the new name is unset, and it then limits every judge call; the server says so at startup |
-| `IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST` | Relevance judge calls one request may make (default `20`): an OTLP batch or an `evaluate_runs` re-score judges its first 20 traces and reads the rest lexically, with `judge.withheld: "request_cap"` |
+| `IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST` | Relevance judge calls one request may make (default `20`): an OTLP batch, the calls of one JSON-RPC batch or an `evaluate_runs` re-score judges its first 20 traces and reads the rest lexically, with `judge.withheld: "request_cap"` |
 | `IRIS_RELEVANCE_JUDGE_REDACT` | `on` (default): every span `no_pii` flags (personal data and credentials) in the input and output is replaced by a `[REDACTED:<kind>#<n>]` marker before they are sent to the relevance judge. `off` sends them as they are |
 | `IRIS_CITATION_ALLOW_FETCH` | Set to `1` to permit outbound HTTP in `verify_citations` (off by default). A tool argument can turn it off for a call, never on |
 | `IRIS_CITATION_DOMAINS` | Comma-separated hostname allowlist for `verify_citations` (suffix match). A tool argument can narrow it, never add to it |
@@ -511,7 +511,7 @@ When using HTTP transport, Iris includes:
 
 - API key authentication with timing-safe comparison (Bearer for API clients; browser sign-in to the dashboard via `?key=`)
 - CORS restricted to localhost by default
-- Rate limiting per client address and minute: 600 requests to the dashboard API (`security.rateLimit.api`) and 20 to the MCP endpoint (`security.rateLimit.mcp`), both set in `config.json`; an MCP request over the limit gets a JSON-RPC error that names the key
+- Rate limiting per client address and minute: 600 requests to the dashboard API (`security.rateLimit.api`) and 20 to the MCP endpoint (`security.rateLimit.mcp`), both set in `config.json`; each message of a JSON-RPC batch counts as one, and an MCP request over the limit gets a JSON-RPC error that names the key
 - Helmet security headers
 - Zod input validation on all routes
 - ReDoS-safe regex for custom eval rules

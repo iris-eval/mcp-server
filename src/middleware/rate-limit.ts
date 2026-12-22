@@ -1,5 +1,5 @@
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import type { Request, Response } from 'express';
+import rateLimit, { ipKeyGenerator, MemoryStore } from 'express-rate-limit';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IrisConfig } from '../types/config.js';
 import type { AuthedRequest } from './auth.js';
 
@@ -39,6 +39,11 @@ export function createAuthGateRateLimiter(config: Pick<IrisConfig, 'security'>) 
  */
 export const JSON_RPC_RATE_LIMITED = -32029;
 
+/** How many JSON-RPC messages a POST /mcp body carries: each one of a batch, or the one message (a DELETE has no body and is one). */
+export function messagesIn(body: unknown): number {
+  return Array.isArray(body) ? Math.max(1, body.length) : 1;
+}
+
 /**
  * The MCP endpoint speaks JSON-RPC, so its 429 must too (#373). The stock
  * express-rate-limit body — `{ "error": "Too many requests" }` — is not a
@@ -48,7 +53,7 @@ export const JSON_RPC_RATE_LIMITED = -32029;
  * envelope below echoes the request id when the body carried one, names
  * the limit and the wait, and points at the config key that raises it.
  */
-export function createMcpRateLimiter(config: Pick<IrisConfig, 'security'>) {
+export function createMcpRateLimiter(config: Pick<IrisConfig, 'security'>): RequestHandler {
   const limit = config.security.rateLimit.mcp;
   /*
    * What the budget is counted against. `ip` is the default
@@ -60,19 +65,29 @@ export function createMcpRateLimiter(config: Pick<IrisConfig, 'security'>) {
    * generator does).
    */
   const keyBy = config.security.rateLimit.mcpKeyBy ?? 'ip';
-  return rateLimit({
+  const byKey = (req: Request): string => {
+    const id = (req as AuthedRequest).apiKeyId;
+    return id ? `key:${id}` : ipKeyGenerator(req.ip ?? '');
+  };
+  /*
+   * The bucket a request is counted in. By key, the generator handed to the
+   * limiter below. By address, the library's own default generator
+   * (express-rate-limit 8.7.6, dist/index.mjs:806-819), which is
+   * `ipKeyGenerator(request.ip, 56)` after its checks of the proxy
+   * settings; 56 is ipKeyGenerator's own default, and an absent address is
+   * passed on as it is. That default is kept for its checks, which warn an
+   * operator whose proxy setting puts every client in one bucket.
+   */
+  const bucketOf = keyBy === 'apiKey' ? byKey : (req: Request): string => ipKeyGenerator(req.ip as string);
+  // The limiter's store, held here so that the calls of a batch past its first can be counted in it (below).
+  const store = new MemoryStore();
+  const limiter = rateLimit({
     windowMs: 60_000,
     limit,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
-    ...(keyBy === 'apiKey'
-      ? {
-          keyGenerator: (req: Request): string => {
-            const id = (req as AuthedRequest).apiKeyId;
-            return id ? `key:${id}` : ipKeyGenerator(req.ip ?? '');
-          },
-        }
-      : {}),
+    store,
+    ...(keyBy === 'apiKey' ? { keyGenerator: byKey } : {}),
     handler: (req: Request, res: Response) => {
       const body: unknown = req.body;
       const requestId =
@@ -96,4 +111,33 @@ export function createMcpRateLimiter(config: Pick<IrisConfig, 'security'>) {
       });
     },
   });
+  /*
+   * Every call counts, sent alone or in a batch. The library counts one hit
+   * for each HTTP request (dist/index.mjs:907, `store.increment(key)`) and
+   * refuses one whose count is past the limit (:1058). A JSON-RPC batch
+   * carries up to 100 calls in one request (the SDK's MAX_BATCH_SIZE), so
+   * the calls past its first are counted first, in the same store and
+   * bucket, with the store's own increment (MemoryStore.increment,
+   * dist/index.mjs:174). The library then counts the last one and decides
+   * as it does for any request: a batch that does not fit in what is left
+   * of the minute is refused whole, with the same answer, before any of its
+   * calls runs, and the counts it spent stay spent, as a refused single
+   * call's does. Counting stops once past the limit, so a long array costs
+   * no more than the limit does.
+   */
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const more = messagesIn(req.body) - 1;
+      if (more > 0) {
+        const bucket = bucketOf(req);
+        for (let n = 0; n < more; n += 1) {
+          if ((await store.increment(bucket)).totalHits > limit) break;
+        }
+      }
+    } catch (err) {
+      next(err);
+      return;
+    }
+    await limiter(req, res, next);
+  };
 }

@@ -25,12 +25,22 @@ describe('compareText', () => {
     expect(comparisonVerdict(base)).toBe('same');
     expect(comparisonVerdict({ ...base, worse: true })).toBe('worse');
     expect(comparisonVerdict({ ...base, better: true })).toBe('better');
-    expect(comparisonVerdict({ ...base, comparable: false })).toBe('incomparable');
+    expect(comparisonVerdict({ ...base, comparable: false, method: 'none' })).toBe('incomparable');
     expect(comparisonVerdict({ ...base, comparable: false, forced: true, worse: true })).toBe('worse');
     // A rise the tool would not call better, because the second run was judged on less.
     expect(comparisonVerdict({ ...base, improvement_withheld: true, call: 'undetermined' })).toBe('withheld');
+    expect(comparisonVerdict({ ...base, improvement_withheld: true, coverage: { lost: [{ rule: 'no_pii', judged_before: 12, of_before: 12, judged_after: 0, of_after: 12, on_shared: 12 }], gained: [] } })).toBe('withheld');
     expect(comparisonVerdict({ ...base, call: 'equivalent' })).toBe('equivalent');
     expect(comparisonVerdict({ ...base, call: 'undetermined' })).toBe('same');
+  });
+
+  it('a run that was left unfinished gives no verdict: not finished while a call can finish it, whatever the numbers say as they stand, and not settled when none can', () => {
+    const base = { comparable: false, forced: false, worse: false, better: false, method: 'paired-mcnemar' as const, coverage: { lost: [], gained: [] } };
+    for (const now of [{}, { improvement_withheld: true }, { worse: true, call: 'worse' as const }, { method: 'unpaired-newcombe' as const }]) expect(comparisonVerdict({ ...base, ...now })).toBe('unfinished');
+    expect(comparisonVerdict({ ...base, comparable: true, improvement_withheld: true })).toBe('unsettled');
+    expect(comparisonVerdict({ ...base, forced: true, improvement_withheld: true })).toBe('unsettled');
+    expect(comparisonVerdict({ ...base, forced: true })).toBe('same');
+    expect(fmtEquivalence({ margin: 0.1, margin_source: 'caller', interval: { lo: -0.043, hi: 0.043 }, holds: false })).toBe('interval inside ±10.0 pts as the runs stand');
   });
 
   it('every method and every verdict has a sentence', () => {

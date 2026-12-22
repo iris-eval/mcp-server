@@ -15,7 +15,7 @@ abstract: >-
 authors:
   - given-names: Ian
     family-names: Parent
-version: "0.23.0"
+version: "0.24.0"
 license: MIT
 repository-code: "https://github.com/iris-eval/mcp-server"
 repository-artifact: "https://www.npmjs.com/package/@iris-eval/mcp-server"

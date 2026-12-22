@@ -31,7 +31,9 @@ import { createHash } from 'node:crypto';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import isSafeRegex from 'safe-regex2';
 import { finishesWithin, TimeAllowance } from './deadline.js';
-import { MAX_PATTERN_LENGTH, NO_TIME_TO_PROBE, probePattern } from './rules/regex-budget.js';
+import { MAX_PATTERN_LENGTH, NO_TIME_TO_PROBE, PROBE_NOT_RUN, probePattern } from './rules/regex-budget.js';
+import { HOST_TOO_BUSY_TO_MATCH } from './start-waits.js';
+import { regexSandboxRunning } from './rules/regex-sandbox.js';
 
 /** Bytes of serialised schema. Bounds every walk and every compile after it. */
 export const MAX_TOOL_SCHEMA_BYTES = 32_768;
@@ -72,9 +74,31 @@ export const MAX_PATTERNS_PER_SCHEMA = 24;
  * The most one evaluation may take over schemas in all: the run's calls, and
  * the output under each `json_schema` rule. A catalogue can hold two hundred
  * schemas and a run hundreds of calls, so a limit on each bounds neither the
- * evaluation nor what the server's other callers wait.
+ * evaluation nor what the server's other callers wait. A request that runs
+ * many evaluations has this much for all of them (schemaTimeForRequest), for
+ * the same reason.
  */
 export const RUN_CHECKING_BUDGET_MS = 2_000;
+/**
+ * What one evaluation inside a request that runs several (evaluate_runs, a
+ * batch sent over OpenTelemetry, a rule's preview over stored traces) may
+ * spend on schemas without spending any of the RUN_CHECKING_BUDGET_MS the
+ * request has for all of them. Checking an honest catalogue costs an
+ * evaluation 0.1 ms and each `json_schema` rule 0.15 ms more, almost all of
+ * it the deadline's own start (deadline.ts). Counted against the request, a
+ * re-evaluation of 5,000 traces with three such rules left a third of them
+ * unchecked, on a fast machine. A trace whose schemas take longer than this
+ * spends the request's time from here on. Once that is spent, each later
+ * trace still has this much of its own, so a few slow traces do not leave
+ * every trace after them unchecked: a slow one then costs this and the time
+ * stopping one check takes (16 ms on Windows, whatever its turn), and not
+ * the CALLS_BUDGET_MS its calls may take on their own. Its first turn is cut
+ * short by a pause of the thread (a garbage
+ * collection, another process) and stopped, so this has to outlast a stop
+ * and a turn more: at 5 ms, a few honest traces in a thousand after three
+ * slow ones were left unchecked on a loaded machine, and at 20 ms none.
+ */
+export const UNCOUNTED_PER_EVALUATION_MS = 20;
 /** What the run's calls may take of that. The rest is the deployment's own `json_schema` rules', whatever a catalogue costs. */
 export const CALLS_BUDGET_MS = 1_500;
 /** What the schemas of those calls may take to compile, so that the checks have some. What is compiled by then is kept, so the next run of the same catalogue starts from it. */
@@ -88,6 +112,33 @@ export const CATALOGUE_COMPILE_BUDGET_MS = 1_000;
  * one can take this long.
  */
 export const CALL_CHECKING_BUDGET_MS = 1_000;
+
+/** Whose time a request's allowance is, in the reason given where its time ran out. */
+const ONE_REQUEST = 'one request';
+
+/**
+ * The time one request that runs several evaluations may spend on schemas,
+ * all of them together: what one evaluation may. Each evaluation's own
+ * allowance draws on it (schemaTimeForEvaluation). What the traces of a long
+ * request add to it is each trace's first UNCOUNTED_PER_EVALUATION_MS and,
+ * once it is spent, the time stopping a costly check takes; each evaluation
+ * takes the thread in a turn of its own (deadline.ts, nextTurn), so that is
+ * never held in one stretch. A call that came in one POST with others draws
+ * in turn on the POST's (src/tools/post-time.ts).
+ */
+export function schemaTimeForRequest(post?: TimeAllowance): TimeAllowance {
+  return new TimeAllowance(RUN_CHECKING_BUDGET_MS, post, { whose: ONE_REQUEST });
+}
+
+/**
+ * The time one evaluation may spend on schemas, the catalogue's and each
+ * `json_schema` rule's, and on matching its rules' patterns (custom.ts,
+ * runSandboxed). Inside a request that runs several, no more than the
+ * request has left, the first UNCOUNTED_PER_EVALUATION_MS aside.
+ */
+export function schemaTimeForEvaluation(request?: TimeAllowance): TimeAllowance {
+  return new TimeAllowance(RUN_CHECKING_BUDGET_MS, request, request === undefined ? {} : { uncountedMs: UNCOUNTED_PER_EVALUATION_MS });
+}
 
 /** `outOfTime` where the run's time was spent before the schema was read, which says nothing of the schema: it is not cached, and no definition is at fault. */
 export type SchemaRejection = { ok: false; reason: string; outOfTime?: true };
@@ -292,6 +343,19 @@ export function compileToolSchema(schema: unknown, time: TimeAllowance = new Tim
 }
 
 /**
+ * Compile the schema of a `json_schema` rule, its `config.schema`, through
+ * the same rungs and the same cache. A reason is written for a tool's schema
+ * and calls it "the inputSchema"; the author of a rule has no inputSchema, so
+ * here it is called the rule's schema. What a reason calls the schema comes
+ * before anything it quotes from it, so the first mention is the only one
+ * renamed, and a pattern that contains the words is quoted as it was written.
+ */
+export function compileRuleSchema(schema: unknown, time?: TimeAllowance): CompiledSchema {
+  const compiled = compileToolSchema(schema, time);
+  return compiled.ok ? compiled : { ...compiled, reason: compiled.reason.replace('the inputSchema', "the rule's schema") };
+}
+
+/**
  * The same for each schema a run needs, inside the time there is. Each is
  * looked up once, which needs no time to be left. The others are compiled in
  * turns, the shortest first: those take a millisecond or two each, and the
@@ -314,11 +378,31 @@ export function compileToolSchemas(schemas: readonly unknown[], time: TimeAllowa
   });
   toCompile.sort((a, b) => a.text.length - b.text.length);
   inTurns(toCompile, time, { least: COMPILE_TURN_MS, most: SCHEMA_COMPILE_BUDGET_MS }, ({ at, key, text }, ms) => {
-    const answer = time.spend(() => compileWithin(key, text, ms));
+    // What the compile takes, less the waits for the sandbox's worker to start its probe's matches (compileWithin): those are the host's, not the schema's.
+    const waited = { ms: 0 };
+    const started = performance.now();
+    let answer: CompiledSchema | undefined;
+    try {
+      answer = compileWithin(key, text, ms, time, waited);
+    } finally {
+      const took = Math.max(0, performance.now() - started - waited.ms);
+      time.charge(took);
+      // Compiled, refused or due a longer turn, it is kept, and the next evaluation of the same schemas starts from there; of one whose probe the sandbox did not run, nothing is.
+      if (answer !== NOT_RUN) time.keep(took);
+    }
     answers[at] = answer;
-    return answer.ok || answer.outOfTime !== true;
+    // One that did not compile in its turn has another; one whose probe the sandbox did not run, or was not started for, does not (NOT_RUN).
+    return answer.ok || answer.outOfTime !== true || answer === NOT_RUN;
   });
-  return answers;
+  if (!answers.includes(NO_TIME_LEFT) && !answers.includes(NOT_RUN)) return answers;
+  // A probe the sandbox did not run with time left, and with some left to wait for its worker, met a match that threw there: it was not left undone for want of time.
+  const spent = time.countedLeftMs < 1;
+  const waited = time.startWaits.spent;
+  const left = answers.filter((answer) => answer === NO_TIME_LEFT || (answer === NOT_RUN && (spent || waited))).length;
+  if (left > 0) time.leftUndone(left);
+  const reason = outOfTime(time);
+  const notRun = spent ? reason : waited ? NOT_PROBED_HOST_BUSY : NOT_PROBED;
+  return answers.map((answer) => (answer === NO_TIME_LEFT ? { ...NO_TIME_LEFT, reason } : answer === NOT_RUN ? { ...NO_TIME_LEFT, reason: notRun } : answer));
 }
 
 /**
@@ -342,9 +426,26 @@ function inTurns<T extends { had: number }>(work: readonly T[], time: TimeAllowa
 }
 
 const OUT_OF_TIME = 'the time one evaluation may spend on schemas was spent';
+const REQUEST_TIME_SPENT = 'the time one request may spend on schemas and patterns, shared by everything it checks, was spent';
+const PATTERN_OUT_OF_TIME = 'the time one evaluation may spend on schemas and patterns was spent';
 const SHARE_SPENT = 'the check did not finish in its share of the time one evaluation may spend on schemas';
 /** Nothing about the schema: there was no time left to compile it in. */
 const NO_TIME_LEFT: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
+/**
+ * Nothing about the schema either: the sandbox ran none of a probe's match,
+ * or was not to be started for one. It is not tried again in the same run,
+ * whose time would go to asking again what it has just answered, and
+ * nothing is kept: the next run that needs the schema compiles it.
+ */
+const NOT_RUN: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
+/** Why, where time was left: the match threw in the worker. */
+const NOT_PROBED = 'a pattern in the inputSchema was not probed: the sandbox did not run its match';
+/** Or the matches had waited for the worker as long as they may (start-waits.ts). */
+const NOT_PROBED_HOST_BUSY = `a pattern in the inputSchema was not probed: ${HOST_TOO_BUSY_TO_MATCH}`;
+/** Why work `time` was to pay for was not done: the request's time is spent, or else the evaluation's. */
+export const outOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : OUT_OF_TIME);
+/** Why a rule's pattern was not matched for want of time: the request's time is spent, or else the evaluation's (custom.ts, runSandboxed). */
+export const patternOutOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : PATTERN_OUT_OF_TIME);
 
 /** A schema as text and what the cache files it under, or why it is not looked up. */
 function writtenOut(schema: unknown): { key: string; text: string } | SchemaRejection {
@@ -366,7 +467,16 @@ function writtenOut(schema: unknown): { key: string; text: string } | SchemaReje
   return { key: createHash('sha256').update(text).digest('hex'), text };
 }
 
-function compileWithin(key: string, text: string, turnMs: number): CompiledSchema {
+/**
+ * `time` is the run's: its waits for the sandbox's worker are the ones the
+ * probes' matches share with every other match of the run (start-waits.ts).
+ * `waited` gathers the waits for the worker to start the probe's matches,
+ * which the turn does not count and the caller does not charge: a probe's
+ * match is charged what it ran in the worker, as a rule's match is
+ * (custom.ts, runSandboxed), so a host slow to schedule the worker does
+ * not spend a schema's turn for an honest pattern.
+ */
+function compileWithin(key: string, text: string, turnMs: number, time: TimeAllowance, waited: { ms: number }): CompiledSchema {
   let began = performance.now();
   const left = (): number => turnMs - (performance.now() - began);
   /*
@@ -444,10 +554,35 @@ function compileWithin(key: string, text: string, turnMs: number): CompiledSchem
      * possible in general — and on THIS path there is no boundary behind it,
      * because ajv inlines a pattern into generated code and runs it on the
      * main thread. So the honest protection is the bounds around it: the
-     * instance is capped, the pattern count is capped, this loop has a wall
-     * budget, and a refusal is cached so a resent catalogue costs nothing.
+     * instance is capped, the pattern count is capped, this loop has a
+     * budget of what its matches run, and a refusal is cached so a resent catalogue costs nothing.
      */
-    const verdict = probePattern(pattern, 'u', left);
+    /*
+     * The matcher not running, stopped by a pattern before this one or given
+     * up by the sandbox on a match its worker did not start, it is started
+     * again only on time counted against the run, as for a rule's pattern
+     * (custom.ts, runSandboxed): never on the milliseconds each evaluation
+     * has of its own, or each of a request's traces would wait in turn for a
+     * worker a busy host does not start. Nothing is kept of the schema.
+     */
+    if (!regexSandboxRunning() && time.countedLeftMs < 1) return NOT_RUN;
+    let mark = performance.now();
+    const verdict = probePattern(pattern, 'u', left, time.startWaits, (charged) => {
+      // Each match's wall time beyond what it is charged was the wait for the worker: the turn's clock moves past it.
+      const now = performance.now();
+      const wait = Math.max(0, now - mark - charged);
+      began += wait;
+      waited.ms += wait;
+      mark = now;
+    });
+    /*
+     * The sandbox ran none of a match: the turn went to waiting for its
+     * worker, or the match threw there, which says nothing of the schema,
+     * nor of how long a turn it needs. Nothing is kept of it, and the next
+     * run that needs it compiles it, on a quiet host in the turn it would
+     * have had.
+     */
+    if (verdict === PROBE_NOT_RUN) return NOT_RUN;
     if (verdict === NO_TIME_TO_PROBE) return notInTime(key, turnMs);
     if (verdict !== null) {
       return remember(key, { ok: false, reason: `a pattern in the inputSchema showed superlinear backtracking: ${truncatePattern(pattern)}` });
@@ -571,8 +706,10 @@ export function checkArguments(compiled: CompiledSchema, input: unknown, time?: 
  * spent, so are the ones still waiting.
  */
 export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
+  /** A call not reached: why is known once the turns are over (outOfTime). */
+  const waiting: ArgumentCheck = { state: 'unchecked', reason: OUT_OF_TIME, outOfTime: true };
   const answers: ArgumentCheck[] = calls.map(({ compiled }) =>
-    compiled.ok || compiled.outOfTime === true ? { state: 'unchecked', reason: OUT_OF_TIME, outOfTime: true } : { state: 'unchecked', reason: compiled.reason },
+    compiled.ok ? waiting : compiled.outOfTime === true ? { state: 'unchecked', reason: compiled.reason, outOfTime: true } : { state: 'unchecked', reason: compiled.reason },
   );
   const settled = calls.map(({ compiled }) => !compiled.ok);
   const order = time.spend(() => shortestFirst(calls));
@@ -589,10 +726,19 @@ export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; inpu
     // What it leaves of its turn goes to the calls after it, so one turn is all most runs need.
     time.spend(() => finishesWithin(ms, () => from(n)));
     if (settled[at]) return true;
-    if (ms >= CALL_CHECKING_BUDGET_MS) answers[at] = { state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true };
+    if (ms >= CALL_CHECKING_BUDGET_MS) {
+      answers[at] = { state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true };
+      time.leftUndone();
+    }
     return false;
   });
-  return answers;
+  const notReached = answers.filter((answer) => answer === waiting).length;
+  // And the calls whose schema there was no time to compile, beside the schemas themselves: once those are compiled, a run leaves fewer undone though it has no time to check the calls either.
+  const notCompiled = calls.filter(({ compiled }) => !compiled.ok && compiled.outOfTime === true && compiled.reason !== NOT_PROBED).length;
+  if (notReached + notCompiled > 0) time.leftUndone(notReached + notCompiled);
+  if (notReached === 0) return answers;
+  const reason = outOfTime(time);
+  return answers.map((answer) => (answer === waiting ? { ...waiting, reason } : answer));
 }
 
 /** The places of the calls, those with the shortest arguments first. */

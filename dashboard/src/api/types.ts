@@ -115,6 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
+  /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
+  unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**
    * The stamp (server 0.9.0): what kind of claim this result makes, what the
    * composer did with it, which question it answers, what it saw, why it
@@ -981,6 +983,10 @@ export interface RunResultRow {
   configHash: string | null;
   createdAt: string;
   supersededInRun?: number;
+  /** Checks were left undone for want of time: `left` when evaluate_runs over the trace's own run can finish them, `final` when nothing can. */
+  unfinished?: 'left' | 'final';
+  /** The run the trace was logged into: this one, or the one this one re-scored. */
+  traceRunId?: string | null;
 }
 
 /** GET /api/v1/cases/:key → results[]: every attempt, not collapsed. */
@@ -1039,6 +1045,8 @@ export interface CompareRunSummary {
   ruleset_hashes: string[];
   config_hashes: string[];
   superseded: number;
+  /** Of n, the verdicts left without some checks for want of time that evaluate_runs can finish in this run. */
+  unfinished?: number;
 }
 
 export interface CompareRuleDelta {
@@ -1090,6 +1098,7 @@ export interface CompareCriticalRise {
 
 /** POST /api/v1/compare response — the compare_runs tool's output, unchanged. */
 export interface CompareRunsResult {
+  /** False when the runs measure different things, and nothing was compared (method `none`); and when one is not finished and could change the answer: the numbers are there, as the runs stand. */
   comparable: boolean;
   incomparable_because: string[];
   forced: boolean;
@@ -1112,9 +1121,9 @@ export interface CompareRunsResult {
     fell_not_checked?: number;
   } | null;
   worse: boolean;
-  /** True only when the second run was judged on no less than the first. */
+  /** True only when the second run was judged on no less than the first, however an unfinished run is finished. */
   better: boolean;
-  /** The rate rose by more than chance and better was not declared, because coverage was lost. */
+  /** The rate rose by more than chance and better was not declared: coverage was lost, or a run was left unfinished. */
   improvement_withheld: boolean;
   call: 'worse' | 'better' | 'equivalent' | 'undetermined';
   /** What these runs would have detected four times in five. */

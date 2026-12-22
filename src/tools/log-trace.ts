@@ -14,6 +14,7 @@ import type { EvalEngine } from '../eval/engine.js';
 import type { DormantRule } from '../eval/dormant.js';
 import type { RuleChangesSinceStart } from '../custom-rule-store.js';
 import { evaluateStoredTrace } from '../eval/ingest.js';
+import { judgeRequestOfPost, schemaTimeOfPost } from './post-time.js';
 import { sessionFromBaggage, traceContextOfCall, withTraceContext } from '../otel/trace-context.js';
 import { costEstimateSchema, evaluateOutputResponseSchema } from '../eval/response-schema.js';
 import { irisError } from './errors.js';
@@ -348,6 +349,9 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
         evalType: args.eval_type,
         dormant: options?.dormant?.(),
         rulesChanged: options?.rulesChanged?.(),
+        // A call in one POST with others shares the time one request may spend on schemas, and its relevance judge calls (post-time.ts).
+        requestSchemaTime: schemaTimeOfPost(extra),
+        judgeRequest: judgeRequestOfPost(extra),
       });
       return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: response }, [
         ...evaluationLinks(result.id, traceId).filter((l) => l.uri !== traceLink.uri),

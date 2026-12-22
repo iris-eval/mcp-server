@@ -124,6 +124,10 @@ export const evalRuleResultSchema = z.looseObject({
     configInvalid: z.boolean().optional(),
     budgetExceeded: z.boolean().optional(),
     threw: z.boolean().optional().describe('the rule threw while it judged this output and gave no answer; its skipClass is defeated'),
+    unfinished: z
+      .looseObject({ undone: z.number().int(), whole: z.boolean(), final: z.boolean(), heldUp: z.literal(true).optional() })
+      .optional()
+      .describe('the rule left checks undone for want of time, the time one request may spend on schemas and patterns or may wait for a busy host, or the 100 ms one match may take. undone: the schemas not compiled, and the calls, outputs and patterns not checked. whole: nothing it left is owed to others in its request or to waits for a busy host. final: scoring the trace again would leave the same undone; when false, evaluate_runs over the run of the trace finishes it. heldUp: its matches used up what one request may wait for a busy host, so evaluate_runs tries the trace after the others'),
     kind: claimKindSchema.optional(),
     role: roleSchema.optional(),
     question: questionIdSchema.optional(),

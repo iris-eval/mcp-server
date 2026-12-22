@@ -20,7 +20,7 @@
  * it rather than staying in the union as a value nothing can produce.
  */
 import { createHash } from 'node:crypto';
-import type { Coverage, EvalRule, EvalRuleResult, EvidenceRecord, Need, Provenance } from '../types/eval.js';
+import type { Coverage, EvalRule, EvalRuleResult, EvidenceRecord, JudgedUnder, Need, Provenance } from '../types/eval.js';
 import { brokenOf, captureLabel, observedNoToolCalls } from './evidence.js';
 import type { EffectiveCriticality } from './criticality.js';
 import { RULE_QUESTION_IDS } from './questions.js';
@@ -161,6 +161,21 @@ export function rulesetHash(rules: readonly EvalRule[], resolve: (rule: EvalRule
    */
   const payload = judge === undefined ? rows : [...rows, ['judge', judge]];
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+}
+
+/** The part of a release's version that can change a verdict: a patch, by this project's versioning rule, changes none (VERSIONING.md). */
+export const minorOf = (version: string): string => version.split('.').slice(0, 2).join('.');
+
+/**
+ * Whether two verdicts, or a verdict and what is in force, were reached
+ * alike: by the same rules, read by the same settings and the same labels, in
+ * the same minor version of Iris. A verdict reached so under what is in force
+ * is CURRENT. evaluate_runs scores a trace again where its verdict is not, and
+ * makes the checks a verdict was left without only where it is; compare_runs
+ * compares two runs only where they were judged alike.
+ */
+export function judgedAlike(a: { readonly [K in keyof JudgedUnder]: string | null }, b: JudgedUnder): boolean {
+  return a.rulesetHash === b.rulesetHash && a.configHash === b.configHash && a.engineVersion !== null && minorOf(a.engineVersion) === minorOf(b.engineVersion);
 }
 
 /** The composer settings that decide a verdict, as the configuration hash reads them. */

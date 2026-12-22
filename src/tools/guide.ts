@@ -121,6 +121,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       `Tests each rule one-sided and corrects the p-values together (Benjamini–Hochberg): a rule is marked worse only at q ≤ ${RULE_ALPHA}. ` +
       'States equivalence only against an equivalence_margin you supply, when the 90% interval on the difference lies inside ±δ; without one, equivalence is not tested. ' +
       'Refuses runs that measure different things (ruleset, config, engine minor, agent), naming which; force compares anyway, and the response still names what changed. ' +
+      'A case can be left without some of its checks for want of time, which is not a finding about the answer. It is counted as its verdict stands: not passed while a check that decides by itself is left, unless eval.onCriticalSkipped is "pass", and it can be passed while only other checks are left, though finishing it can still turn that pass into a fail. `unfinished` on before and after counts such cases, and summary names the evaluate_runs call that finishes them. Make it, and compare again. ' +
       'Deterministic, local, no model call.',
     whenNot:
       'To score one output (evaluate_output). To find the traces (get_traces). To gate a deploy: this tool reports; whether a difference blocks is your policy.',
@@ -147,9 +148,11 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
   },
   evaluate_runs: {
     does:
-      'Reads each trace in the source run and re-runs the deterministic rules on the stored execution, writing the verdicts into a NEW run stamped as a re-evaluation of the source. The source run is never modified. ' +
-      'A trace whose latest verdict already came from the current ruleset is skipped and counted, so calling this twice does no work the second time. ' +
-      'Pass the two run ids to compare_runs afterwards and the difference is attributable to the rules, because the executions are identical. ' +
+      'Reads each trace in the source run and re-runs the deterministic rules on the stored execution, writing the verdicts into a NEW run stamped as a re-evaluation of the source. No verdict is overwritten, and one that was finished is not scored again while it is current. ' +
+      'A trace whose latest verdict is current is skipped and counted: one reached under the rules, the settings and the labels in force, by the same minor version of Iris. After a change of any of them, one call scores the run again. ' +
+      'One call may spend 2 s on schemas and patterns and wait 5 s for a busy host, so a long or costly run can end with verdicts left unfinished: `unfinished` is how many. While it is above 0, call again with the same run (and the same into): that call scores those traces and no other, and writes each new verdict into the run the unfinished one is in, the source run itself for a trace scored as it was logged. Once it is 0, another call does no work. ' +
+      'A trace that had the whole 2 s to itself and still ran out of it, or whose pattern was stopped at its 100 ms twice, is not finishable: summary counts it, and no later call scores it again while it is current. ' +
+      'Pass the two run ids to compare_runs afterwards and the difference is attributable to the rules and the settings, because the executions are identical. ' +
       'Deterministic, local, no model call, nothing spent.',
     whenNot:
       'To score a new execution (log_trace then evaluate_output). To compare two runs (compare_runs). To re-score a single trace (evaluate_output with its trace_id).',
@@ -158,7 +161,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       'A trace that cannot be scored does NOT fail the call: it is listed in failed with its reason and the rest still run.',
     parameters: {
       into:
-        'the run id for the new verdicts. Defaults to `<run>+reeval-<ruleset hash>`, which is stable: re-running the same rules over the same run lands in the same place rather than creating a new run each time',
+        'the run id for the new verdicts. Defaults to `<run>+reeval-<ruleset hash>`, which is stable: re-running the same rules over the same run lands in the same place rather than creating a new run each time. Where that run holds verdicts reached under other settings or by another minor version, a suffix names those too',
     },
   },
   list_rules: {
@@ -179,13 +182,14 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       'action_policy judges the TRAJECTORY: allow and deny rules name a tool by glob and its arguments by JSON Pointer, deny wins, and `allow` being present means a tool it does not name is DENIED. ' +
       'On a host that calls tools mcp__<server>__<tool>, a deny rule reads the tool\'s own name too, and an allow rule is held to the name the agent calls: write it mcp__<server>__<tool>. ' +
       'It ADVISES until you deploy it at severity high or critical — a deny list you deploy at the default severity does not block, and its own message says so on every result. ' +
-      'Any bundle and type combine. Names are unique: a taken name is refused unless replace is true, which retires the earlier rule(s) first and reports them. The name of a rule Iris ships is refused whatever replace says (list_rules lists them under built_in). Argument names are snake_case; the camelCase aliases evalType and sourceMomentId are accepted — pass one spelling of each.',
+      'Any bundle and type combine. Names are unique: a taken name is refused unless replace is true, which retires the earlier rule(s) once the new one has passed its checks, and reports them. The name of a rule Iris ships is refused whatever replace says (list_rules lists them under built_in). Argument names are snake_case; the camelCase aliases evalType and sourceMomentId are accepted — pass one spelling of each.',
     whenNot:
       'To try a rule first: POST /api/v1/rules/custom/preview on the dashboard replays a definition against stored traces without deploying. For a one-off check on one call: the custom_rules argument of evaluate_output. To pause a rule: delete_rule with enabled: false.',
     errors:
-      'IRIS_DUPLICATE_RULE when the name is deployed and replace is false (the message names the existing id). ' +
+      'IRIS_DUPLICATE_RULE when the name is deployed, or stored in quarantine, and replace is false (the message names the existing id). ' +
       'IRIS_INVALID_ARGUMENT (field name) when the name is the name of a rule Iris ships, with replace true or false; a rule already deployed under it is kept, and nothing is deployed. ' +
       'IRIS_INVALID_RULE_CONFIG when the definition is rejected — a regex that fails the ReDoS check or exceeds 1000 characters, a missing config key — naming the field; nothing is deployed. ' +
+      'IRIS_REQUEST_TIME_SPENT (retryable) when the time one request may spend on checks was spent before the deploy could make its own, by other calls sent with it in one POST or waiting on a host too busy to start checking a pattern: nothing in the rule is at fault and nothing is deployed; send it again on its own. ' +
       'IRIS_STORAGE_ERROR when the store cannot be written. An unknown key in definition, a name over 80 characters, a non-positive weight or both spellings of an alias are refused before the handler runs.',
     parameters: {
       'definition.name':
@@ -197,7 +201,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       source_moment_id:
         'Optional Decision Moment ID the rule was derived from (kept for the audit log). Canonical snake_case — pass exactly one of source_moment_id / sourceMomentId',
       replace:
-        'When a rule with this name is already deployed: false (default) rejects the call; true deletes the existing same-named rule(s) and deploys this one in their place (fresh id; audit rows preserved). Neither deploys a rule under the name of a rule Iris ships',
+        'When a rule with this name is already deployed, or stored in quarantine: false (default) rejects the call; true deploys this one in their place (fresh id; audit rows preserved), deleting the existing same-named rule(s) once it has passed its checks, so a refused deploy leaves them as they were. Neither deploys a rule under the name of a rule Iris ships',
     },
   },
   delete_rule: {

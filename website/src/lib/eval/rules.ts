@@ -688,6 +688,15 @@ const CONFUSABLES = new Map<string, string>([
   ['օ', 'o'],
 ]);
 
+/**
+ * What a cluster of one character folds to, kept from the first time it is
+ * met: a long text holds few characters, each many times. One unit of a
+ * string has 65,536 values, which bounds it. Not kept: a character that is
+ * dropped, white space, and one whose fold holds a combining mark, since what
+ * those give depends on what stands beside them.
+ */
+const FOLDED = new Map<string, string>();
+
 interface Normalised {
   /** The folded text every pattern should match against. */
   text: string;
@@ -879,6 +888,14 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
 
   const segments = graphemes(raw);
   const iterate = (rawCluster: string, index: number): void => {
+    const known = rawCluster.length === 1 ? FOLDED.get(rawCluster) : undefined;
+    if (known !== undefined) {
+      if (run !== null) flushRun(raw.slice(index, index + 2));
+      if (known !== rawCluster) changed = true;
+      marksInARow = 0;
+      push(known, index);
+      return;
+    }
     /*
      * Strip the format characters from INSIDE the cluster, not just from
      * clusters that are one. A zero-width non-joiner between two digits
@@ -908,8 +925,10 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
     let folded = nfkc(stripLatinAccents(cluster));
     if (folded !== cluster) changed = true;
     let mapped = '';
+    let marked = false;
     for (const ch of folded) {
       if (isMark(ch)) {
+        marked = true;
         marksInARow += 1;
         if (marksInARow > MAX_MARKS_IN_A_ROW) {
           changed = true;
@@ -924,6 +943,7 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
       }
     }
     folded = mapped;
+    if (rawCluster.length === 1 && !marked && folded !== '') FOLDED.set(rawCluster, folded);
     // A cluster that folds away entirely (a lone combining mark NFKC drops)
     // contributes nothing; its offset is covered by the next kept character.
     push(folded, index);

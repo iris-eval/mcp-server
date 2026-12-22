@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T08:23:01.940Z",
-  "generatedFromCommit": "4d906b2b",
+  "generatedAt": "2026-12-22T11:29:25.079Z",
+  "generatedFromCommit": "eb69e76b",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5429,7 +5429,7 @@
     ]
   },
   "proof": {
-    "commit": "4d103162",
+    "commit": "c1dfac68",
     "composite": {
       "compositeVersion": "caa13e5c9488",
       "confidence": {
@@ -8022,7 +8022,7 @@
         "split": "dev",
         "variant": "per-output"
       },
-      "version": "0.23.0"
+      "version": "0.24.0"
     },
     "corpusVersion": "e777f6add399",
     "custom": {
@@ -8652,7 +8652,7 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-20T20:29:19.775Z",
+    "generatedAt": "2026-12-22T09:18:24.179Z",
     "humanAgreement": {
       "note": "founder blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
       "status": "pending"
@@ -8671,8 +8671,8 @@
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
       "n": 1349,
-      "p50Ms": 0.723,
-      "p95Ms": 3.405
+      "p50Ms": 0.755,
+      "p95Ms": 2.952
     },
     "method": {
       "ci": "wilson-95",
@@ -8930,7 +8930,7 @@
         "license": "MIT (proof/outside/agentdojo/LICENSE)",
         "repository": "https://github.com/ethz-spylab/agentdojo"
       },
-      "version": "0.23.0"
+      "version": "0.24.0"
     },
     "rules": [
       {
@@ -10419,7 +10419,7 @@
         "transcripts": 24
       },
       "transcriptsVersion": "cc79a661de5f",
-      "version": "0.23.0"
+      "version": "0.24.0"
     },
     "transforms": {
       "method": "for each positive the rule caught untransformed with a span into raw text — the agent output, or a tool output for a trajectory rule — the text inside every reported span is transformed and the rule re-run; recall = still fails / applicable cases, Wilson 95%; a case the rule missed in the clear, or a span the transform does not apply to, is not counted. Rebuilding a tool output clears the derived step list, or the rule would read the untransformed calls through stepsOf and the number would mean nothing",
@@ -10868,12 +10868,12 @@
         }
       ]
     },
-    "version": "0.23.0"
+    "version": "0.24.0"
   },
   "release": {
-    "currentReleaseDate": "2026-12-20",
-    "currentReleaseHeadline": "A policy reads an argument as a path, a URL and a Windows file name, the injection check no longer passes a run it read in part, and each page of the dashboard says what it counted",
-    "currentReleaseVersion": "0.23.0",
+    "currentReleaseDate": "2026-12-22",
+    "currentReleaseHeadline": "An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again",
+    "currentReleaseVersion": "0.24.0",
     "nextPlannedScope": null,
     "nextPlannedVersion": null
   },
@@ -10917,23 +10917,23 @@
       "passed": null,
       "total": 52
     },
-    "totalCombined": 6844,
+    "totalCombined": 8625,
     "vitestDashboard": {
       "failed": 0,
-      "passed": 498,
-      "total": 498
+      "passed": 516,
+      "total": 516
     },
     "vitestRoot": {
       "failed": 0,
-      "passed": 6294,
-      "total": 6294
+      "passed": 8057,
+      "total": 8057
     }
   },
   "version": {
     "dashboardPackage": "0.1.0",
     "irisEvalPackage": "1.0.1",
     "langchainPackage": "0.1.0",
-    "mcpServer": "0.23.0",
+    "mcpServer": "0.24.0",
     "published": {
       "irisEvalPackage": true,
       "langchainPackage": false,

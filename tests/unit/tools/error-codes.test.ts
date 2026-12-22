@@ -24,12 +24,14 @@ import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { createIrisServer } from '../../../src/server.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { createCustomRuleStore } from '../../../src/custom-rule-store.js';
+import { createHttpTransport } from '../../../src/transport/http.js';
 import { registerEvaluateOutputTool } from '../../../src/tools/evaluate-output.js';
 import { ERROR_CODE_CATALOGUE, irisError, toIrisError } from '../../../src/tools/errors.js';
 import { errorEnvelopeSchema, guarded } from '../../../src/tools/respond.js';
@@ -266,6 +268,49 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
     provoked.add(e.code);
   });
 
+  it('IRIS_REQUEST_TIME_SPENT — a deploy in one POST with others whose checks spent the time: retryable, nothing in it at fault, and sent again on its own it is deployed', async () => {
+    // Over HTTP, where the calls of one POST share one request's time (src/tools/post-time.ts).
+    const config = { ...defaultConfig, transport: { ...defaultConfig.transport, type: 'http' as const, host: '127.0.0.1', port: 0 } };
+    const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+    const ruleStore = createCustomRuleStore({ pathFor: () => join(ruleDir, 'http-rules.json'), auditPath: join(ruleDir, 'http-audit.log') });
+    const { newMcpServer } = createIrisServer(config, storage, ruleStore, { warn: () => {} });
+    const http = await createHttpTransport(newMcpServer, config, quiet);
+    try {
+      const base = `http://127.0.0.1:${(http.httpServer.address() as { port: number }).port}`;
+      const post = (payload: unknown, headers: Record<string, string> = {}) =>
+        fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify(payload) });
+      const opened = await post({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'codes', version: '1' } } });
+      await opened.text();
+      const session = { 'mcp-session-id': opened.headers.get('mcp-session-id') ?? '', 'mcp-protocol-version': LATEST_PROTOCOL_VERSION };
+      await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, session);
+      // Twenty stars before a letter that never comes: the probe stops one of its matches at the second it is given, and pays that second.
+      const pattern = (n: number): string => (n < 4 ? `^${'a*'.repeat(20)}b${n}$` : `^honest ${n}$`);
+      const deploy = (n: number) => ({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name: 'deploy_rule', arguments: { name: `rule-${n}`, eval_type: 'custom', definition: { type: 'regex_match', config: { pattern: pattern(n) } } } } });
+      const answersTo = async (payload: unknown): Promise<Array<{ id: number; result: Result }>> =>
+        [...(await (await post(payload, session)).text()).matchAll(/^data: (.*)$/gm)].map((m) => JSON.parse(m[1]!) as { id: number; result: Result }).sort((a, b) => a.id - b.id);
+
+      // Three slow patterns and an honest one in one POST: the first two are refused for their patterns, and with the third they spend the POST's 2 s and stop the matcher, so the honest one finds no time.
+      const answers = await answersTo([1, 2, 3, 4].map(deploy));
+      expect(answers).toHaveLength(4);
+      for (const slow of answers.slice(0, 2)) expect(envelope(slow.result)).toMatchObject({ code: 'IRIS_INVALID_RULE_CONFIG', retryable: false });
+      const error = envelope(answers[3]!.result);
+      expect(error).toMatchObject({ code: 'IRIS_REQUEST_TIME_SPENT', retryable: true });
+      expect(error.field).toBeUndefined();
+      expect(error.message).toContain('Deploy it again in a request of its own.');
+      // Sent again on its own, the same deploy is checked in full and stored.
+      const again = await answersTo(deploy(4));
+      expect(again[0]!.result.isError).toBeFalsy();
+      expect((JSON.parse(text(again[0]!.result)) as { rule: { name: string } }).rule.name).toBe('rule-4');
+      provoked.add('IRIS_REQUEST_TIME_SPENT');
+    } finally {
+      await http.closeSessions();
+      await new Promise<void>((resolve) => {
+        http.httpServer.closeAllConnections?.();
+        http.httpServer.close(() => resolve());
+      });
+    }
+  }, 30_000);
+
   it('IRIS_JUDGE_NOT_ENABLED — no key reached this process; recovery is the enable workflow', async () => {
     const e = envelope((await client.callTool({ name: 'evaluate_with_llm_judge', arguments: { output: 'x', template: 'accuracy', model: 'claude-haiku-4-5' } })) as Result);
     expect(e.code).toBe('IRIS_JUDGE_NOT_ENABLED');
@@ -310,6 +355,7 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
     provoked.add(e.code);
   });
 
+  // About two seconds here, and a shared runner is slower: it declares 30 seconds.
   it('IRIS_PROVIDER_ERROR — a rate limit keeps its code whatever the provider says to wait: the delay is told when it is a number, and left out when its milliseconds are not', async () => {
     process.env.IRIS_ANTHROPIC_API_KEY = 'test-key';
     const cases: Array<[string, number | undefined]> = [
@@ -327,7 +373,7 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
       expect(e.retryAfterMs).toBe(told);
       expect(e.recovery.length).toBeGreaterThan(0);
     }
-  });
+  }, 30_000);
 
   it('IRIS_JUDGE_FAILED — citations resolved but the judge failed on every one; nothing stored', async () => {
     process.env.IRIS_ANTHROPIC_API_KEY = 'test-key';

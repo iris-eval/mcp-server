@@ -127,6 +127,28 @@ describe('ComparisonView', () => {
     expect(container.querySelector('[data-difference]')).toBeNull();
   });
 
+  it('a first run that is not finished: NOT FINISHED, the reason with the call to make, and the numbers and critical rules as they stand', () => {
+    const why = 'the first run, "baseline", is not finished: 41 cases of it were left with checks undone for want of time. Call evaluate_runs with run "v1" until its answer says unfinished 0, and compare again';
+    const { container } = view({
+      ...worse,
+      comparable: false,
+      incomparable_because: [why],
+      worse: false,
+      improvement_withheld: true,
+      call: 'undetermined',
+      equivalent_within: { margin: 0.1, margin_source: 'caller', interval: { lo: -0.04, hi: 0.04 }, holds: false },
+      critical_rises: [{ rule: 'no_pii', before: 0, after: 15, new_on: ['case-01'] }],
+    });
+    expect(container.querySelector('[data-comparison-verdict]')?.textContent).toBe('NOT FINISHED');
+    expect(container.querySelector('[data-comparison]')?.getAttribute('data-comparison')).toBe('unfinished');
+    expect(container.querySelector('[data-incomparable-because]')?.textContent).toBe(why);
+    expect(container.querySelector('[data-difference]')).not.toBeNull();
+    expect(container.querySelector('[data-critical-rise-rule="no_pii"]')).not.toBeNull();
+    expect(container.querySelector('[data-equivalent-within="false"]')?.textContent).toBe('interval inside ±10.0 pts as the runs stand');
+    // The runs were compared as they stand, and not refused.
+    expect(container.querySelector('[data-method]')?.textContent).toBe('paired-mcnemar');
+  });
+
   it('a forced comparison says so beside the numbers', () => {
     const { container } = view({ ...worse, comparable: false, forced: true, incomparable_because: ['different agents'] });
     expect(container.querySelector('[data-forced]')).not.toBeNull();

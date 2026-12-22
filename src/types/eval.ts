@@ -318,16 +318,28 @@ export interface EvalContext {
    * reaches the cap, remaining regex rules in the SAME evaluation skip
    * without running. Bounds how long a single hostile output can stall a
    * request: without it, N regex rules × (budget + worker respawn) of
-   * main-thread stall scale linearly with N.
+   * main-thread stall scale linearly with N. `undone` counts the patterns
+   * not judged for it: each one stopped, and each not run after the cap.
    */
-  regexBudget?: { breaches: number };
+  regexBudget?: { breaches: number; undone?: number };
   /**
-   * Internal — the time this evaluation may still spend on JSON Schemas: the
-   * catalogue's, and each `json_schema` rule's. Set by the engine per
+   * Internal — the time this evaluation may still spend on JSON Schemas, the
+   * catalogue's and each `json_schema` rule's, and on matching the patterns
+   * of its `regex_match` and `regex_no_match` rules. Set by the engine per
    * evaluation and shared, so that how many rules and calls apply a schema
-   * does not decide how long the server's other callers wait.
+   * or a pattern does not decide how long the server's other callers wait.
    */
   schemaTime?: TimeAllowance;
+  /**
+   * The time a request that runs several evaluations may spend on JSON
+   * Schemas and patterns, all of them together (schema-validator.ts,
+   * schemaTimeForRequest). Set by the caller that runs them (evaluate_runs,
+   * the OpenTelemetry route, a rule's preview), as `judgeRequest` is, so that
+   * how many traces one request scores does not decide how long the server's
+   * other callers wait either. The engine draws each evaluation's
+   * `schemaTime` from it.
+   */
+  requestSchemaTime?: TimeAllowance;
   /**
    * Where a rule's threshold came from, installed by the engine on the one
    * path every evaluation takes: 'config' when the deployment's config file
@@ -642,6 +654,15 @@ export interface Provenance {
   /** The evaluation this one re-scored, when it was produced by a re-evaluation of a stored row. The earlier row is kept: the change is the finding. */
   supersedes?: string;
   /**
+   * The verdict this one finished: it was left without some checks for want
+   * of time, and evaluate_runs made those and no other (eval/unfinished.ts).
+   * Where it took several calls, the first of them. To finish a verdict is
+   * not to give another answer, so this one stands in that one's place among
+   * the verdicts on its trace and among the traces that ask its case,
+   * whatever its own date.
+   */
+  finishes?: { evalId: string; createdAt: string };
+  /**
    * Why this evaluation sits beside a trace rather than being its verdict
    * (eval/of-record.ts): the record fields the call passed that differed
    * (`output`, `input`, `tool_calls`, `tools`, `cost_usd`, `token_usage`),
@@ -730,6 +751,25 @@ export type Uncertainty =
   | { basis: 'local_labels'; precision: Interval; n: number }
   | { basis: 'policy' }
   | { basis: 'unmeasured'; why: string };
+
+/** What a rule, or a whole verdict, left undone for want of time. */
+export interface Unfinished {
+  /** How much: the schemas not compiled, and the calls, outputs and patterns not checked. */
+  undone: number;
+  /** Nothing it left undone is owed to the others in its request, which had spent some of the time, or to a host too busy to start a match. A pattern stopped at its own budget had all the time a match may have. */
+  whole: boolean;
+  /** Running its rule again would leave the same undone: it had all that time and ran out of it, or its pattern was stopped twice; or it failed on what it did check, which no repeat takes back. False: evaluate_runs over the trace's run finishes it. */
+  final: boolean;
+  /** On the host as it was, the trace's own matches took all that one request may wait for matches to start. A repeat tries it after the others, which it would hold up. */
+  heldUp?: true;
+}
+
+/** What a verdict is reached under, as its provenance names it. judgedAlike (eval/verdict.ts) says when two are the same. */
+export interface JudgedUnder {
+  rulesetHash: string;
+  configHash: string;
+  engineVersion: string;
+}
 
 export interface EvalRuleResult {
   ruleName: string;
@@ -901,6 +941,16 @@ export interface EvalRuleResult {
    * instead of a clean bill of health.
    */
   evidenceIncomplete?: boolean;
+  /**
+   * The rule left checks undone for want of time: the time one request may
+   * spend on schemas and patterns, or may wait for a busy host, was spent,
+   * or its pattern was stopped at the time one match may take.
+   * On a rule that skipped for it, and on one that judged some of the calls
+   * and had no time for the others; the row's own text names them. Stamped
+   * by the engine, and stored: evaluate_runs runs the rule again, and no
+   * rule without it, unless it is `final` (src/eval/unfinished.ts).
+   */
+  unfinished?: Unfinished;
   /**
    * On a rule that passed having read only part of what it judges: why the
    * rest was not read. For most deployments that is a pass over what could
