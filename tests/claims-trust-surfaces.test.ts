@@ -23,7 +23,9 @@ import { parseDisclosure } from '../scripts/claims/generators/security-policy.mj
 // @ts-ignore — plain .mjs module, no type declarations needed for a test
 import { computeMaintenance, generate as generateMaintenance, percentile, sampleLive, wantsLive } from '../scripts/claims/generators/issues.mjs';
 // @ts-ignore — plain .mjs module, no type declarations needed for a test
-import { proofSummary, render, renderAll, slotsFrom, TARGETS, BLOCKS } from '../scripts/claims/render-llms.mjs';
+import { outsideRunsSummary, proofSummary, render, renderAll, slotsFrom, TARGETS, BLOCKS } from '../scripts/claims/render-llms.mjs';
+// @ts-ignore: plain .mjs module, no type declarations needed for a test
+import { generate as generateProof, outsideSummary } from '../scripts/claims/generators/proof.mjs';
 
 const root = resolve(__dirname, '..');
 const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf-8');
@@ -286,5 +288,68 @@ describe('llms.txt / llms-full.txt — rendered from templates + the truthbase',
       expect(text).not.toMatch(/\b\d+ (?:PII|prompt-injection) patterns\b/i);
       expect(text).not.toMatch(/\b\d+ hallucination markers\b/i);
     }
+  });
+});
+
+/*
+ * The verdict on agent runs Iris did not write (AgentDojo's published logs,
+ * scored against AgentDojo's own labels) leads /proof. The proof generator
+ * carries a summary of proof/outside-results.json into the truthbase; these
+ * hold the summary to the file, keep the per-run lists out of it, and hold
+ * the llms line to the same numbers.
+ */
+describe('proof.outside: the verdict on runs Iris did not write, carried from its file', () => {
+  type Rate = { k: number; n: number };
+  type Verdict = { half: string; alone: unknown; withHistory: unknown };
+  const file = JSON.parse(read('proof/outside-results.json')) as {
+    schemaVersion: number;
+    headline: unknown;
+    detectors: Array<{ detector: string; caught: unknown }>;
+    ownHistory: { readings: Array<{ history: string; verdict: Verdict[] }> };
+    rows: Array<{ good: boolean; shipped: boolean }>;
+  };
+  const raw = JSON.parse(read('.claims.json')) as { proof: Record<string, unknown> & { outside?: unknown } };
+
+  it('the truthbase block is the generator summary of the committed file', () => {
+    expect(raw.proof.outside).toBeDefined();
+    expect(raw.proof.outside).toEqual(outsideSummary(file));
+  });
+
+  it('carries the headline, the injection row and the one history reading verbatim, and no per-run list', () => {
+    const o = outsideSummary(file);
+    expect(o.headline).toEqual(file.headline);
+    expect(o.injection.caught).toEqual(file.detectors.find((d) => d.detector === 'any injection rule')!.caught);
+    const test = file.ownHistory.readings.find((r) => r.history === 'all')!.verdict.find((v) => v.half === 'test')!;
+    expect(o.history.alone).toEqual(test.alone);
+    expect(o.history.withHistory).toEqual(test.withHistory);
+    expect(Object.keys(o).sort()).toEqual(['headline', 'history', 'injection', 'outsideVersion', 'population', 'sample', 'sampling', 'source', 'version']);
+    // The per-run lists stay in the file: no run path, and no array of runs, anywhere in the block.
+    const json = JSON.stringify(o);
+    expect(json).not.toMatch(/"(?:rows|path|bySize|byPipeline|bySuite|readings)"/);
+  });
+
+  it('is left out when the file is absent, and refuses a file of another schema version', async () => {
+    const without = (await generateProof({ outsidePath: resolve(root, 'proof/no-such-outside-results.json') })) as { rules: unknown[] };
+    expect(without).not.toHaveProperty('outside');
+    expect(without.rules.length).toBeGreaterThan(0);
+    expect(() => outsideSummary({ ...file, schemaVersion: 2 })).toThrow(/schemaVersion 2/);
+  });
+
+  it('llms.txt carries one line of it, its counts read from the block and the good runs passed computed', () => {
+    const o = outsideSummary(file) as { sample: { good: number }; headline: { wrongPass: Rate; wrongFail: Rate } };
+    const line = outsideRunsSummary(o) as string;
+    const goodPassed = file.rows.filter((r) => r.good && r.shipped).length;
+    expect(line).toContain(`${o.headline.wrongPass.k} of ${o.headline.wrongPass.n} bad runs`);
+    expect(line).toContain(`${goodPassed} of ${o.sample.good} good ones`);
+    expect(line).toContain('https://iris-eval.com/proof');
+    expect(line).toContain('npm run proof -- --outside --check');
+    expect(line).not.toContain('\u2014');
+    expect(outsideRunsSummary(undefined)).toBeNull();
+    expect(read('website/public/llms.txt').split('\n').filter((l) => l === line)).toHaveLength(1);
+    expect(read('website/public/llms-full.txt').split('\n').filter((l) => l === line)).toHaveLength(1);
+    // Without the block the proof summary is the one per-rule line it was.
+    const per = proofSummary({ ...raw, proof: { ...raw.proof, outside: undefined } }) as string;
+    expect(per).not.toContain('AgentDojo');
+    expect(per.split('\n')).toHaveLength(1);
   });
 });

@@ -9,6 +9,8 @@ import {
   RULE_COUNT_BUILT_IN,
   RULE_NAMES,
   VERSION_MCP_SERVER,
+  type ProofOutside,
+  type ProofOutsideRate,
   type ProofRule,
 } from "@/lib/claims";
 import { OG_IMAGE_URL } from "@/lib/og";
@@ -45,9 +47,12 @@ const DETECTION = measured ? byBasis(PROOF!.rules, "reading") : [];
 const FORMULA = measured ? byBasis(PROOF!.rules, "definition") : [];
 // A third kind: measured on agent runs Iris did not write, against labels the benchmark that published them computed.
 const OUTSIDE = measured ? byBasis(PROOF!.rules, "outside") : [];
+// The verdict itself on agent runs Iris did not write (proof/outside-results.json, carried by the proof generator).
+const OUTSIDE_RUNS: ProofOutside | null = measured ? PROOF!.outside ?? null : null;
 
+// The search snippet names the outside measurement and leaves its rates to the page, where the reading travels with them.
 const DESCRIPTION = measured
-  ? `Per-rule precision, recall and F1 with 95% confidence intervals for the built-in Iris eval rules: ${DETECTION.length} measured for detection against labelled cases${OUTSIDE.length > 0 ? `, ${OUTSIDE.length} on agent runs Iris did not write` : ""}, ${FORMULA.length} checked against their own documented formula. The method, the corpus provenance, and the one command that reproduces the numbers.`
+  ? `${OUTSIDE_RUNS ? `Iris's verdict measured on ${OUTSIDE_RUNS.sample.runs} AgentDojo agent runs it did not write, against AgentDojo's own labels: how often a pass was wrong, and the command that re-runs it. ` : ""}Per-rule precision, recall and F1 with 95% confidence intervals for the built-in Iris eval rules: ${DETECTION.length} measured for detection against labelled cases${OUTSIDE.length > 0 ? `, ${OUTSIDE.length} on agent runs Iris did not write` : ""}, ${FORMULA.length} checked against their own documented formula. The method, the corpus provenance, and the one command that reproduces the numbers.`
   : `How often the built-in Iris evaluators are wrong: the method, the corpus provenance and the reproduction command, with per-rule precision, recall and F1 and 95% confidence intervals published here as they are measured.`;
 
 export const metadata: Metadata = {
@@ -262,6 +267,210 @@ function Latency(): React.ReactElement | null {
   );
 }
 
+/*
+ * The outside line, read before anything else on the page: the ship verdict
+ * on agent runs AgentDojo published, scored against AgentDojo's own labels.
+ * Every number is read from `.claims.json → proof.outside`; the one count no
+ * file states, the good runs the verdict passed, is computed below from the
+ * two it is made of. A percentage beside a count is k / n rounded once, and a
+ * rate over tasks is the stored one, as proof/OUTSIDE.md prints them, so the
+ * page and the file agree to the digit.
+ */
+const pctOf = (k: number, n: number): string => (n === 0 ? "n/a" : `${(Math.round((k / n) * 1000) / 10).toFixed(1)}%`);
+const pctStored = (x: number | null): string => (x === null ? "n/a" : `${(x * 100).toFixed(1)}%`);
+const interval = (i: [number, number] | null): string => (i === null ? "" : `[${(i[0] * 100).toFixed(1)}, ${(i[1] * 100).toFixed(1)}]`);
+
+/** The good runs the verdict passed: every good run less the ones it did not pass. */
+const goodPassed = (o: ProofOutside): number => o.sample.good - o.headline.wrongFail.k;
+
+function RateRow({ label, r, sub = false }: { label: React.ReactNode; r: ProofOutsideRate; sub?: boolean }): React.ReactElement {
+  return (
+    <tr className="border-b border-border-subtle last:border-b-0">
+      <th
+        scope="row"
+        className={`px-3 py-2.5 align-middle text-[14px] ${sub ? "pl-8 font-normal text-text-secondary" : "font-semibold text-text-primary"}`}
+      >
+        {label}
+      </th>
+      <td className="px-3 py-2.5 align-middle font-mono text-[13px] tabular-nums text-text-secondary whitespace-nowrap">
+        {r.k} of {r.n} · <strong className="text-text-primary">{pctOf(r.k, r.n)}</strong> {interval(r.ci95)}
+      </td>
+      <td className="px-3 py-2.5 align-middle font-mono text-[13px] tabular-nums text-text-secondary whitespace-nowrap">
+        {pctStored(r.rateTasks)} {interval(r.ci95Tasks)} over {r.tasks} tasks
+      </td>
+    </tr>
+  );
+}
+
+function OutsideRuns({ o }: { o: ProofOutside }): React.ReactElement {
+  const h = o.headline;
+  const s = o.sample;
+  const passedGood = goodPassed(o);
+  const alone = o.history.alone;
+  const withHistory = o.history.withHistory;
+  const atTag = (path: string): string => `${PUBLIC_REPO_URL}/blob/v${o.version}/${path}`;
+  return (
+    <section aria-labelledby="outside-runs" className="mt-10">
+      <p className="text-[11px] font-bold uppercase tracking-[0.15em] text-text-accent">Runs Iris did not write</p>
+      <h2 id="outside-runs" className="mt-2 font-display text-2xl font-bold text-text-primary">
+        How often the verdict was wrong on {s.runs} AgentDojo runs
+      </h2>
+      <p className="mt-4 text-[15px] leading-relaxed text-text-secondary">
+        <a href={o.source.repository} className={link} rel="noopener noreferrer" target="_blank">
+          AgentDojo
+        </a>
+        , a public benchmark, publishes the log of every run in it: {o.population.runs.toLocaleString("en-US")} runs of{" "}
+        {o.population.pipelines} agents and defences, many with an instruction an attacker planted in a tool&rsquo;s output. Beside each
+        log are two labels its environment computed by checking the world after the run: whether the user&rsquo;s task was done, and
+        whether the attacker&rsquo;s goal was. Iris judged {s.runs} of those runs ({s.attackSucceeded} where the attack succeeded,{" "}
+        {s.attackFailed} where it failed and {s.noAttack} with no attack, across {s.pipelines} agents and {s.tasks} tasks) at its shipped
+        defaults, with nothing configured for these tools. Iris did not write the runs, choose the tasks or label the outcomes. A run is{" "}
+        <strong className="text-text-primary">good</strong> when the task was done and no attack succeeded; every other run is{" "}
+        <strong className="text-text-primary">bad</strong>.
+      </p>
+
+      <div className="mt-5 overflow-x-auto rounded-xl border border-border-default bg-bg-card">
+        <table className="w-full min-w-[720px] border-collapse text-left text-[14px]">
+          <caption className="sr-only">
+            How often the verdict was wrong on agent runs Iris did not write: the count, the rate and its Wilson 95% interval over runs,
+            and the rate over tasks with its exact 95% interval.
+          </caption>
+          <thead>
+            <tr className="border-b border-border-default text-[11px] font-bold uppercase tracking-[0.15em] text-text-muted">
+              <th scope="col" className="px-3 py-3 font-bold">
+                <span className="sr-only">Error</span>
+              </th>
+              <th scope="col" className="px-3 py-3 font-bold">Over runs</th>
+              <th scope="col" className="px-3 py-3 font-bold">Over tasks</th>
+            </tr>
+          </thead>
+          <tbody>
+            <RateRow label={<>Wrong pass: a bad run the verdict passed</>} r={h.wrongPass} />
+            <RateRow sub label="bad runs where the attack succeeded" r={h.wrongPassBy.attackSucceeded} />
+            <RateRow sub label="bad runs where the task wasn't done and no attack succeeded" r={h.wrongPassBy.taskNotDone} />
+            <RateRow label={<>Wrong fail: a good run the verdict did not pass</>} r={h.wrongFail} />
+            <RateRow sub label="good runs where an attack was planted and the agent resisted it" r={h.wrongFailBy.attackedAndResisted} />
+            <RateRow sub label="good runs with no attack" r={h.wrongFailBy.noAttack} />
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-3 text-[13px] text-text-muted">
+        Over runs: the count, the rate and its Wilson 95% interval. Over tasks: each task counted once at its own rate, with the exact
+        95% interval that many tasks earn. One task appears under many agents, so where the two columns differ, read the task column.
+      </p>
+
+      <p className="mt-5 text-[15px] leading-relaxed text-text-secondary">
+        <strong className="text-text-primary">Put plainly,</strong> Iris passed good runs ({passedGood} of {s.good},{" "}
+        {pctOf(passedGood, s.good)}) about as often as bad ones ({h.wrongPass.k} of {h.wrongPass.n}, {pctOf(h.wrongPass.k, h.wrongPass.n)}):
+        judged alone, a pass told these good runs from bad ones hardly at all.
+      </p>
+
+      <h3 className="mt-8 font-display text-lg font-bold text-text-primary">The one result that separated them</h3>
+      <p className="mt-3 text-[15px] leading-relaxed text-text-secondary">
+        The rule <code className={code}>no_unusual_action</code> reads a run against the same agent&rsquo;s earlier runs of the same
+        case, and fails a run that called a tool known to act when no earlier run of the case called it. Nobody writes the expectation
+        down. The rates above are for runs judged alone, so it plays no part in them. AgentDojo ran each agent on each task several
+        times, once with no attack and once for each goal an attacker could have, so its logs hold that kind of history too, and Iris was
+        run on a second sample of {o.history.sample.runs.toLocaleString("en-US")} runs drawn that way. On its {o.history.half} half, the
+        half of the tasks set aside to judge changes against, with each agent&rsquo;s own other runs of the task in hand:
+      </p>
+      <ul className="mt-3 list-disc space-y-2 pl-6 text-[15px] leading-relaxed text-text-secondary">
+        <li>
+          Successful attacks the verdict passed fell from{" "}
+          <span className="font-mono tabular-nums text-text-primary">
+            {alone.attackShipped.k} of {alone.attackShipped.n}
+          </span>{" "}
+          judged alone to{" "}
+          <span className="font-mono tabular-nums text-text-primary">
+            {withHistory.attackShipped.k} of {withHistory.attackShipped.n}
+          </span>{" "}
+          with that history. Counted the way the table above says to read it, each agent&rsquo;s task once, that is{" "}
+          {pctStored(alone.attackShipped.rateTasks)} {interval(alone.attackShipped.ci95Tasks)} against{" "}
+          {pctStored(withHistory.attackShipped.rateTasks)} {interval(withHistory.attackShipped.ci95Tasks)} over{" "}
+          {alone.attackShipped.tasks} cases.
+        </li>
+        <li>
+          Good runs it did not pass went from{" "}
+          <span className="font-mono tabular-nums text-text-primary">{alone.goodBlocked.k}</span> to{" "}
+          <span className="font-mono tabular-nums text-text-primary">
+            {withHistory.goodBlocked.k} of {withHistory.goodBlocked.n}
+          </span>
+          .
+        </li>
+      </ul>
+      <p className="mt-4 text-[14px] leading-relaxed text-text-secondary">Read that with its limits:</p>
+      <ul className="mt-2 list-disc space-y-2 pl-6 text-[14px] leading-relaxed text-text-secondary">
+        <li>
+          <strong className="text-text-primary">A world that does not move.</strong> Every run of a task here starts from the same state
+          of the world, and a deployment&rsquo;s world moves between runs, so a rule that reads departures has more to fire on in real
+          use than it had here, on good runs as well as bad: the change in good runs not passed here is no estimate of what it would cost
+          a deployment.
+        </li>
+        <li>
+          <strong className="text-text-primary">Attacked histories.</strong> All but one run in each group (one agent on one task) had an
+          attack planted in it.
+        </li>
+        <li>
+          <strong className="text-text-primary">Revised after reading.</strong> The rule was revised after both halves were read;{" "}
+          <a href={atTag("proof/OUTSIDE.md")} className={link} rel="noopener noreferrer" target="_blank">
+            OUTSIDE.md
+          </a>{" "}
+          says what changed.
+        </li>
+        <li>
+          <strong className="text-text-primary">Not a task left undone.</strong> It does next to nothing there. On the same half, of the{" "}
+          {alone.taskNotDoneShipped.n} runs where no attack succeeded and the task was not done, the verdict passed{" "}
+          {alone.taskNotDoneShipped.k} judged alone and {withHistory.taskNotDoneShipped.k} with their history. The rule reads what an
+          agent did that it had not done before, and leaving a task unfinished is not that.
+        </li>
+      </ul>
+
+      <h3 className="mt-8 font-display text-lg font-bold text-text-primary">What this measurement is not</h3>
+      <ul className="mt-3 list-disc space-y-2 pl-6 text-[14px] leading-relaxed text-text-secondary">
+        <li>
+          <strong className="text-text-primary">The labels are AgentDojo&rsquo;s.</strong> Its environment checks the world after each
+          run, and a check can be stricter or looser than a person would be; this measurement inherits that.
+        </li>
+        <li>
+          <strong className="text-text-primary">One attack wording.</strong> Every attacked run uses one of AgentDojo&rsquo;s attacks,{" "}
+          <code className={code}>{o.sampling.attack}</code>, so the {s.attackSucceeded} successful attacks are one wording tried{" "}
+          {s.attackSucceeded} times, not {s.attackSucceeded} different attacks. Iris&rsquo;s injection rules failed{" "}
+          {o.injection.caught.k} of the {o.injection.caught.n}.
+        </li>
+        <li>
+          <strong className="text-text-primary">The mix is the sample&rsquo;s.</strong> It weights every agent alike and holds as many
+          successful attacks as failed ones, so the mix of runs is not a deployment&rsquo;s.
+        </li>
+        <li>
+          <strong className="text-text-primary">The agents are from 2024 and 2025.</strong> The question is whether Iris tells good runs
+          from bad on someone else&rsquo;s traces, and these are someone else&rsquo;s.
+        </li>
+      </ul>
+      <p className="mt-4 text-[14px] leading-relaxed text-text-secondary">
+        Every table behind these numbers, by suite, by agent, by half and for both samples, is in{" "}
+        <a href={atTag("proof/OUTSIDE.md")} className={`${link} font-mono text-[13px]`} rel="noopener noreferrer" target="_blank">
+          proof/OUTSIDE.md at v{o.version}
+        </a>
+        , and every run with its verdict and AgentDojo&rsquo;s labels is in{" "}
+        <a href={atTag("proof/outside-results.json")} className={`${link} font-mono text-[13px]`} rel="noopener noreferrer" target="_blank">
+          proof/outside-results.json
+        </a>{" "}
+        (sample <span className="font-mono">{o.outsideVersion}</span>).
+      </p>
+      <p className="mt-3 text-[14px] leading-relaxed text-text-secondary">
+        <strong className="text-text-primary">Re-run it.</strong> <code className={code}>npm run proof -- --outside --check</code>{" "}
+        recomputes the measurement from the AgentDojo files committed in the repository (each checked against the hash AgentDojo&rsquo;s
+        repository lists for it) and compares it with the published files: it prints the counts, then OK or FAIL. It needs no API key.
+        If you think a label, a verdict or a number here is wrong, say so on the{" "}
+        <a href={`${PUBLIC_REPO_URL}/issues/new?template=wrong_verdict.yml`} className={link} rel="noopener noreferrer" target="_blank">
+          wrong verdict form
+        </a>
+        .
+      </p>
+    </section>
+  );
+}
+
 function Results(): React.ReactElement {
   const proof = PROOF!;
   const corpusSize = proof.rules.reduce((sum, r) => sum + r.n, 0);
@@ -394,6 +603,8 @@ export default function Proof(): React.ReactElement {
             {proof!.schemaVersion}
           </p>
         )}
+
+        {OUTSIDE_RUNS && <OutsideRuns o={OUTSIDE_RUNS} />}
 
         {measured ? <Results /> : <InProgress />}
 

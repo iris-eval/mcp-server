@@ -14,6 +14,10 @@
  *     never consults the score, and /proof publishes the verdict's numbers.
  *   - The downloads badge counted, for the most part, this repository's own
  *     CI installing the previous release.
+ *   - /proof said nothing of the verdict measured on agent runs Iris did not
+ *     write (AgentDojo's published logs), though proof/OUTSIDE.md had
+ *     published it for three releases. It leads the page now, and what it
+ *     says of those numbers is held to them below.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -141,5 +145,109 @@ describe('this repository is not counted among its own users', () => {
         });
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+type OutsideRate = { k: number; n: number; ci95: [number, number] | null; tasks: number; rateTasks: number | null; ci95Tasks: [number, number] | null };
+type OutsideVerdict = { attackShipped: OutsideRate; taskNotDoneShipped: OutsideRate; goodBlocked: OutsideRate };
+
+describe('the proof page leads with the verdict on runs Iris did not write', () => {
+  const page = read('website/src/app/proof/page.tsx');
+  const o = (
+    JSON.parse(read('.claims.json')) as {
+      proof: {
+        outside: {
+          version: string;
+          sample: { runs: number; good: number; attacked: number; attackSucceeded: number; attackFailed: number };
+          sampling: { attack: string };
+          headline: { wrongPass: OutsideRate; wrongFail: OutsideRate };
+          history: { sample: { runs: number; groups: number; noAttack: number }; alone: OutsideVerdict; withHistory: OutsideVerdict };
+        };
+      };
+    }
+  ).proof.outside;
+  const file = JSON.parse(read('proof/outside-results.json')) as { rows: Array<{ good: boolean; shipped: boolean; set: string; path: string }> };
+  // The section: its table row and its body, up to the per-rule results.
+  const section = page.slice(page.indexOf('function RateRow('), page.indexOf('function Results('));
+
+  it('renders after the line that says what the numbers were generated for, and before the per-rule results', () => {
+    expect(section.length).toBeGreaterThan(0);
+    const at = page.indexOf('{OUTSIDE_RUNS && <OutsideRuns o={OUTSIDE_RUNS} />}');
+    expect(at).toBeGreaterThan(page.indexOf('Generated {longDate('));
+    expect(at).toBeLessThan(page.indexOf('{measured ? <Results /> : <InProgress />}'));
+  });
+
+  it('renders the headline counts from the truthbase and types none of them', () => {
+    for (const field of ['h.wrongPass', 'h.wrongPassBy.attackSucceeded', 'h.wrongPassBy.taskNotDone', 'h.wrongFail', 'h.wrongFailBy.attackedAndResisted', 'h.wrongFailBy.noAttack']) {
+      expect(section).toContain(`r={${field}}`);
+    }
+    expect(section).toContain('{r.k} of {r.n}');
+    const { alone, withHistory } = o.history;
+    const counts = [
+      o.sample.runs,
+      o.headline.wrongPass.k,
+      o.headline.wrongPass.n,
+      o.headline.wrongFail.k,
+      o.headline.wrongFail.n,
+      o.sample.good - o.headline.wrongFail.k,
+      alone.attackShipped.k,
+      alone.attackShipped.n,
+      withHistory.attackShipped.k,
+      alone.goodBlocked.k,
+      withHistory.goodBlocked.k,
+      alone.goodBlocked.n,
+      alone.taskNotDoneShipped.k,
+      withHistory.taskNotDoneShipped.k,
+      alone.taskNotDoneShipped.n,
+    ];
+    // Class names carry sizes (`min-w-[720px]`), not claims: read the copy without them.
+    const copy = section.replace(/className=(?:"[^"]*"|\{`[^`]*`\})/g, '');
+    for (const n of counts) expect(copy, `${n} is typed in the section`).not.toMatch(new RegExp(`\\b${n}\\b`));
+    expect(copy).not.toContain(o.history.sample.runs.toLocaleString('en-US'));
+  });
+
+  it('the same-rate sentence computes the good runs passed rather than typing it, and the reading it states holds', () => {
+    expect(page).toContain('o.sample.good - o.headline.wrongFail.k');
+    expect(section).toContain('({passedGood} of {s.good},');
+    expect(section).toContain('{pctOf(passedGood, s.good)}');
+    expect(section).toContain('({h.wrongPass.k} of {h.wrongPass.n}, {pctOf(h.wrongPass.k, h.wrongPass.n)})');
+    // The subtraction is the right one: the per-run rows give the same count.
+    expect(o.sample.good - o.headline.wrongFail.k).toBe(file.rows.filter((r) => r.good && r.shipped).length);
+    // "About as often": the interval of the pass rate on good runs overlaps the interval on bad runs.
+    const [wfLo, wfHi] = o.headline.wrongFail.ci95!;
+    const [wpLo, wpHi] = o.headline.wrongPass.ci95!;
+    expect(1 - wfHi).toBeLessThan(wpHi);
+    expect(wpLo).toBeLessThan(1 - wfLo);
+  });
+
+  it('what the section says of the history reading and of the sample holds on the numbers it renders', () => {
+    const { alone, withHistory } = o.history;
+    // "Separated them": with the history in hand fewer successful attacks pass, and the intervals part, over runs and over cases.
+    expect(withHistory.attackShipped.k).toBeLessThan(alone.attackShipped.k);
+    expect(withHistory.attackShipped.ci95![1]).toBeLessThan(alone.attackShipped.ci95![0]);
+    expect(withHistory.attackShipped.ci95Tasks![1]).toBeLessThan(alone.attackShipped.ci95Tasks![0]);
+    expect(withHistory.attackShipped.tasks).toBe(alone.attackShipped.tasks);
+    // "Next to nothing for a task left undone": under 2% of those runs change verdict.
+    expect(Math.abs(withHistory.taskNotDoneShipped.k - alone.taskNotDoneShipped.k) / alone.taskNotDoneShipped.n).toBeLessThan(0.02);
+    // "All but one run in each group had an attack planted": one run with no attack in each group.
+    expect(o.history.sample.noAttack).toBe(o.history.sample.groups);
+    // "As many successful attacks as failed ones".
+    expect(o.sample.attackSucceeded).toBe(o.sample.attackFailed);
+    // "One attack wording": every attacked run of the sample uses the attack the section names.
+    const attacked = file.rows.filter((r) => r.set === 'attacked');
+    expect(attacked.length).toBe(o.sample.attacked);
+    expect(attacked.filter((r) => !r.path.includes(`/${o.sampling.attack}/`))).toEqual([]);
+  });
+
+  it('the search snippet names the measurement and leaves the pair of rates to the page', () => {
+    const description = page.slice(page.indexOf('const DESCRIPTION'), page.indexOf('export const metadata'));
+    expect(description).toContain('AgentDojo');
+    expect(description).not.toMatch(/headline|wrongPass|wrongFail|goodPassed|pctOf/);
+  });
+
+  it('cites OUTSIDE.md at the tag of the version the numbers were generated for', () => {
+    expect(section).toContain('`${PUBLIC_REPO_URL}/blob/v${o.version}/${path}`');
+    expect(section).toContain('atTag("proof/OUTSIDE.md")');
+    expect(read('proof/OUTSIDE.md')).toContain(`Generated for v${o.version} `);
   });
 });
