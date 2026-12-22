@@ -215,7 +215,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Linux and Windows, and every push to main runs all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         driver: [native, node]
         node-version: ['22.13.0', 24]
         exclude:
@@ -303,7 +305,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Linux and Windows, and every push to main runs all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node-version: [22, 24]
         exclude:
           # The node-gyp that ships with Node 22's npm 10 cannot identify the
@@ -448,7 +452,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Linux and Windows, and every push to main runs all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -679,7 +685,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Linux and Windows, and every push to main runs all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node-version: ['22.13.0', 24]
     defaults:
       run:
@@ -740,7 +748,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Windows, and every push to main runs both.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -1174,6 +1184,8 @@ jobs:
   # installed for WebKit, so there is no apt step here.
   e2e-webkit:
     name: e2e (webkit, macOS)
+    # Not a required check, and macOS runners are scarce: every push to main runs it.
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     # The same bound as e2e, for the same reason: a cache miss downloads the
     # browser from Playwright's server.
@@ -1497,7 +1509,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce and this job does not gate a merge: on a pull
+        # request it runs on Linux and Windows, and every push to main runs all three.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node-version: [22, 24]
     defaults:
       run:
