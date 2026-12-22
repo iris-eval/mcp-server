@@ -288,9 +288,9 @@ describe('#1025: what one joined text, sorted keys or dropped keys would lose', 
 });
 
 describe('#1025: each rule names the definition that produced its result', () => {
-  it('declares a new version for reading a tool value as its texts', () => {
+  it('declares a new version for reading a tool value as its texts: one number per rule per release, so grounded_in_reads keeps the 3 this release gave it', () => {
     expect(noInjectionCompliance.version).toBe(4);
-    expect(groundedInReads.version).toBe(4);
+    expect(groundedInReads.version).toBe(3);
     expect(noSilentToolFailure.version).toBe(3);
     expect(askCoverage.version).toBe(4);
   });

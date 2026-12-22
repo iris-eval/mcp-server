@@ -2884,17 +2884,23 @@ export const groundedInReads: EvalRule = {
   outputView: 'values',
   question: 'grounded',
   classes: ['ungrounded'],
-  // 3: one tool output is read up to the run's whole budget, and 500,000 identifiers are indexed, where fewer than 262,144 characters and 50,000 were; an output that cannot be written out, or a result whose failure cannot be read, leaves it not judged, where the rule threw.
   /*
-   * 4 (0.25.0): a structured tool output or call's arguments are read as
-   * their texts (text/tool-values.ts), not as JSON text, where a name after
-   * a line break read with an `n` in front of it: a file a listing showed
-   * as `{ stdout }` or as an MCP result now grounds. A structure whose
-   * strings carry a harness's elision marker is a truncated read, as a
-   * string with one is. A BigInt and a value that holds itself are read,
-   * where they left the rule not judged.
+   * 3 (0.25.0, one number for the release's changes):
+   * - one tool output is read up to the run's whole budget, and 500,000
+   *   identifiers are indexed, where fewer than 262,144 characters and
+   *   50,000 were; an output that cannot be read as text, or a result whose
+   *   failure cannot be read, leaves it not judged, where the rule threw.
+   * - a structured tool output or call's arguments are read as their texts
+   *   (text/tool-values.ts), not as JSON text, where a name after a line
+   *   break read with an `n` in front of it: a file a listing showed as
+   *   `{ stdout }` or as an MCP result now grounds. A structure whose
+   *   strings carry a harness's elision marker is a truncated read, as a
+   *   string with one is. A BigInt and a value that holds itself are read.
+   * - on a run longer than the calls read, a cited location not found
+   *   among them is not judged, since the read that names it may be
+   *   among the rest; a location found among them stays found (#1013).
    */
-  version: 4,
+  version: 3,
   /*
    * Not critical, for the reason no_hallucination_markers is not: a
    * heuristic with a documented false-positive surface degrades the score

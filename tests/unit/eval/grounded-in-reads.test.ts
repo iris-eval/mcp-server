@@ -240,7 +240,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
     expect(MAX_GROUND_TOKENS).toBe(500_000);
     // What the rule says it reads, and the version that says its answers moved.
     expect(groundedInReads.description).toContain("It reads the tool outputs of a run's first 500 calls up to 1,048,576 characters in all, counted in the texts each holds, any one output among them, and indexes up to 500,000 identifiers from what it reads; past either, or where a call's output or a successful call's input cannot be read as text, or whether a call failed cannot be read from its result, it is not judged, for the same reason");
-    expect(groundedInReads.version).toBe(4);
+    expect(groundedInReads.version).toBe(3);
     /** `n` distinct paths of three parts in the inputs of `calls` successful calls: each indexes five identifiers (the path, its fold, its two trailing suffixes, and the fold of the longer). */
     const naming = (n: number, calls: number): ToolCallRecord[] => {
       const per = Math.ceil(n / calls);
