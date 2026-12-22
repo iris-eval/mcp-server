@@ -33,12 +33,12 @@ Iris has one maintainer. Every change reaches `main` through a pull request that
 
 ## Supported Versions
 
-The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.23.x` line.
+The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.24.x` line.
 
 | Version          | Supported                                   |
 |------------------|---------------------------------------------|
-| 0.23.x           | Yes                                         |
-| 0.22.x and lower | No                                          |
+| 0.24.x           | Yes                                         |
+| 0.23.x and lower | No                                          |
 
 <!--
   This table is release-gated (scripts/check-security-minor.mjs, run by
