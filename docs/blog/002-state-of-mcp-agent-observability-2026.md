@@ -8,9 +8,9 @@ tags: [observability, mcp, agents, report, evaluation, cost-tracking]
 relatedPosts: [mcp-observability-specification, mcp-observability-is-the-new-apm, closing-the-eval-gap]
 ---
 
-> **Editor's note (updated 2026-12):** This post was written in March 2026, when Iris framed itself as observability-first, and its market analysis is as of then. Today you send Iris a run and ask for a verdict, and it answers: pass, fail, or not checked. What it checks is on [the home page](/). Ecosystem adoption figures below are marked as reported, not independently verified.
+> **Editor's note (updated 2026-12):** This post was written in March 2026, when Iris framed itself as observability-first, and its market analysis is as of then. Today you send Iris a run and ask for a verdict, and it answers: pass, fail, or not checked. What it checks, and what it cannot check yet, is on [the capability map](/capabilities). Adoption figures below are as reported in March 2026, not independently verified.
 
-> **Editor's note (2026-08):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap moved from a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise) to three tracks — Proof, Coverage and Reach — and hosted/team features are now explicitly *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
+> **Editor's note (2026-08, updated 2026-12):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap is no longer a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise), and hosted and team features are *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
 
 # The State of MCP Agent Observability (March 2026)
 
@@ -181,12 +181,10 @@ This doesn't mean every agent needs enterprise compliance tooling today. But it 
 
 ## What Iris Does About This
 
-Iris is an open-source MCP server that scores every agent output for quality, safety, and cost, built MCP-native from day one. Open-source core, MIT licensed. Any MCP-compatible agent discovers Iris automatically — no SDK, no code changes. Log traces, evaluate output quality, detect PII and prompt injection, track costs per execution.
+Iris is an open-source MCP server, MIT licensed: send it a run and ask for a verdict on its quality, safety, and cost. An agent that speaks MCP can call it once it is added to the agent's MCP settings, with no SDK. Log traces, evaluate output quality, detect PII and prompt injection, and track the cost of each run.
 
 If you're building agents and want to see what they're actually doing:
 
 **GitHub:** [github.com/iris-eval/mcp-server](https://github.com/iris-eval/mcp-server)
-
-**Waitlist (cloud tier):** [iris-eval.com](https://iris-eval.com#waitlist)
 
 Star the repo if this report was useful. The roadmap is public.
