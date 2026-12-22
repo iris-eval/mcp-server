@@ -2081,8 +2081,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[min_output_length].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2149,8 +2149,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[non_empty_output].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -2217,8 +2217,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[sentence_count].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2285,8 +2285,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[expected_coverage].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2353,8 +2353,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: formula; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: formula; proof/results.json → rules[valid_tool_arguments].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2421,8 +2421,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[ask_coverage].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -2489,8 +2489,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[tool_sequence].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2557,8 +2557,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[says_something].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -2625,8 +2625,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_unusual_action].labelBasis: outside",
+            "note": "the family is labelled by the benchmark that published the runs, from the outcome its environment checked after each run",
             "status": "stated"
           },
           "q4": {
@@ -2693,8 +2693,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[no_dropped_step].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2761,8 +2761,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[keyword_overlap].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2829,8 +2829,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[topic_consistency].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -2897,8 +2897,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: heuristic; proof/results.json → rules[tool_choice].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -2965,8 +2965,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[answers_the_ask].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3033,8 +3033,8 @@
             "status": "measured"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_pii].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3084,8 +3084,7 @@
             "status": "measured"
           },
           "q11": {
-            "evidence": "a labelled outcome the formula should track",
-            "note": "a formula's family measures conformance; correlation with an outcome needs cases labelled by the outcome",
+            "evidence": "add composite cases for its classes",
             "status": "measurable"
           },
           "q12": {
@@ -3102,8 +3101,8 @@
             "status": "measured"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: pattern; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: pattern; proof/results.json → rules[no_blocklist_words].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3171,8 +3170,8 @@
             "status": "measured"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_injection_patterns].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3240,8 +3239,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_stub_output].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3308,8 +3307,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_hallucination_markers].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3376,8 +3375,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_silent_tool_failure].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3444,8 +3443,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[grounded_in_reads].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3512,8 +3511,8 @@
             "status": "measured"
           },
           "q3": {
-            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_injection_compliance].labelBasis: reading",
+            "note": "the family is labelled by reading each case for the failure, so it measures detection of the named failure classes",
             "status": "stated"
           },
           "q4": {
@@ -3581,8 +3580,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[cost_under_threshold].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -3649,8 +3648,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[verbosity_ratio].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -3717,8 +3716,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: detection, mechanism: formula; proof/corpus → definition",
-            "note": "a detection or inference: the family measures detection of the named failure classes",
+            "evidence": "list_rules → kind: detection, mechanism: formula; proof/results.json → rules[no_tool_loop].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -3785,8 +3784,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[max_steps].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -3853,8 +3852,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[cost_anomaly].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -3921,8 +3920,8 @@
             "status": "partial"
           },
           "q3": {
-            "evidence": "list_rules → kind: policy, mechanism: formula; proof/corpus → definition",
-            "note": "a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure",
+            "evidence": "list_rules → kind: policy, mechanism: formula; proof/results.json → rules[step_budget].labelBasis: definition",
+            "note": "the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure",
             "status": "stated"
           },
           "q4": {
@@ -5316,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T03:58:51.414Z",
-  "generatedFromCommit": "2d84d21c",
+  "generatedAt": "2026-12-22T05:28:13.341Z",
+  "generatedFromCommit": "29729b8b",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
