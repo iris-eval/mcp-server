@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The security page shows the time from a filed bug to a released fix.** Time to close stops the clock when an issue closes, which is usually when its fix merges, before anyone can install it. Beside it, the page now shows the median and 75th percentile of days from a bug report to the earliest release a user can install with the fix in it: the date of the earliest `v*` tag with no hyphen (so no pre-release) that contains the merge commit of the pull request that closed the issue. Each bug closed in the window is counted once, as fixed and released, fixed but in no release yet, or with no linked fix, and the page shows all three counts. `npm run claims:generate:live` measures it into `.claims.json` under `maintenance.issues`, with `releasedFixMethod` saying how; `npm run claims:check` reads the committed figures and makes no network call.
+
 ### Fixed
 
+- **iris-eval.com holds less about a visitor, and its privacy page says exactly what.** The playground's per-request log line no longer carries the address hash; the hash appears only when an address goes over the rate limit, and only when it is salted. The privacy page now says the hash is keyed with a secret and that each count expires after one minute (it said one hour). The addresses the retired waitlist collected are no longer exported by any route on the public site; the operator's count remains.
 - **`no_tool_loop` finds a repeated call by its whole input (rule version 2).** It found it by the input's first 500 characters and its length, so two calls whose inputs agreed in both were one call made twice: six writes of six different contents to one file failed the run as a loop ([#1037](https://github.com/iris-eval/mcp-server/issues/1037)). A message still shows an input's first 500 characters.
   - **Behaviour change:** a run whose calls differ only past their inputs' 500th character, and that failed `no_tool_loop`, can pass. A comparison of a run judged before the change with one judged after answers `comparable: false`, because the rule's version changed.
+- **A `judgment` plugin that is not run leaves the verdict `unknown`, not `pass`.** An evaluation that may not call a paid provider does not run a judgment rule, and its row said there was nothing to judge, so a plugin declared `kind: "judgment"` took no part: one marked critical that failed every run gave the same verdict as no plugin. Its row now says it could not answer (`skipClass: "defeated"`), and since a judgment gates, the verdict is `unknown` with the plugin named ([plugins](docs/plugins.md#what-a-loaded-plugin-does)).
+  - **Behaviour change:** a deployment with a `judgment` plugin reads `unknown` where it read `pass`. `eval.onCriticalSkipped: "pass"` keeps the earlier verdict.
+- **The dashboard's `judge off` chip opens the steps to turn on the LLM judge in a panel.** The six steps (about 2,000 characters) were in its hover tooltip, which stood over 1,000 px tall. The tooltip now says the judge is off; selecting the chip opens a panel under it that scrolls, closes on Escape or a click elsewhere, and returns focus to the chip.
 
 ## [0.23.0] - 2026-12-20
 

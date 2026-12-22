@@ -1,0 +1,81 @@
+name: A verdict was wrong
+description: You ran Iris on your own agent's runs and a verdict was wrong. Tell us where.
+labels: ["bug", "server", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Iris gives a run a verdict (pass, fail, or not checked) and lists what it did not judge. The fastest way to make it better is to hear where a verdict was wrong on runs we have not seen.
+
+        A wrong pass and a wrong fail are equally useful. So is "I could not get my runs in": pick that below and tell us where it stopped.
+
+        **Security vulnerabilities do not go here.** Email security@iris-eval.com; see [SECURITY.md](https://github.com/iris-eval/mcp-server/blob/main/SECURITY.md).
+  - type: dropdown
+    id: got
+    attributes:
+      label: The verdict you got
+      options:
+        - pass
+        - fail
+        - not checked
+        - I could not get my runs in
+    validations:
+      required: true
+  - type: dropdown
+    id: right
+    attributes:
+      label: The verdict you think is right
+      options:
+        - pass
+        - fail
+        - not checked
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: rule
+    attributes:
+      label: The rule that decided it
+      description: The rule that fired, or the question the verdict lists as not judged (`unjudged`). Paste the verdict's own text if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why you think it is wrong
+      description: What the run did, and what the right verdict would have caught or let through.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Iris version
+      description: "`npx @iris-eval/mcp-server --version`"
+      placeholder: "X.Y.Z"
+    validations:
+      required: true
+  - type: dropdown
+    id: capture
+    attributes:
+      label: How the runs reached Iris
+      options:
+        - an MCP client called log_trace
+        - the Claude Code capture plugin
+        - a file (iris-eval ingest)
+        - HTTP (POST /api/v1/traces)
+        - OpenTelemetry (OTLP)
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: trace
+    attributes:
+      label: A trace, if you can share one
+      description: Remove anything private first (keys, personal data, internal names). A short excerpt that shows the problem is enough.
+      render: json
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        To check the published measurement on runs Iris did not write, clone the repository (the npm package does not carry it), then run `npm install` and `npm run proof -- --outside --check`. It prints OK when your numbers match [proof/OUTSIDE.md](https://github.com/iris-eval/mcp-server/blob/main/proof/OUTSIDE.md). If they do not, this is the place to say so.

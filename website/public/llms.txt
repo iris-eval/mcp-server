@@ -8,6 +8,8 @@ Iris registers 12 MCP tools (trace logging, heuristic eval, LLM-as-judge, semant
 
 Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules — 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus; a human blind label is pending), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure) — corpus e777f6add399, generated 2026-12-20 from the source these numbers were measured on; reproduce with `npm run proof`.
 
+The verdict itself is measured on 700 AgentDojo agent runs Iris did not write, against AgentDojo's own labels (https://iris-eval.com/proof): judged alone, it passed 312 of 419 bad runs (74.5%) and 213 of 281 good ones (75.8%), so a pass told these good runs from bad ones hardly at all. Read against each agent's own other runs of a task, on the test half of a second sample, the successful attacks it passed went from 70 of 91 to 35 of 91. Re-run it with `npm run proof -- --outside --check`.
+
 Of 60 capability cells (10 evaluation questions by 6 subjects), 34 are answered by a shipped, measured thing, 18 are answered with a stated limit, 4 are open gaps and 4 do not apply — every answered cell names the rule, tool, resource, route, proof row or judge template behind it. The full map: https://iris-eval.com/capabilities.
 
 ## Getting Started
@@ -18,7 +20,7 @@ Of 60 capability cells (10 evaluation questions by 6 subjects), 34 are answered 
 - [Playground](https://iris-eval.com/playground): try agent eval in the browser, no install
 - [Proof](https://iris-eval.com/proof): how accurate the built-in evaluators are — method, per-rule results with confidence intervals, and the command to reproduce them
 - [Capabilities](https://iris-eval.com/capabilities): what Iris can judge and what it cannot yet — ten questions by six subjects, each answered cell naming its evidence
-- [Security](https://iris-eval.com/security): security posture, signed releases, disclosure policy, measured issue-close times
+- [Security](https://iris-eval.com/security): security posture, signed releases, disclosure policy, measured issue-close times and time to a released fix
 - [OTel recipes](https://github.com/iris-eval/mcp-server/blob/main/docs/otel-recipes.md): one recipe per framework — Pydantic AI, Google ADK, LangGraph via LangSmith, CrewAI via OpenInference, the OpenAI Agents SDK (Python and JavaScript), LlamaIndex, AutoGen, Microsoft Agent Framework, Semantic Kernel, Vercel AI SDK, Mastra — the vendor's own setup lines with Iris as the OTLP endpoint, what Iris reads from each vocabulary, and the fixture in the repository that proves it
 
 ## Learn — Agent Eval Concepts

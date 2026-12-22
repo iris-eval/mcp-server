@@ -1,0 +1,40 @@
+name: Release surfaces
+
+# Every surface a release moves still agrees with what `npm install` gets
+# today: npm's `latest`, the image tags, the release page, the Official MCP
+# Registry, the live site (its version, and every count of rules and tools it
+# prints) and a fresh install's own --self-test. The release workflow's
+# verify-release job asks this once, on the day of a release; this run asks
+# it each morning after, because two of them drift with nothing released.
+# The site deploys from main, so it can describe a rule nobody can install
+# yet. And `npx` resolves dependency ranges fresh, so a dependency published
+# today can break an install of last week's release. A red run is one fact
+# about the released product: the row that disagrees, and what it read.
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  surfaces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+      - name: Every surface agrees with the version npm installs
+        env:
+          GH_TOKEN: ${{ github.token }}  # gh release view, read-only
+        run: node scripts/verify-release.mjs --latest

@@ -17,7 +17,11 @@
  *   F4 registry  the Official MCP Registry's `latest` is this version, isLatest true, and
  *                its MCPB entry names this release's bundle with that file's hash
  *   F5 site      iris-eval.com/.well-known/mcp.json says the version, and /llms.txt,
- *                /proof, /capabilities name it
+ *                /proof, /capabilities name it; and every count the site prints of
+ *                rules and tools, and the tools its manifest lists, are this
+ *                version's, read from the truth file at its tag (the site deploys
+ *                from main, so between releases it can describe what nobody can
+ *                install yet)
  *   F6 install   `npx -y <package>@<version> --self-test` passes in an empty directory
  *                with a scratch home
  *
@@ -25,6 +29,8 @@
  *   node scripts/verify-release.mjs                # the version in package.json
  *   node scripts/verify-release.mjs --version 0.13.0
  *   node scripts/verify-release.mjs --skip-install # F1–F5 only
+ *   node scripts/verify-release.mjs --latest       # the version npm's `latest` names
+ *                                                  # (release-surfaces.yml, daily)
  *
  * Every row prints ✓ or ✗ with what it read; the exit code is 1 if any row
  * is ✗. Nothing here writes anywhere but a temp directory for F6.
@@ -51,7 +57,17 @@ const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf-8'));
 const serverJson = JSON.parse(await readFile(resolve(root, 'server.json'), 'utf-8'));
 const claims = JSON.parse(await readFile(resolve(root, '.claims.json'), 'utf-8'));
 
-const version = flag('--version') ?? pkg.version;
+// --latest reads the version from npm, for the daily run between releases: there the
+// question is whether every surface still agrees with what `npm install` gets today.
+const version = args.includes('--latest')
+  ? (await getJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(pkg.name)}/dist-tags`)).latest
+  : (flag('--version') ?? pkg.version);
+// The version goes into command lines below (`npx <package>@<version>`), and on
+// Windows those run through a shell. Only a version string goes on: digits and
+// dots, with an optional pre-release tag of letters, digits, dots and hyphens.
+if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+  throw new Error(`not a version: ${JSON.stringify(version)}`);
+}
 const prerelease = !/^\d+\.\d+\.\d+$/.test(version);
 const distTag = prerelease ? 'next' : 'latest';
 const npmPackage = pkg.name; // @iris-eval/mcp-server
@@ -145,8 +161,9 @@ try {
 }
 
 // F5 — the live site
+let manifest = null;
 try {
-  const manifest = await getJson(`${site}/.well-known/mcp.json?rel=${version}`);
+  manifest = await getJson(`${site}/.well-known/mcp.json?rel=${version}`);
   const pages = [];
   for (const path of ['llms.txt', 'proof', 'capabilities']) {
     const res = await fetch(`${site}/${path}?rel=${version}`);
@@ -157,6 +174,40 @@ try {
   row('F5 site', ok, `.well-known/mcp.json = ${manifest.version}; ${pages.map(([p, hit]) => `/${p} ${hit ? 'names' : 'does not name'} ${version}`).join(', ')}`);
 } catch (err) {
   row('F5 site', false, `could not read the site: ${err.message}`);
+}
+
+// F5 counts — what the site counts is what this version installs. In November 2026 the
+// home page and /pricing said 28 rules while the installed 0.21.0 had 26: the site had
+// deployed main. The truth file at the version's tag is the released count; every count
+// the pages print must equal it, and each of the two must be printed at least once, so a
+// rewording that stops printing it fails here instead of passing unread.
+try {
+  const released = await getJson(`https://raw.githubusercontent.com/${repo}/v${version}/.claims.json`);
+  const counts = [
+    ['built-in rules', /(\d[\d,]*) built-in (?:eval )?rules/g, released.evalRules.builtInCount],
+    ['MCP tools', /(\d[\d,]*) MCP tools/g, released.mcpTools.count],
+  ];
+  const text = [];
+  for (const path of ['', 'llms.txt', 'pricing']) {
+    const res = await fetch(`${site}/${path}?rel=${version}`);
+    text.push(res.ok ? await res.text() : '');
+  }
+  const all = text.join('\n');
+  const read = counts.map(([name, re, want]) => {
+    const seen = [...all.matchAll(re)].map((m) => Number(m[1].replace(/,/g, '')));
+    return { name, want, seen, ok: seen.length > 0 && seen.every((n) => n === want) };
+  });
+  const listed = (manifest?.tools ?? []).map((t) => t.name).sort();
+  const shipped = [...released.mcpTools.names].sort();
+  const toolsOk = listed.length > 0 && listed.join(',') === shipped.join(',');
+  const ok = read.every((r) => r.ok) && toolsOk;
+  const said = read.map((r) => `${r.name} printed [${[...new Set(r.seen)].join(', ') || 'nowhere'}] (v${version}: ${r.want})`);
+  const extra = listed.filter((n) => !shipped.includes(n));
+  const gone = shipped.filter((n) => !listed.includes(n));
+  said.push(`manifest tools ${toolsOk ? `= v${version}'s ${shipped.length}` : `differ (not in v${version}: [${extra.join(', ')}]; missing: [${gone.join(', ')}])`}`);
+  row('F5 site counts', ok, said.join('; '));
+} catch (err) {
+  row('F5 site counts', false, `could not read the counts: ${err.message}`);
 }
 
 // F6 — a fresh install passes its own self-test

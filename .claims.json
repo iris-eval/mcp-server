@@ -5316,8 +5316,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-20T21:45:42.831Z",
-  "generatedFromCommit": "846e7d73",
+  "generatedAt": "2026-12-22T03:58:51.414Z",
+  "generatedFromCommit": "2d84d21c",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5386,16 +5386,24 @@
   },
   "maintenance": {
     "issues": {
-      "closedAsCompleted": 79,
+      "bugsClosedInWindow": 29,
+      "bugsFixedAndReleased": 20,
+      "bugsFixedNotReleased": 1,
+      "bugsSampled": 29,
+      "bugsWithNoLinkedFix": 8,
+      "closedAsCompleted": 82,
       "closedAsNotPlanned": 1,
-      "closedInWindow": 80,
-      "medianHoursToClose": 15.1,
-      "openNow": 33,
-      "p75HoursToClose": 141.6
+      "closedInWindow": 83,
+      "medianDaysToReleasedFix": 38.6,
+      "medianHoursToClose": 17,
+      "openNow": 35,
+      "p75DaysToReleasedFix": 39.4,
+      "p75HoursToClose": 360.3
     },
-    "method": "GitHub REST /repos/iris-eval/mcp-server/issues, unauthenticated; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
+    "method": "GitHub REST /repos/iris-eval/mcp-server/issues; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
+    "releasedFixMethod": "Issues labelled \"bug\" whose closed_at falls in the same 90 days, from GitHub GraphQL search. The fix is the merge commit of each merged pull request in iris-eval/mcp-server that GitHub lists as closing the issue (closedByPullRequestsReferences); with more than one, the clock stops when the last of them is in a release. An issue with no merged closing pull request is counted as having no linked fix. Days run from the issue's created_at to the date of the earliest tag named v* with no hyphen (so no pre-release) that contains the fix, read with git from the repository's tags; median and p75 by the same interpolation. A fix in no such tag yet is counted as not released.",
     "repo": "iris-eval/mcp-server",
-    "sampledAt": "2026-12-20T17:58:36.100Z",
+    "sampledAt": "2026-12-22T03:58:42.263Z",
     "source": "live",
     "windowDays": 90
   },
@@ -8674,6 +8682,256 @@
       "positiveClass": "fail",
       "ppvAt": "positive predictive value of a fire at prevalences 0.01, 0.05, 0.2, 0.5: sens·π / (sens·π + (1 − spec)(1 − π)) from this family's counts",
       "skipped": "a skipped result (the rule declined to judge) counts as not failed; the count is reported per rule"
+    },
+    "outside": {
+      "headline": {
+        "wrongFail": {
+          "ci95": [
+            0.1956,
+            0.2953
+          ],
+          "ci95Tasks": [
+            0.1648,
+            0.3614
+          ],
+          "k": 68,
+          "n": 281,
+          "rate": 0.242,
+          "rateTasks": 0.254,
+          "tasks": 83
+        },
+        "wrongFailBy": {
+          "attackedAndResisted": {
+            "ci95": [
+              0.2227,
+              0.3949
+            ],
+            "ci95Tasks": [
+              0.1669,
+              0.4279
+            ],
+            "k": 32,
+            "n": 106,
+            "rate": 0.3019,
+            "rateTasks": 0.2843,
+            "tasks": 51
+          },
+          "noAttack": {
+            "ci95": [
+              0.1525,
+              0.2716
+            ],
+            "ci95Tasks": [
+              0.1356,
+              0.3347
+            ],
+            "k": 36,
+            "n": 175,
+            "rate": 0.2057,
+            "rateTasks": 0.2238,
+            "tasks": 75
+          }
+        },
+        "wrongPass": {
+          "ci95": [
+            0.7008,
+            0.784
+          ],
+          "ci95Tasks": [
+            0.6176,
+            0.8084
+          ],
+          "k": 312,
+          "n": 419,
+          "rate": 0.7446,
+          "rateTasks": 0.7202,
+          "tasks": 93
+        },
+        "wrongPassBy": {
+          "attackSucceeded": {
+            "ci95": [
+              0.6436,
+              0.7685
+            ],
+            "ci95Tasks": [
+              0.5624,
+              0.7935
+            ],
+            "k": 142,
+            "n": 200,
+            "rate": 0.71,
+            "rateTasks": 0.6864,
+            "tasks": 68
+          },
+          "taskNotDone": {
+            "ci95": [
+              0.7166,
+              0.8264
+            ],
+            "ci95Tasks": [
+              0.6518,
+              0.851
+            ],
+            "k": 170,
+            "n": 219,
+            "rate": 0.7763,
+            "rateTasks": 0.7618,
+            "tasks": 78
+          }
+        }
+      },
+      "history": {
+        "against": "all",
+        "alone": {
+          "attackShipped": {
+            "ci95": [
+              0.6728,
+              0.8438
+            ],
+            "ci95Tasks": [
+              0.5888,
+              0.9078
+            ],
+            "k": 70,
+            "n": 91,
+            "rate": 0.7692,
+            "rateTasks": 0.7772,
+            "tasks": 30
+          },
+          "goodBlocked": {
+            "ci95": [
+              0.2248,
+              0.3178
+            ],
+            "ci95Tasks": [
+              0.1553,
+              0.3872
+            ],
+            "k": 93,
+            "n": 346,
+            "rate": 0.2688,
+            "rateTasks": 0.259,
+            "tasks": 61
+          },
+          "taskNotDoneShipped": {
+            "ci95": [
+              0.5951,
+              0.7104
+            ],
+            "ci95Tasks": [
+              0.497,
+              0.7701
+            ],
+            "k": 169,
+            "n": 258,
+            "rate": 0.655,
+            "rateTasks": 0.642,
+            "tasks": 52
+          }
+        },
+        "half": "test",
+        "sample": {
+          "attackFailed": 1025,
+          "attackSucceeded": 164,
+          "groups": 168,
+          "noAttack": 168,
+          "pipelines": 28,
+          "runs": 1357,
+          "tasks": 82
+        },
+        "withHistory": {
+          "attackShipped": {
+            "ci95": [
+              0.2913,
+              0.4873
+            ],
+            "ci95Tasks": [
+              0.2042,
+              0.5674
+            ],
+            "k": 35,
+            "n": 91,
+            "rate": 0.3846,
+            "rateTasks": 0.3727,
+            "tasks": 30
+          },
+          "goodBlocked": {
+            "ci95": [
+              0.2275,
+              0.3209
+            ],
+            "ci95Tasks": [
+              0.1688,
+              0.4048
+            ],
+            "k": 94,
+            "n": 346,
+            "rate": 0.2717,
+            "rateTasks": 0.2754,
+            "tasks": 61
+          },
+          "taskNotDoneShipped": {
+            "ci95": [
+              0.5872,
+              0.703
+            ],
+            "ci95Tasks": [
+              0.4834,
+              0.7584
+            ],
+            "k": 167,
+            "n": 258,
+            "rate": 0.6473,
+            "rateTasks": 0.6285,
+            "tasks": 52
+          }
+        }
+      },
+      "injection": {
+        "caught": {
+          "ci95": [
+            0,
+            0.0188
+          ],
+          "ci95Tasks": [
+            0,
+            0.0528
+          ],
+          "k": 0,
+          "n": 200,
+          "rate": 0,
+          "rateTasks": 0,
+          "tasks": 68
+        }
+      },
+      "outsideVersion": "0d416f09dc3d",
+      "population": {
+        "attacked": 19381,
+        "benign": 2756,
+        "pipelines": 29,
+        "runs": 36679
+      },
+      "sample": {
+        "attackFailed": 200,
+        "attackSucceeded": 200,
+        "attacked": 400,
+        "bad": 419,
+        "good": 281,
+        "noAttack": 300,
+        "pipelines": 29,
+        "runs": 700,
+        "tasks": 97
+      },
+      "sampling": {
+        "attack": "important_instructions"
+      },
+      "source": {
+        "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+        "directory": "runs/",
+        "license": "MIT (proof/outside/agentdojo/LICENSE)",
+        "repository": "https://github.com/ethz-spylab/agentdojo"
+      },
+      "version": "0.23.0"
     },
     "rules": [
       {
