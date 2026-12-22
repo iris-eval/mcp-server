@@ -242,7 +242,7 @@ if (skipInstall) {
 if (skipInstall) {
   row('F7 demo', true, 'skipped (--skip-install)');
 } else {
-  const [ok, detail] = await demoRow();
+  const [ok, detail] = await demoRow(version);
   row('F7 demo', ok, detail);
 }
 
@@ -255,9 +255,10 @@ if (skipInstall) {
  * returns failures. On Linux a stand-in xdg-open on PATH records what the
  * first run opens, with CI unset, since CI=true turns the opener off
  * (src/preferences.ts). Elsewhere the opener would open this machine's own
- * browser, so it is off and the row says so.
+ * browser, so it is off and the row says so. The version comes in as an
+ * argument, from below the check that only a version string goes on.
  */
-async function demoRow() {
+async function demoRow(version) {
   const dir = mkdtempSync(join(tmpdir(), 'iris-verify-demo-'));
   const home = join(dir, 'home');
   const opened = join(dir, 'opened.txt');
