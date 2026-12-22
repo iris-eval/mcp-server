@@ -2,13 +2,13 @@
 title: "The State of MCP Agent Observability (March 2026)"
 description: "A comprehensive analysis of the MCP agent observability landscape in 2026, covering market trends, security gaps, and eval approaches."
 date: 2026-03-14
-updated: 2026-10-08
+updated: 2026-12-22
 author: Ian Parent
 tags: [observability, mcp, agents, report, evaluation, cost-tracking]
 relatedPosts: [mcp-observability-specification, mcp-observability-is-the-new-apm, closing-the-eval-gap]
 ---
 
-> **Editor's note (2026-04):** This post was written when Iris framed itself as observability-first. Iris has since repositioned as "the agent eval standard for MCP" — scoring outputs, not just watching them. The market analysis below remains accurate; the framing of where Iris fits has sharpened. See [Closing the Eval Gap](/blog/closing-the-eval-gap) for the current thesis. *(2026-07: ecosystem adoption figures are now marked as reported rather than independently verified, and the original "first MCP-native" line was retired in favor of the standard positioning.)*
+> **Editor's note (updated 2026-12):** This post was written in March 2026, when Iris framed itself as observability-first, and its market analysis is as of then. Today you send Iris a run and ask for a verdict, and it answers: pass, fail, or not checked. What it checks is on [the home page](/). Ecosystem adoption figures below are marked as reported, not independently verified.
 
 > **Editor's note (2026-08):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap moved from a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise) to three tracks — Proof, Coverage and Reach — and hosted/team features are now explicitly *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
 
