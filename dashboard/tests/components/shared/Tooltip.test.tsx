@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Tooltip } from '../../../src/components/shared/Tooltip';
+import { Tooltip, fitLeft } from '../../../src/components/shared/Tooltip';
 
 beforeEach(() => {
   vi.useRealTimers();
@@ -132,5 +132,127 @@ describe('Tooltip', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(btn.getAttribute('aria-describedby')).toBeNull();
     });
+  });
+});
+
+describe('the tooltip keeps its text readable', () => {
+  const box = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, right: left + width, bottom: top + height, width, height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+
+  // Shows the tooltip of a trigger whose box is `rect`, the tooltip measuring `width` × `height`.
+  function showAt(rect: DOMRect, width: number, height: number, placement?: 'top' | 'bottom') {
+    render(
+      <div data-testid="pane" style={{ overflow: 'hidden', width: '64px' }}>
+        <Tooltip content="Not comparable yet: a run was left with checks undone." delayMs={10} placement={placement}>
+          <button>NOT FINISHED</button>
+        </Tooltip>
+      </div>,
+    );
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    (screen.getByRole('button').parentElement as HTMLElement).getBoundingClientRect = () => rect;
+    Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: width });
+    Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: height });
+    fireEvent.mouseEnter(screen.getByRole('button'));
+    act(() => {
+      vi.advanceTimersByTime(10);
+    });
+    return tip;
+  }
+
+  it('is as wide as its text, up to 280 px, not as narrow as the room its trigger leaves', () => {
+    render(
+      <Tooltip content="Not comparable yet: a run was left with checks undone for want of time.">
+        <button>NOT FINISHED</button>
+      </Tooltip>,
+    );
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    expect(tip.style.width).toBe('max-content');
+    // 280 px, or the viewport less 8 px a side when that is narrower (jsdom rewrites the calc()).
+    expect(tip.style.maxWidth).toMatch(/^min\(280px, .*100vw/);
+  });
+
+  it('is drawn outside every ancestor of its trigger, so none that clips can cut it off', () => {
+    render(
+      <div data-testid="pane" style={{ overflow: 'hidden' }}>
+        <Tooltip content="Expand sidebar">
+          <button>›</button>
+        </Tooltip>
+      </div>,
+    );
+    const tip = screen.getByRole('tooltip', { hidden: true });
+    expect(screen.getByTestId('pane').contains(tip)).toBe(false);
+    expect(tip.parentElement).toBe(document.body);
+    expect(tip.style.position).toBe('fixed');
+  });
+
+  it('is hidden from assistive technology until it shows', () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <Tooltip content="Helpful explanation" delayMs={10}>
+          <button>Trigger</button>
+        </Tooltip>,
+      );
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.mouseEnter(screen.getByRole('button'));
+      act(() => {
+        vi.advanceTimersByTime(10);
+      });
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Helpful explanation');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts centred when it fits, against the near edge, 8 px in, when it does not', () => {
+    expect(fitLeft(600, 280, 1024)).toBe(460);
+    expect(fitLeft(32, 150, 1024)).toBe(8);
+    expect(fitLeft(990, 280, 1024)).toBe(736);
+    expect(fitLeft(150, 400, 300)).toBe(8);
+  });
+
+  it('opens under its trigger, placed from the trigger box in the viewport', () => {
+    vi.useFakeTimers();
+    try {
+      // The Runs comparison's NOT FINISHED label: 96 px wide at x 297.
+      const tip = showAt(box(297, 230, 96, 20), 280, 60);
+      expect(tip.style.left).toBe('205px');
+      expect(tip.style.top).toBe('258px');
+      expect(tip.style.transform).toBe('translateY(0px)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens above its trigger when asked, or when the room below is short, and inside the right edge', () => {
+    vi.useFakeTimers();
+    try {
+      // The collapsed sidebar's footer button: placement top, 32 px from the left edge.
+      let tip = showAt(box(12, 700, 40, 40), 150, 30, 'top');
+      expect(tip.style.left).toBe('8px');
+      expect(tip.style.top).toBe('662px');
+      cleanup();
+      // Near the bottom right of a 1024 × 768 viewport: no room below, no room to the right.
+      tip = showAt(box(960, 720, 40, 20), 280, 60);
+      expect(tip.style.left).toBe('736px');
+      expect(tip.style.top).toBe('652px');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides on scroll, since it was placed from where the trigger was', () => {
+    vi.useFakeTimers();
+    try {
+      const tip = showAt(box(297, 230, 96, 20), 280, 60);
+      const btn = screen.getByRole('button');
+      expect(btn.getAttribute('aria-describedby')).toBe(tip.id);
+      act(() => {
+        fireEvent.scroll(window);
+      });
+      expect(btn.getAttribute('aria-describedby')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

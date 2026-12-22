@@ -3,18 +3,25 @@
  *
  * Renders a child trigger and a positioned tooltip popup. Shows on hover
  * (after a configurable delay), on keyboard focus, or on long-press
- * (touch). Hides on blur, mouse leave, and Escape.
+ * (touch). Hides on blur, mouse leave, Escape, and any scroll or resize.
  *
  * Accessibility:
- *   - Trigger gets aria-describedby pointing at the tooltip
- *   - Tooltip uses role="tooltip"
+ *   - Trigger gets aria-describedby pointing at the tooltip while it shows
+ *   - Tooltip uses role="tooltip", and is aria-hidden while it does not show
  *   - prefers-reduced-motion is respected (no fade animation)
  *   - Works for touch + keyboard, not just mouse
  *
- * Positioning is intentionally simple — bottom by default, flips to top
- * when near the viewport bottom edge. We don't need a full positioning
- * engine (popper/floating-ui) for one-line metric explanations; the
- * cost-of-a-dep tradeoff isn't worth it.
+ * Placement: the tooltip is drawn in a portal on document.body with fixed
+ * positioning, placed from the trigger's box when it shows, so no ancestor
+ * that clips its overflow cuts it off (the main pane scrolls; the collapsed
+ * sidebar is a 64 px rail). Below the trigger by default, above it when the
+ * room below is short; moved sideways to stay 8 px inside the viewport. We
+ * don't need a full positioning engine (popper/floating-ui) for short
+ * explanations; the cost-of-a-dep tradeoff isn't worth it.
+ *
+ * The box is as wide as its text, up to 280 px. Placed inside its trigger's
+ * wrapper with a maximum width but no width of its own, it took only the room
+ * the trigger left it: beside a short label about 75 px, a word or two a line.
  */
 import {
   cloneElement,
@@ -27,9 +34,12 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 const SHOW_DELAY_MS = 350;
 const FONT_OFFSET_PX = 8;
+const EDGE_MARGIN_PX = 8;
+const MIN_ROOM_BELOW_PX = 80;
 
 const styles = {
   wrapper: {
@@ -37,8 +47,12 @@ const styles = {
     display: 'inline-flex',
   } as const,
   tooltip: {
-    position: 'absolute',
-    zIndex: 50,
+    position: 'fixed',
+    left: 0,
+    top: 0,
+    // Above the welcome tour (130), the shortcuts overlay (120) and every
+    // dialog: a tooltip shown is the topmost thing on the page.
+    zIndex: 200,
     pointerEvents: 'none',
     background: 'var(--bg-tertiary)',
     color: 'var(--text-primary)',
@@ -48,31 +62,31 @@ const styles = {
     fontSize: 'var(--font-size-xs)',
     fontFamily: 'inherit',
     boxShadow: 'var(--shadow-md)',
-    maxWidth: '280px',
+    width: 'max-content',
+    maxWidth: `min(280px, calc(100vw - ${2 * EDGE_MARGIN_PX}px))`,
     whiteSpace: 'normal',
     lineHeight: 1.5,
     opacity: 0,
-    transform: 'translate(-50%, 4px)',
     transition: 'opacity var(--transition-fast), transform var(--transition-fast)',
-    left: '50%',
-    top: '100%',
-    marginTop: `${FONT_OFFSET_PX}px`,
   } as const,
   tooltipVisible: {
     opacity: 1,
-    transform: 'translate(-50%, 0)',
-  } as const,
-  tooltipTop: {
-    top: 'auto',
-    bottom: '100%',
-    marginTop: 0,
-    marginBottom: `${FONT_OFFSET_PX}px`,
-    transform: 'translate(-50%, -4px)',
-  } as const,
-  tooltipTopVisible: {
-    transform: 'translate(-50%, 0)',
   } as const,
 };
+
+/**
+ * Where a tooltip `width` wide, centred on `center`, starts so it sits
+ * inside the viewport with 8 px to spare: centred when it fits, against
+ * the near edge when it does not.
+ */
+export function fitLeft(center: number, width: number, viewportWidth: number): number {
+  const lo = EDGE_MARGIN_PX;
+  const hi = viewportWidth - EDGE_MARGIN_PX;
+  const start = center - width / 2;
+  if (start < lo || width > hi - lo) return lo;
+  if (start + width > hi) return Math.round(hi - width);
+  return Math.round(start);
+}
 
 interface TooltipProps {
   /** Tooltip text (kept short; one-line metric explanations). */
@@ -102,8 +116,9 @@ export function Tooltip({
   const id = useId();
   const tooltipId = `tt-${id.replace(/[:]/g, '')}`;
   const [open, setOpen] = useState(false);
-  const [resolvedPlacement, setResolvedPlacement] = useState<'top' | 'bottom'>(placement);
+  const [place, setPlace] = useState({ left: 0, top: 0, above: placement === 'top' });
   const wrapperRef = useRef<HTMLSpanElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
   const showTimer = useRef<number | null>(null);
   const reduced = prefersReducedMotion();
 
@@ -118,20 +133,26 @@ export function Tooltip({
     if (disabled) return;
     clearShow();
     showTimer.current = window.setTimeout(() => {
-      setOpen(true);
-      // After mount, check if the tooltip would clip the viewport bottom and
-      // flip to top if so.
-      if (placement === 'bottom' && wrapperRef.current) {
-        const rect = wrapperRef.current.getBoundingClientRect();
-        const remainingBelow = window.innerHeight - rect.bottom;
-        if (remainingBelow < 80) {
-          setResolvedPlacement('top');
-        } else {
-          setResolvedPlacement('bottom');
-        }
-      } else {
-        setResolvedPlacement(placement);
+      // Placed from the trigger's box while the tooltip is still hidden (it
+      // is laid out at opacity 0), and set in the same render that shows
+      // it, so it appears in place rather than sliding there.
+      const wrapper = wrapperRef.current;
+      if (wrapper) {
+        const rect = wrapper.getBoundingClientRect();
+        const width = tooltipRef.current?.offsetWidth ?? 0;
+        const height = tooltipRef.current?.offsetHeight ?? 0;
+        const roomBelow = window.innerHeight - rect.bottom;
+        const above =
+          placement === 'top' ||
+          roomBelow < Math.max(MIN_ROOM_BELOW_PX, height + FONT_OFFSET_PX + EDGE_MARGIN_PX);
+        const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+        setPlace({
+          left: fitLeft(rect.left + rect.width / 2, width, viewportWidth),
+          top: above ? rect.top - FONT_OFFSET_PX - height : rect.bottom + FONT_OFFSET_PX,
+          above,
+        });
       }
+      setOpen(true);
     }, reduced ? 0 : delayMs);
   }, [clearShow, delayMs, disabled, placement, reduced]);
 
@@ -142,14 +163,21 @@ export function Tooltip({
 
   useEffect(() => () => clearShow(), [clearShow]);
 
-  // ESC dismisses
+  // Escape dismisses; so does any scroll or resize, since the tooltip is
+  // placed once, from where the trigger was when it showed.
   useEffect(() => {
     if (!open) return;
-    const handler = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') hide();
     };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
   }, [open, hide]);
 
   if (!isValidElement(children)) {
@@ -184,22 +212,32 @@ export function Tooltip({
 
   const cloned = cloneElement(children as ReactElement, triggerProps);
 
+  const rise = open ? 0 : place.above ? -4 : 4;
   const tooltipStyle = {
     ...styles.tooltip,
-    ...(resolvedPlacement === 'top' ? styles.tooltipTop : {}),
     ...(open ? styles.tooltipVisible : {}),
-    ...(open && resolvedPlacement === 'top' ? styles.tooltipTopVisible : {}),
+    left: `${place.left}px`,
+    top: `${place.top}px`,
+    transform: `translateY(${rise}px)`,
     ...(reduced ? { transition: 'none' } : {}),
   };
 
   return (
     <span ref={wrapperRef} style={styles.wrapper}>
       {cloned}
-      {!disabled && (
-        <span id={tooltipId} role="tooltip" style={tooltipStyle}>
-          {content}
-        </span>
-      )}
+      {!disabled &&
+        createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            aria-hidden={open ? undefined : true}
+            style={tooltipStyle}
+          >
+            {content}
+          </span>,
+          document.body,
+        )}
     </span>
   );
 }
