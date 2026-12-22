@@ -71,8 +71,8 @@ const equivalenceSchema = z.looseObject({
   with_no_counterpart: z
     .looseObject({ lo: z.number(), hi: z.number() })
     .optional()
-    .describe('present when the runs pair and cases of either have no counterpart in the other: how far the interval reaches with each such case counted as a pair, at both ends it can come to'),
-  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ), as the runs stand, with the cases left unfinished counted the other way, and with the cases that have no counterpart counted as pairs at both ends'),
+    .describe('how far the interval reaches with each case that has no counterpart counted as a pair, at both ends'),
+  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ), as the runs stand, with the cases left unfinished counted the other way, and at with_no_counterpart'),
 });
 
 const coverageChangeSchema = z.looseObject({
@@ -118,8 +118,8 @@ export const compareRunsOutputSchema = z.looseObject({
       c: z.number().describe('failed before, passed after'),
       concordant: z.number(),
       pairs: z.number(),
-      no_counterpart_before: z.number().describe('cases of the first run with no counterpart in the second (no row with their case key, or no case key): in no pair'),
-      no_counterpart_after: z.number().describe('cases of the second run with no counterpart in the first: in no pair'),
+      no_counterpart_before: z.number().describe('cases of the first run in no pair: no case key, or one the second lacks'),
+      no_counterpart_after: z.number().describe('the same, of the second run'),
       p_value: z.number().describe('two-sided exact; worse and better read the one-sided tests'),
       significant: z.boolean(),
       fell: z

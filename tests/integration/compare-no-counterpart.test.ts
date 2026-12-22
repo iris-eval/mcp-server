@@ -142,7 +142,7 @@ describe('evaluate_runs says when the run it wrote holds part of its source', ()
     for (let i = 43; i <= 60; i++) await call(h, 'log_trace', { agent_name: 'deployer', run: 'D', case_key: `c${i}`, input: `Deploy region c${i}` });
     h.engine.registerRule('safety', bump);
     const r = evaluateRunsOutputSchema.parse(await call(h, 'evaluate_runs', { run: 'D' }));
-    expect(r).toMatchObject({ source_run: 'D', traces: 60, traces_in_run: 42, evaluated: 42 });
+    expect(r).toMatchObject({ source_run: 'D', traces: 60, evaluated: 42 });
     expect(r.failed).toHaveLength(18);
     expect(r.summary).toContain(`"${r.run}" holds a verdict on 42 of the 60 traces of "D", which is part of that run: the other 18 have no verdict in "${r.run}", so a comparison of the two pairs none of them.`);
   });
@@ -153,7 +153,7 @@ describe('evaluate_runs says when the run it wrote holds part of its source', ()
     h.engine.registerRule('safety', bump);
     for (let i = 41; i <= 60; i++) await log(h, 'C', `c${i}`, STUB);
     const r = evaluateRunsOutputSchema.parse(await call(h, 'evaluate_runs', { run: 'C' }));
-    expect(r).toMatchObject({ traces: 60, traces_in_run: 40, evaluated: 40, already_current: 20 });
+    expect(r).toMatchObject({ traces: 60, evaluated: 40, already_current: 20 });
     expect(r.summary).toContain(`"${r.run}" holds a verdict on 40 of the 60 traces of "C", which is part of that run: the other 20 have no verdict in "${r.run}"`);
     // "C" holds verdicts from two rulesets, so the comparison is forced; the 20 are counted, and nothing is called equivalent.
     const c = await compared(h, { before: 'C', after: r.run, equivalence_margin: 0.1, force: true });
@@ -165,16 +165,16 @@ describe('evaluate_runs says when the run it wrote holds part of its source', ()
     for (let i = 1; i <= 6; i++) await log(h, 'E', `c${i}`, good(i));
     h.engine.registerRule('safety', bump);
     const r = evaluateRunsOutputSchema.parse(await call(h, 'evaluate_runs', { run: 'E' }));
-    expect(r).toMatchObject({ traces: 6, traces_in_run: 6, evaluated: 6 });
+    expect(r).toMatchObject({ traces: 6, evaluated: 6 });
+    expect(r.run).not.toBe('E');
     expect(r.summary).not.toContain('which is part of that run');
   });
 
-  it('where nothing is scored again, the run to compare is the source itself, and no count is given', async () => {
+  it('where nothing is scored again, the run to compare is the source itself, and nothing more is said', async () => {
     const h = await harness();
     for (let i = 1; i <= 3; i++) await log(h, 'F', `c${i}`, good(i));
     const r = evaluateRunsOutputSchema.parse(await call(h, 'evaluate_runs', { run: 'F' }));
     expect(r).toMatchObject({ run: 'F', traces: 3, evaluated: 0, already_current: 3 });
-    expect(r).not.toHaveProperty('traces_in_run');
     expect(r.summary).not.toContain('which is part of that run');
   });
 });

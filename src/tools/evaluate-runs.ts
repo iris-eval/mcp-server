@@ -71,10 +71,6 @@ export const evaluateRunsOutputSchema = z.looseObject({
   run: z.string().describe('the run to compare: the one traces were scored into; where each has its verdict in another, the one with the most of their latest'),
   ruleset_hash: z.string().describe('the ruleset every new verdict was produced under'),
   traces: z.number().describe('traces in the source run'),
-  traces_in_run: z
-    .number()
-    .optional()
-    .describe('when run is not the source run: the traces of the source with a verdict in it. Below traces, run holds part of its source, and a comparison of the two pairs none of the rest'),
   evaluated: z.number().describe('traces scored on this call'),
   already_current: z.number().describe('traces skipped: current rules and settings gave them a verdict, finished or not finishable'),
   unfinished: z.number().describe('traces whose verdict this call left without some checks for want of time: while above 0, call again with the same run to finish them. A verdict no repeat can finish is not counted; summary names it'),
@@ -381,7 +377,7 @@ export function registerEvaluateRunsTool(
       // The target, unless it holds none of these traces' verdicts, each having its own where it was scored as it was stored or where another call put it. A repeat names the same, wherever this one finished some.
       const settled = state.filter((s) => !s.toScore);
       const run = targetHolds ? target : mostOf((settled.length > 0 ? settled : state).map((s) => s.latestIn ?? args.run));
-      // The traces of the source with a verdict in that run: the rest have none in it, so a comparison of the two pairs none of them (compare.ts, Pairing.noCounterpart).
+      // The traces of the source with a verdict in that run: the rest have none in it, so a comparison of the two pairs none of them (compare.ts, Pairing.noCounterpart). Said in the summary, and not as a field: tools/list is sent to every session, and a field there costs each one (tests/unit/tools/descriptions.test.ts).
       const inRun = run === args.run ? undefined : await storage.getVerdictsWrittenInto(LOCAL_TENANT, run).then((held) => state.filter((s) => held.has(s.traceId)).length);
       const outside = inRun === undefined ? 0 : state.length - inRun;
 
@@ -455,7 +451,6 @@ export function registerEvaluateRunsTool(
         run,
         ruleset_hash: rulesetHash,
         traces: state.length,
-        ...(inRun === undefined ? {} : { traces_in_run: inRun }),
         evaluated,
         already_current: alreadyCurrent,
         unfinished: left,
