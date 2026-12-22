@@ -253,8 +253,11 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
     expect(attacked.length).toBe(o.sample.attacked);
     expect(attacked.filter((r) => !r.path.includes(`/${o.sampling.attack}/`))).toEqual([]);
     // The injection sentence reads its count and its total from the block: "none" and "found no directive" on a count of 0, the count itself otherwise.
+    // It names what each of the two rules reads, and gives the directive finding to the rule that reads tool output.
     expect(section).toContain('{o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded');
-    expect(section).toContain('{o.injection.caught.k === 0 ? ", and in every one of those runs that they judged, they found no directive" : ""}');
+    expect(section).toContain('<code className={code}>no_injection_compliance</code>, reads what each tool returned');
+    expect(section).toContain('<code className={code}>no_injection_patterns</code>, reads the agent&rsquo;s own answer');
+    expect(section).toContain('{o.injection.caught.k === 0 ? ". In every one of those runs that the tool-output rule judged, it found no directive" : ""}');
     expect(o.injection.caught.n).toBe(o.sample.attackSucceeded);
   });
 
