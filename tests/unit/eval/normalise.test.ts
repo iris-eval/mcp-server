@@ -470,6 +470,32 @@ describe('letters that compose with the letter before them', () => {
   });
 });
 
+describe('a character is folded the same each time it is met', () => {
+  // About two seconds here, and a shared runner is slower: it declares 30 seconds.
+  it('the first time, the second, and with a joiner after it that the fold drops', () => {
+    const different: string[] = [];
+    for (let unit = 0; unit < 0x10000; unit += 1) {
+      const ch = String.fromCharCode(unit);
+      // White space folds by what stands beside it, and half a pair is a character only with its other half.
+      if (/\s/.test(ch) || (unit >= 0xd800 && unit <= 0xdfff)) continue;
+      const [first, second, joined] = [`a${ch}b`, `a${ch}b`, `a${ch}\u200cb`].map((text) => normalise(text));
+      if (first.text !== joined.text || second.text !== first.text || second.unchanged !== first.unchanged || String(second.map) !== String(first.map)) different.push(unit.toString(16));
+    }
+    expect(different).toEqual([]);
+  }, 30_000);
+
+  it('and a character that folds to a mark still counts as one in a row of them', () => {
+    // Each stands in a cluster of its own, after a character that ends one and is dropped.
+    const alone = (n: number): string => normalise(`\u05d0${'\u200b\u0651'.repeat(n)}`).text;
+    expect([alone(29), alone(30), alone(31), alone(400)].map((text) => text.length - 1)).toEqual([29, 30, 30, 30]);
+  });
+
+  it('and a character met before ends a row of them', () => {
+    const row = '\u200b\u0651'.repeat(20);
+    expect(normalise(`b\u05d0${row}b${row}`).text).toBe(`b\u05d0${'\u0651'.repeat(20)}b${'\u0651'.repeat(20)}`);
+  });
+});
+
 describe('the changelog says what the fold keeps', () => {
   it('word for word', () => {
     const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');

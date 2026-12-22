@@ -33,6 +33,7 @@ const REFUSED_METHODS: ReadonlySet<keyof IStorageAdapter> = new Set<keyof IStora
   'insertTraces',
   'insertSpan',
   'insertEvalResult',
+  'insertEvalResultAfter',
 ]);
 
 export class DemoIngestRefusedError extends Error {

@@ -104,6 +104,17 @@ describe('trace export', () => {
     expect(cell('run_id')).toBe('');
   });
 
+  it('counts a verdict finished in two steps once, and holds each of them in the JSON Lines record', () => {
+    const [left, other] = record.evals;
+    const step = { ...left, id: 'e3', provenance: { supersedes: 'e2', finishes: { evalId: 'e2', createdAt: '2026-09-28T10:00:01.000Z' } } } as unknown as EvalResult;
+    const last = { ...left, id: 'e4', provenance: { supersedes: 'e3', finishes: { evalId: 'e2', createdAt: '2026-09-28T10:00:01.000Z' } } } as unknown as EvalResult;
+    const finished = { ...record, evals: [last, step, left!, other!] };
+    const [row] = parseCsv(traceEncoder('csv').batch([finished]));
+    const cell = (name: string) => row![TRACE_COLUMNS.findIndex((c) => c.name === name)];
+    expect([cell('eval_count'), cell('latest_eval_id')]).toEqual(['2', 'e4']);
+    expect((JSON.parse(traceEncoder('jsonl').batch([finished])) as TraceRecord).evals.map((e) => e.id)).toEqual(['e4', 'e3', 'e2', 'e1']);
+  });
+
   it('JSON Lines: one record per line, the trace-detail shape, no BOM', () => {
     const enc = traceEncoder('jsonl');
     const text = enc.header + enc.batch([record, record]);

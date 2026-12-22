@@ -100,9 +100,95 @@ describe('the runs registry', () => {
     await store.insertTrace(LOCAL_TENANT, trace('t1', { run_id: 'r' }));
     await store.insertTrace(LOCAL_TENANT, trace('t2', { run_id: 'r' }));
 
-    const before = await store.getRunTraceEvaluationState(LOCAL_TENANT, 'r', 'hash-v2');
-    expect(before.map((s) => s.evaluatedUnderRuleset)).toEqual([false, false]);
-    expect(before.map((s) => s.traceId).sort()).toEqual(['t1', 't2']);
+    const before = await store.getRunTraceEvaluationState(LOCAL_TENANT, 'r', { rulesetHash: 'hash-v2', configHash: 'c', engineVersion: '0.23.0' });
+    expect(before).toEqual(['t1', 't2'].map((traceId) => ({ traceId, toScore: true, unfinished: [], standing: [], unfinishable: false })));
+  });
+
+  it('reports which verdicts of a ruleset were left unfinished, run by run, and none for a row stored before the mark', async () => {
+    const mark = (over: Partial<{ undone: number; whole: boolean; final: boolean }> = {}) => ({ undone: 2, whole: false, final: false, ...over });
+    let n = 0;
+    const verdict = (traceId: string, runId: string | undefined, unfinished?: ReturnType<typeof mark>, ruleset = 'v2', { config = 'c', release = '0.23.0' } = {}): Promise<void> =>
+      store.insertEvalResult(LOCAL_TENANT, {
+        id: `e${++n}`,
+        trace_id: traceId,
+        run_id: runId,
+        eval_type: 'all',
+        output_text: 'x',
+        score: 0,
+        passed: false,
+        // Text that reads like the mark is not one: a quote inside a string is stored escaped.
+        rule_results: [{ ruleName: 'shape', passed: false, score: 0, message: '"unfinished":{"undone":1,"whole":false,"final":false}', skipped: true, skipReason: 'the host was too busy to start a match', ...(unfinished ? { unfinished } : {}) }],
+        rules_evaluated: 0,
+        rules_skipped: 1,
+        insufficient_data: true,
+        created_at: new Date(Date.UTC(2026, 8, 1) + n * 1_000).toISOString(),
+        provenance: { irisVersion: release, rulesetHash: ruleset, configHash: config, thresholds: { default: 0.7 }, judgedAt: '2026-09-01T00:00:00Z' },
+      } as never);
+    for (const id of ['old', 'left', 'final', 'answered', 'two-runs', 'other-rules', 'other-settings', 'other-release', 'scored-since', 'back-again', 'whole-then', 'final-then', 'patch']) await store.insertTrace(LOCAL_TENANT, trace(id, { run_id: 'r' }));
+    await verdict('old', undefined);
+    await verdict('left', undefined, mark({ undone: 5, whole: true }));
+    await verdict('final', 'r+', mark({ whole: true, final: true }));
+    await verdict('answered', 'r+', mark());
+    await verdict('answered', 'r+');
+    // Finished in its own run since, and not in the run that re-scored it.
+    await verdict('two-runs', 'r+', mark());
+    await verdict('two-runs', undefined);
+    await verdict('other-rules', 'r+', mark(), 'v1');
+    // By the same rules under other settings, or in another minor version: nothing is added to them, and the trace is scored whole unless it has been since.
+    await verdict('other-settings', undefined, mark(), 'v2', { config: 'c0' });
+    await verdict('other-release', 'r+', mark(), 'v2', { release: '0.22.0' });
+    await verdict('scored-since', undefined, mark(), 'v2', { config: 'c0' });
+    await verdict('scored-since', 'r+');
+    await verdict('back-again', undefined, mark());
+    await verdict('back-again', 'r+', mark(), 'v2', { config: 'c0' });
+    // Every check made, under other settings: scored again all the same. By another patch: current, and one that was left is finished.
+    await verdict('whole-then', undefined, undefined, 'v2', { config: 'c0' });
+    await verdict('final-then', undefined, mark({ final: true }), 'v2', { config: 'c0' });
+    await verdict('final-then', 'r+');
+    await verdict('patch', undefined, mark(), 'v2', { release: '0.23.4' });
+
+    const state = new Map((await store.getRunTraceEvaluationState(LOCAL_TENANT, 'r', { rulesetHash: 'v2', configHash: 'c', engineVersion: '0.23.0' })).map(({ traceId, ...rest }) => [traceId, rest]));
+    const done = { toScore: false, unfinished: [], standing: [], unfinishable: false };
+    expect(state.get('old')).toEqual({ ...done, latestIn: null });
+    expect(state.get('left')).toEqual({ ...done, unfinished: [{ evalId: 'e2', runId: null, createdAt: expect.any(String), undone: 5, whole: true, final: false }], latestIn: null });
+    expect(state.get('final')).toEqual({ ...done, unfinishable: true, latestIn: 'r+' });
+    expect(state.get('answered')).toEqual({ ...done, latestIn: 'r+' });
+    expect(state.get('two-runs')).toMatchObject({ ...done, unfinished: [{ evalId: 'e6', runId: 'r+' }] });
+    expect(state.get('other-rules')).toEqual({ ...done, toScore: true, latestIn: 'r+' });
+    expect(state.get('other-settings')).toEqual({ ...done, toScore: true, standing: [{ evalId: 'e9', runId: null }], latestIn: null });
+    expect(state.get('other-release')).toEqual({ ...done, toScore: true, standing: [{ evalId: 'e10', runId: 'r+' }], latestIn: 'r+' });
+    expect(state.get('scored-since')).toEqual({ ...done, standing: [{ evalId: 'e11', runId: null }], latestIn: 'r+' });
+    // Its latest is not current, so it is scored whole; and the current one it has is finished where it stands.
+    expect(state.get('back-again')).toMatchObject({ toScore: true, unfinished: [{ evalId: 'e13', runId: null }], standing: [{ evalId: 'e14', runId: 'r+' }] });
+    expect(state.get('whole-then')).toEqual({ ...done, toScore: true, latestIn: null });
+    // What no repeat finishes is said of a current verdict, and this one has every check.
+    expect(state.get('final-then')).toEqual({ ...done, latestIn: 'r+' });
+    expect(state.get('patch')).toMatchObject({ ...done, unfinished: [{ evalId: 'e18', runId: null }] });
+    // And a comparison reads the same of each run's rows, with the run each trace was logged into.
+    const rows = new Map((await store.getRunResults(LOCAL_TENANT, 'r+')).map((r) => [r.traceId, [r.unfinished, r.traceRunId]]));
+    for (const [id, is] of [['final', 'final'], ['answered', undefined], ['two-runs', 'left'], ['other-rules', 'left']] as const) expect(rows.get(id)).toEqual([is, 'r']);
+    // What the run holds of each trace, and not what the trace's own run does.
+    const held = await store.getVerdictsWrittenInto(LOCAL_TENANT, 'r+');
+    expect([...held].map(([id, v]) => [id, v.evalId]).sort()).toEqual([['answered', 'e5'], ['back-again', 'e14'], ['final', 'e3'], ['final-then', 'e17'], ['other-release', 'e10'], ['other-rules', 'e8'], ['scored-since', 'e12'], ['two-runs', 'e6']]);
+    expect(held.get('other-release')!.under).toEqual({ rulesetHash: 'v2', configHash: 'c', engineVersion: '0.22.0' });
+    expect(await store.getVerdictsWrittenInto(LOCAL_TENANT, 'r')).toEqual(new Map());
+  });
+
+  it('stores a verdict only after the one it was made to follow, in the run it belongs to', async () => {
+    await store.insertTrace(LOCAL_TENANT, trace('t', { run_id: 'r' }));
+    const told: string[] = [];
+    store.onEvalResultInserted((_, result) => told.push(result.id));
+    const verdict = (id: string, day: number, run_id?: string) => ({ id, trace_id: 't', ...(run_id ? { run_id } : {}), eval_type: 'all' as const, output_text: 'x', score: 1, passed: true, rule_results: [], created_at: new Date(Date.UTC(2026, 8, day)).toISOString() });
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('a', 1), 'gone')).toEqual({ written: false, latest: null });
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('a', 1), null)).toEqual({ written: true });
+    // Another run's is not this one's.
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('b', 2, 'r+'), null)).toEqual({ written: true });
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('c', 3), 'a')).toEqual({ written: true });
+    // The trace's own run, named or not, is one place.
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('d', 4, 'r'), 'a')).toEqual({ written: false, latest: 'c' });
+    expect(await store.insertEvalResultAfter(LOCAL_TENANT, verdict('d', 4), null)).toEqual({ written: false, latest: 'c' });
+    expect((await store.getEvalsByTraceId(LOCAL_TENANT, 't')).map((e) => e.id)).toEqual(['c', 'b', 'a']);
+    expect(told).toEqual(['a', 'b', 'c']);
   });
 
   it('scopes every read to the tenant', async () => {

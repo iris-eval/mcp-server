@@ -24,6 +24,7 @@ import type { TenantId } from '../types/tenant.js';
 import { costContextOf } from './cost-basis.js';
 import { recordOfTrace } from './evidence.js';
 import type { JudgeRequest } from './llm-judge/budget.js';
+import type { TimeAllowance } from './deadline.js';
 import { CASE_HISTORY_WINDOW } from './case-history.js';
 
 export type IngestEvalType = EvalType | 'all';
@@ -45,6 +46,8 @@ export interface EvaluateStoredTraceOptions {
   createdAt?: string;
   /** The request this trace arrived in, when it carried several: the relevance judge's per-request cap counts across them. */
   judgeRequest?: JudgeRequest;
+  /** And the time its evaluations may spend on schemas, all of them together (schema-validator.ts, schemaTimeForRequest). */
+  requestSchemaTime?: TimeAllowance;
 }
 
 export interface StoredTraceEvaluation {
@@ -122,6 +125,7 @@ export async function evaluateStoredTrace(
     // The relevance judge charges the tenant that stored the trace, and counts this request's calls.
     tenantId,
     ...(options.judgeRequest ? { judgeRequest: options.judgeRequest } : {}),
+    ...(options.requestSchemaTime ? { requestSchemaTime: options.requestSchemaTime } : {}),
   };
   const omitted = options.evalType === undefined;
   const evalType = options.evalType ?? DEFAULT_EVAL_TYPE;

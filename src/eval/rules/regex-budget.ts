@@ -31,6 +31,7 @@
  * evaluation in custom.ts.
  */
 
+import { StartWaits } from '../start-waits.js';
 import { sandboxedRegexTest } from './regex-sandbox.js';
 
 /** Total match-execution time a candidate pattern may spend across all
@@ -80,17 +81,71 @@ function probeAlphabets(source: string): string[] {
 
 /**
  * Returns a human-readable reason when `source` shows superlinear
- * backtracking, or null when it looks safe to deploy.
+ * backtracking, null when it looks safe to deploy, or PROBE_NOT_RUN when the
+ * sandbox could not run one of the probe's matches. Its matches together wait
+ * for the worker as long as one may (start-waits.ts).
  */
-export function regexBacktrackingBudgetExceeded(source: string, flags = ''): string | null {
-  return probePattern(source, flags, () => PROBE_WALL_DEADLINE_MS) as string | null;
+export function regexBacktrackingBudgetExceeded(source: string, flags = ''): string | null | NoProbeAnswer {
+  return probePattern(source, flags, () => PROBE_WALL_DEADLINE_MS, new StartWaits());
 }
 
-/** The probe was stopped, or not begun, because its caller had no more time for it: no answer about the pattern. */
+/**
+ * No answer about the pattern: the probe was stopped, or not begun, because
+ * its caller had no more time for it.
+ */
 export const NO_TIME_TO_PROBE = Symbol('no time to probe');
 
-/** The same probe inside what is left of a caller's own time. */
-export function probePattern(source: string, flags: string, leftMs: () => number): string | null | typeof NO_TIME_TO_PROBE {
+/**
+ * No answer about the pattern, and none about the time its caller gave the
+ * probe: the sandbox did not run one of its matches, its worker not started
+ * on it in what was left of the waits (start-waits.ts), or the match threw.
+ */
+export const PROBE_NOT_RUN = Symbol('probe not run');
+
+/** The probe's answers that say nothing of the pattern. */
+export type NoProbeAnswer = typeof NO_TIME_TO_PROBE | typeof PROBE_NOT_RUN;
+
+/** The waits of the work running in inOneWait, if any. */
+let oneWait: StartWaits | undefined;
+
+/**
+ * Runs `work`, whose probes together wait for the sandbox's worker no longer
+ * than one match may (start-waits.ts): once that is spent, every probe after
+ * it ends at once with PROBE_NOT_RUN. A read of the stored rules runs in one
+ * (custom-rule-store.ts), so a read on a host that starts no match, or
+ * starts each one late, waits that long at most, whatever the file holds,
+ * and the checks it did not make are made at the next read.
+ */
+export function inOneWait<T>(work: () => T): T {
+  const outer = oneWait;
+  oneWait = new StartWaits();
+  try {
+    return work();
+  } finally {
+    oneWait = outer;
+  }
+}
+
+/**
+ * The same probe inside what is left of a caller's own time. A caller that
+ * meters the probe passes `charge`, and is charged for each match what it
+ * ran in the worker, or all it was given when the deadline stopped it: never
+ * the wait for the worker to be scheduled or started, which on a busy host
+ * is most of a match's wall time, unless the worker never started the match
+ * and the sandbox gave up on it. A rule's match at evaluation is charged the
+ * same way (custom.ts, runSandboxed). `waits` is what the caller's matches
+ * may wait for the worker in all; inside inOneWait, that work's waits stand
+ * in its place. A match the sandbox did not run ends the probe with
+ * PROBE_NOT_RUN: what the matches before it found is not enough to pass the
+ * pattern.
+ */
+export function probePattern(
+  source: string,
+  flags: string,
+  leftMs: () => number,
+  waits: StartWaits,
+  charge?: (ms: number) => void,
+): string | null | NoProbeAnswer {
   try {
     new RegExp(source, flags);
   } catch {
@@ -106,7 +161,11 @@ export function probePattern(source: string, flags: string, leftMs: () => number
       // worker-measured match duration, immune to scheduling noise.
       const wallMs = Math.min(PROBE_WALL_DEADLINE_MS, leftMs());
       if (wallMs < 1) return NO_TIME_TO_PROBE;
-      const outcome = sandboxedRegexTest(source, flags, payload, wallMs);
+      const asked = performance.now();
+      const outcome = sandboxedRegexTest(source, flags, payload, wallMs, oneWait ?? waits);
+      // A match the sandbox gave up on, its worker not started on it in the time it might wait, is charged that wait: no match ran.
+      charge?.(outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+      if (outcome.kind === 'not_started' || outcome.kind === 'error') return PROBE_NOT_RUN;
       if (outcome.kind === 'timeout' && wallMs < PROBE_SURE_MS) return NO_TIME_TO_PROBE;
       if (outcome.kind === 'match') spentMs += outcome.durationMs;
       const elapsed = Math.round(spentMs);

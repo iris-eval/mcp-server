@@ -28,6 +28,8 @@
 // Through the server, consent is IRIS_CITATION_ALLOW_FETCH=1 alone: a tool
 // argument can turn fetching off, never on (src/tools/operator-ceilings.ts).
 import { lookup as dnsLookupCb } from 'node:dns';
+import { LONG_HOST, longHostOf } from '../argument-readings.js';
+import { expandIpv6, ipv4FromHextets, mappedIpv4 } from '../../utils/ip-address.js';
 import { heldTimerMs } from '../../utils/timer.js';
 import { promisify } from 'node:util';
 
@@ -128,49 +130,9 @@ function stripIpv6Brackets(host: string): string {
     : host;
 }
 
-// Expand a compressed / embedded-IPv4 IPv6 literal to exactly 8 zero-padded
-// hextets. Returns null when `addr` is not a syntactically valid IPv6 literal.
-// Canonicalizing to full form makes prefix classification reliable regardless
-// of how the address was serialized (`::1`, `0:0:...:1`, `::ffff:a9fe:a9fe`).
-function expandIpv6(addr: string): string[] | null {
-  let a = addr.toLowerCase();
-  const zone = a.indexOf('%');
-  if (zone !== -1) a = a.slice(0, zone); // drop scope/zone id
-  // Fold a trailing embedded IPv4 (`::ffff:1.2.3.4`, `::1.2.3.4`) into two hextets.
-  const v4 = a.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const octets = [v4[2], v4[3], v4[4], v4[5]].map(Number);
-    if (octets.some((n) => n > 255)) return null;
-    const hi = octets[0] * 256 + octets[1];
-    const lo = octets[2] * 256 + octets[3];
-    a = `${v4[1]}${hi.toString(16)}:${lo.toString(16)}`;
-  }
-  const halves = a.split('::');
-  if (halves.length > 2) return null;
-  const head = halves[0] ? halves[0].split(':') : [];
-  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  let groups: string[];
-  if (halves.length === 2) {
-    const missing = 8 - head.length - tail.length;
-    if (missing < 0) return null;
-    groups = [...head, ...Array<string>(missing).fill('0'), ...tail];
-  } else {
-    groups = head;
-  }
-  if (groups.length !== 8) return null;
-  const out: string[] = [];
-  for (const g of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
-    out.push(g.padStart(4, '0'));
-  }
-  return out;
-}
-
-function ipv4FromHextets(h6: string, h7: string): string {
-  const hi = parseInt(h6, 16);
-  const lo = parseInt(h7, 16);
-  return `${Math.floor(hi / 256)}.${hi % 256}.${Math.floor(lo / 256)}.${lo % 256}`;
-}
+// An IPv6 literal is read in its full form, eight groups of four digits
+// (expandIpv6 in src/utils/ip-address.ts, which a policy's deny rule reads
+// a host by too), so a prefix is found however the address was written.
 
 // True when an IPv6 literal resolves to a range we refuse: unspecified,
 // loopback, link-local, unique-local, NAT64 local-use, or an embedded IPv4
@@ -223,7 +185,7 @@ function isBlockedIpv6(addr: string): boolean {
     return BLOCKED_IPV4.some((re) => re.test(client) || re.test(server));
   }
   // IPv4-mapped ::ffff:a.b.c.d  and  IPv4-compatible ::a.b.c.d (deprecated)
-  const mapped = g.slice(0, 5).every((h) => h === '0000') && g[5] === 'ffff';
+  const mapped = mappedIpv4(g) !== null;
   const compat = g.slice(0, 6).every((h) => h === '0000') && !(g[6] === '0000' && g[7] === '0000');
   if (mapped || compat) {
     const embedded = ipv4FromHextets(g[6], g[7]);
@@ -262,9 +224,19 @@ export function __setDnsLookupForTests(impl: DnsLookupAll | null): void {
   dnsLookupImpl = impl ?? ((host) => dnsLookupAll(host, { all: true }));
 }
 
+/**
+ * A host as an answer names it: whole, or, past the length a name can be, by
+ * its first 64 characters, an ellipsis and its length. The answer goes back
+ * to the caller, in each citation's resolve_error.
+ */
+function hostNamed(host: string): string {
+  return host.length > LONG_HOST ? `${host.slice(0, 64).replace(/[\ud800-\udbff]$/, '')}… (${host.length} characters)` : host;
+}
+
 export async function resolveAndCheckHost(host: string): Promise<void> {
+  const named = hostNamed(host);
   if (!isSafeHost(host)) {
-    throw new CitationResolveError(`Refusing SSRF-blocked host: ${host}`, 'ssrf', host);
+    throw new CitationResolveError(`Refusing SSRF-blocked host: ${named}`, 'ssrf', named);
   }
   // IP literals already passed isSafeHost — skip DNS (would just re-resolve to self).
   if (isIpv4(host) || isIpv6(host)) return;
@@ -274,23 +246,47 @@ export async function resolveAndCheckHost(host: string): Promise<void> {
     addresses = await dnsLookupImpl(host);
   } catch (err) {
     throw new CitationResolveError(
-      `DNS resolution failed for ${host}: ${err instanceof Error ? err.message : String(err)}`,
+      // The lookup's own error names the host again: past the length a name can be, once is enough.
+      `DNS resolution failed for ${named}: ${(err instanceof Error ? err.message : String(err)).split(host).join(named === host ? host : '…')}`,
       'ssrf',
-      host,
+      named,
     );
   }
   if (addresses.length === 0) {
-    throw new CitationResolveError(`DNS returned no addresses for ${host}`, 'ssrf', host);
+    throw new CitationResolveError(`DNS returned no addresses for ${named}`, 'ssrf', named);
   }
   for (const { address } of addresses) {
     if (!isSafeHost(address)) {
       throw new CitationResolveError(
-        `Refusing SSRF-blocked address ${address} (resolved from ${host})`,
+        `Refusing SSRF-blocked address ${address} (resolved from ${named})`,
         'ssrf',
-        host,
+        named,
       );
     }
   }
+}
+
+/**
+ * A host longer than a name in DNS can be, refused as its lookup would be,
+ * before any lookup: Node spells a name to ASCII again before it asks.
+ */
+function refuseLongName(host: string): never {
+  const named = hostNamed(host);
+  if (!isSafeHost(host)) throw new CitationResolveError(`Refusing SSRF-blocked host: ${named}`, 'ssrf', named);
+  throw new CitationResolveError(`DNS resolution failed for ${named}: longer than a name in DNS can be`, 'ssrf', named);
+}
+
+/**
+ * A redirect's Location as a URL of its own, where it names a host: as it is,
+ * or under this page's scheme where it begins with two slashes. Undefined
+ * where it keeps this page's host: a path, a query or a fragment, or this
+ * page's own scheme without two slashes after it.
+ */
+function hostNamedBy(location: string, protocol: string): string | undefined {
+  const bare = location.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+/, '');
+  const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(bare)?.[0].toLowerCase();
+  if (scheme === undefined) return /^[\\/]{2}/.test(bare) ? `${protocol}${bare}` : undefined;
+  return scheme === protocol && !/^[^:]*:[\\/]{2}/.test(bare) ? undefined : bare;
 }
 
 function matchesAllowlist(host: string, allowlist: readonly string[] | undefined): boolean {
@@ -361,7 +357,12 @@ async function fetchInTime(url: string, opts: ResolveOptions): Promise<ResolvedS
 async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number, signal: AbortSignal): Promise<ResolvedSource> {
   const maxBytes = opts.maxBytes ?? 5 * 1024 * 1024;
 
-  const parsed = new URL(url);
+  // A host the parser would spell again in time that grows with the square of
+  // its length is not given to it: no timeout ends a parse, and fetch() would
+  // parse the URL once more. Each such host is a name too long for any name
+  // server, refused below as its lookup would be, only sooner.
+  const long = longHostOf(url);
+  const parsed = long ?? new URL(url);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new CitationResolveError(
       `Refusing non-http(s) scheme: ${parsed.protocol}`,
@@ -374,11 +375,12 @@ async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number,
   // not list is itself a request leaving the machine.
   if (!matchesAllowlist(parsed.hostname, opts.domainAllowlist)) {
     throw new CitationResolveError(
-      `Host ${parsed.hostname} not in IRIS_CITATION_DOMAINS allowlist`,
+      `Host ${hostNamed(parsed.hostname)} not in IRIS_CITATION_DOMAINS allowlist`,
       'not_allowed_domain',
-      parsed.hostname,
+      hostNamed(parsed.hostname),
     );
   }
+  if (long !== undefined) refuseLongName(long.hostname);
   await resolveAndCheckHost(parsed.hostname);
 
   const res = await fetch(url, {
@@ -399,7 +401,10 @@ async function doFetch(url: string, opts: ResolveOptions, redirectsLeft: number,
     if (redirectsLeft <= 0) {
       throw new CitationResolveError(`Exceeded max redirects (${opts.maxRedirects ?? 3})`, 'redirect_loop');
     }
-    const next = new URL(loc, url).toString();
+    // A Location that names a long host of its own goes to the guard above
+    // as it is, before the parser resolves it against this page.
+    const named = hostNamedBy(loc, parsed.protocol);
+    const next = named !== undefined && longHostOf(named) !== undefined ? named : new URL(loc, url).toString();
     return doFetch(next, opts, redirectsLeft - 1, signal);
   }
 

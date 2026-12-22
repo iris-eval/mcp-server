@@ -25,7 +25,7 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/eval/rules/regex-sandbox.js')>();
   return {
     ...actual,
-    sandboxedRegexTest: (...args: Parameters<typeof actual.sandboxedRegexTest>) => (sandbox.dies ? { kind: 'error' as const } : actual.sandboxedRegexTest(...args)),
+    sandboxedRegexTest: (...args: Parameters<typeof actual.sandboxedRegexTest>) => (sandbox.dies ? { kind: 'error' as const, ranMs: 0.1 } : actual.sandboxedRegexTest(...args)),
   };
 });
 

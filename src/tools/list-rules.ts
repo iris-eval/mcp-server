@@ -43,7 +43,7 @@ export const listRulesOutputSchema = z.looseObject({
   total: z.number().int().describe('custom rules after the filters'),
   enabled_count: z.number().int().describe('of those, how many are enabled'),
   built_in: z.array(z.looseObject({ name: z.string() })).describe('the shipped roster, never filtered: name, category, description, weight, kind, mechanism, needs, question, classes, version, the EFFECTIVE critical flag with criticalSource, and proof (published precision, recall, intervals and ppvAt from https://iris-eval.com/proof; null where the proof is a conformance check)'),
-  quarantined: z.array(z.unknown()).describe('entries in the store this version could not validate; they do not fire and are never deleted by a deploy'),
+  quarantined: z.array(z.unknown()).describe('entries in the store this version could not validate; they do not fire. A deploy leaves them, except one with replace: true, which deletes those of its name once it has passed its checks; delete_rule deletes one by its id'),
   plugins: z.array(z.looseObject({ name: z.string() })).describe('rules loaded from eval.plugins: name, kind, mechanism, needs, version, critical, path and the pinned sha256'),
 });
 

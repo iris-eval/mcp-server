@@ -48,6 +48,7 @@ import {
   judgeBudgetFromEnv,
   maxCallsPerRequest,
   memoryJudgeSpendLedger,
+  judgeRequestsOf,
   newJudgeRequest,
   type BudgetToday,
   type JudgeBudgetEnvOptions,
@@ -162,15 +163,16 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
       if (problem !== null || provider === null || !options.apiKey) {
         return { ...base(), ...nothingSpent, ...agent, error: problem ?? 'the judge has no provider or key' };
       }
-      const request = scope.request ?? newJudgeRequest();
-      if (request.calls >= maxCalls) {
-        request.withheld += 1;
+      const requests = judgeRequestsOf(scope.request ?? newJudgeRequest());
+      const full = requests.find((r) => r.calls >= maxCalls);
+      if (full !== undefined) {
+        for (const r of requests) r.withheld += 1;
         return {
           ...base(),
           ...nothingSpent,
           ...agent,
           withheld: 'request_cap',
-          error: `this request already made ${request.calls} relevance judge call${request.calls === 1 ? '' : 's'}, the most one request may make (${MAX_CALLS_PER_REQUEST_VAR}=${maxCalls}), so this evaluation was not sent to the judge`,
+          error: `this request already made ${full.calls} relevance judge call${full.calls === 1 ? '' : 's'}, the most one request may make (${MAX_CALLS_PER_REQUEST_VAR}=${maxCalls}), so this evaluation was not sent to the judge`,
         };
       }
       // What leaves the machine: the ask and the answer, with what no_pii flags replaced unless the deployment opted out.
@@ -187,7 +189,7 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
         return { ...base(), ...nothingSpent, ...agent, withheld: 'daily_budget', error: reservation.reason };
       }
       const ticket = reservation?.ticket ?? null;
-      request.calls += 1;
+      for (const r of requests) r.calls += 1;
       try {
         const r = await evaluate({
           output: sent.output,
@@ -220,7 +222,7 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
       } catch (err) {
         // A refusal before the call spent nothing; any other failure may have been billed by the provider and is not known here.
         const refused = err instanceof CostCapError;
-        if (refused) request.calls -= 1; // refused before any call: it does not count against the request
+        if (refused) for (const r of requests) r.calls -= 1; // refused before any call: it does not count against the request
         if (ticket) {
           if (refused) budget.release(ticket);
           else budget.settle(ticket, null);

@@ -81,7 +81,7 @@ const SERVER_TRAJECTORY_FILE = 'src/eval/rules/trajectory.ts';
  * inputs the fold exists for.
  */
 const SERVER_TEXT_FILES: Array<[string, string[]]> = [
-  ['src/eval/text/normalise.ts', ['LATIN_ACCENTS', 'stripLatinAccents', 'MAX_MARKS_IN_A_ROW', 'MARK', 'INVISIBLE', 'KINDS_OF_PLANES', 'kindOf', 'kindsOfPlane', 'isMark', 'isInvisible', 'clusterHeld', 'NFKC_PIECE', 'JOINS_BACK', 'JOINED_AT_A_CUT', 'SIGN_E', 'SIGNS_E', 'inPairs', 'nfkc', 'isLowSurrogate', 'CONFUSABLES', 'PLAIN_TEXT', 'WHITESPACE_RUN', 'NO_JOINS', 'identity', 'graphemes', 'WHITESPACE', 'LINE_BREAK', 'normalise', 'wordReading', 'toRawSpan']],
+  ['src/eval/text/normalise.ts', ['LATIN_ACCENTS', 'stripLatinAccents', 'MAX_MARKS_IN_A_ROW', 'MARK', 'INVISIBLE', 'KINDS_OF_PLANES', 'kindOf', 'kindsOfPlane', 'isMark', 'isInvisible', 'clusterHeld', 'NFKC_PIECE', 'JOINS_BACK', 'JOINED_AT_A_CUT', 'SIGN_E', 'SIGNS_E', 'inPairs', 'nfkc', 'isLowSurrogate', 'CONFUSABLES', 'FOLDED', 'PLAIN_TEXT', 'WHITESPACE_RUN', 'NO_JOINS', 'identity', 'graphemes', 'WHITESPACE', 'LINE_BREAK', 'normalise', 'wordReading', 'toRawSpan']],
   ['src/eval/text/checksums.ts', ['luhn', 'cardNumber', 'iban', 'ssnStructure', 'ssnDigits']],
   /*
    * A structured output read as the text it carries (0.20.0). Every rule

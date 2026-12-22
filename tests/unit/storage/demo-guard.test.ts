@@ -31,6 +31,9 @@ describe('withDemoIngestGuard', () => {
           id: generateEvalId(), eval_type: 'safety', output_text: 'x', score: 1, passed: true, rule_results: [], 
         }),
       ).rejects.toBeInstanceOf(DemoIngestRefusedError);
+      await expect(
+        guarded.insertEvalResultAfter(LOCAL_TENANT, { id: generateEvalId(), trace_id: 't', eval_type: 'safety', output_text: 'x', score: 1, passed: true, rule_results: [] }, null),
+      ).rejects.toBeInstanceOf(DemoIngestRefusedError);
 
       const err = new DemoIngestRefusedError();
       expect(err.status).toBe(403);

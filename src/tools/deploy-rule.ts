@@ -12,12 +12,13 @@
  */
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CustomRuleStore } from '../custom-rule-store.js';
+import type { CustomRuleStore, ReplacedEntry } from '../custom-rule-store.js';
 import { RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../custom-rule-store.js';
 import type { EvalEngine } from '../eval/engine.js';
 import { builtInNameRefusal, isBuiltInRuleName } from '../eval/built-in-names.js';
 import { createCustomRule } from '../eval/rules/custom.js';
-import type { DeployedCustomRule } from '../types/custom-rule.js';
+import { nextTurn } from '../eval/deadline.js';
+import { schemaTimeForEvaluation } from '../eval/schema-validator.js';
 import type { CustomRuleDefinition, EvalType } from '../types/eval.js';
 import { LOCAL_TENANT, type TenantId } from '../types/tenant.js';
 import { strictInput, strictNested } from './strict-input.js';
@@ -26,78 +27,37 @@ import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { irisError } from './errors.js';
 import { carriesFence, FENCE_RECOVERY } from './untrusted.js';
+import { schemaTimeOfPost } from './post-time.js';
 
 const EvalTypeSchema = z.enum(['completeness', 'relevance', 'safety', 'cost', 'custom']);
 
-/**
- * A rule with this name is already deployed and the caller did not ask to
- * replace it. Carries the existing rule(s) so an HTTP surface can answer
- * 409 with them beside the same message the MCP tool returns as
- * IRIS_DUPLICATE_RULE (src/tools/errors.ts maps it by name).
- */
-export class DuplicateRuleNameError extends Error {
-  readonly existing: DeployedCustomRule[];
-
-  constructor(name: string, existing: DeployedCustomRule[]) {
-    const listed = existing
-      .map((r) => `${r.id} (eval_type ${r.evalType}, severity ${r.severity}, ${r.enabled ? 'enabled' : 'disabled'})`)
-      .join('; ');
-    super(
-      `A rule named "${name}" is already deployed: ${listed}. Deploying a second rule with the same name ` +
-        'would make both fire with indistinguishable rule_results. Pass replace: true to delete the existing rule ' +
-        'and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.',
-    );
-    this.name = 'DuplicateRuleNameError';
-    this.existing = existing;
-  }
-}
-
-/** One rule retired by a `replace: true` deploy. */
-export interface ReplacedRule {
-  id: string;
-  evalType: string;
-  severity: string;
-}
+/** One rule retired by a `replace: true` deploy: what the store deleted in its change (ReplacedEntry). */
+export type ReplacedRule = ReplacedEntry;
 
 /**
- * Same-name redeploy (#373). Two rules with one name both fire, and their
- * rule_results used to be indistinguishable — the same ruleName showing
- * PASS and FAIL in one response. Refuse by default; with replace:true,
- * retire the earlier rule(s) first so the name means one thing again. The
- * store keeps the audit trail either way.
- *
- * One function for both deploy surfaces — the `deploy_rule` tool and the
- * dashboard's `POST /api/v1/rules/custom` — so the semantics and the
- * wording cannot drift between them. Returns the rules it retired (empty
- * when the name was free); throws DuplicateRuleNameError when the name is
- * taken and `replace` is false. Nothing is deployed by this function.
+ * Once the deploy is made, what it deleted leaves the live engine: each id no
+ * enabled rule in the store holds now. A rule deleted from among the rules
+ * goes; so does an entry the deploy's own read had just put in quarantine,
+ * registered when it was last enforced. An entry in quarantine that shares
+ * its id with an enforced rule of another name leaves that rule registered.
  */
-export function retireSameNamedRules(
-  store: CustomRuleStore,
-  engine: EvalEngine,
-  tenantId: TenantId,
-  name: string,
-  replace: boolean,
-  user: string,
-): ReplacedRule[] {
-  const sameName = store.list(tenantId).filter((r) => r.name === name);
-  if (sameName.length === 0) return [];
-  if (!replace) throw new DuplicateRuleNameError(name, sameName);
-  const replaced: ReplacedRule[] = [];
-  for (const old of sameName) {
-    if (store.delete(tenantId, old.id, user)) {
-      engine.unregisterRule(old.id);
-      replaced.push({ id: old.id, evalType: old.evalType, severity: old.severity });
-    }
-  }
-  return replaced;
+export function unregisterReplaced(engine: EvalEngine, store: CustomRuleStore, tenantId: TenantId, replaced: readonly ReplacedRule[]): void {
+  if (replaced.length === 0) return;
+  const held = new Set(store.enabledRules(tenantId).map((r) => r.id));
+  for (const old of replaced) if (!held.has(old.id)) engine.unregisterRule(old.id);
 }
 
 /** The `warning` both deploy surfaces attach when a replace retired rules. */
 export function replacedRulesWarning(name: string, replaced: ReplacedRule[]): string {
+  if (!replaced.some((r) => r.quarantined)) {
+    return (
+      `Replaced ${replaced.length} previously deployed rule(s) named "${name}" ` +
+      `(${replaced.map((r) => r.id).join(', ')}); they no longer fire. Their audit rows are preserved.`
+    );
+  }
   return (
-    `Replaced ${replaced.length} previously deployed rule(s) named "${name}" ` +
-    `(${replaced.map((r) => r.id).join(', ')}); they no longer fire. Their audit rows are preserved.`
+    `Replaced ${replaced.length} rule(s) named "${name}" ` +
+    `(${replaced.map((r) => (r.quarantined ? `${r.id}, in quarantine` : r.id)).join('; ')}); none of them runs. Their audit rows are preserved.`
   );
 }
 
@@ -164,7 +124,7 @@ const inputSchema = {
   replace: z
     .boolean()
     .default(false)
-    .describe('true replaces a deployed rule of the same name (fresh id, audit kept); false (default) refuses'),
+    .describe('true replaces a deployed rule of the same name, or one stored in quarantine (fresh id, audit kept); false (default) refuses'),
 };
 
 /*
@@ -223,64 +183,77 @@ export function registerDeployRuleTool(
         openWorldHint: false,
       },
     },
-    guarded(async (args) => {
-      if (carriesFence(args)) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'The rule carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was deployed.', {
-          recovery: [FENCE_RECOVERY],
-          retryable: false,
+    guarded(async (args, extra) => {
+      /*
+       * A deploy compiles its rule's schema or probes its pattern before it
+       * stores the rule, and one POST may carry up to 100 deploys: each takes
+       * the thread in a turn of its own, as an evaluation does (deadline.ts,
+       * nextTurn), and the checks of one POST share its time (post-time.ts).
+       */
+      const post = schemaTimeOfPost(extra);
+      const endTurn = await nextTurn();
+      try {
+        if (carriesFence(args)) {
+          throw irisError('IRIS_INVALID_ARGUMENT', 'The rule carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was deployed.', {
+            recovery: [FENCE_RECOVERY],
+            retryable: false,
+          });
+        }
+        // A custom rule may not take the name of a rule Iris ships (eval/built-in-names.ts): the two would carry one name in every result.
+        if (isBuiltInRuleName(args.name)) {
+          throw irisError('IRIS_INVALID_ARGUMENT', `${builtInNameRefusal([args.name])} Nothing was deployed.`, {
+            field: 'name',
+            recovery: ['Deploy the rule under a name of its own: list_rules lists the rules Iris ships under built_in.'],
+            retryable: false,
+          });
+        }
+        const evalType = (args.eval_type ?? args.evalType) as EvalType;
+        const sourceMomentId = args.source_moment_id ?? args.sourceMomentId;
+
+        // Server overrides the inner definition's `name` so it always matches
+        // the user-facing rule name — same normalization the dashboard's
+        // deploy route applies. Also keeps the tool's 80-char cap authoritative
+        // (an unchecked definition.name used to reach the store and surface its
+        // ZodError as a raw 500).
+        const definition: CustomRuleDefinition = {
+          ...(args.definition as Omit<CustomRuleDefinition, 'name'> & { name?: string }),
+          name: args.name,
+        };
+
+        // Same-name redeploy (#373), as the dashboard's deploy route does it
+        // (DeployRuleInput.replace). The store throws, nothing deployed, when
+        // the name is taken and replace is false; `guarded` turns that into
+        // IRIS_DUPLICATE_RULE. With replace, it deletes what this rule
+        // replaces in the deploy's own change, once the rule has passed its checks.
+        // OSS: MCP tools operate under LOCAL_TENANT. See list-rules.ts for context.
+        const { rule, replaced } = customRuleStore.deployReplacing(LOCAL_TENANT, {
+          replace: args.replace,
+          name: args.name,
+          description: args.description,
+          evalType,
+          severity: args.severity,
+          definition,
+          sourceMomentId,
+          user: 'mcp',
+          ...(post ? { checkTime: schemaTimeForEvaluation(post) } : {}),
         });
-      }
-      // A custom rule may not take the name of a rule Iris ships (eval/built-in-names.ts): the two would carry one name in every result.
-      if (isBuiltInRuleName(args.name)) {
-        throw irisError('IRIS_INVALID_ARGUMENT', `${builtInNameRefusal([args.name])} Nothing was deployed.`, {
-          field: 'name',
-          recovery: ['Deploy the rule under a name of its own: list_rules lists the rules Iris ships under built_in.'],
-          retryable: false,
+
+        // Register with the live engine so the rule fires on the very next
+        // evaluate_output call — the "activates immediately for the running
+        // process" this description promises. Previously only the dashboard's
+        // deploy route did this; MCP deploys silently waited for a restart.
+        // Registered under its rule id so delete_rule can hot-remove it.
+        // Severity rides along: high/critical makes the rule hard-failing.
+        unregisterReplaced(evalEngine, customRuleStore, LOCAL_TENANT, replaced);
+        evalEngine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
+
+        return respond(deployRuleOutputSchema, {
+          rule,
+          ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(args.name, replaced) } : {}),
         });
+      } finally {
+        endTurn();
       }
-      const evalType = (args.eval_type ?? args.evalType) as EvalType;
-      const sourceMomentId = args.source_moment_id ?? args.sourceMomentId;
-
-      // Server overrides the inner definition's `name` so it always matches
-      // the user-facing rule name — same normalization the dashboard's
-      // deploy route applies. Also keeps the tool's 80-char cap authoritative
-      // (an unchecked definition.name used to reach the store and surface its
-      // ZodError as a raw 500).
-      const definition: CustomRuleDefinition = {
-        ...(args.definition as Omit<CustomRuleDefinition, 'name'> & { name?: string }),
-        name: args.name,
-      };
-
-      // Same-name redeploy (#373) — shared with the dashboard's deploy
-      // route; see retireSameNamedRules above. Throws (nothing deployed)
-      // when the name is taken and replace is false; `guarded` turns that
-      // into IRIS_DUPLICATE_RULE.
-      const replaced = retireSameNamedRules(customRuleStore, evalEngine, LOCAL_TENANT, args.name, args.replace, 'mcp');
-
-      // OSS: MCP tools operate under LOCAL_TENANT. See list-rules.ts for context.
-      const rule = customRuleStore.deploy(LOCAL_TENANT, {
-        replaces: replaced.map((r) => r.id),
-        name: args.name,
-        description: args.description,
-        evalType,
-        severity: args.severity,
-        definition,
-        sourceMomentId,
-        user: 'mcp',
-      });
-
-      // Register with the live engine so the rule fires on the very next
-      // evaluate_output call — the "activates immediately for the running
-      // process" this description promises. Previously only the dashboard's
-      // deploy route did this; MCP deploys silently waited for a restart.
-      // Registered under its rule id so delete_rule can hot-remove it.
-      // Severity rides along: high/critical makes the rule hard-failing.
-      evalEngine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
-
-      return respond(deployRuleOutputSchema, {
-        rule,
-        ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(args.name, replaced) } : {}),
-      });
     }),
   );
 }
