@@ -1699,7 +1699,7 @@
           "tool_outputs"
         ],
         "question": "grounded",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T09:19:20.231Z",
-  "generatedFromCommit": "b8ec4ca9",
+  "generatedAt": "2026-12-22T11:29:25.079Z",
+  "generatedFromCommit": "eb69e76b",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
