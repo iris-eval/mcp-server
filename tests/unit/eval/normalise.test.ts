@@ -197,6 +197,7 @@ describe('normalise — a character outside the Basic Multilingual Plane', () =>
     }
   });
 
+  // One to two seconds here, and a shared runner is slower: it declares 30 seconds.
   it('on generated text the map keeps its three properties: one entry a unit, never backwards, and plain words put back whole', () => {
     let seed = 20261112;
     const next = (): number => {
@@ -222,7 +223,7 @@ describe('normalise — a character outside the Basic Multilingual Plane', () =>
         if (words !== null) expect(words.map.length, JSON.stringify(s)).toBe(words.text.length + 1);
       }
     }
-  });
+  }, 30_000);
 });
 
 /*
@@ -274,6 +275,7 @@ describe('normalise — combining marks in a row', () => {
     expect(normalise(`${'\u0483'.repeat(30)}\u0591`).text).toBe('\u0483'.repeat(30));
   });
 
+  // One to two seconds here, and a shared runner is slower: it declares 30 seconds.
   it('every combining mark of every plane counts, and nothing else does', () => {
     const marks: string[] = [];
     const others: string[] = [];
@@ -301,7 +303,7 @@ describe('normalise — combining marks in a row', () => {
     const [one, thirty, thirtyOne] = [lines(1), lines(30), lines(31)];
     expect([one.length, thirty.length, thirtyOne.length]).toEqual([others.length, others.length, others.length]);
     expect(others.filter((_, i) => one[i] !== '\u05d0' && thirtyOne[i].length <= thirty[i].length).map(hex)).toEqual([]);
-  });
+  }, 30_000);
 
   it('a variation selector between two runs is dropped and takes no place in the count; a soft hyphen goes wherever it stands', () => {
     for (const between of ['\ufe0f', '\u{e0100}']) {

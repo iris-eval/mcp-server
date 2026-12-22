@@ -126,7 +126,7 @@ const openai = wrapOpenAI(new OpenAI(), { agentName: 'support-bot' });
 
 Wrap the provider client once and each model call becomes one OpenTelemetry GenAI span sent to the OTLP door, stored with its input, output, token usage and tool calls, and scored: capture that does not depend on the model calling a tool. `wrap_openai` / `wrap_anthropic` in the Python client; `wrapOpenAI`, `wrapAnthropic` and `irisMiddleware` for the Vercel AI SDK in `@iris-eval/sdk`. The Python wrappers are in `iris-eval` 0.2.0 and later on PyPI (`pip install iris-eval`); `@iris-eval/sdk` is built from source until its first npm release. Streams, the SDKs' stream helpers and tool calls are covered, the original client is not changed, and Iris being down never breaks a call — [packages/sdk/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/sdk/README.md), [packages/python/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/python/README.md#record-every-openai-and-anthropic-call).
 
-### Score every LangChain and LangGraph run
+### A verdict for each LangChain and LangGraph run
 
 ```python
 from iris_eval.langchain import IrisCallbackHandler
@@ -328,7 +328,7 @@ The container image, and the MCP directories that list Iris:
 | **Web Dashboard** | Dark-mode UI that lands on the failures, worst and newest first — trace visualization with full-text search over every trace's text, eval results, cost breakdowns, and a command palette (⌘K) that searches your own rules, traces, and evals. |
 | **Local-first** | Everything lives in SQLite on your disk. The self-hosted server needs no account or sign-up and sends no telemetry. Outbound HTTP happens only where you opt in: your own LLM-judge key, citation fetching, an OTel exporter you configure, or a webhook you set. |
 
-Where this is going next: [the capability map](https://iris-eval.com/capabilities) — every question Iris can be asked about every subject, with what it has and what it lacks — and [the three tracks](https://iris-eval.com/#roadmap).
+Where this is going next: [the capability map](https://iris-eval.com/capabilities) — every question Iris can be asked about every subject, with what it has and what it lacks — and [what each release changed](https://iris-eval.com/#roadmap).
 
 ### Measured, not claimed
 
