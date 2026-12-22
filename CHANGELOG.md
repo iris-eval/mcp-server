@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`no_tool_loop` reads past a poll (rule version 3).** It reads a run three ways: one call repeated past the allowance, a sequence of calls repeated in turn, and one target read again through several tools. In each, a repetition at a steady cadence is an agent waiting, and it is passed over. Each reading asked one repetition (the most repeated call, the longest sequence of a length, the most-read target), so where that one was a poll, a loop of the same kind behind it was not looked at: a run that polled a build six times and read one file five times in a burst passed. Each reading now passes over a poll and asks the next repetition.
+  - **Behaviour change:** a run sent as spans with start times can fail where it passed, or fail on another reading. Of 6,000 generated runs, 495 answer otherwise: 310 that passed now fail on the loop behind a poll, and 185 that failed now fail on an earlier reading (182 on a call repeated past the allowance, 3 on a repeated sequence). Without start times, or sent as tool calls, nothing is a poll and no answer differs; none of the 2,273 cases in `proof/corpus/` does. A comparison of a run judged before the change with one judged after answers `comparable: false`, because the rule's version changed.
+  - The search for a repeated sequence reads the run once for each length, where it began again at each place in the run. Held to one performance core, 500 distinct calls took 10.5 ms and take 0.57 ms, and one call polled 500 times took 21.7 ms and takes 1.0 ms. Of 25 runs timed, from 1 to 10,000 calls long, none takes more than 1.03 times as long as it did.
+
 ## [0.24.0] - 2026-12-22
 
 **An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again.** 0.24.0:

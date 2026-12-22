@@ -12,6 +12,8 @@
  * A cadence needs a clock, so every run here is given as spans with start
  * times: a tool_calls entry carries none, and nothing in it is ever a poll.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { noToolLoop, repeatedPastAllowance } from '../../../src/eval/rules/cost.js';
 import type { EvalContext } from '../../../src/types/eval.js';
@@ -204,5 +206,14 @@ describe('no_tool_loop — a run is counted before any places are listed', () =>
     const run = watched(keys);
     expect(repeatedPastAllowance(run.keys, counted(keys), 3)).toEqual([[4, 7, 10, 11, 12], [0, 2, 5, 8], [1, 3, 6, 9]]);
     expect(run.reads()).toBe(keys.length);
+  });
+});
+
+describe('the changelog says what no_tool_loop reads now and what it changes for a run', () => {
+  it('word for word', () => {
+    const changelog = readFileSync(resolve(__dirname, '..', '..', '..', 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(changelog).toContain(
+      "- **`no_tool_loop` reads past a poll (rule version 3).** It reads a run three ways: one call repeated past the allowance, a sequence of calls repeated in turn, and one target read again through several tools. In each, a repetition at a steady cadence is an agent waiting, and it is passed over. Each reading asked one repetition (the most repeated call, the longest sequence of a length, the most-read target), so where that one was a poll, a loop of the same kind behind it was not looked at: a run that polled a build six times and read one file five times in a burst passed. Each reading now passes over a poll and asks the next repetition.\n  - **Behaviour change:** a run sent as spans with start times can fail where it passed, or fail on another reading. Of 6,000 generated runs, 495 answer otherwise: 310 that passed now fail on the loop behind a poll, and 185 that failed now fail on an earlier reading (182 on a call repeated past the allowance, 3 on a repeated sequence). Without start times, or sent as tool calls, nothing is a poll and no answer differs; none of the 2,273 cases in `proof/corpus/` does. A comparison of a run judged before the change with one judged after answers `comparable: false`, because the rule's version changed.\n  - The search for a repeated sequence reads the run once for each length, where it began again at each place in the run. Held to one performance core, 500 distinct calls took 10.5 ms and take 0.57 ms, and one call polled 500 times took 21.7 ms and takes 1.0 ms. Of 25 runs timed, from 1 to 10,000 calls long, none takes more than 1.03 times as long as it did.",
+    );
   });
 });
