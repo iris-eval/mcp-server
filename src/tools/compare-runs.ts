@@ -68,7 +68,11 @@ const equivalenceSchema = z.looseObject({
   margin: z.number().describe('δ, a pass-rate difference'),
   margin_source: z.enum(['caller']).describe('always the margin the caller supplied'),
   interval: z.looseObject({ lo: z.number(), hi: z.number() }).describe('the 90% Newcombe interval on the difference, over every case (the paired method when the runs pair)'),
-  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ), as the runs stand and with the cases left unfinished counted the other way'),
+  with_no_counterpart: z
+    .looseObject({ lo: z.number(), hi: z.number() })
+    .optional()
+    .describe('present when the runs pair and cases of either have no counterpart in the other: how far the interval reaches with each such case counted as a pair, at both ends it can come to'),
+  holds: z.boolean().describe('the whole 90% interval lies inside (−δ, +δ), as the runs stand, with the cases left unfinished counted the other way, and with the cases that have no counterpart counted as pairs at both ends'),
 });
 
 const coverageChangeSchema = z.looseObject({
@@ -114,6 +118,8 @@ export const compareRunsOutputSchema = z.looseObject({
       c: z.number().describe('failed before, passed after'),
       concordant: z.number(),
       pairs: z.number(),
+      no_counterpart_before: z.number().describe('cases of the first run with no counterpart in the second (no row with their case key, or no case key): in no pair'),
+      no_counterpart_after: z.number().describe('cases of the second run with no counterpart in the first: in no pair'),
       p_value: z.number().describe('two-sided exact; worse and better read the one-sided tests'),
       significant: z.boolean(),
       fell: z
@@ -315,6 +321,8 @@ export async function compareStoredRuns(
           c: c.paired.c,
           concordant: c.paired.concordant,
           pairs: c.paired.pairs,
+          no_counterpart_before: c.paired.noCounterpartBefore,
+          no_counterpart_after: c.paired.noCounterpartAfter,
           p_value: c.paired.pValue,
           significant: c.paired.significant,
           fell: c.paired.fell ? { ...c.paired.fell } : null,
@@ -326,7 +334,13 @@ export async function compareStoredRuns(
     call: c.call,
     smallest_detectable: c.smallestDetectable,
     equivalent_within: c.equivalentWithin
-      ? { margin: c.equivalentWithin.margin, margin_source: c.equivalentWithin.marginSource, interval: { ...c.equivalentWithin.interval }, holds: c.equivalentWithin.holds }
+      ? {
+          margin: c.equivalentWithin.margin,
+          margin_source: c.equivalentWithin.marginSource,
+          interval: { ...c.equivalentWithin.interval },
+          ...(c.equivalentWithin.withNoCounterpart ? { with_no_counterpart: { ...c.equivalentWithin.withNoCounterpart } } : {}),
+          holds: c.equivalentWithin.holds,
+        }
       : null,
     coverage: { lost: c.coverage.lost.map(coverageChange), gained: c.coverage.gained.map(coverageChange) },
     critical_rises: c.criticalRises.map((r) => ({ rule: r.rule, before: r.before, after: r.after, new_on: r.newOn })),
