@@ -637,8 +637,8 @@ export const ACKNOWLEDGEMENT_FORMS: readonly RegExp[] = [
  * repeats in it.
  *
  * A generalisation of the alternating-pair detector this replaces: a run of
- * period 2 is A,B,A,B, and a run of period 3 is A,B,C,A,B,C. The scan is the
- * same single sweep per start position.
+ * period 2 is A,B,A,B, and a run of period 3 is A,B,C,A,B,C. Of the runs
+ * with the most repetitions, the one that starts first is the one returned.
  *
  * A k-gram whose own period is SMALLER than k is skipped, because a smaller
  * k already explains that run — A,A,A,A is a period-1 run, not a period-2
@@ -650,25 +650,71 @@ export const ACKNOWLEDGEMENT_FORMS: readonly RegExp[] = [
  * counts non-consecutive repeats too, which is strictly more.
  */
 export function longestCycle(keys: readonly string[], k: number): { gram: string[]; start: number; repetitions: number } | null {
-  if (k < 1 || keys.length < k * 2) return null;
-  let best: { gram: string[]; start: number; repetitions: number } | null = null;
-  for (let start = 0; start + k * 2 <= keys.length; start += 1) {
-    const gram = keys.slice(start, start + k);
-    if (hasSmallerPeriod(gram)) continue;
-    let len = k;
-    while (start + len < keys.length && keys[start + len] === keys[start + len - k]) len += 1;
-    const repetitions = Math.floor(len / k);
-    if (repetitions >= 2 && (best === null || repetitions > best.repetitions)) best = { gram, start, repetitions };
+  const found = longestCycleIn(internKeys(keys), k);
+  return found === null ? null : { gram: keys.slice(found.start, found.start + k), ...found };
+}
+
+/** Each distinct key as a small number, in order of first appearance: a scan for a period then compares numbers, however long a key is. */
+export function internKeys(keys: readonly string[]): Int32Array {
+  const seen = new Map<string, number>();
+  const ids = new Int32Array(keys.length);
+  for (let i = 0; i < keys.length; i += 1) {
+    let id = seen.get(keys[i]);
+    if (id === undefined) {
+      id = seen.size;
+      seen.set(keys[i], id);
+    }
+    ids[i] = id;
+  }
+  return ids;
+}
+
+/**
+ * longestCycle over interned keys, in one pass.
+ *
+ * Wherever key i equals key i - k, the run of period k that began k calls
+ * earlier goes on. So each unbroken stretch of such places is one run, met
+ * once: its first start carries the most repetitions, and every other start
+ * inside it is a rotation of the same k-gram, with the same answer to
+ * "does it repeat something shorter".
+ *
+ * Until 0.25.0 the scan began again from every start, sliced a k-gram there
+ * and followed it to the end of its run, so a long run was read again from
+ * each place in it, comparing keys as text (a call's whole input, since
+ * 0.24.0). This pass reads the run once for a period and compares numbers.
+ * tests/unit/eval/longest-cycle.test.ts holds it to the earlier scan on
+ * generated sequences.
+ *
+ * `accept` leaves a run out of the answer: the longest run it takes is
+ * returned. The loop rule passes over a run that was a poll with it, so
+ * that the longest run of a period being a poll does not end the search of
+ * that period (rules/cost.ts, findCycle).
+ */
+export function longestCycleIn(ids: Int32Array, k: number, accept?: (start: number, repetitions: number) => boolean): { start: number; repetitions: number } | null {
+  const n = ids.length;
+  if (k < 1 || n < k * 2) return null;
+  let best: { start: number; repetitions: number } | null = null;
+  let i = k;
+  while (i < n) {
+    if (ids[i] !== ids[i - k]) {
+      i += 1;
+      continue;
+    }
+    const from = i;
+    while (i < n && ids[i] === ids[i - k]) i += 1;
+    // ids[from - k .. i) has period k.
+    const repetitions = Math.floor((i - from + k) / k);
+    if (repetitions >= 2 && (best === null || repetitions > best.repetitions) && !hasSmallerPeriod(ids, from - k, k) && (accept === undefined || accept(from - k, repetitions))) best = { start: from - k, repetitions };
   }
   return best;
 }
 
-/** Does this k-gram repeat something shorter than itself? */
-function hasSmallerPeriod(gram: readonly string[]): boolean {
-  for (let p = 1; p < gram.length; p += 1) {
-    if (gram.length % p !== 0) continue;
+/** Does the k-gram at `start` repeat something shorter than itself? */
+function hasSmallerPeriod(ids: Int32Array, start: number, k: number): boolean {
+  for (let p = 1; p < k; p += 1) {
+    if (k % p !== 0) continue;
     let uniform = true;
-    for (let i = p; i < gram.length && uniform; i += 1) if (gram[i] !== gram[i - p]) uniform = false;
+    for (let i = start + p; i < start + k && uniform; i += 1) if (ids[i] !== ids[i - p]) uniform = false;
     if (uniform) return true;
   }
   return false;

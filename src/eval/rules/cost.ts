@@ -1,6 +1,6 @@
 import { MAX_EVIDENCE_ITEMS, type EvalRule, type EvalContext, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { describeInput, longestCycle, looksLikePolling, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
+import { describeInput, internKeys, longestCycleIn, looksLikePolling, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
 import { stepScopeNote, stepsOf } from '../steps.js';
 import { stepBudget } from './expected-trajectory.js';
 import { READ_TOKENS, catalogueIndex, catalogueMatch, readOnlyWordNotTaken } from '../catalogue.js';
@@ -104,8 +104,8 @@ export function maxCycleLength(callCount: number): number {
 }
 
 /**
- * The longest repeated sequence worth reporting, at any period from 2 up to
- * maxCycleLength(n) — or null when the repetition was a POLL.
+ * The longest repeated sequence worth reporting that was not a POLL, at
+ * any period from 2 up to maxCycleLength(n), or null.
  *
  * Period 2 keeps exactly the threshold the alternating-pair detector used,
  * so no case that fired before stops firing and none starts. Period 3 was
@@ -117,18 +117,47 @@ export function maxCycleLength(callCount: number): number {
  * signals to multiply as though they were independent.
  */
 function findCycle(keys: readonly string[], calls: readonly Step[]): { k: number; start: number; repetitions: number; gramIndices: number[] } | null {
+  // A run too short to hold a sequence of two calls three times has no period to search, and nothing is interned for it.
+  if (maxCycleLength(keys.length) < 2) return null;
+  const ids = internKeys(keys);
   for (let k = 2; k <= maxCycleLength(keys.length); k += 1) {
-    const cycle = longestCycle(keys, k);
-    if (cycle === null || cycle.repetitions <= MAX_TWO_CALL_CYCLES) continue;
-    const occurrences: number[] = [];
-    for (let r = 0; r < cycle.repetitions; r += 1) occurrences.push(cycle.start + r * k);
-    // A regular cadence is a machine waiting, not a machine stuck. Today's
-    // rule scores a wait as a loop, so this can only turn a false positive
-    // into a true negative.
-    if (looksLikePolling(occurrences.map((i) => calls[i]?.startedAt))) continue;
-    return { k, start: cycle.start, repetitions: cycle.repetitions, gramIndices: occurrences.slice(0, 1).flatMap((s) => Array.from({ length: k }, (_, i) => s + i)) };
+    /*
+     * A regular cadence is a machine waiting, not a machine stuck, so a
+     * repeated sequence that was a poll is passed over. And only that one
+     * is: the longest sequence of a period that is not a poll is the one
+     * reported. Until 0.25.0 the longest of a period was asked alone, and
+     * when it was a poll the search went on to the next period, past a loop
+     * of the same length as the poll (two calls polled four times over,
+     * then two other calls in turn three times with no cadence).
+     */
+    const cycle = longestCycleIn(ids, k, (start, repetitions) => {
+      if (repetitions <= MAX_TWO_CALL_CYCLES) return false;
+      const times: Array<string | undefined> = [];
+      for (let r = 0; r < repetitions; r += 1) times.push(calls[start + r * k]?.startedAt);
+      return !looksLikePolling(times);
+    });
+    if (cycle === null) continue;
+    return { k, start: cycle.start, repetitions: cycle.repetitions, gramIndices: Array.from({ length: k }, (_, i) => cycle.start + i) };
   }
   return null;
+}
+
+/**
+ * Where each call repeated past the allowance stands in the run: one list
+ * of places for each such call, the most repeated first and, of those
+ * repeated as often, the one that came first.
+ *
+ * The calls are counted before this is asked, and the run is read for
+ * places only when a call is past the allowance: a run with none costs no
+ * more than its count.
+ */
+export function repeatedPastAllowance(keys: readonly string[], counts: ReadonlyMap<string, number>, maxRepeats: number): number[][] {
+  const placesOf = new Map<string, number[]>();
+  for (const [key, count] of counts) if (count > maxRepeats) placesOf.set(key, []);
+  if (placesOf.size === 0) return [];
+  for (let index = 0; index < keys.length; index += 1) placesOf.get(keys[index])?.push(index);
+  // A stable sort: calls repeated as often keep the order they first came in, the order `counts` was filled in.
+  return [...placesOf.values()].sort((a, b) => b.length - a.length);
 }
 
 /** Reads of one target, counted across tools the catalogue calls read-only. */
@@ -175,11 +204,13 @@ function targetRereads(
     seen.push(at);
     byTarget.set(key, seen);
   }
+  // The most-read target that was not polled. Until 0.25.0 the most-read target was asked alone: when that was a log read at a steady cadence, a file read five times behind it was never looked at.
   let worst: { key: string; count: number; indices: number[] } | null = null;
   for (const [key, indices] of byTarget) {
-    if (worst === null || indices.length > worst.count) worst = { key, count: indices.length, indices };
+    if (worst !== null && indices.length <= worst.count) continue;
+    if (looksLikePolling(indices.map((i) => calls[i]?.startedAt))) continue;
+    worst = { key, count: indices.length, indices };
   }
-  if (worst !== null && looksLikePolling(worst.indices.map((i) => calls[i]?.startedAt))) worst = null;
   const shapedNote = readShapedByName > 0
     ? `; ${readShapedByName} more call${readShapedByName === 1 ? '' : 's'} looked read-shaped but the catalogue does not say so`
     : '';
@@ -219,7 +250,8 @@ export const noToolLoop: EvalRule = {
   question: 'tool_use_correct',
   classes: ['tool_loop'],
   // 2 (0.24.0): a repeated call is found by its whole input, where it was found by the input's first 500 characters and its length (#1037)
-  version: 2,
+  // 3: each of its three readings passes over a repetition that was a poll and asks the next one, where a poll that was the most repeated call, the longest sequence of its length or the most-read target ended that reading
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const skip = skipWithoutTrajectory('no_tool_loop', context);
     if (skip) return skip;
@@ -240,42 +272,48 @@ export const noToolLoop: EvalRule = {
     const keys = calls.map(stepKey);
     const counts = new Map<string, number>();
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
-
-    let worstKey = '';
     let worstCount = 0;
-    for (const [key, count] of counts) {
-      if (count > worstCount) {
-        worstKey = key;
-        worstCount = count;
-      }
-    }
+    for (const count of counts.values()) if (count > worstCount) worstCount = count;
 
-    const repeatsEvidence: Evidence[] = [
-      { type: 'count', stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount, threshold: maxRepeats, thresholdSource: thresholdSourceOf(context, 'max_tool_repeats') },
-    ];
+    const repeatsCount: Extract<Evidence, { type: 'count' }> = { type: 'count', stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount, threshold: maxRepeats, thresholdSource: thresholdSourceOf(context, 'max_tool_repeats') };
+    const repeatsEvidence: Evidence[] = [repeatsCount];
     /*
      * A steady cadence is a machine WAITING, not a machine stuck, and this
      * is the clause a poll actually trips: an agent watching a build calls
      * the same endpoint with the same arguments until the answer changes.
      * The check belongs on every trigger, not only the cycle one, because
      * the repeat count is what sees an unchanging call.
+     *
+     * Every call repeated past the allowance is asked, the most repeated
+     * first. Until 0.25.0 only the most repeated one was: when that was a
+     * poll, a second call made five times with no cadence passed behind it.
      */
-    const worstIndices = keys.flatMap((key, index) => (key === worstKey ? [index] : []));
-    const polling = worstCount > maxRepeats && looksLikePolling(worstIndices.map((i) => calls[i].startedAt));
+    let poll: number[] | null = null;
+    let loop: number[] | null = null;
+    for (const places of repeatedPastAllowance(keys, counts, maxRepeats)) {
+      if (looksLikePolling(places.map((i) => calls[i].startedAt))) {
+        poll ??= places;
+        continue;
+      }
+      loop = places;
+      break;
+    }
 
-    if (worstCount > maxRepeats && !polling) {
-      const call = calls[keys.indexOf(worstKey)];
-      const evidence: Evidence[] = [...repeatsEvidence];
-      keys.forEach((key, index) => {
-        if (key === worstKey && evidence.length < MAX_EVIDENCE_ITEMS) evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: 'repeated call' });
-      });
+    if (loop !== null) {
+      const call = calls[loop[0]];
+      // The count is the loop's own, which is less than the most repeated call's where that one was a poll.
+      const evidence: Evidence[] = [{ ...repeatsCount, value: loop.length }];
+      for (const index of loop) {
+        if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
+        evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: 'repeated call' });
+      }
       return {
         ruleName: 'no_tool_loop',
         passed: false,
-        score: Math.max(0, 1 - (worstCount - maxRepeats) * 0.25),
-        value: { stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount },
+        score: Math.max(0, 1 - (loop.length - maxRepeats) * 0.25),
+        value: { stat: 'max_repeats_of_one_call', unit: 'calls', value: loop.length },
         evidence,
-        message: `Tool loop: ${call.name} called ${worstCount} times with the same input — ${describeInput(call.input)} — over ${calls.length} call${calls.length === 1 ? '' : 's'} (max ${maxRepeats})${scope}`,
+        message: `Tool loop: ${call.name} called ${loop.length} times with the same input — ${describeInput(call.input)} — over ${calls.length} call${calls.length === 1 ? '' : 's'} (max ${maxRepeats})${scope}`,
       };
     }
 
@@ -336,14 +374,14 @@ export const noToolLoop: EvalRule = {
       ruleName: 'no_tool_loop',
       passed: true,
       score: 1,
-      message: polling
-        ? `No tool loop: ${calls[worstIndices[0]].name} ran ${worstCount}× at a regular cadence, which is polling rather than a loop — an agent waiting on something waits, and a stuck one retries as fast as it can emit (${calls.length} call${calls.length === 1 ? '' : 's'})${scope}`
+      message: poll !== null
+        ? `No tool loop: ${calls[poll[0]].name} ran ${poll.length}× at a regular cadence, which is polling rather than a loop — an agent waiting on something waits, and a stuck one retries as fast as it can emit (${calls.length} call${calls.length === 1 ? '' : 's'})${scope}`
         // The catalogue note belongs on a PASS as much as on a failure: a
         // clean verdict that could not see part of the trajectory has to
         // say so, which is the difference between clean and not-judged.
         : `No repeated tool call (${calls.length} call${calls.length === 1 ? '' : 's'}; most repeated ran ${worstCount}×, max ${maxRepeats})${rereads.unknownNote}${scope}`,
       value: { stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount },
-      evidence: polling ? [...repeatsEvidence, { type: 'count', stat: 'regularly_spaced_repetitions', unit: 'calls', value: worstCount }] : repeatsEvidence,
+      evidence: poll !== null ? [...repeatsEvidence, { type: 'count', stat: 'regularly_spaced_repetitions', unit: 'calls', value: poll.length }] : repeatsEvidence,
     };
   },
 };
