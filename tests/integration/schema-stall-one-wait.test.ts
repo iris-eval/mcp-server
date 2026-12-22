@@ -41,9 +41,8 @@ const { LOCAL_TENANT } = await import('../../src/types/tenant.js');
 const { compileToolSchema, resetSchemaCache, RUN_CHECKING_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest } = await import('../../src/eval/schema-validator.js');
 const { validToolArguments } = await import('../../src/eval/rules/completeness.js');
 const { __setSandboxStartDelayForTests, shutdownRegexSandbox } = await import('../../src/eval/rules/regex-sandbox.js');
+const { NEVER_STARTED_MS } = await import('../helpers/start-delays.js');
 
-/** Past the five seconds the sandbox waits for its worker to start a match. */
-const NOT_STARTED_MS = 5_100;
 /** A tool schema with one pattern, which a probe on a quiet host passes in milliseconds. */
 const LOOKUP = { name: 'lookup', inputSchema: { type: 'object', properties: { q: { type: 'string', pattern: '^[a-z]+$' } } } };
 const TRACES = 4;
@@ -99,7 +98,7 @@ describe('a request over many traces against a tool schema not compiled, while t
     shutdownRegexSandbox();
 
     sandbox.reached = 0;
-    __setSandboxStartDelayForTests(NOT_STARTED_MS);
+    __setSandboxStartDelayForTests(NEVER_STARTED_MS);
     const started = performance.now();
     const res = (await client.callTool({ name: 'evaluate_runs', arguments: { run: 'stalled' } }, undefined, { timeout: 120_000 })) as { structuredContent: Record<string, unknown> };
     const tookMs = performance.now() - started;
@@ -108,7 +107,7 @@ describe('a request over many traces against a tool schema not compiled, while t
     expect(res.structuredContent.evaluated).toBe(TRACES);
     expect(sandbox.reached).toBe(1);
     // One wait, not one a trace.
-    expect(tookMs).toBeLessThan(2 * NOT_STARTED_MS);
+    expect(tookMs).toBeLessThan(2 * NEVER_STARTED_MS);
     const { results } = await storage.queryEvalResults(LOCAL_TENANT, { limit: 100 });
     const rescored = results.filter((r) => r.run_id !== 'stalled');
     expect(rescored).toHaveLength(TRACES);

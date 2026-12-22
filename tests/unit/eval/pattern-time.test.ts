@@ -12,6 +12,7 @@ import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { TimeAllowance } from '../../../src/eval/deadline.js';
 import { RUN_CHECKING_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest, UNCOUNTED_PER_EVALUATION_MS } from '../../../src/eval/schema-validator.js';
 import type { EvalContext, RuleAnswer } from '../../../src/types/eval.js';
+import { NEVER_STARTED_MS } from '../../helpers/start-delays.js';
 
 const REQUEST_SPENT = 'the time one request may spend on schemas and patterns, shared by everything it checks, was spent';
 const EVALUATION_SPENT = 'the time one evaluation may spend on schemas and patterns was spent';
@@ -131,7 +132,7 @@ describe('the time a rule\'s pattern takes', () => {
   it('a match the sandbox could not run is charged its wait, so the patterns after it are not run on that time', () => {
     sandboxedRegexTest('a', '', 'a');
     // The worker not starting the match in five seconds: the sandbox gives up on it and stops the worker.
-    __setSandboxStartDelayForTests(5_100);
+    __setSandboxStartDelayForTests(NEVER_STARTED_MS);
     const time = new TimeAllowance(RUN_CHECKING_BUDGET_MS);
     const started = performance.now();
     expect(judge(HONEST, ON_TUESDAY, time).skipReason).toBe(`Regex evaluation skipped: the host was too busy to start a match, so the pattern was not run. ${NOT_JUDGED}`);

@@ -1,0 +1,10 @@
+{
+  "about": "The calibration table each release shipped: the version src/eval/published-calibration.ts holds at the release's tag. tests/unit/eval/calibration-history.test.ts checks that src/eval/calibration-history.ts keeps each one, and that the newest release CHANGELOG.md names has its line here, so a release adds its line. 0.19.0 has none: it stamped its corpus's version, not its table's.",
+  "releases": {
+    "0.20.0": "235c0aefb6fe",
+    "0.21.0": "235c0aefb6fe",
+    "0.22.0": "7adb2067442f",
+    "0.23.0": "7adb2067442f",
+    "0.24.0": "7adb2067442f"
+  }
+}

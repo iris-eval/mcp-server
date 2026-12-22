@@ -4287,9 +4287,10 @@ export class SqliteAdapter implements IStorageAdapter {
      * under eval.priorMode "per-class" read back under the per-output
      * default and could flip from fail to pass. calibration: the confidence
      * label is re-derived only under the calibration table it was given
-     * with; a row stamped under another table, or before the stamp existed,
-     * reads back with no label and a note saying why, instead of silently
-     * taking the label today's table would give.
+     * with, which this build carries for every table a release has shipped
+     * since 0.20.0; a row stamped under a table it does not carry, or before
+     * the stamp existed, reads back with no label and a note saying why,
+     * instead of silently taking the label today's table would give.
      */
     if (result.provenance) {
       const cfg = composeConfigOf(result.provenance);

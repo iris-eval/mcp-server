@@ -3,6 +3,7 @@
  * a busy machine cannot fail them. This holds the two properties they rely
  * on: waiting is not counted, and work is.
  */
+import { Worker } from 'node:worker_threads';
 import { describe, it, expect } from 'vitest';
 import { cpuMs, cpuMsAsync } from '../helpers/cpu-time.js';
 
@@ -22,6 +23,35 @@ describe('cpuMs', () => {
       }
     });
     expect(cpu).toBeGreaterThanOrEqual(50);
+  });
+
+  // A call is timed on its own thread: V8's helpers collect garbage beside a
+  // call over a large input, and their share grows with the heap
+  // (tests/helpers/cpu-time.ts). Here the main thread waits while a worker
+  // computes for 200 ms; the call's own time is the waiting, not the work.
+  it.skipIf(typeof process.threadCpuUsage !== 'function')('does not count work done on another thread', async () => {
+    const signal = new Int32Array(new SharedArrayBuffer(8));
+    const worker = new Worker(
+      `const { workerData } = require('node:worker_threads');
+       const s = new Int32Array(workerData);
+       Atomics.wait(s, 0, 0);
+       const end = performance.now() + 200;
+       while (performance.now() < end) {}
+       Atomics.store(s, 1, 1);
+       Atomics.notify(s, 1);`,
+      { eval: true, workerData: signal.buffer },
+    );
+    await new Promise((resolve) => worker.once('online', resolve));
+    const processBefore = process.cpuUsage();
+    const cpu = cpuMs(() => {
+      Atomics.store(signal, 0, 1);
+      Atomics.notify(signal, 0);
+      Atomics.wait(signal, 1, 0, 5_000);
+    });
+    const processUsed = process.cpuUsage(processBefore);
+    await worker.terminate();
+    expect(Atomics.load(signal, 1), 'the worker finished its work').toBe(1);
+    expect(cpu, `the process spent ${(processUsed.user + processUsed.system) / 1000} ms`).toBeLessThan(100);
   });
 
   it('cpuMsAsync does not count an await on a timer', async () => {

@@ -27,6 +27,7 @@ import { defaultConfig } from '../../src/config/defaults.js';
 import { __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { IrisConfig } from '../../src/types/config.js';
+import { NEVER_STARTED_MS } from '../helpers/start-delays.js';
 
 const at = new Date().toISOString();
 /** A pattern the probe refuses on a quiet host. */
@@ -34,8 +35,6 @@ const X = { id: 'rule-x', name: 'x', description: '', evalType: 'custom', severi
 const PASSES = { type: 'regex_match', config: { pattern: '^x$' } };
 /** A json_schema rule whose one pattern a probe on a quiet host passes. */
 const J = { id: 'rule-j', name: 'j', description: '', evalType: 'custom', severity: 'high', definition: { name: 'j', type: 'json_schema', config: { schema: { type: 'object', properties: { name: { type: 'string', pattern: '^[a-z]+$' } } } } }, enabled: true, createdAt: at, updatedAt: at, version: 1 };
-/** Past the five seconds the sandbox waits for its worker to start a match. */
-const NOT_STARTED_MS = 5_100;
 
 let dir: string;
 let rulesPath: string;
@@ -62,7 +61,7 @@ afterEach(async () => {
 
 /** The server booted, the file first read and the engine put in step with it, while the sandbox starts no match: `x` enforced, not judged, and registered. */
 function bootInAStall<T>(boot: () => T, engineOf: (booted: T) => EvalEngine, id = 'rule-x'): T {
-  __setSandboxStartDelayForTests(NOT_STARTED_MS);
+  __setSandboxStartDelayForTests(NEVER_STARTED_MS);
   let booted: T;
   try {
     booted = boot();

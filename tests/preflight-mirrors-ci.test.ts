@@ -1,7 +1,7 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CI_ONLY, NEXT_TYPES, REACHED_CAP, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
+import { CI_ONLY, NEXT_TYPES, REACHED_CAP, readersOf, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
 
 /*
  * `npm run preflight` is only worth running if it says what CI will say.
@@ -161,5 +161,57 @@ describe('the fast run picks the tests a change reaches, within a cap', () => {
 
   it('leaves out the folders that run under their own CI jobs', () => {
     expect(testsToRun(['tests/upgrade/x.test.ts', 'tests/stall/y.test.ts', 'tests/z.test.ts'], []).files).toEqual(['tests/z.test.ts']);
+  });
+
+  it('adds the tests that read a changed file as text, and says so', () => {
+    const r = testsToRun(['tests/a.test.ts'], ['website/page.tsx'], ['tests/reads-page.test.ts', 'tests/a.test.ts']);
+    expect(r.files).toEqual(['tests/a.test.ts', 'tests/reads-page.test.ts']);
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that read a changed file');
+  });
+
+  it('above the cap, still runs the tests that read a changed file, beside the branch\'s own', () => {
+    const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
+    const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts']);
+    expect(r.files).toEqual(['tests/mine.test.ts', 'tests/t3.test.ts']);
+    expect(r.why).toMatch(/and 1 more that read a changed file; CI runs the rest/);
+  });
+});
+
+describe('a test that reads a changed file as text is reached, though it imports nothing of it', () => {
+  const files = new Set(['website/src/app/page.tsx', 'docs/blog/001.md', 'tests/fixtures/run.json', 'CHANGELOG.md', 'src/x.ts']);
+  const exists = (p: string): boolean => files.has(p) || [...files].some((f) => f.startsWith(`${p}/`));
+  const reach = (changed: string[], text: string, test = 'tests/unit/t.test.ts'): boolean => readersOf(changed, [test], () => text, exists).length === 1;
+
+  it('names the file from the root', () => {
+    expect(reach(['website/src/app/page.tsx'], "const page = read('website/src/app/page.tsx');")).toBe(true);
+  });
+
+  it('names it from its own folder', () => {
+    expect(reach(['tests/fixtures/run.json'], 'readFileSync(resolve(__dirname, "../fixtures/run.json"))')).toBe(true);
+    expect(reach(['src/x.ts'], 'readFileSync(resolve(__dirname, `../../src/x.ts`))')).toBe(true);
+  });
+
+  it('names a root file with no folder, or a folder it walks', () => {
+    expect(reach(['CHANGELOG.md'], "read('CHANGELOG.md')")).toBe(true);
+    expect(reach(['docs/blog/001.md'], "readdirSync(join(root, 'docs/blog'))")).toBe(true);
+  });
+
+  it('names a file the change deletes', () => {
+    expect(reach(['website/src/app/gone.tsx'], "read('website/src/app/gone.tsx')")).toBe(true);
+  });
+
+  it('is not reached by a file it does not name, a word that is not a path, or a path it builds from parts', () => {
+    expect(reach(['website/src/app/page.tsx'], "read('website/src/app/other.tsx')")).toBe(false);
+    expect(reach(['src/x.ts'], "expect(x).toBe('utf8')")).toBe(false);
+    expect(reach(['website/src/app/page.tsx'], "read(join('website', 'src', 'app', 'page.tsx'))")).toBe(false);
+  });
+
+  it('on this repository, a change to the proof page reaches the test that holds its sentences', () => {
+    const root = resolve(__dirname, '..');
+    const suite = readdirSync(join(root, 'tests'), { recursive: true, encoding: 'utf8' })
+      .map((f) => `tests/${f.replaceAll('\\', '/')}`)
+      .filter((f) => f.endsWith('.test.ts'));
+    const readers = readersOf(['website/src/app/proof/page.tsx'], suite, (t: string) => readFileSync(join(root, t), 'utf8'), (p: string) => existsSync(join(root, p)));
+    expect(readers).toContain('tests/site-says-what-the-code-does.test.ts');
   });
 });

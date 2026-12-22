@@ -8,6 +8,7 @@
  * it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NEVER_STARTED_MS } from '../../helpers/start-delays.js';
 
 /** How many matches reached the sandbox; and, when a row sets it, how long each runs there before it answers. */
 const sandbox = vi.hoisted(() => ({ reached: 0, runsMs: undefined as number | undefined }));
@@ -32,8 +33,6 @@ import { compileToolSchema, MAX_PATTERNS_PER_SCHEMA, resetSchemaCache, schemaTim
 import { validToolArguments } from '../../../src/eval/rules/completeness.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 
-/** Past the five seconds the sandbox waits for its worker to start a match: it gives the match up, and none of it runs. */
-const NOT_STARTED_MS = 5_100;
 
 /** A schema with one pattern, which a probe on a quiet host passes in milliseconds. Each test names its own field: what is kept of a schema is kept for the process. */
 const schemaWithPattern = (field: string): Record<string, unknown> => ({ type: 'object', required: [field], properties: { [field]: { type: 'string', pattern: '^[a-z]+$' } } });
@@ -61,7 +60,7 @@ describe('a schema with a pattern the sandbox could not probe', () => {
   it("valid_tool_arguments leaves the tool's calls unchecked while the sandbox runs no match, and checks them after", () => {
     const tools = [{ name: 'find', inputSchema: schemaWithPattern('q') }];
     const run = () => validToolArguments.evaluate({ output: 'done', tools, toolCalls: [{ tool_name: 'find', input: { q: 'x' }, output: 'ok' }] } as never);
-    const during = whileStartDelayed(NOT_STARTED_MS, run);
+    const during = whileStartDelayed(NEVER_STARTED_MS, run);
     expect(during).toMatchObject({ skipped: true, skipClass: 'defeated', configInvalid: false });
     expect(during.skipReason).toBe('no call could be checked: find (the time one evaluation may spend on schemas was spent)');
     const after = run();
@@ -73,7 +72,7 @@ describe('a schema with a pattern the sandbox could not probe', () => {
   it('a json_schema rule does not judge the output while the sandbox runs no match, and judges it after', () => {
     const rule = createCustomRule({ name: 'shape', type: 'json_schema', config: { schema: schemaWithPattern('name') } });
     const judge = (output: string) => rule.evaluate({ output, schemaTime: schemaTimeForEvaluation() } as never);
-    expect(whileStartDelayed(NOT_STARTED_MS, () => judge('{"name":"ada"}'))).toMatchObject({ skipped: true, skipClass: 'defeated', message: 'Output shape not judged' });
+    expect(whileStartDelayed(NEVER_STARTED_MS, () => judge('{"name":"ada"}'))).toMatchObject({ skipped: true, skipClass: 'defeated', message: 'Output shape not judged' });
     expect(judge('{"name":"ada"}')).toMatchObject({ passed: true, message: 'Output matches the configured JSON Schema' });
     expect(judge('{"name":"Ada 1"}')).toMatchObject({ passed: false, message: 'Output does not match the configured JSON Schema: /name pattern' });
   }, 30_000);
