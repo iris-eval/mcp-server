@@ -104,7 +104,7 @@ const flakyCases: View = async (storage, tenantId, q) => {
 
 const unjudgedQuestions: View = async (storage, tenantId, q) => {
   const since = sinceOf(q.period);
-  const { results, total } = await storage.queryEvalResults(tenantId, { ...(since ? { since } : {}), limit: UNJUDGED_SCAN_CAP, offset: 0 });
+  const { results, total } = await storage.countedEvalResults(tenantId, since, UNJUDGED_SCAN_CAP);
   const tally = new Map<string, { unjudged: number; judged: number; notApplicable: number; reasons: Map<string, number> }>();
   for (const result of results) {
     const coverage = result.coverage ?? deriveCoverage(result.rule_results);

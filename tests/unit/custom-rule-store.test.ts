@@ -36,8 +36,8 @@ describe('createCustomRuleStore (single-tenant / OSS)', () => {
       ['regex_match', {}, /requires config.pattern/],
       ['regex_match', { pattern: '(' }, /Invalid regex syntax/],
       ['regex_match', { pattern: '(a+)+$' }, /catastrophic backtracking/],
-      ['json_schema', { schema: { $async: true, type: 'object' } }, /config\.schema was not compiled: the inputSchema is marked \$async/],
-      ['json_schema', { schema: { $schema: '#/definitions/x', definitions: { x: { $async: true, type: 'string' } }, type: 'object' } }, /config\.schema was not compiled: the inputSchema's \$schema is \\"#\/definitions\/x\\"/],
+      ['json_schema', { schema: { $async: true, type: 'object' } }, /config\.schema was not compiled: the rule's schema is marked \$async/],
+      ['json_schema', { schema: { $schema: '#/definitions/x', definitions: { x: { $async: true, type: 'string' } }, type: 'object' } }, /config\.schema was not compiled: the rule's schema's \$schema is \\"#\/definitions\/x\\"/],
     ];
 
     for (const [type, config, expected] of cases) {

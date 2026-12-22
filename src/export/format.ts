@@ -31,7 +31,7 @@
  */
 import type { EvalResult } from '../types/eval.js';
 import type { TraceRecord } from '../types/query.js';
-import { verdictOfRecord } from '../eval/of-record.js';
+import { eachOnce, verdictOfRecord } from '../eval/of-record.js';
 
 export const EXPORT_FORMATS = ['csv', 'jsonl'] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -91,7 +91,7 @@ export const TRACE_COLUMNS: ReadonlyArray<Column<TraceRecord>> = [
   { name: 'tool_call_count', value: (r) => r.trace.tool_calls?.length ?? 0 },
   { name: 'tool_names', value: (r) => r.trace.tool_calls?.map((t) => t.tool_name).join('; ') },
   { name: 'span_count', value: (r) => r.spans.length },
-  { name: 'eval_count', value: (r) => r.evals.length },
+  { name: 'eval_count', value: (r) => eachOnce(r.evals).length },
   /*
    * The trace's VERDICT, not the newest thing said about it: `evals` also
    * holds evaluations made beside the trace (a judge's answer, a call that

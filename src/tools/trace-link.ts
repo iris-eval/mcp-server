@@ -1,6 +1,7 @@
 import type { IStorageAdapter } from '../types/query.js';
 import type { EvalResult } from '../types/eval.js';
 import type { Trace } from '../types/trace.js';
+import type { WrittenAfter } from '../storage/sqlite-adapter.js';
 import type { TenantId } from '../types/tenant.js';
 import { irisError } from './errors.js';
 
@@ -80,8 +81,22 @@ export async function insertLinkedEvalResult(
   tenantId: TenantId,
   result: EvalResult,
 ): Promise<void> {
+  return namingTheTrace(result, () => storage.insertEvalResult(tenantId, result));
+}
+
+/** insertEvalResultAfter, with the same race translated. */
+export async function insertLinkedEvalResultAfter(
+  storage: IStorageAdapter,
+  tenantId: TenantId,
+  result: EvalResult & { trace_id: string },
+  after: string | null,
+): Promise<WrittenAfter> {
+  return namingTheTrace(result, () => storage.insertEvalResultAfter(tenantId, result, after));
+}
+
+async function namingTheTrace<T>(result: EvalResult, write: () => Promise<T>): Promise<T> {
   try {
-    await storage.insertEvalResult(tenantId, result);
+    return await write();
   } catch (err) {
     // What the store failed with is thrown on as it is. Reading it for the race must not throw in its place: a store can reject with nothing at all,
     // or with a value whose every read throws. Every other value is read as text, an error's message whatever it holds, so each says here what it says.

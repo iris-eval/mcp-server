@@ -76,7 +76,7 @@ export function registerAllTools(
     rulesChanged: () => customRuleStore.changesSinceStart(LOCAL_TENANT),
   });
   registerGetTracesTool(server, storage);
-  registerCompareRunsTool(server, storage);
+  registerCompareRunsTool(server, storage, () => evalEngine.judgesUnder());
   registerCompareTracesTool(server, storage);
   registerEvaluateRunsTool(server, storage, evalEngine, {
     rulesChanged: () => customRuleStore.changesSinceStart(LOCAL_TENANT),

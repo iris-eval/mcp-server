@@ -145,6 +145,7 @@ src/
   storage/
     index.ts            Factory: creates storage adapter from config
     sqlite-adapter.ts   SQLite implementation of IStorageAdapter
+    finished-verdicts.ts  Which stored verdicts are one, finished in steps, and counted once
     migrations/
       001-initial-schema.ts   Creates traces, spans, eval_results tables + indexes
       index.ts                Migration runner with tracking table
@@ -301,7 +302,7 @@ When `eval_type` is `custom`, rules are built from `CustomRuleDefinition` object
 Regex rules are protected against ReDoS in two layers, and only the second one is a boundary:
 
 1. **Static checks (fast rejection, not a guarantee).** Pattern length is capped at 1000 characters, syntax is validated by compiling once, and `safe-regex2` rejects patterns it recognises as catastrophic. `safe-regex2` is a star-height heuristic — it does not catch everything, and `(a|a)*$` passes it while being exponential. `deploy_rule` and the dashboard composer additionally probe the candidate against short adversarial payloads inside the sandbox (50ms on a ≤128-char input) before persisting it.
-2. **The runtime sandbox deadline (the actual boundary).** Every match of a user-supplied pattern runs in a worker thread under a hard 100ms budget, counted from the moment the worker starts the match; the wait for a busy host to schedule the worker is not charged to the pattern. A match still backtracking at the deadline is terminated mid-execution and the rule reports `skipped: true` with `budgetExceeded: true`, so it neither passes nor deflates the weighted score. A per-evaluation circuit breaker opens after 3 breaches: remaining regex rules in that evaluation skip without running, bounding one hostile request regardless of how many regex rules it carries.
+2. **The runtime sandbox deadline (the actual boundary).** Every match of a user-supplied pattern runs in a worker thread under a hard 100ms budget, counted from the moment the worker starts the match; the wait for a busy host to schedule the worker is not charged to the pattern, and one request, one deploy or one read of the rules waits at most five seconds in all for it, after which its patterns are not run and say the host was too busy. A match still backtracking at the deadline is terminated mid-execution and the rule reports `skipped: true` with `budgetExceeded: true`, so it neither passes nor deflates the weighted score. A per-evaluation circuit breaker opens after 3 breaches: remaining regex rules in that evaluation skip without running, bounding one hostile request regardless of how many regex rules it carries.
 
 This is **fail-open per rule** by design — see [Custom Rules § ReDoS protection](./custom-rules.md#redos-protection) for the trade-off and how a fail-closed gate consumes `budgetExceeded`.
 

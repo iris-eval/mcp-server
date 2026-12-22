@@ -32,11 +32,13 @@ import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, openSync
 import { writeAtomic, ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from './utils/write-atomic.js';
 import { irisHome } from './utils/iris-home.js';
 import { join, dirname } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import isSafeRegex from 'safe-regex2';
-import { regexBacktrackingBudgetExceeded } from './eval/rules/regex-budget.js';
-import { compileToolSchema } from './eval/schema-validator.js';
+import { inOneWait, probePattern, regexBacktrackingBudgetExceeded } from './eval/rules/regex-budget.js';
+import { regexSandboxRunning } from './eval/rules/regex-sandbox.js';
+import { compileRuleSchema, outOfTime } from './eval/schema-validator.js';
+import type { TimeAllowance } from './eval/deadline.js';
 import { compileActionPolicy } from './eval/action-policy.js';
 import { normalizeRegexSource, ruleContentHash } from './eval/rules/custom.js';
 import { CUSTOM_RULE_CONFIG_KEYS, readNumericConfig, describeKeys } from './eval/rules/config-keys.js';
@@ -116,6 +118,172 @@ function requireNonEmptyStringArray(
   }
 }
 
+/**
+ * The time the checks of the one deploy being parsed may take: the probe of
+ * its regex pattern, or the compile of its schema (parsedWithin). One POST
+ * may carry up to 100 deploys, and their checks share what one request may
+ * spend (src/tools/post-time.ts). Unset, as when the stored rules are read,
+ * each check has the time it always had.
+ */
+let checkTime: TimeAllowance | undefined;
+
+/** A deploy's checks, run with `time` and no more, each run afresh and what it finds recorded in `found`. A parse is synchronous, so no other parse reads them meanwhile. */
+function parsedWithin<T>(time: TimeAllowance | undefined, found: Map<string, Verdict>, parse: () => T): T {
+  checkTime = time;
+  verdicts = { known: NOTHING_KNOWN, found, atRead: false };
+  try {
+    return parse();
+  } finally {
+    checkTime = undefined;
+    verdicts = undefined;
+  }
+}
+
+/**
+ * What one of a rule's slow checks found: null when the rule passed it, or
+ * why it did not. The slow checks are the two that run something: the probe
+ * of a regex rule's pattern (backtrackingIssue) and the compile of a
+ * json_schema rule's schema, patterns in it probed. Each takes milliseconds,
+ * and near its budget it can judge one rule differently from one run to the
+ * next on a busy host.
+ *
+ * The store keeps, with what it last read of a tenant's file, what these
+ * checks found for the rules in it, under checkKey, and the next read of the
+ * file runs only the checks it has no verdict for. Every change to the rules
+ * (a deploy, a delete, a toggle) reads the file again, and another
+ * process's write is read at the next access. So a change runs only the
+ * checks of the rules new to the file (no request's time counts them); and a
+ * rule this process judged is not judged otherwise by a later read on a
+ * busy host, and so is not put in quarantine with nobody having changed it.
+ * A deploy's own checks are run afresh and paid from its time, and what
+ * they find is kept with the file it is written to. What is kept is bounded
+ * by the file: a verdict goes when no rule in the file needs it.
+ */
+type Verdict = string | null;
+
+/**
+ * The verdicts the parse in progress may reuse, where it records what its own
+ * checks find (judgedOnce), and whether it is a read of the file rather than a
+ * deploy's own checks.
+ */
+let verdicts: { known: ReadonlyMap<string, Verdict>; found: Map<string, Verdict>; atRead: boolean } | undefined;
+const NOTHING_KNOWN: ReadonlyMap<string, Verdict> = new Map();
+
+/** What decides a slow check's verdict, as the key it is kept under: the check, then its inputs. */
+function checkKey(check: 'pattern' | 'schema', ...inputs: string[]): string {
+  return createHash('sha256').update([check, ...inputs].join('\0')).digest('base64url');
+}
+
+/** What a slow check found against a rule, and whether it is only that the time ran out, or that the host was too busy to start it. */
+type Issue = { message: string; outOfTime: boolean; hostTooBusy?: true };
+
+/**
+ * The check `key` names, as the parse in progress has it: the verdict it may
+ * reuse, or else `check` run, and what it found recorded, unless all it found
+ * is that there was no time to run it, which says nothing of the rule. A
+ * check that could not be made at all (`check` answers undefined) holds
+ * nothing against the rule and records nothing: the rule is read as it is
+ * written, and the next read of the file makes the check again.
+ */
+function judgedOnce(key: string, check: () => Issue | null | undefined): Issue | null {
+  const held = verdicts;
+  if (held === undefined) return check() ?? null;
+  for (const from of [held.found, held.known]) {
+    if (!from.has(key)) continue;
+    const verdict = from.get(key) ?? null;
+    held.found.set(key, verdict);
+    return verdict === null ? null : { message: verdict, outOfTime: false };
+  }
+  const issue = check();
+  if (issue === undefined) return null;
+  if (issue === null || !issue.outOfTime) held.found.set(key, issue === null ? null : issue.message);
+  return issue;
+}
+
+/** A schema as the text its compile is decided by, or undefined when it has none (compileRuleSchema says why). */
+function schemaText(schema: unknown): string | undefined {
+  try {
+    const text: unknown = JSON.stringify(schema);
+    return typeof text === 'string' ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a deploy refused for want of time, and not for anything in it, says to do. */
+const IN_A_REQUEST_OF_ITS_OWN = 'Deploy it again in a request of its own.';
+/**
+ * Whether it was the host, too busy to start a match, that left a deploy's
+ * check undone, and not its request's time. Over stdio and through the
+ * dashboard a deploy has no request's time (undefined) and its checks have
+ * fresh time of their own, which one rule's do not use up (a schema that
+ * takes a second is refused for it): only the wait leaves one undone. In a
+ * request, it is the host where time is left and the wait is spent
+ * (start-waits.ts).
+ */
+const hostHeldItUp = (time: TimeAllowance | undefined): boolean => time === undefined || (time.leftMs >= 1 && time.startWaits.spent);
+const heldUpByTheHost = (undone: string): Issue => ({ message: `${undone}: the host was too busy to start checking a pattern. Deploy it again.`, outOfTime: true, hostTooBusy: true });
+/** Marks an issue that is a check there was no time for, or that the host was too busy to start, and nothing in the rule (timeRefusalOf). */
+const notTheRules = (issue: Issue): { params?: { outOfTime: true; hostTooBusy?: true } } =>
+  issue.outOfTime ? { params: { outOfTime: true, ...(issue.hostTooBusy ? { hostTooBusy: true } : {}) } } : {};
+
+/**
+ * A deploy refused only because its time was spent before its checks were
+ * made: on the checks of the calls before it in the request it came in, or
+ * waiting for the sandbox to start a match of its probe. Nothing in the rule
+ * was found at fault, and the same deploy sent again on its own is checked in
+ * full. The tool answers IRIS_REQUEST_TIME_SPENT, retryable
+ * (tools/errors.ts), the dashboard 503 with that code, and neither
+ * IRIS_INVALID_RULE_CONFIG, whose recovery is to change the rule: an agent
+ * told that would change a rule with nothing wrong in it.
+ */
+export class RequestTimeSpentError extends Error {
+  constructor(
+    message: string,
+    /** The host was too busy to start the checks, and no time was spent: the recovery is to deploy it again, in whatever request. */
+    readonly hostTooBusy = false,
+  ) {
+    super(message);
+    this.name = 'RequestTimeSpentError';
+  }
+}
+
+/** The parse's refusal as RequestTimeSpentError when every issue in it is a check there was no time for; a refusal with anything else in it stays the rule's. */
+function timeRefusalOf(err: unknown): RequestTimeSpentError | undefined {
+  if (!(err instanceof z.ZodError) || err.issues.length === 0) return undefined;
+  const says = (issue: z.core.$ZodIssue, what: 'outOfTime' | 'hostTooBusy'): boolean => issue.code === 'custom' && issue.params?.[what] === true;
+  if (!err.issues.every((issue) => says(issue, 'outOfTime'))) return undefined;
+  return new RequestTimeSpentError(`The rule was not deployed: ${err.issues.map((issue) => issue.message).join(' ')}`, err.issues.every((issue) => says(issue, 'hostTooBusy')));
+}
+
+/**
+ * The backtracking probe of a pattern, inside the deploy's time when it has
+ * one, which pays what the probe's matches ran in the sandbox worker: what it
+ * found, and whether it is only that the time ran out. With no time of its
+ * own to spend, a probe the sandbox could not run has made no check: when the
+ * file is read, the rule is read as it is written and probed at the next read
+ * (judgedOnce); a deploy, which stores a rule only once its own checks have
+ * run, is refused as one to send again.
+ */
+function backtrackingIssue(source: string, flags: string): Issue | null | undefined {
+  const time = checkTime;
+  if (time === undefined) {
+    const found = regexBacktrackingBudgetExceeded(source, flags);
+    if (typeof found === 'symbol') return verdicts?.atRead === true ? undefined : heldUpByTheHost('Regex pattern not checked for backtracking');
+    return found === null ? null : { message: found, outOfTime: false };
+  }
+  // As at evaluation (custom.ts, runSandboxed): the matcher a pattern stopped is started again only on the request's own time, never on a deploy's first milliseconds, or each deploy past the request's time would pay a start that time does not count.
+  if (!regexSandboxRunning() && time.countedLeftMs < 1) {
+    return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
+  }
+  const verdict = probePattern(source, flags, () => time.leftMs, time.startWaits, (ms) => time.charge(ms));
+  if (verdict === null) return null;
+  if (typeof verdict === 'string') return { message: verdict, outOfTime: false };
+  if (hostHeldItUp(time)) return heldUpByTheHost('Regex pattern not checked for backtracking');
+  // No time, or a match the sandbox gave up on, whose wait the deploy's time was charged.
+  return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
+}
+
 const DefinitionSchema = z
   .object({
     name: z.string().min(1).max(80),
@@ -181,12 +349,13 @@ const DefinitionSchema = z
         // safe and takes 156ms on 40 characters. Measure what the static
         // check cannot see.
         {
-          const budgetIssue = regexBacktrackingBudgetExceeded(stripped, normalizedFlags);
+          const budgetIssue = judgedOnce(checkKey('pattern', normalizedFlags, stripped), () => backtrackingIssue(stripped, normalizedFlags));
           if (budgetIssue) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,
               path: ['config', 'pattern'],
-              message: budgetIssue,
+              message: budgetIssue.message,
+              ...notTheRules(budgetIssue),
             });
           }
         }
@@ -202,12 +371,30 @@ const DefinitionSchema = z
       case 'json_schema': {
         const schema = (config as Record<string, unknown>).schema;
         if (schema === undefined || schema === null) break;
-        const compiled = compileToolSchema(schema);
-        if (!compiled.ok) {
+        const compile = (): Issue | null | undefined => {
+          const compiled = compileRuleSchema(schema, checkTime);
+          if (compiled.ok) return null;
+          /*
+           * At a read, out of time says nothing of the schema: the sandbox
+           * started no match of a pattern in it. That is no check made, as
+           * for a stored rule's pattern (backtrackingIssue): the rule is
+           * enforced as it is written, a run that needs the schema compiles
+           * it (schema-validator.ts, compileWithin), and the next read judges
+           * it. A stall does not switch a rule off. A deploy's own checks
+           * still answer it as a deploy to send again.
+           */
+          if (compiled.outOfTime === true && verdicts?.atRead === true) return undefined;
+          if (compiled.outOfTime === true && hostHeldItUp(checkTime)) return heldUpByTheHost('config.schema was not compiled');
+          return { message: `config.schema was not compiled: ${compiled.reason}${compiled.outOfTime ? `. ${IN_A_REQUEST_OF_ITS_OWN}` : ''}`, outOfTime: compiled.outOfTime === true };
+        };
+        const text = schemaText(schema);
+        const schemaIssue = text === undefined ? (compile() ?? null) : judgedOnce(checkKey('schema', text), compile);
+        if (schemaIssue) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ['config', 'schema'],
-            message: `config.schema was not compiled: ${compiled.reason}`,
+            message: schemaIssue.message,
+            ...notTheRules(schemaIssue),
           });
         }
         break;
@@ -300,6 +487,9 @@ export interface CustomRuleStore {
   list(tenantId: TenantId): DeployedCustomRule[];
   get(tenantId: TenantId, id: string): DeployedCustomRule | undefined;
   deploy(tenantId: TenantId, input: DeployRuleInput): DeployedCustomRule;
+  /** The same deploy, answering also what it deleted in its change, with replace: true (DeployRuleInput.replace). */
+  deployReplacing(tenantId: TenantId, input: DeployRuleInput): { rule: DeployedCustomRule; replaced: ReplacedEntry[] };
+  /** Deletes the rule with this id, or else the entry in quarantine with it: true when one was deleted. */
   delete(tenantId: TenantId, id: string, user?: string): boolean;
   setEnabled(
     tenantId: TenantId,
@@ -309,7 +499,7 @@ export interface CustomRuleStore {
   ): DeployedCustomRule | undefined;
   /** All ENABLED rules for a tenant in deploy order — what the engine should register. */
   enabledRules(tenantId: TenantId): DeployedCustomRule[];
-  /** Entries in the store this version could not validate: kept on disk, never registered, never deleted by a deploy. */
+  /** Entries in the store this version could not validate: kept on disk and never registered. A deploy leaves them; a delete of an entry's id removes it (as does a deploy with replace: true under its name). */
   quarantined(tenantId: TenantId): unknown[];
   /** Path on disk for diagnostics. Different per tenant. */
   pathFor(tenantId: TenantId): string;
@@ -358,8 +548,26 @@ export interface DeployRuleInput {
   definition: CustomRuleDefinition;
   sourceMomentId?: string;
   user?: string;
-  /** With replace: true, the ids of the same-named rules retired first — recorded on the rule.deploy audit row. */
-  replaces?: string[];
+  /**
+   * What the deploy does where its name is taken, by a rule or by an entry in
+   * quarantine, which a later read that passes it would run beside the new
+   * rule (#373): two rules of one name both fire, and their rule_results
+   * cannot be told apart. False refuses it with DuplicateRuleNameError. True
+   * takes the place of every one of the name: each is deleted in the deploy's
+   * own change, once its checks have passed, with its audit row, so a deploy
+   * that is refused leaves them as they were. What is deleted is what
+   * deployReplacing answers, and its ids are recorded on the rule.deploy row.
+   *
+   * The name is read from the file as the change itself finds it, under the
+   * file's lock: another process can have stored, deleted or rewritten a rule
+   * of the name since this store last read the file, and that read can judge a
+   * rule otherwise than the one before it. A name already taken is refused
+   * before the checks too, which take their time and can fail for another
+   * reason. Unset, the name is not looked at.
+   */
+  replace?: boolean;
+  /** The time the deploy's checks may take (checkTime, above): a request that deploys several passes each its share. */
+  checkTime?: TimeAllowance;
 }
 
 function generateRuleId(): string {
@@ -417,6 +625,76 @@ function appendAudit(auditPath: string, entry: AuditLogEntry): void {
 /** What a rule was, for an audit entry: the hash the ruleset fingerprint carries for it (eval/rules/custom.ts). */
 const contentOf = (rule: Pick<DeployedCustomRule, 'definition' | 'severity'>): string => ruleContentHash(rule.definition, rule.severity);
 
+/** An entry in quarantine that carries an id and a name, as the rule it was written as: one a deploy of that name meets, and a delete of that id removes. */
+export interface QuarantinedRule {
+  id: string;
+  name: string;
+  evalType?: string;
+  severity?: string;
+}
+
+/**
+ * A rule with this name is already deployed and the caller did not ask to
+ * replace it (DeployRuleInput.replace). Carries the existing rule(s) so an
+ * HTTP surface can answer 409 with them beside the same message the MCP tool
+ * returns as IRIS_DUPLICATE_RULE (src/tools/errors.ts maps it by name).
+ */
+export class DuplicateRuleNameError extends Error {
+  readonly existing: DeployedCustomRule[];
+  /** The entries in quarantine of the same name: stored, not running, and run beside the new rule by any later read that passes them. */
+  readonly quarantined: QuarantinedRule[];
+
+  constructor(name: string, existing: DeployedCustomRule[], quarantined: QuarantinedRule[] = []) {
+    const listed = existing
+      .map((r) => `${r.id} (eval_type ${r.evalType}, severity ${r.severity}, ${r.enabled ? 'enabled' : 'disabled'})`)
+      .join('; ');
+    super(
+      quarantined.length === 0
+        ? `A rule named "${name}" is already deployed: ${listed}. Deploying a second rule with the same name ` +
+            'would make both fire with indistinguishable rule_results. Pass replace: true to delete the existing rule ' +
+            'and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.'
+        : `A rule named "${name}" is already stored: ${[listed, ...quarantined.map((q) => `${q.id} (in quarantine)`)].filter(Boolean).join('; ')}. ` +
+            'A rule in quarantine does not run, because this version refused its stored definition when it read the file; ' +
+            'a later read that passes it, such as at a restart, runs it beside a second rule of the same name, with indistinguishable rule_results. ' +
+            'Pass replace: true to delete every rule of this name, those in quarantine too, and deploy this one in its place; ' +
+            `call delete_rule with ${quarantined.length === 1 && existing.length === 0 ? `rule_id ${quarantined[0]!.id}` : 'each id'} first; or choose a different name. Nothing was deployed.`,
+    );
+    this.name = 'DuplicateRuleNameError';
+    this.existing = existing;
+    this.quarantined = quarantined;
+  }
+}
+
+/** One rule, or entry in quarantine, a deploy with replace: true deleted in its change. */
+export interface ReplacedEntry {
+  id: string;
+  evalType: string;
+  severity: string;
+  /** True for an entry that was in quarantine when it was deleted, and so did not run. */
+  quarantined?: true;
+}
+
+/** A text field of an entry the store could not validate, or undefined. */
+function textField(entry: unknown, key: string): string | undefined {
+  if (entry === null || typeof entry !== 'object') return undefined;
+  const value = (entry as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** The entries in quarantine (CustomRuleStore.quarantined) that carry an id and a name. */
+export function namedQuarantined(entries: readonly unknown[]): QuarantinedRule[] {
+  const named: QuarantinedRule[] = [];
+  for (const entry of entries) {
+    const id = textField(entry, 'id');
+    const name = textField(entry, 'name');
+    if (!id || !name) continue;
+    const evalType = textField(entry, 'evalType');
+    const severity = textField(entry, 'severity');
+    named.push({ id, name, ...(evalType !== undefined ? { evalType } : {}), ...(severity !== undefined ? { severity } : {}) });
+  }
+  return named;
+}
+
 interface LoadedRules {
   /** Rules that validated — these are the ones that fire. */
   rules: DeployedCustomRule[];
@@ -432,6 +710,8 @@ interface LoadedRules {
    * a file it never understood.
    */
   readable: boolean;
+  /** What the slow checks of the rules in the file found (Verdict, above): the next read of the file runs only those it has no verdict for. */
+  verdicts: Map<string, Verdict>;
 }
 
 /*
@@ -449,27 +729,37 @@ interface LoadedRules {
  * predating that validation — e.g. {type:'min_length', config:{}} — are
  * already sitting in users' files.
  */
-function loadRulesFromDisk(rulesPath: string): LoadedRules {
-  if (!existsSync(rulesPath)) return { rules: [], quarantined: [], readable: true };
+function loadRulesFromDisk(rulesPath: string, known: ReadonlyMap<string, Verdict>): LoadedRules {
+  if (!existsSync(rulesPath)) return { rules: [], quarantined: [], readable: true, verdicts: new Map() };
 
+  // A file that cannot be read now (another process half way through writing it) keeps what was known of the rules it held.
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(readFileSync(rulesPath, 'utf-8'));
   } catch {
-    return { rules: [], quarantined: [], readable: false };
+    return { rules: [], quarantined: [], readable: false, verdicts: new Map(known) };
   }
 
   const envelope = z.object({ rules: z.array(z.unknown()).optional() }).safeParse(parsedJson);
-  if (!envelope.success) return { rules: [], quarantined: [], readable: false };
+  if (!envelope.success) return { rules: [], quarantined: [], readable: false, verdicts: new Map(known) };
 
   const rules: DeployedCustomRule[] = [];
   const quarantined: unknown[] = [];
-  for (const entry of envelope.data.rules ?? []) {
-    const rule = DeployedRuleSchema.safeParse(entry);
-    if (rule.success) rules.push(rule.data);
-    else quarantined.push(entry);
+  const found = new Map<string, Verdict>();
+  verdicts = { known, found, atRead: true };
+  try {
+    // Once the read's probes have waited for the sandbox as long as one match may, its other probes answer at once, and their rules are probed at the next read.
+    inOneWait(() => {
+      for (const entry of envelope.data.rules ?? []) {
+        const rule = DeployedRuleSchema.safeParse(entry);
+        if (rule.success) rules.push(rule.data);
+        else quarantined.push(entry);
+      }
+    });
+  } finally {
+    verdicts = undefined;
   }
-  return { rules, quarantined, readable: true };
+  return { rules, quarantined, readable: true, verdicts: found };
 }
 
 /** What changes when the file is written, replaced or removed (security/live-key-ring.ts reads its files the same way). Missing is a state of its own. */
@@ -607,7 +897,7 @@ export function createCustomRuleStore(opts?: {
     // access reads again.
     const fingerprint = fileFingerprint(path);
     if (!reread && held !== undefined && held.fingerprint === fingerprint) return held;
-    const loaded = { ...loadRulesFromDisk(path), fingerprint, revision: (held?.revision ?? 0) + 1 };
+    const loaded = { ...loadRulesFromDisk(path, held?.verdicts ?? NOTHING_KNOWN), fingerprint, revision: (held?.revision ?? 0) + 1 };
     if (held !== undefined) {
       const moved = rulesChangedBetween(held.rules, loaded.rules);
       if (moved > 0) recordChange(tenantId, new Date().toISOString(), moved);
@@ -631,6 +921,58 @@ export function createCustomRuleStore(opts?: {
 
   function load(tenantId: TenantId): DeployedCustomRule[] {
     return state(tenantId).rules;
+  }
+
+  /**
+   * Deletes the entry in quarantine with this id, as a rule is deleted: an
+   * entry this version could not validate is written back at every other
+   * change, and this is how one leaves the file. Its audit row says it was in
+   * quarantine.
+   */
+  function deleteQuarantined(tenantId: TenantId, id: string, user: string): boolean {
+    const { quarantined } = state(tenantId);
+    const idx = quarantined.findIndex((entry) => textField(entry, 'id') === id);
+    if (idx === -1) return false;
+    const removed = quarantined[idx];
+    const at = new Date().toISOString();
+    auditQuarantinedDelete(tenantId, id, removed, user, at);
+    quarantined.splice(idx, 1);
+    try {
+      persist(tenantId);
+    } catch (err) {
+      quarantined.splice(idx, 0, removed);
+      throw err;
+    }
+    recordChange(tenantId, at);
+    return true;
+  }
+
+  /** The audit row of a rule's delete, written before it goes, with the hash of what it was. */
+  function auditDelete(tenantId: TenantId, removed: DeployedCustomRule, user: string, at: string): void {
+    appendAudit(auditPath, {
+      ts: at,
+      tenantId,
+      action: 'rule.delete',
+      user,
+      ruleId: removed.id,
+      ruleName: removed.name,
+      details: { severity: removed.severity, contentSha256: contentOf(removed) },
+    });
+  }
+
+  /** The same for an entry in quarantine: the row says it was in quarantine. */
+  function auditQuarantinedDelete(tenantId: TenantId, id: string, removed: unknown, user: string, at: string): void {
+    const name = textField(removed, 'name');
+    const severity = textField(removed, 'severity');
+    appendAudit(auditPath, {
+      ts: at,
+      tenantId,
+      action: 'rule.delete',
+      user,
+      ruleId: id,
+      ...(name !== undefined ? { ruleName: name } : {}),
+      details: { quarantined: true, ...(severity !== undefined ? { severity } : {}), contentSha256: contentOf(removed as Pick<DeployedCustomRule, 'definition' | 'severity'>) },
+    });
   }
 
   function persist(tenantId: TenantId): void {
@@ -659,7 +1001,15 @@ export function createCustomRuleStore(opts?: {
     loaded.revision += 1;
   }
 
-  return {
+  /** Throws DuplicateRuleNameError when a rule, or an entry in quarantine, has this name in what was last read. */
+  function refuseTakenName(tenantId: TenantId, name: string): void {
+    const { rules, quarantined } = state(tenantId);
+    const deployed = rules.filter((r) => r.name === name);
+    const held = namedQuarantined(quarantined).filter((entry) => entry.name === name);
+    if (deployed.length > 0 || held.length > 0) throw new DuplicateRuleNameError(name, deployed, held);
+  }
+
+  const store: CustomRuleStore = {
     auditPath,
     pathFor,
     revision(tenantId: TenantId): number {
@@ -687,6 +1037,9 @@ export function createCustomRuleStore(opts?: {
       return load(tenantId).filter((r) => r.enabled);
     },
     deploy(tenantId: TenantId, input: DeployRuleInput): DeployedCustomRule {
+      return store.deployReplacing(tenantId, input).rule;
+    },
+    deployReplacing(tenantId: TenantId, input: DeployRuleInput): { rule: DeployedCustomRule; replaced: ReplacedEntry[] } {
       const now = new Date().toISOString();
       const id = generateRuleId();
       const rule: DeployedCustomRule = {
@@ -702,53 +1055,88 @@ export function createCustomRuleStore(opts?: {
         sourceMomentId: input.sourceMomentId,
         version: 1,
       };
-      // Validate before persisting.
-      const validated = DeployedRuleSchema.parse(rule);
-      return changing(tenantId, () => {
-        const rules = load(tenantId);
-        // Recorded first, with what the rule IS: a deploy that cannot be recorded is not made.
-        appendAudit(auditPath, {
-          ts: now,
-          tenantId,
-          action: 'rule.deploy',
-          user: input.user ?? 'local',
-          ruleId: id,
-          ruleName: rule.name,
-          details: {
-            severity: rule.severity,
-            contentSha256: contentOf(validated),
-            ...(input.sourceMomentId ? { sourceMomentId: input.sourceMomentId } : {}),
-            ...(input.replaces?.length ? { replaces: input.replaces } : {}),
-          },
-        });
-        rules.push(validated);
+      if (input.replace === false) refuseTakenName(tenantId, rule.name);
+      // Validate before persisting. Refused only for want of time, the deploy is one to send again on its own.
+      const judged = new Map<string, Verdict>();
+      const validated = parsedWithin(input.checkTime, judged, () => {
         try {
+          return DeployedRuleSchema.parse(rule);
+        } catch (err) {
+          throw timeRefusalOf(err) ?? err;
+        }
+      });
+      return changing(tenantId, () => {
+        // Again, on what the file holds now: another process may have stored a rule of the name while the checks ran, or while this deploy waited for the lock.
+        if (input.replace === false) refuseTakenName(tenantId, rule.name);
+        const { rules, quarantined } = state(tenantId);
+        const user = input.user ?? 'local';
+        /*
+         * What it takes the place of goes in this same change, now that the
+         * rule has passed its checks: a deploy refused, for its definition or
+         * for time, has left those rules as they were (DeployRuleInput.replace).
+         * Recorded first, as a delete is, and put back if the change cannot be
+         * made.
+         */
+        const undo: Array<() => void> = [];
+        const replaced: ReplacedEntry[] = [];
+        try {
+          if (input.replace === true) {
+            const ofTheName = (r: DeployedCustomRule): boolean => r.name === rule.name;
+            for (let at = rules.findIndex(ofTheName); at !== -1; at = rules.findIndex(ofTheName)) {
+              const removed = rules[at];
+              auditDelete(tenantId, removed, user, now);
+              rules.splice(at, 1);
+              undo.push(() => rules.splice(at, 0, removed));
+              replaced.push({ id: removed.id, evalType: removed.evalType, severity: removed.severity });
+            }
+            const entryOfTheName = (entry: unknown): boolean => namedQuarantined([entry])[0]?.name === rule.name;
+            for (let at = quarantined.findIndex(entryOfTheName); at !== -1; at = quarantined.findIndex(entryOfTheName)) {
+              const removed = quarantined[at];
+              const { id: removedId, evalType = 'unknown', severity = 'unknown' } = namedQuarantined([removed])[0];
+              auditQuarantinedDelete(tenantId, removedId, removed, user, now);
+              quarantined.splice(at, 1);
+              undo.push(() => quarantined.splice(at, 0, removed));
+              replaced.push({ id: removedId, evalType, severity, quarantined: true });
+            }
+          }
+          // Recorded first, with what the rule IS: a deploy that cannot be recorded is not made.
+          appendAudit(auditPath, {
+            ts: now,
+            tenantId,
+            action: 'rule.deploy',
+            user,
+            ruleId: id,
+            ruleName: rule.name,
+            details: {
+              severity: rule.severity,
+              contentSha256: contentOf(validated),
+              ...(input.sourceMomentId ? { sourceMomentId: input.sourceMomentId } : {}),
+              ...(replaced.length > 0 ? { replaces: replaced.map((old) => old.id) } : {}),
+            },
+          });
+          rules.push(validated);
+          undo.push(() => rules.pop());
           persist(tenantId);
         } catch (err) {
-          rules.pop();
+          for (const step of undo.reverse()) step();
           throw err;
         }
-        recordChange(tenantId, now);
-        return validated;
+        // What its checks found stays with the file it is now in, so a later read does not run them again.
+        const { verdicts: kept } = state(tenantId);
+        for (const [key, verdict] of judged) kept.set(key, verdict);
+        recordChange(tenantId, now, replaced.length + 1);
+        return { rule: validated, replaced };
       });
     },
     delete(tenantId: TenantId, id: string, user = 'local'): boolean {
       return changing(tenantId, () => {
         const rules = load(tenantId);
         const idx = rules.findIndex((r) => r.id === id);
-        if (idx === -1) return false;
+        if (idx === -1) return deleteQuarantined(tenantId, id, user);
         const removed = rules[idx];
         const at = new Date().toISOString();
         // Recorded first, with the hash of what is being removed, so the entry still says what the rule was once it is gone.
-        appendAudit(auditPath, {
-          ts: at,
-          tenantId,
-          action: 'rule.delete',
-          user,
-          ruleId: id,
-          ruleName: removed.name,
-          details: { severity: removed.severity, contentSha256: contentOf(removed) },
-        });
+        auditDelete(tenantId, removed, user, at);
         rules.splice(idx, 1);
         try {
           persist(tenantId);
@@ -796,4 +1184,5 @@ export function createCustomRuleStore(opts?: {
       });
     },
   };
+  return store;
 }

@@ -23,6 +23,7 @@ import { evaluationLinks, guarded, respond } from './respond.js';
 import { storedTraceContext, traceContextOfCall } from '../otel/trace-context.js';
 import { costContextOf } from '../eval/cost-basis.js';
 import { recordOfTrace } from '../eval/evidence.js';
+import { judgeRequestOfPost, schemaTimeOfPost } from './post-time.js';
 
 /** The most inline custom rules one call may carry (see the argument description). */
 export const MAX_INLINE_CUSTOM_RULES = 10;
@@ -159,6 +160,8 @@ export function registerEvaluateOutputTool(
        * no trace_id there is no trace to carry it, and nothing changes.
        */
       const callContext = traceContextOfCall(extra);
+      const postTime = schemaTimeOfPost(extra);
+      const postJudge = judgeRequestOfPost(extra);
       if (callContext && args.trace_id && trace && storedTraceContext(trace.metadata) === undefined) {
         await storage.updateTraceMetadata(LOCAL_TENANT, args.trace_id, { trace_context: callContext });
       }
@@ -245,6 +248,9 @@ export function registerEvaluateOutputTool(
         ...(ofRecord ? recordOfTrace(trace) : { recordedBy: 'agent' as const }),
         // The agent's model, when the trace recorded it: the relevance judge's same-family note reads it.
         ...(trace?.metadata ? { metadata: trace.metadata } : {}),
+        // A call in one POST with others shares the time one request may spend on schemas, and its relevance judge calls (post-time.ts).
+        ...(postTime ? { requestSchemaTime: postTime } : {}),
+        ...(postJudge ? { judgeRequest: postJudge } : {}),
       };
       const customRules = args.custom_rules as CustomRuleDefinition[] | undefined;
       if (carriesFence(customRules)) {

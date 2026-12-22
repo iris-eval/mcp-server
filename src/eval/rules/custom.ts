@@ -3,9 +3,10 @@ import isSafeRegex from 'safe-regex2';
 import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleType, Evidence, Mechanism, Need } from '../../types/eval.js';
 import type { RuleSeverity } from '../../types/custom-rule.js';
 import { readNumericConfig, describeKeys } from './config-keys.js';
-import { sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
+import { regexSandboxRunning, sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
-import { checkArguments, compileToolSchema, type ArgumentCheck } from '../schema-validator.js';
+import { HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
+import { checkArguments, compileRuleSchema, patternOutOfTime, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
 import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
 import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
@@ -222,9 +223,39 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
   };
 }
 
+/** A pattern the evaluation had no time to match, or to match to its end: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
+function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
+  const message = `${why}. The rule did not judge this output.`;
+  return {
+    ruleName: definition.name,
+    passed: false,
+    score: 0,
+    message,
+    skipped: true,
+    skipClass: 'defeated',
+    skipReason: message,
+  };
+}
+
 /**
  * Executes a validated user pattern through the sandbox with the
  * per-evaluation circuit breaker. Shared by regex_match and regex_no_match.
+ *
+ * The match holds the thread (the caller waits on the worker), so what the
+ * pattern takes is paid from the time the evaluation may spend on schemas
+ * and patterns (`schemaTime`, schema-validator.ts): one evaluation's patterns
+ * take no longer than one may, and the evaluations of one request
+ * (evaluate_runs, an OpenTelemetry batch, the calls of one POST) share one
+ * request's, each with its first UNCOUNTED_PER_EVALUATION_MS. A match is
+ * given what is left, up to REGEX_MATCH_BUDGET_MS; one stopped short of that
+ * has not shown the pattern superlinear, and says the time was spent. A
+ * stopped match stops the worker, and it is started again (about 26 ms) only
+ * on the request's own time, never on an evaluation's first milliseconds:
+ * that start, for each of a hundred evaluations past the request's time,
+ * would hold the thread longer than their matches. What the matches of one
+ * request wait for the worker to start them is not the patterns' to pay, and
+ * is held to a total of its own (start-waits.ts): past it, a pattern is not
+ * run, and says the host was too busy.
  */
 function runSandboxed(
   definition: CustomRuleDefinition,
@@ -234,12 +265,43 @@ function runSandboxed(
 ): { matched: boolean } | RuleAnswer {
   const budget = context.regexBudget;
   if (budget && budget.breaches >= MAX_REGEX_BREACHES_PER_EVAL) {
+    budget.undone = (budget.undone ?? 0) + 1;
     return circuitOpenResult(definition);
   }
-  const outcome = sandboxedRegexTest(pattern, flags, context.output);
+  const time = context.schemaTime;
+  let ms = REGEX_MATCH_BUDGET_MS;
+  if (time !== undefined) {
+    const left = time.leftMs;
+    const toStart = !regexSandboxRunning();
+    if (left < 1 || (toStart && time.countedLeftMs < 1)) {
+      time.leftUndone();
+      return notMatchedResult(
+        definition,
+        left < 1
+          ? `Regex evaluation skipped: ${patternOutOfTime(time)}, so the pattern was not run`
+          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run`,
+      );
+    }
+    ms = Math.min(REGEX_MATCH_BUDGET_MS, left);
+  }
+  const asked = performance.now();
+  const outcome = sandboxedRegexTest(pattern, flags, context.output, ms, time?.startWaits);
+  // What the pattern took: the match's own time in the worker, or all it was given. Not the wait for the worker to be scheduled or started, which on a busy host is not the pattern's (#677). A match the sandbox gave up on, its worker not started on it in the time it might wait, is charged that wait, the one wait that is: no match ran, and `startWaits.spent` says so from then on.
+  time?.charge(outcome.kind === 'timeout' ? ms : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+  if (outcome.kind === 'timeout' && time !== undefined && ms < REGEX_MATCH_BUDGET_MS) {
+    time.leftUndone();
+    return notMatchedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`);
+  }
   if (outcome.kind === 'timeout') {
-    if (budget) budget.breaches += 1;
+    if (budget) {
+      budget.breaches += 1;
+      budget.undone = (budget.undone ?? 0) + 1;
+    }
     return budgetExceededResult(definition);
+  }
+  if (outcome.kind === 'not_started') {
+    time?.leftUndone();
+    return notMatchedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`);
   }
   if (outcome.kind === 'error') {
     return sandboxErrorResult(definition);
@@ -392,7 +454,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             return { ruleName: definition.name, passed: true, score: 1, message: 'Output is valid JSON (no config.schema supplied, so its shape was not checked)' };
           }
           // One allowance for every schema an evaluation applies (engine.ts): ten of these rules take no longer than one may.
-          const compiled = compileToolSchema(schema, context.schemaTime);
+          const compiled = compileRuleSchema(schema, context.schemaTime);
           if (!compiled.ok && compiled.outOfTime === true) {
             return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged' };
           }

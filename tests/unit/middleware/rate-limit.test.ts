@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
+import { MemoryStore } from 'express-rate-limit';
 import {
   createApiRateLimiter,
   createMcpRateLimiter,
   JSON_RPC_RATE_LIMITED,
+  messagesIn,
 } from '../../../src/middleware/rate-limit.js';
 import type { IrisConfig } from '../../../src/types/config.js';
 import type { AuthedRequest } from '../../../src/middleware/auth.js';
@@ -176,6 +178,160 @@ describe('MCP rate limiter — mcpKeyBy', () => {
       expect((await postAs(url)).status).toBe(200);
       expect((await postAs(url)).status).toBe(200);
       expect((await postAs(url)).status).toBe(429);
+    } finally {
+      close();
+    }
+  });
+});
+
+/*
+ * Every call of a JSON-RPC batch counts against the MCP limit, as calls sent
+ * one at a time do. A batch that does not fit in what is left of the minute
+ * is refused whole, with the answer a single call over the limit gets, and
+ * none of its calls reaches the server.
+ */
+describe('MCP rate limiter — every call of a batch counts', () => {
+  function bootCounting(keyBy: 'ip' | 'apiKey'): { url: string; close: () => void; ran: () => number } {
+    const config = makeConfig(600, 20);
+    config.security.rateLimit = { ...config.security.rateLimit, mcpKeyBy: keyBy };
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const id = req.headers['x-test-key-id'];
+      if (typeof id === 'string') (req as AuthedRequest).apiKeyId = id;
+      next();
+    });
+    let ran = 0;
+    app.post('/mcp', createMcpRateLimiter(config), (req, res) => {
+      ran += messagesIn(req.body);
+      res.json({ jsonrpc: '2.0', id: 1, result: {} });
+    });
+    const server = app.listen(0);
+    const addr = server.address() as { port: number };
+    return { url: `http://localhost:${addr.port}/mcp`, close: () => server.close(), ran: () => ran };
+  }
+
+  const calls = (count: number) => Array.from({ length: count }, (_, n) => ({ jsonrpc: '2.0', id: n + 1, method: 'tools/list' }));
+  const send = (url: string, body: unknown, keyId?: string) =>
+    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(keyId ? { 'x-test-key-id': keyId } : {}) }, body: JSON.stringify(body) });
+  type Refusal = { jsonrpc: string; id: unknown; error: { code: number; message: string; data: { limit: number; windowMs: number } } };
+  const sameButTheWait = (message: string): string => message.replace(/Retry in \d+s,/, 'Retry in Ns,');
+
+  it('counts each message of a body: a batch by its length, anything else as one', () => {
+    expect(messagesIn(calls(5))).toBe(5);
+    expect(messagesIn(calls(1))).toBe(1);
+    expect(messagesIn({ jsonrpc: '2.0', id: 1, method: 'ping' })).toBe(1);
+    expect(messagesIn([])).toBe(1);
+    expect(messagesIn(undefined)).toBe(1);
+  });
+
+  for (const keyBy of ['ip', 'apiKey'] as const) {
+    const key = keyBy === 'apiKey' ? 'a' : undefined;
+    const per = keyBy === 'apiKey' ? 'API key' : 'client address';
+
+    describe(`counted per ${per} (mcpKeyBy '${keyBy}')`, () => {
+      it('a batch of 5 spends 5 of 20, and the calls after it meet the limit at the twentieth', async () => {
+        const { url, close, ran } = bootCounting(keyBy);
+        try {
+          const five = await send(url, calls(5), key);
+          expect(five.status).toBe(200);
+          expect(five.headers.get('ratelimit')).toMatch(/^limit=20, remaining=15, reset=\d+$/);
+          expect(ran()).toBe(5);
+          const fifteen = await send(url, calls(15), key);
+          expect(fifteen.status).toBe(200);
+          expect(fifteen.headers.get('ratelimit')).toMatch(/^limit=20, remaining=0, reset=\d+$/);
+          expect(ran()).toBe(20);
+          const over = await send(url, calls(1)[0], key);
+          expect(over.status).toBe(429);
+          expect(ran()).toBe(20);
+        } finally {
+          close();
+        }
+      });
+
+      it('a batch of 25 is refused whole, none of it run, with the answer a single call over the limit gets', async () => {
+        const { url, close, ran } = bootCounting(keyBy);
+        try {
+          const batch = await send(url, calls(25), key);
+          expect(batch.status).toBe(429);
+          expect(batch.headers.get('retry-after')).toMatch(/^\d+$/);
+          const refused = (await batch.json()) as Refusal;
+          expect(ran()).toBe(0);
+          expect(refused).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: JSON_RPC_RATE_LIMITED, data: { limit: 20, windowMs: 60_000 } } });
+          expect(refused.error.message).toContain(`allows 20 requests per minute per ${per}`);
+          // What it spent stays spent, as a refused single call's does: the next call is refused, in the same words.
+          const single = await send(url, { jsonrpc: '2.0', id: 7, method: 'tools/list' }, key);
+          expect(single.status).toBe(429);
+          const alone = (await single.json()) as Refusal;
+          expect(sameButTheWait(alone.error.message)).toBe(sameButTheWait(refused.error.message));
+          expect(alone.error.data).toEqual(refused.error.data);
+          expect(ran()).toBe(0);
+        } finally {
+          close();
+        }
+      });
+
+      it('a batch that does not fit in what is left of the minute is refused whole', async () => {
+        const { url, close, ran } = bootCounting(keyBy);
+        try {
+          expect((await send(url, calls(18), key)).status).toBe(200);
+          expect(ran()).toBe(18);
+          expect((await send(url, calls(5), key)).status).toBe(429);
+          expect(ran()).toBe(18);
+          // The refused batch still counts: the two calls that were left are spent, so a single call now waits too.
+          expect((await send(url, calls(1)[0], key)).status).toBe(429);
+          expect(ran()).toBe(18);
+        } finally {
+          close();
+        }
+      });
+
+      it('a single call is counted and answered as before', async () => {
+        const { url, close, ran } = bootCounting(keyBy);
+        try {
+          const first = await send(url, calls(1)[0], key);
+          expect(first.status).toBe(200);
+          expect(first.headers.get('ratelimit-policy')).toBe('20;w=60');
+          expect(first.headers.get('ratelimit')).toMatch(/^limit=20, remaining=19, reset=\d+$/);
+          for (let n = 2; n <= 20; n += 1) expect((await send(url, calls(1)[0], key)).status).toBe(200);
+          const over = await send(url, { jsonrpc: '2.0', id: 'req-21', method: 'tools/list' }, key);
+          expect(over.status).toBe(429);
+          const body = (await over.json()) as Refusal;
+          expect(body.id).toBe('req-21');
+          expect(body.error.message).toMatch(new RegExp(`^Rate limit exceeded: this MCP endpoint allows 20 requests per minute per ${per}\\. Retry in \\d+s, or raise security\\.rateLimit\\.mcp in config\\.json for an interactive session\\.$`));
+          expect(ran()).toBe(20);
+        } finally {
+          close();
+        }
+      });
+    });
+  }
+
+  it('a long array costs no more than the limit: counting stops once past it', async () => {
+    const { url, close, ran } = bootCounting('ip');
+    const increments = vi.spyOn(MemoryStore.prototype, 'increment');
+    try {
+      // Five thousand messages, ten kilobytes: the SDK takes at most 100 in a batch, but the limiter sees the body first.
+      const res = await send(url, Array.from({ length: 5_000 }, () => 0));
+      expect(res.status).toBe(429);
+      // The calls past the first until the count is past the limit, then the library's own: no more than 20 + 2.
+      expect(increments.mock.calls.length).toBeLessThanOrEqual(22);
+      expect(ran()).toBe(0);
+    } finally {
+      increments.mockRestore();
+      close();
+    }
+  });
+
+  it("by API key, one key's batches spend its own minute: not another key's, and not the address bucket of unkeyed calls", async () => {
+    const { url, close, ran } = bootCounting('apiKey');
+    try {
+      expect((await send(url, calls(20), 'a')).status).toBe(200);
+      expect((await send(url, calls(1), 'a')).status).toBe(429);
+      expect((await send(url, calls(20), 'b')).status).toBe(200);
+      expect((await send(url, calls(20))).status).toBe(200);
+      expect((await send(url, calls(1))).status).toBe(429);
+      expect(ran()).toBe(60);
     } finally {
       close();
     }

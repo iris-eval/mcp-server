@@ -23,6 +23,7 @@ import {
   PER_RULE_TEXT,
   VERDICT_TEXT,
   comparisonVerdict,
+  equivalenceFinding,
   fmtDifference,
   fmtEquivalence,
   fmtFailedOfJudged,
@@ -38,6 +39,8 @@ const TONE: Record<ComparisonVerdict, string> = {
   worse: 'var(--eval-fail)',
   better: 'var(--eval-pass)',
   withheld: 'var(--eval-warn)',
+  unsettled: 'var(--eval-warn)',
+  unfinished: 'var(--eval-warn)',
   equivalent: 'var(--eval-pass)',
   same: 'var(--eval-skipped)',
   incomparable: 'var(--eval-warn)',
@@ -47,6 +50,8 @@ const LABEL: Record<ComparisonVerdict, string> = {
   worse: 'WORSE',
   better: 'BETTER',
   withheld: 'JUDGED ON LESS',
+  unsettled: 'NOT SETTLED',
+  unfinished: 'NOT FINISHED',
   equivalent: 'EQUIVALENT',
   same: 'NOT DISTINGUISHABLE',
   incomparable: 'NOT COMPARED',
@@ -237,7 +242,7 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
         )}
         {result.equivalent_within && (
           <Tooltip
-            content={`${result.equivalent_within.holds ? EQUIVALENCE_TEXT.holds : EQUIVALENCE_TEXT.fails} The 90% interval is [${(result.equivalent_within.interval.lo * 100).toFixed(1)}, ${(result.equivalent_within.interval.hi * 100).toFixed(1)}] points.`}
+            content={`${EQUIVALENCE_TEXT[equivalenceFinding(result.equivalent_within)]} The 90% interval is [${(result.equivalent_within.interval.lo * 100).toFixed(1)}, ${(result.equivalent_within.interval.hi * 100).toFixed(1)}] points.`}
           >
             <span
               style={{ ...styles.muted, ...styles.mono, ...(result.equivalent_within.holds ? { color: 'var(--eval-pass)' } : {}) }}

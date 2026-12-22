@@ -548,6 +548,39 @@ The guard ladder is in `src/eval/schema-validator.ts` and every rung has a test 
    reason, and a schema there was no time to compile is not refused for good: the next run that needs it
    gives it twice as long, up to the 1 s.
 
+9. A request that runs many evaluations (`evaluate_runs`, a batch sent to `POST /v1/traces` to be
+   evaluated, a rule's preview over stored traces, the calls of a JSON-RPC batch in one `POST /mcp`)
+   has those 2 s for all of them together
+   (`schemaTimeForRequest` in `src/eval/schema-validator.ts`). Each evaluation's first 20 ms of schema work
+   are its own, so an honest catalogue is checked on every trace of a long run. Past that, an evaluation
+   spends the request's time, and once the request's time is spent, a costly trace costs its own 20 ms and
+   the time it takes to stop a check. Each evaluation also runs in a turn of the thread of its own, after the
+   event loop has gone round (`nextTurn` in `src/eval/deadline.ts`), so a ping, a health check and any request
+   that runs no evaluation are answered between two evaluations, and another request's evaluation takes
+   its turn after one evaluation of each request already waiting, and an evaluation waiting on its relevance
+   judge lets the next one run. The calls of one `POST /mcp` find one another by the request the SDK
+   hands each of them (`schemaTimeOfPost` in `src/tools/post-time.ts`). A `deploy_rule` among them
+   compiles its rule's schema or probes its pattern inside that time, in a turn of its own (a probe pays
+   what its matches run in the sandbox worker, as a match at evaluation does). The stored rules it reads
+   again are not checked again: what the server found when it first read or deployed each is kept with
+   the file (`judgedOnce` in `src/custom-rule-store.ts`), so a deploy beside many stored rules does not
+   pay for their checks again. A deploy that
+   finds the time spent is refused, nothing stored, saying to deploy it again in a request of its own, with
+   `IRIS_REQUEST_TIME_SPENT` and `retryable: true`: nothing in the rule was found at fault, so the caller
+   is not told to change it.
+   Over stdio a batch is not read, so each call is a request of its own.
+   The patterns of `regex_match` and `regex_no_match` rules, deployed or sent inline in the call, are
+   matched on the same time (`runSandboxed` in `src/eval/rules/custom.ts`): each match is charged what it
+   ran in the sandbox worker, never the wait for the worker to be scheduled, and is given what is left, up
+   to its 100 ms. A match stopped short of the 100 ms says the time was spent and is not counted as a
+   breach. A stopped match ends the worker, and the worker is started again only on the request's own
+   time, never on an evaluation's first 20 ms, so once one has been stopped past the request's time the
+   request's later patterns are not run, and each says why. A verdict left without a check for want of
+   this time is marked on what is stored (`src/eval/unfinished.ts`), and a later `evaluate_runs` over its run
+   scores the trace again on that call's own 2 s. One that had the whole 2 s to itself and ran out of it is
+   final and is not scored again by a repeat. One whose pattern was stopped at its 100 ms is scored once
+   more, after the others of the run, and is final if the pattern is stopped again.
+
 **One tuning note, because it is a trap this repository has fallen into before.** These limits are
 wall-clock and therefore generous. A tight one refuses honest schemas on a loaded host — the guard-ladder
 test caught a three-property object schema being rejected at 50ms during development — and a checker that
@@ -555,9 +588,10 @@ randomly stops checking is worse than one that occasionally pays a second.
 
 **The residual, stated.** The probe is a courtesy and not a boundary: ajv inlines a pattern into generated
 code and runs it on the main thread, and a polynomial pattern that survives star height and does not ignite
-the probe will run there, until the deadline stops it. So a request can hold the thread for the 2 s its
-schemas may take. `eval.validateToolArguments: false` turns the check of tool calls off without an
-uninstall; a custom `json_schema` rule with a `schema`, deployed or sent with a call, still applies it.
+the probe will run there, until the deadline stops it. So one evaluation can hold the thread for the 2 s
+its schemas may take, and a request that runs many evaluations or deploys holds it for one at a time.
+`eval.validateToolArguments: false` turns the check of tool calls off without an uninstall; a custom
+`json_schema` rule with a `schema`, deployed or sent with a call, still applies it.
 ## Operational notes
 
 - **When a new Dependabot alert opens:** add a section here within one PR cycle. The CI gate (`scripts/security/check-exposure-coverage.mjs`) will fail PRs that introduce or surface a new ≥medium alert without a corresponding row.

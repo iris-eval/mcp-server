@@ -8,7 +8,9 @@ import type {
   EvalCategoryResult,
   CustomRuleDefinition,
   EvidenceRecord,
+  JudgedUnder,
   NarrowedArgument,
+  Need,
   Provenance,
 } from '../types/eval.js';
 import { getRulesForType, createCustomRule } from './rules/index.js';
@@ -18,11 +20,12 @@ import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from '
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { toSteps } from './steps.js';
-import { TimeAllowance } from './deadline.js';
-import { RUN_CHECKING_BUDGET_MS } from './schema-validator.js';
+import { nextTurn, type TimeAllowance } from './deadline.js';
+import { schemaTimeForEvaluation } from './schema-validator.js';
+import { hasTheWholeTime, isLeft, rowAfter, settleUnfinished, usesUpTheWaits, withNothingLeft, type HadForChecks } from './unfinished.js';
 import { readStructured, spanInOutput, type StructuredOutput } from './text/structured.js';
 import { toolsHash } from './catalogue.js';
-import { buildProvenance, configHash, deriveCoverage, rulesetHash } from './verdict.js';
+import { buildProvenance, configHash, deriveCoverage, judgedAlike, rulesetHash } from './verdict.js';
 import { evidenceOf } from './evidence.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
 import { answersTheAsk } from './rules/relevance.js';
@@ -31,7 +34,7 @@ import type { RelevanceJudge } from './llm-judge/relevance-judge.js';
 import type { JudgeBudget } from './llm-judge/budget.js';
 import { PKG_VERSION } from '../config/defaults.js';
 import { warnIfUnguarded } from '../runtime-guard.js';
-import { generateEvalId } from '../utils/ids.js';
+import { generateEvalId, generateStepId } from '../utils/ids.js';
 import { InputTooDeepError, MAX_EVALUATED_DEPTH, nestsDeeperThanEvaluated } from '../utils/element-count.js';
 
 /**
@@ -74,6 +77,38 @@ interface Verdict {
   criticalFailures: string[];
   criticalSkipped: string[];
 }
+
+/** A rule, and the bundle it runs under. */
+interface RuleInBundle {
+  rule: EvalRule;
+  category: EvalType | undefined;
+}
+
+/** What the rules of one evaluation read, worked out once, before the first of them runs. */
+interface Reading {
+  /** The call, with the deployment's thresholds merged into it. */
+  call: EvalContext;
+  /** What each rule is handed: the call, and what the evaluation keeps for its rules. */
+  context: EvalContext;
+  time: TimeAllowance;
+  regexBudget: { breaches: number; undone: number };
+  present: Set<Need>;
+  evidence: EvidenceRecord;
+  structured: Readings;
+}
+
+/** What finishing a verdict came to (EvalEngine.finish). */
+export type Finished =
+  /**
+   * What the verdict says now. Where running its rules again added nothing to
+   * it, that is what it said: `further` is false, and there is nothing to
+   * store. With `needsTheCall`, a rule that left checks read what only the
+   * call that scored the trace carried, or answers under another name now: it
+   * says what it said, and is final.
+   */
+  | { verdict: EvalResult; further: boolean; needsTheCall?: true }
+  /** Its rules were not run, and it stands: it is not current. */
+  | { stands: 'settings' };
 
 /** What one evaluation looked like, for a log line: never the text, never a key. */
 export interface EvaluationEvent {
@@ -502,6 +537,11 @@ export class EvalEngine {
     return true;
   }
 
+  /** The ids of the deployed rules registered: each one createCustomRule made (origin 'custom'), never a plugin's. */
+  deployedRuleIds(): string[] {
+    return [...this.rulesById].filter(([, entry]) => entry.rule.origin === 'custom').map(([id]) => id);
+  }
+
   /** Whether a deployed rule id is currently registered (and therefore firing). */
   hasRule(ruleId: string): boolean {
     return this.rulesById.has(ruleId);
@@ -544,7 +584,14 @@ export class EvalEngine {
       ...(this.additionalRules.get(evalType) ?? []),
       ...(customRules ?? []).map((def) => createCustomRule(def, def.severity)),
     ];
-    return this.run(evalType, rules, undefined, context);
+    /*
+     * The bundle each rule ran under. For a single bundle the rule's own
+     * evalType is the answer and is just as true. It used to be left off,
+     * which meant a single-bundle call could not tell a custom rule from a
+     * built-in one, and the composer needs that, because a custom rule's
+     * severity is the deployment's own statement of how much it matters.
+     */
+    return this.run(evalType, rules.map((rule) => ({ rule, category: evalType })), context);
   }
 
   /**
@@ -572,28 +619,136 @@ export class EvalEngine {
    */
   rulesetHashForAll(): string {
     this.rulesInStep();
-    const rules: EvalRule[] = [];
-    for (const type of ALL_EVAL_TYPES) {
-      rules.push(...getRulesForType(type), ...(this.additionalRules.get(type) ?? []));
-    }
-    return rulesetHash(rules, (r) => this.criticality(r), this.judgeIdentity());
+    return this.rulesetHashOf(this.everyBundle());
+  }
+
+  /** What a verdict of every bundle reached now is stamped with, the rules and the labels brought in step first. */
+  async judgesUnder(): Promise<JudgedUnder> {
+    await this.inStep();
+    return this.underNow();
+  }
+
+  private underNow(): JudgedUnder {
+    return { rulesetHash: this.rulesetHashOf(this.everyBundle()), configHash: this.configHashNow(), engineVersion: PKG_VERSION };
+  }
+
+  private rulesetHashOf(rules: readonly RuleInBundle[]): string {
+    return rulesetHash(
+      rules.map(({ rule }) => rule),
+      (r) => this.criticality(r),
+      this.judgeIdentity(),
+    );
+  }
+
+  /** Every bundle's rules, the deployed ones under each with them, in the order they run and their results stand. */
+  private everyBundle(): RuleInBundle[] {
+    return ALL_EVAL_TYPES.flatMap((category) => [...getRulesForType(category), ...(this.additionalRules.get(category) ?? [])].map((rule) => ({ rule, category })));
   }
 
   async evaluateAll(context: EvalContext, customRules?: CustomRuleDefinition[]): Promise<EvalResult> {
     await this.inStep();
-    const rules: EvalRule[] = [];
-    const categories: EvalType[] = [];
-    for (const type of ALL_EVAL_TYPES) {
-      for (const rule of [...getRulesForType(type), ...(this.additionalRules.get(type) ?? [])]) {
-        rules.push(rule);
-        categories.push(type);
+    const rules = [...this.everyBundle(), ...(customRules ?? []).map((def) => ({ rule: createCustomRule(def, def.severity), category: 'custom' as const }))];
+    return this.run('all', rules, context);
+  }
+
+  /**
+   * Makes the checks a stored verdict of every bundle was left without for
+   * want of time (unfinished.ts), and no other. The rules of its marked rows
+   * are run again over `context`, the stored trace. Every other row is
+   * carried as it is stored, no judge is asked, and the verdict, the score,
+   * the bundles, the coverage and what is said of it are composed from the
+   * rows together, by the lines that composed them the first time: finished
+   * in any number of steps, it is the verdict one evaluation with all the
+   * time it needs would have given.
+   *
+   * Rows are put together only where they were judged alike (judgedAlike), so
+   * a verdict reached under other rules, settings or another minor version
+   * stands as it is.
+   */
+  async finish(stored: EvalResult, context: EvalContext): Promise<Finished> {
+    await this.inStep();
+    const under = this.underNow();
+    const by = stored.provenance;
+    if (by === undefined || !judgedAlike({ ...by, engineVersion: by.irisVersion }, under)) return { stands: 'settings' };
+    const rules = this.rulesOf(stored.rule_results);
+    if (stored.eval_type !== 'all' || rules === undefined) return { stands: 'settings' };
+    return this.inTurn(context, async () => {
+      const reading = this.read(context);
+      const { startWaits } = reading.time;
+      const { untouched } = startWaits;
+      const composed = (of: EvalRuleResult[]): EvalResult => {
+        const judgedAt = new Date().toISOString();
+        return this.composed('all', rules, of, {
+          // The text it was stored with, which may have had what a detector found cut out of it (storage.redact): the one the trace holds has not.
+          output: stored.output_text,
+          expected: stored.expected_text,
+          // What the call that scored it carried, and who recorded it, are facts of the verdict and not of this step.
+          present: new Set(by.evidence?.carried),
+          provenance: { ...by, supersedes: stored.id, finishes: by.finishes ?? { evalId: stored.id, createdAt: stored.created_at ?? judgedAt }, judgedAt },
+        });
+      };
+      const asItWas = (): EvalResult => composed(stored.rule_results.map(withNothingLeft));
+      const left = stored.rule_results.flatMap((row, i) => (isLeft(row) ? [{ row, i, ...rules[i]! }] : []));
+      // A rule of the deployment's own can read what only the call that scored the trace carried: what it answered from that is not put together with an answer from less.
+      if (left.some(({ row, rule }) => String(row.saw ?? []) !== String((rule.needs ?? []).filter((need) => reading.present.has(need))))) return { verdict: asItWas(), further: true, needsTheCall: true };
+      const { rows, had } = this.answersOf(left, reading);
+      if (left.some(({ row }, n) => row.ruleName !== rows[n]!.ruleName)) return { verdict: asItWas(), further: true, needsTheCall: true };
+      const lessLeft = left.some(({ row }, n) => rowAfter(row, rows[n]!).lessLeft);
+      const heldUp = usesUpTheWaits(untouched, startWaits, left.some(({ row }) => row.unfinished!.heldUp === true));
+      settleUnfinished(rows, { ...had, noFurther: left.every(({ row }) => row.unfinished!.whole) && !lessLeft, heldUp });
+      const now = [...stored.rule_results];
+      let further = false;
+      for (const [n, { row, i }] of left.entries()) {
+        const after = rowAfter(row, rows[n]!);
+        now[i] = after.row;
+        further ||= after.further;
+      }
+      if (!further) return { verdict: stored, further };
+      const verdict = composed(now);
+      if (stored.verdict?.state !== 'fail' || verdict.verdict?.state === 'fail') return { verdict, further };
+      /*
+       * The estimate the verdict failed by is spread over what was examined,
+       * so one more clean answer can bring it under the line. A verdict that
+       * failed never becomes anything else by a repeat, as a row does not
+       * (rowAfter): it stands without that answer, and is final.
+       */
+      return { verdict: asItWas(), further };
+    });
+  }
+
+  /**
+   * The rule behind each stored row, in the bundle the row stands in, or
+   * undefined where these are not the same rules. The rows stand in the
+   * order their rules ran in, and that is the order they run in now unless
+   * one was deployed again since. The hash that says the rules are the same
+   * reads neither their order nor their bundles, and such a rule can have
+   * changed both, and its id. A row is then found by the id its rule is
+   * deployed under, else by its bundle and name, else by its name, and what
+   * is left is taken in order. A plugin's rule can answer under a name not
+   * its own, another rule's even: only its place tells the two apart, and it
+   * does unless a rule of the name it answered under is out of its own.
+   */
+  private rulesOf(rows: readonly EvalRuleResult[]): RuleInBundle[] | undefined {
+    const rules = this.everyBundle();
+    if (rows.length !== rules.length) return undefined;
+    const answersAs = (i: number): boolean => rows[i]!.ruleName === rules[i]!.rule.name;
+    const inPlace = (row: EvalRuleResult, i: number): boolean =>
+      row.category === rules[i]!.category && row.ruleId === this.idByRule.get(rules[i]!.rule) && (answersAs(i) || !rules.some(({ rule }, j) => rule.name === row.ruleName && !answersAs(j)));
+    if (rows.every(inPlace)) return rules;
+    const found: Array<EvalRule | undefined> = rows.map(() => undefined);
+    const ways: Array<(row: EvalRuleResult, one: RuleInBundle) => boolean> = [
+      (row, { rule }) => row.ruleId !== undefined && row.ruleId === this.idByRule.get(rule),
+      (row, { rule, category }) => row.category === category && row.ruleName === rule.name,
+      (row, { rule }) => row.ruleName === rule.name,
+      () => true,
+    ];
+    for (const is of ways) {
+      for (const [i, row] of rows.entries()) {
+        const at = found[i] === undefined ? rules.findIndex((one) => is(row, one)) : -1;
+        if (at !== -1) found[i] = rules.splice(at, 1)[0]!.rule;
       }
     }
-    for (const def of customRules ?? []) {
-      rules.push(createCustomRule(def, def.severity));
-      categories.push('custom');
-    }
-    return this.run('all', rules, categories, context);
+    return rows.map((row, i) => ({ rule: found[i]!, category: row.category }));
   }
 
   /*
@@ -605,45 +760,147 @@ export class EvalEngine {
    * change, so the judgment rule that DOES call a provider can be added
    * without re-touching every caller a second time.
    */
-  private async run(
-    evalType: EvalResultType,
-    rules: EvalRule[],
-    categories: EvalType[] | undefined,
+  private async run(evalType: EvalResultType, rules: RuleInBundle[], context: EvalContext): Promise<EvalResult> {
+    return (await this.inTurn(context, async (offTheThread) => ({ verdict: await this.runRules(evalType, rules, context, offTheThread), further: true }))).verdict;
+  }
+
+  /** Runs `work`, the rules of one evaluation over `context`, in its turn of the thread, and tells the observer of the verdict it came to, when that is a new one. */
+  private async inTurn<T extends Finished>(
     context: EvalContext,
-  ): Promise<EvalResult> {
+    /** Handed what waits for an answer from elsewhere (a provider) with the thread given back. */
+    work: (offTheThread: <A>(waitFor: () => Promise<A>) => Promise<A>) => Promise<T>,
+  ): Promise<T> {
     /*
-     * No rule reads an input nested deeper than MAX_EVALUATED_DEPTH, by any
-     * road (#1040). Several rules write an input out with a function that
-     * calls itself once for each level; past a few thousand levels such a
-     * rule gives no answer, so a run nested deep enough was judged by fewer
-     * rules than were asked. The doors hold every request to
-     * security.maxInputDepth, which is never more than this. This is for
-     * what no door stands in front of: a trace stored before the limit
-     * existed, and an embedder's own call. The context is measured whole,
-     * once, before the first rule, and one nested deeper is refused, not
-     * half-judged. The one caller that hands a rule a stored trace without
-     * an evaluation, the dashboard's rule preview, takes the same measure of
-     * what it hands the rule (nestsDeeperThanEvaluated).
+     * One evaluation on the thread at a time, each after the event loop has
+     * gone round (deadline.ts, nextTurn). The rules run on the thread that
+     * answers every request, so a request that scores many traces, or a
+     * batch of requests, holds it for one evaluation at a time: what arrives
+     * meanwhile, a ping included, is answered between two of them. The turn
+     * is given back while a relevance judge's provider answers, and taken
+     * again after.
      */
-    if (nestsDeeperThanEvaluated(context)) throw new InputTooDeepError(MAX_EVALUATED_DEPTH);
-    const started = performance.now();
-    const result = await this.runRules(evalType, rules, categories, context);
-    if (this.observer) {
-      try {
-        this.observer(evaluationEvent(result, performance.now() - started));
-      } catch {
-        // The observer is a log seam; a failure there is not an evaluation failure.
+    let endTurn = await nextTurn();
+    try {
+      /*
+       * No rule reads an input nested deeper than MAX_EVALUATED_DEPTH, by any
+       * road (#1040). Several rules write an input out with a function that
+       * calls itself once for each level; past a few thousand levels such a
+       * rule gives no answer, so a run nested deep enough was judged by fewer
+       * rules than were asked. The doors hold every request to
+       * security.maxInputDepth, which is never more than this. This is for
+       * what no door stands in front of: a trace stored before the limit
+       * existed, and an embedder's own call. The context is measured whole,
+       * once, before the first rule, and one nested deeper is refused, not
+       * half-judged. The one caller that hands a rule a stored trace without
+       * an evaluation, the dashboard's rule preview, takes the same measure of
+       * what it hands the rule (nestsDeeperThanEvaluated).
+       */
+      if (nestsDeeperThanEvaluated(context)) throw new InputTooDeepError(MAX_EVALUATED_DEPTH);
+      const started = performance.now();
+      const result = await work(async (waitFor) => {
+        endTurn();
+        try {
+          return await waitFor();
+        } finally {
+          endTurn = await nextTurn();
+        }
+      });
+      if (this.observer && 'verdict' in result && result.further) {
+        try {
+          this.observer(evaluationEvent(result.verdict, performance.now() - started));
+        } catch {
+          // The observer is a log seam; a failure there is not an evaluation failure.
+        }
       }
+      return result;
+    } finally {
+      endTurn();
     }
-    return result;
   }
 
   private async runRules(
     evalType: EvalResultType,
-    rules: EvalRule[],
-    categories: EvalType[] | undefined,
+    rules: RuleInBundle[],
     context: EvalContext,
+    /** Waits for what answers from elsewhere (a provider) with the thread given back. */
+    offTheThread: <T>(waitFor: () => Promise<T>) => Promise<T>,
   ): Promise<EvalResult> {
+    if (rules.length === 0) {
+      // Through decide(), like every other return: the composer stamps the
+      // verdict and writes the sentence that says nothing was judged, so
+      // "no rules are configured for this eval type" is one writer's line
+      // rather than a string this branch keeps in its own hand.
+      return this.decide({
+        id: generateEvalId(),
+        eval_type: evalType,
+        output_text: context.output,
+        expected_text: context.expected,
+        score: 0,
+        passed: false,
+        rule_results: [],
+        rules_evaluated: 0,
+        rules_skipped: 0,
+        insufficient_data: true,
+      });
+    }
+
+    const reading = this.read(context);
+    /*
+     * The relevance judge, asked once and before any rule (#649). Only when
+     * the deployment installed one, answers_the_ask is among the rules this
+     * call runs, and the call carries an ask and an answer to compare — so a
+     * completeness-only call, an output-only call and an empty output never
+     * spend. A caller-supplied relevanceJudgment was discarded (read, below):
+     * only the engine may say what the judge said.
+     */
+    const { call, context: evalContext } = reading;
+    const judge = this.relevanceJudge;
+    if (judge !== null && rules.some(({ rule }) => rule === answersTheAsk) && typeof call.input === 'string' && call.input.trim() !== '' && call.output.trim() !== '') {
+      const ask = call.input;
+      evalContext.relevanceJudgment = await offTheThread(() =>
+        judge.judge(
+          {
+            input: ask,
+            output: call.output,
+            agentModel: agentModelOf({ metadata: call.metadata, spans: call.spans as Array<{ attributes?: Record<string, unknown> }> | undefined }),
+          },
+          {
+            ...(call.tenantId !== undefined ? { tenantId: call.tenantId } : {}),
+            ...(call.judgeRequest !== undefined ? { request: call.judgeRequest } : {}),
+          },
+        ),
+      );
+    }
+    const judgeSpend = evalContext.relevanceJudgment;
+    const { startWaits } = reading.time;
+    const { untouched } = startWaits;
+    const { rows, had } = this.answersOf(rules, reading);
+    settleUnfinished(rows, { ...had, noFurther: false, heldUp: usesUpTheWaits(untouched, startWaits, false) });
+
+    /*
+     * The receipt for the whole evaluation (0.9.0): what produced it, which
+     * questions it judged, and the basis of its verdict. Computed here from
+     * what the engine already holds; persisted as provenance and derived
+     * again on every read, so a stored row answers "why did this pass on
+     * that day" without a backfill. Changes no verdict.
+     */
+    const provenance = buildProvenance({
+      toolsHash: toolsHash(call.tools),
+      irisVersion: PKG_VERSION,
+      rulesetHash: this.rulesetHashOf(rules),
+      configHash: this.configHashNow(),
+      threshold: this.threshold,
+      ruleThresholds: this.ruleThresholds,
+      composer: this.composerFacts(),
+      // What the call carried and who recorded it, as taken before the rules ran: the composer reads it, now and on every read of the stored row.
+      evidence: reading.evidence,
+      judgedAt: new Date().toISOString(),
+    });
+    return this.composed(evalType, rules, rows, { output: call.output, expected: call.expected, present: reading.present, provenance, ...spendOf(judgeSpend) });
+  }
+
+  /** What the rules of one evaluation are to read of `context`, before the first of them runs. */
+  private read(context: EvalContext): Reading {
     // Merge system-level thresholds into customConfig (user-provided values
     // take precedence) — and record, BEFORE the merge erases it, which keys
     // this call supplied and which the deployment's config file supplied.
@@ -656,7 +913,7 @@ export class EvalEngine {
     // treated as running the shipped defaults: a threshold is the
     // deployment's only when something recorded that the deployment set it.
     const fileKeys = new Set(this.criticalityOverrides?.configuredThresholdKeys ?? []);
-    context = {
+    let call: EvalContext = {
       ...context,
       ...(this.ruleThresholds || this.criticalityOverrides?.validateToolArguments === false
         ? {
@@ -679,27 +936,8 @@ export class EvalEngine {
      * field that was not sent, so the rules that read them skip and the
      * verdict says so where somebody had asked.
      */
-    if (typeof context.input === 'string' && context.input.trim() === '') context = { ...context, input: undefined };
-    if (typeof context.costUsd === 'number' && context.costUsd < 0) context = { ...context, costUsd: undefined };
-
-    if (rules.length === 0) {
-      // Through decide(), like every other return: the composer stamps the
-      // verdict and writes the sentence that says nothing was judged, so
-      // "no rules are configured for this eval type" is one writer's line
-      // rather than a string this branch keeps in its own hand.
-      return this.decide({
-        id: generateEvalId(),
-        eval_type: evalType,
-        output_text: context.output,
-        expected_text: context.expected,
-        score: 0,
-        passed: false,
-        rule_results: [],
-        rules_evaluated: 0,
-        rules_skipped: 0,
-        insufficient_data: true,
-      });
-    }
+    if (typeof call.input === 'string' && call.input.trim() === '') call = { ...call, input: undefined };
+    if (typeof call.costUsd === 'number' && call.costUsd < 0) call = { ...call, costUsd: undefined };
 
     /*
      * Shallow copy so the regex circuit breaker is scoped to THIS evaluation
@@ -709,9 +947,11 @@ export class EvalEngine {
      * without running — one hostile output cannot stall the request once per
      * rule it carries.
      */
-    const evalContext: EvalContext = { ...context, regexBudget: { breaches: 0 }, schemaTime: new TimeAllowance(RUN_CHECKING_BUDGET_MS), steps: toSteps(context) };
+    const time = schemaTimeForEvaluation(call.requestSchemaTime);
+    const regexBudget = { breaches: 0, undone: 0 };
+    const read: EvalContext = { ...call, regexBudget, schemaTime: time, steps: toSteps(call) };
     // What the call carried, worked out once for the evaluation from the list just made: every rule's row and the coverage read it (stamp.ts).
-    const present = inputsPresent(evalContext);
+    const present = inputsPresent(read);
     /*
      * The record of what the call carried and who recorded it, taken here,
      * before any rule runs, from the same context as the reading above: the
@@ -721,7 +961,7 @@ export class EvalEngine {
      * a rule writes is not what the call carried, so nothing a rule does can
      * make evidence that was not sent read as sent.
      */
-    const evidence = evidenceOf(evalContext);
+    const evidence = evidenceOf(read);
     /*
      * An output written as JSON, read as the text it carries (0.20.0). The
      * built-in text rules used to read a structured answer in its escaped
@@ -733,40 +973,27 @@ export class EvalEngine {
      * JSON object or array. A structured `expected` is read the same way,
      * so a rule that compares the two compares like with like.
      */
-    const structured = readingsOf(context);
-    delete evalContext.outputRead;
-    /*
-     * The relevance judge, asked once and before any rule (#649). Only when
-     * the deployment installed one, answers_the_ask is among the rules this
-     * call runs, and the call carries an ask and an answer to compare — so a
-     * completeness-only call, an output-only call and an empty output never
-     * spend. A caller-supplied relevanceJudgment is discarded first: only
-     * the engine may say what the judge said.
-     */
-    delete evalContext.relevanceJudgment;
-    const judge = this.relevanceJudge;
-    if (judge !== null && rules.includes(answersTheAsk) && typeof context.input === 'string' && context.input.trim() !== '' && context.output.trim() !== '') {
-      evalContext.relevanceJudgment = await judge.judge(
-        {
-          input: context.input,
-          output: context.output,
-          agentModel: agentModelOf({ metadata: context.metadata, spans: context.spans as Array<{ attributes?: Record<string, unknown> }> | undefined }),
-        },
-        {
-          ...(context.tenantId !== undefined ? { tenantId: context.tenantId } : {}),
-          ...(context.judgeRequest !== undefined ? { request: context.judgeRequest } : {}),
-        },
-      );
-    }
-    const judgeSpend = evalContext.relevanceJudgment;
+    const structured = readingsOf(call);
+    delete read.outputRead;
+    // Only the engine may say what a relevance judge said, once it has asked one.
+    delete read.relevanceJudgment;
+    return { call, context: read, time, regexBudget, present, evidence, structured };
+  }
+
+  /** The row of each rule, run in order over what was read, and what they had for their checks. */
+  private answersOf(rules: readonly RuleInBundle[], { call, context, time, regexBudget, present, structured }: Reading): { rows: EvalRuleResult[]; had: Omit<HadForChecks, 'noFurther' | 'heldUp'> } {
     /*
      * Sequential, and it must stay sequential when a rule becomes awaitable:
      * every rule in one evaluation shares the regex circuit breaker above,
      * and running them concurrently would race the breach count that bounds
      * a hostile output.
      */
-    const ruleResults: EvalRuleResult[] = [];
-    for (const [i, rule] of rules.entries()) {
+    const rows: EvalRuleResult[] = [];
+    // Read here, with nothing awaited from now to the last rule: whether checks left undone for want of time are the trace's own doing (unfinished.ts).
+    const whole = hasTheWholeTime(time);
+    let keptMs = 0;
+    for (const { rule, category } of rules) {
+      const had = { undone: time.undone + regexBudget.undone, takenMs: time.takenMs, keptMs: time.keptMs };
       /*
        * A judgment rule calls a provider and costs money. It runs only when
        * the caller has said this evaluation may spend — which the free
@@ -783,7 +1010,7 @@ export class EvalEngine {
        * run read the same verdict as no plugin at all.
        */
       const answered =
-        rule.kind === 'judgment' && evalContext.allowPaid !== true
+        rule.kind === 'judgment' && context.allowPaid !== true
           ? {
               ruleName: rule.name,
               passed: false,
@@ -793,18 +1020,9 @@ export class EvalEngine {
               skipClass: 'defeated' as const,
               skipReason: 'this evaluation may not spend (context.allowPaid is not set)',
             }
-          : readingAs(rule, evalContext, structured);
+          : readingAs(rule, context, structured);
       const raw = this.criticality(rule).critical ? wholeOrNotAtAll(answered) : answered;
       const ruleId = this.idByRule.get(rule);
-      /*
-       * The bundle this rule ran under. `categories` is only supplied for
-       * eval_type="all"; for a single bundle the rule's own evalType is the
-       * answer and is just as true. It used to be left off, which meant a
-       * single-bundle call could not tell a custom rule from a built-in one
-       * — and the composer needs that, because a custom rule's severity is
-       * the deployment's own statement of how much it matters.
-       */
-      const category = categories?.[i] ?? (evalType === 'all' ? rule.evalType : evalType);
       /*
        * Every result says whether THIS rule vetoes and who decided that.
        * Without it, a reader holding a failed evaluation cannot tell a
@@ -824,15 +1042,16 @@ export class EvalEngine {
        * whether it took part in the verdict, whether it vetoes and who
        * decided that, what kind of claim it is, what the composer did with
        * it, what state it is in, whose number it stood at when it could not
-       * answer, who asked for it and what it lacked are stamped here from
-       * the rule's declaration and the deployment's configuration. A field
+       * answer, who asked for it, what it lacked and what it had no time for
+       * are stamped here from the rule's declaration, the deployment's
+       * configuration and the evaluation's own clock. A field
        * of that kind that a rule set on its own result is not carried:
        * carried, a result that said `critical: true` vetoed while its row
        * read advisory, one that said `critical: false` lost the veto its
        * rule declares, and one that said `asked: "config"` would make its
        * own silence count as a check the deployment had asked for.
        */
-      for (const standing of ['advisory', 'critical', 'criticalSource', 'kind', 'role', 'state', 'thresholdSource', 'asked', 'lacked'] as const) delete rest[standing];
+      for (const standing of ['advisory', 'critical', 'criticalSource', 'kind', 'role', 'state', 'thresholdSource', 'asked', 'lacked', 'unfinished'] as const) delete rest[standing];
       // Read above (wholeOrNotAtAll), and the engine's alone.
       delete rest.passedOnPart;
       /*
@@ -844,7 +1063,7 @@ export class EvalEngine {
        * without its receipt. It changes no verdict: summarize() below still
        * decides passed exactly as before.
        */
-      const stamp = stampRuleResult(rule, raw, context, effective, {
+      const stamp = stampRuleResult(rule, raw, call, effective, {
         present,
         prior: this.effectivePrior(),
         local: this.localLabels?.precision.get(rule.name),
@@ -881,7 +1100,7 @@ export class EvalEngine {
        */
       const byConfig = effective.advisory === true;
       const weighed = rule.kind === 'detection' || rule.kind === 'inference';
-      const ownReason = couldNotAnswer ? declaredReasonOf(rule, evalContext) : answeredReason;
+      const ownReason = couldNotAnswer ? declaredReasonOf(rule, context) : answeredReason;
       const reasoned = typeof ownReason === 'string' && ownReason.trim() !== '';
       const byRule = !byConfig && reasoned && weighed && !critical;
       /*
@@ -899,7 +1118,10 @@ export class EvalEngine {
        * 0.22.0 no skipped row carried it.
        */
       const advisory = byConfig || (byRule && (raw.skipped !== true || couldNotAnswer));
-      ruleResults.push({
+      // What of its time a repeat would not spend again: all that a rule took which answered, and what one that did not spent on schemas now compiled.
+      const undone = time.undone + regexBudget.undone - had.undone;
+      keptMs += undone > 0 ? time.keptMs - had.keptMs : time.takenMs - had.takenMs;
+      rows.push({
         ruleName,
         ...(ruleId !== undefined ? { ruleId } : {}),
         ...(category !== undefined ? { category } : {}),
@@ -910,32 +1132,25 @@ export class EvalEngine {
         state: ruleStateOf(raw),
         ...rest,
         ...stamp,
+        // Whether it is final is known once every rule has run (settleUnfinished, below).
+        ...(undone > 0 ? { unfinished: { undone, whole: false, final: false } } : {}),
       });
     }
+    return { rows, had: { time, whole, stopped: regexBudget.undone, keptMs } };
+  }
 
-    const overall = this.summarize(rules, ruleResults);
-    const perCategory = categories ? this.categorize(rules, ruleResults, categories) : undefined;
-
-    /*
-     * The receipt for the whole evaluation (0.9.0): what produced it, which
-     * questions it judged, and the basis of its verdict. Computed here from
-     * what the engine already holds; persisted as provenance and derived
-     * again on every read, so a stored row answers "why did this pass on
-     * that day" without a backfill. Changes no verdict.
-     */
-    const provenance = buildProvenance({
-      toolsHash: toolsHash(context.tools),
-      irisVersion: PKG_VERSION,
-      rulesetHash: rulesetHash(rules, (r) => this.criticality(r), this.judgeIdentity()),
-      configHash: this.configHashNow(),
-      threshold: this.threshold,
-      ruleThresholds: this.ruleThresholds,
-      composer: this.composerFacts(),
-      // What the call carried and who recorded it, as taken before the rules ran: the composer reads it, now and on every read of the stored row.
-      evidence,
-      judgedAt: new Date().toISOString(),
-    });
-    const coverage = deriveCoverage(ruleResults, present, provenance.evidence);
+  /** The verdict of these rows, each beside the rule that gave it: what is counted, weighed and said of an evaluation, whether its rows were all given just now or some of them before. */
+  private composed(
+    evalType: EvalResultType,
+    rules: readonly RuleInBundle[],
+    rows: EvalRuleResult[],
+    of: { output: string; expected: string | undefined; present: Set<Need>; provenance: Provenance } & Pick<EvalResult, 'eval_cost_usd' | 'eval_tokens'>,
+  ): EvalResult {
+    const { output, expected, present, provenance, ...spend } = of;
+    const id = provenance.finishes === undefined ? generateEvalId() : generateStepId();
+    const overall = this.summarize(rules, rows);
+    const perCategory = evalType === 'all' ? this.categorize(rules, rows) : undefined;
+    const coverage = deriveCoverage(rows, present, provenance.evidence);
 
     // Handle "all rules skipped" — insufficient data
     if (overall.rulesEvaluated === 0) {
@@ -944,13 +1159,13 @@ export class EvalEngine {
       // whose only rules were critical ones should not have to infer that
       // from insufficient_data alone.
       const unknown: EvalResult = {
-        id: generateEvalId(),
+        id,
         eval_type: evalType,
-        output_text: context.output,
-        expected_text: context.expected,
+        output_text: output,
+        expected_text: expected,
         score: 0,
         passed: false,
-        rule_results: ruleResults,
+        rule_results: rows,
         rules_evaluated: 0,
         rules_skipped: overall.rulesSkipped,
         insufficient_data: true,
@@ -958,7 +1173,7 @@ export class EvalEngine {
         ...(perCategory ? { categories: perCategory } : {}),
         coverage,
         provenance,
-        ...spendOf(judgeSpend),
+        ...spend,
       };
       return this.decide(unknown);
     }
@@ -976,13 +1191,13 @@ export class EvalEngine {
      * for and which setting changes it, which a flat string could not.
      */
     const result: EvalResult = {
-      id: generateEvalId(),
+      id,
       eval_type: evalType,
-      output_text: context.output,
-      expected_text: context.expected,
+      output_text: output,
+      expected_text: expected,
       score: Math.round(overall.score * 1000) / 1000,
       passed: overall.passed,
-      rule_results: ruleResults,
+      rule_results: rows,
       rules_evaluated: overall.rulesEvaluated,
       rules_skipped: overall.rulesSkipped,
       insufficient_data: false,
@@ -991,7 +1206,7 @@ export class EvalEngine {
       ...(perCategory ? { categories: perCategory } : {}),
       coverage,
       provenance,
-      ...spendOf(judgeSpend),
+      ...spend,
     };
     return this.decide(result);
   }
@@ -1023,7 +1238,7 @@ export class EvalEngine {
    * interpretation — prose. A gate that must fail closed should not
    * have to walk rule_results[].budgetExceeded to discover it was defeated.
    */
-  private summarize(rules: EvalRule[], ruleResults: EvalRuleResult[]): Verdict {
+  private summarize(rules: readonly RuleInBundle[], ruleResults: EvalRuleResult[]): Verdict {
     const evaluatedIndices: number[] = [];
     const skippedIndices: number[] = [];
     for (let i = 0; i < ruleResults.length; i++) {
@@ -1035,7 +1250,7 @@ export class EvalEngine {
     }
 
     const criticalSkipped = skippedIndices
-      .filter((i) => this.criticality(rules[i]).critical)
+      .filter((i) => this.criticality(rules[i].rule).critical)
       .map((i) => ruleResults[i].ruleName);
 
     if (evaluatedIndices.length === 0) {
@@ -1050,16 +1265,16 @@ export class EvalEngine {
     }
 
     // Weighted average across evaluated rules only (exclude skipped)
-    const totalWeight = evaluatedIndices.reduce((sum, i) => sum + rules[i].weight, 0);
+    const totalWeight = evaluatedIndices.reduce((sum, i) => sum + rules[i].rule.weight, 0);
     const weightedScore = evaluatedIndices.reduce((sum, i) => {
       const ruleScore = Number.isFinite(ruleResults[i].score) ? ruleResults[i].score : 0;
-      return sum + ruleScore * rules[i].weight;
+      return sum + ruleScore * rules[i].rule.weight;
     }, 0);
     const rawScore = totalWeight > 0 ? weightedScore / totalWeight : 0;
     const score = Number.isFinite(rawScore) ? rawScore : 0;
 
     const criticalFailures = evaluatedIndices
-      .filter((i) => this.criticality(rules[i]).critical && !ruleResults[i].passed)
+      .filter((i) => this.criticality(rules[i].rule).critical && !ruleResults[i].passed)
       .map((i) => ruleResults[i].ruleName);
 
     return {
@@ -1073,14 +1288,10 @@ export class EvalEngine {
   }
 
   /** The per-bundle breakdown for eval_type="all": summarize() over each bundle's slice. */
-  private categorize(
-    rules: EvalRule[],
-    ruleResults: EvalRuleResult[],
-    categories: EvalType[],
-  ): Partial<Record<EvalType, EvalCategoryResult>> {
+  private categorize(rules: readonly RuleInBundle[], ruleResults: EvalRuleResult[]): Partial<Record<EvalType, EvalCategoryResult>> {
     const breakdown: Partial<Record<EvalType, EvalCategoryResult>> = {};
     for (const type of ALL_EVAL_TYPES) {
-      const indices = categories.flatMap((c, i) => (c === type ? [i] : []));
+      const indices = rules.flatMap(({ category }, i) => (category === type ? [i] : []));
       if (indices.length === 0) continue;
       const verdict = this.summarize(
         indices.map((i) => rules[i]),

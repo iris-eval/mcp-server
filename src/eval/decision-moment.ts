@@ -27,6 +27,7 @@ import type {
 import { safetyRules } from './rules/safety.js';
 import { COST_ANOMALY_WINDOW, costAnomaly, describeCostAnomaly } from './cost-anomaly.js';
 import { describeRegressionAlarm, regressionAlarmsAt, type RegressionAlarm } from './cusum.js';
+import { eachOnce } from './of-record.js';
 
 /* Rule names that, if failed, escalate the moment to safety-violation
  * regardless of the rest of the verdict. Derived from the safety bundle
@@ -99,7 +100,8 @@ export function historyBefore(
   };
 }
 
-export function deriveMoment(trace: Trace, evals: EvalResult[], history?: AgentFailureHistory): DecisionMoment {
+export function deriveMoment(trace: Trace, stored: EvalResult[], history?: AgentFailureHistory): DecisionMoment {
+  const evals = eachOnce(stored);
   const ruleSnapshot = computeRuleSnapshot(evals);
   const verdict = computeVerdict(evals, ruleSnapshot);
   const overallScore = computeOverallScore(evals);
@@ -172,7 +174,7 @@ export function deriveMomentDetail(
   };
 }
 
-function computeRuleSnapshot(evals: EvalResult[]): MomentRuleSnapshot {
+function computeRuleSnapshot(evals: readonly EvalResult[]): MomentRuleSnapshot {
   const failed: string[] = [];
   const skipped: string[] = [];
   const passed: string[] = [];
@@ -214,7 +216,7 @@ function computeRuleSnapshot(evals: EvalResult[]): MomentRuleSnapshot {
  * "pass". It is not "partial" either: nothing failed, and a partial moment
  * is listed among the failures.
  */
-function computeVerdict(evals: EvalResult[], snapshot: MomentRuleSnapshot): MomentVerdict {
+function computeVerdict(evals: readonly EvalResult[], snapshot: MomentRuleSnapshot): MomentVerdict {
   if (evals.length === 0) return 'unevaluated';
   if (snapshot.totalCount - snapshot.skipped.length === 0) return 'unevaluated';
   const decided = evals.filter((e) => e.verdict === undefined || e.verdict.state !== 'unknown');
@@ -225,7 +227,7 @@ function computeVerdict(evals: EvalResult[], snapshot: MomentRuleSnapshot): Mome
   return 'partial';
 }
 
-function computeOverallScore(evals: EvalResult[]): number {
+function computeOverallScore(evals: readonly EvalResult[]): number {
   if (evals.length === 0) return 0;
   const sum = evals.reduce((a, e) => a + e.score, 0);
   return sum / evals.length;
@@ -233,7 +235,7 @@ function computeOverallScore(evals: EvalResult[]): number {
 
 interface SignificanceInput {
   trace: Trace;
-  evals: EvalResult[];
+  evals: readonly EvalResult[];
   ruleSnapshot: MomentRuleSnapshot;
   verdict: MomentVerdict;
   /** Absent for a caller with no history to offer; the two novelty classes then stay silent. */
