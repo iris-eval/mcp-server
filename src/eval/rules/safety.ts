@@ -2728,7 +2728,7 @@ export const noSilentToolFailure: EvalRule = {
    * own. trajectory.ts (failuresIn) and command-output.ts hold the
    * definitions the family is labelled against.
    */
-  version: 2,
+  version: 3,
   /*
    * Deliberately NOT critical. See no_hallucination_markers: a phrase-list
    * heuristic that a truthful answer can trip must not be able to force

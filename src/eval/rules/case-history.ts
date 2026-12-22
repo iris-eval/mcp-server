@@ -114,7 +114,7 @@ export const noUnusualAction: EvalRule = {
   needs: ['tool_calls'],
   question: 'tool_use_correct',
   classes: ['wrong_trajectory'],
-  version: 1,
+  version: 2,
   reportsOnly: belowItsMeasure,
   evaluate(context: EvalContext): RuleAnswer {
     const skip = skipWithoutTrajectory('no_unusual_action', context);

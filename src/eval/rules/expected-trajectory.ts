@@ -526,7 +526,7 @@ export const toolSequence: EvalRule = {
   classes: ['wrong_trajectory'],
   // 2 (0.20.0): an explicit empty list of tool calls is judged against the expectation instead of skipped.
   // 3 (0.22.0): exact compares the whole normalised input, where it compared a loop's key of it (its first 500 characters and its length).
-  version: 3,
+  version: 4,
   evaluate(context: EvalContext): RuleAnswer {
     const expected = context.expectedTrajectory?.tool_calls;
     if (expected === undefined || expected.length === 0) return skipWithoutExpectation('tool_sequence', 'tool_calls');
@@ -584,7 +584,7 @@ export const stepBudget: EvalRule = {
   question: 'within_budget',
   classes: ['over_budget'],
   // 2 (0.20.0): an explicit empty list of tool calls is judged as zero calls instead of skipped.
-  version: 2,
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const et = context.expectedTrajectory;
     const declared = typeof et?.step_budget === 'number' && Number.isFinite(et.step_budget) && et.step_budget >= 1 ? Math.floor(et.step_budget) : undefined;

@@ -78,7 +78,7 @@ export const toolChoice: EvalRule = {
   question: 'relevant',
   classes: ['wrong_tool'],
   // 2: a call named mcp__<server>__<tool> counts as a call to its tool's entry (catalogue.ts, catalogueMatch).
-  version: 2,
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
       return { ruleName: 'tool_choice', passed: false, score: 0, message: 'No input provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.input not provided' };

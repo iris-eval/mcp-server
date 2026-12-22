@@ -90,21 +90,23 @@ describe("the issue's rows, at the shipped settings", () => {
   it('a failure recovered 2,000 calls later no longer fails the run', async () => {
     const result = await engine().evaluateAll({ input: ASK, output: WELL, toolCalls: [FAILED, ...reads(2_000), SENT] });
     expectNotJudged(row(result, 'no_silent_tool_failure'), 2_002, 'a call that recovers send_invoice');
-    expect(result.verdict?.state).not.toBe('fail');
-    expect(result.verdict?.classes ?? []).not.toContain('silent_tool_failure');
+    // The rule that could not judge the run is not weighed, and nothing else fails it.
+    expect(result.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
+    expect(result.verdict?.risk?.perClass.silent_tool_failure).toBeNull();
   });
 
   it('a wrong argument retried 2,000 calls later is no longer an invalid call', async () => {
     const result = await engine().evaluateAll({ input: ASK, output: WELL, toolCalls: [REJECTED, ...reads(2_000), SENT], tools: TOOLS });
     expectNotJudged(row(result, 'valid_tool_arguments'), 2_002, 'a successful retry of send_invoice');
-    expect(result.verdict?.state).not.toBe('fail');
-    expect(result.verdict?.classes ?? []).not.toContain('invalid_tool_call');
+    expect(result.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
+    expect(result.verdict?.risk?.perClass.invalid_tool_call).toBeNull();
   });
 
   it('the ask is to send an invoice; 500 reads, then send_invoice: tool_choice is not judged, where it failed the run for not calling it', async () => {
     const result = await engine().evaluateAll({ input: SEND_ASK, output: WELL, toolCalls: [...reads(N), SENT], tools: TOOLS });
     expectNotJudged(row(result, 'tool_choice'), N + 1, 'a call to send_invoice, or to another tool that fits the ask,');
-    expect(result.verdict?.classes ?? []).not.toContain('wrong_tool');
+    expect(result.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
+    expect(result.verdict?.risk?.perClass.wrong_tool).toBeNull();
   });
 });
 

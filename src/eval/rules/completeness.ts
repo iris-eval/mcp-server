@@ -192,7 +192,7 @@ export const validToolArguments: EvalRule = {
   question: 'tool_use_correct',
   classes: ['invalid_tool_call'],
   // 2: a call named mcp__<server>__<tool> is matched to the catalogue by the tool's own name too (catalogue.ts, catalogueMatch).
-  version: 2,
+  version: 3,
   /*
    * Not critical. Recovery detection is a heuristic over tool NAMES — an
    * agent that "recovers" with different, also-wrong-but-schema-valid
@@ -490,7 +490,7 @@ export const askCoverage: EvalRule = {
   outputView: 'values',
   question: 'task_completed',
   classes: ['incomplete_ask'],
-  version: 3,
+  version: 4,
   /*
    * Not critical. A lexical covering test has an honest false-positive
    * surface — an answer in wholly different words with no ordinal to mirror
