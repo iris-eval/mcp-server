@@ -88,8 +88,9 @@ async function storeWithAMovedRow(s: SqliteAdapter, path: string): Promise<void>
   await s.insertTraces(LOCAL_TENANT, traces);
   for (const i of [111, 114, 108, 113]) expect(await s.deleteTrace(LOCAL_TENANT, `t-${i}`)).toBe(true);
   await s.checkpoint();
-  // Anti-theater: the old trace is in the file before the sweep.
+  // Anti-theater: the old trace is in the file before the sweep, and a search finds it.
   expect(onDisk(path)).toBe(true);
+  expect((await s.queryTraces(LOCAL_TENANT, { search: WORD })).total).toBe(1);
 }
 
 function config(path: string, retention: Partial<IrisConfig['retention']> = {}): IrisConfig {
@@ -129,6 +130,8 @@ describe('the rewrite after a retention sweep (#758)', () => {
     expect(places.length).toBeGreaterThan(0);
     expect(places.map((p) => ({ at: p.at, free: p.free, table: tableOf(s, p.page) }))).toEqual(places.map(() => ({ at: 'unused space', free: false, table: 'traces' })));
     expect(fileHolds(`${path}-wal`, WORD.slice(4))).toBe(false);
+    // In no row, so no search finds it.
+    expect((await s.queryTraces(LOCAL_TENANT, { search: WORD })).total).toBe(0);
     expect(lines).toEqual([
       [
         'info',
