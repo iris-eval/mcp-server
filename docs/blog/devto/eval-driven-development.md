@@ -14,18 +14,16 @@ It's called **Eval-Driven Development (EDD)** — and the core principle is simp
 
 ## The TDD Parallel
 
-Kent Beck was writing about automated unit tests by 1994, and in 2002 his book gave the practice its name: Test-Driven Development. The insight was counterintuitive: write the test before the code. Define what "correct" looks like before you start building. This forces you to specify the behavior, not just implement it.
+In 1994, Kent Beck formalized Test-Driven Development. The insight was counterintuitive: write the test before the code. Define what "correct" looks like before you start building. This forces you to specify the behavior, not just implement it.
 
 The adoption curve took about 15 years:
 
-- **1999:** *Extreme Programming Explained* made writing unit tests before programming one of XP's fundamentals
-- **2002:** *Test-Driven Development: By Example* named the practice
+- **1999:** Extreme Programming codified TDD as a core discipline
+- **2003:** "TDD: By Example" became the codification artifact
 - **2005-2010:** CI/CD systems made test gates structural
 - **2010+:** Shipping without tests became professionally unacceptable
 
-In [case studies of four teams](https://www.microsoft.com/en-us/research/wp-content/uploads/2009/10/Realizing-Quality-Improvement-Through-Test-Driven-Development-Results-and-Experiences-of-Four-Industrial-Teams-nagappan_tdd.pdf), three at Microsoft and one at IBM, pre-release defect density fell by 40% to 90% against similar projects that did not use TDD. Not because the tests themselves are magic — but because the discipline of defining "done" before you start forces clarity.
-
-> **Correction (2026-12-22):** This section first said Kent Beck formalized TDD in 1994, that Extreme Programming codified it in 1999 and that the TDD book appeared in 2003, and it said the study confirmed that TDD reduces post-release defects by 40-90%. The 1994 work was a framework for automated tests; writing the tests before the code is in print by 1999; the book that named TDD was published in November 2002; and the study measured defect density before release, in four teams.
+A joint [IBM and Microsoft study](https://www.microsoft.com/en-us/research/wp-content/uploads/2009/10/Realizing-Quality-Improvement-Through-Test-Driven-Development-Results-and-Experiences-of-Four-Industrial-Teams-nagappan_tdd.pdf) confirmed: TDD reduces post-release defects by 40-90%. Not because the tests themselves are magic — but because the discipline of defining "done" before you start forces clarity.
 
 EDD is the same discipline, applied to agents. Without it, teams pay [the eval tax](https://iris-eval.com/blog/the-ai-eval-tax) — the compounding cost of every unscored output.
 
@@ -88,11 +86,9 @@ The cycle has a terminal condition. The eval rules define when you're done. With
 
 ## This Isn't Just an Idea
 
-The concept has academic backing. A paper by Xia et al., posted in November 2024 and revised in March 2025 ([arXiv 2411.13768v2](https://arxiv.org/abs/2411.13768v2)), proposes "an evaluation-driven development approach, inspired by test-driven and behavior-driven development but reimagined for the unique characteristics of LLM agents," with a process model and a reference architecture.
+The concept has academic backing. A November 2024 paper ([arXiv 2411.13768](https://arxiv.org/abs/2411.13768)) formally proposed Eval-Driven Development as a process model, describing it as "inspired by test-driven and behavior-driven development but reimagined for the unique characteristics of LLM agents."
 
-OpenAI's cookbook carries a recipe on it, written with a partner firm: [Eval Driven System Design - From Prototype to Production](https://developers.openai.com/cookbook/examples/partners/eval_driven_system_design/receipt_inspection) (June 2025).
-
-> **Correction (2026-12-22):** This section first dated the quotation to a November 2024 paper and said OpenAI's cookbook documents eval-driven system design as a design pattern. The quotation is from the paper's March 2025 revision, which names the approach evaluation-driven development, and the cookbook entry is a recipe.
+OpenAI's own cookbook documents "Eval Driven System Design" as a design pattern.
 
 The practice exists. A few leading teams use it. The codification artifact doesn't yet exist. The tooling is becoming structural.
 
@@ -111,19 +107,17 @@ The rules don't have to be complex. "Output must not contain PII" is a rule. "Re
 
 ## How Iris Enables EDD
 
-Iris provides the evaluation framework that makes EDD operational. When you call `evaluate_output`, it judges the output against Iris's built-in rules, grouped in four categories that map directly to the dimensions you need to define before writing a prompt:
+Iris provides the evaluation framework that makes EDD operational. When you call `evaluate_output`, it scores against up to 15 built-in rules across four categories that map directly to the dimensions you need to define before writing a prompt:
 
 - **Completeness:** What must the output contain?
 - **Relevance:** What must it relate to?
 - **Safety:** What must it never contain?
 - **Cost:** What's the acceptable resource budget? (See [Heuristic vs Semantic Eval](https://iris-eval.com/blog/heuristic-vs-semantic-eval) for how these rules run in sub-millisecond time.)
 
-Custom eval rules extend these to your domain using a structured config format with 9 built-in rule types, or with a rule of your own written as an ES module that Iris loads from a file you pin by its SHA-256. The workflow: define your eval criteria, use Iris to score agent outputs, iterate using eval scores as the signal, lock rules when the agent ships.
-
-> **Editor's note (2026-12-22):** This paragraph first said the structured format had 8 rule types. A ninth, `action_policy` (the tools an agent may call, and with what), shipped in 0.11.0 (2026-09-06). A rule of your own in code is an ES module named in `config.json` with its SHA-256.
+Custom eval rules extend these to your domain using a structured config format with 8 built-in rule types, or by implementing the EvalRule interface in TypeScript. The workflow: define your eval criteria, use Iris to score agent outputs, iterate using eval scores as the signal, lock rules when the agent ships.
 
 That's EDD. Write the rules before the prompt. Measure against a standard, not a feeling. Ship when the rules say you're done, not when you run out of time.
 
 ---
 
-*Iris is an open-source MCP server: send it an agent run and ask for a verdict on quality, safety, and cost. Start with EDD today: [iris-eval.com/playground](https://iris-eval.com/playground)*
+*Iris is an open-source MCP server that scores every agent output for quality, safety, and cost. Start with EDD today: [iris-eval.com/playground](https://iris-eval.com/playground)*

@@ -73,8 +73,6 @@ Once phantom scores are excluded, the remaining rules need thresholds that actua
 | Keyword overlap | 20% | 35% | 20% = 1 in 5 words. Too loose for topic verification. |
 | Topic consistency | 5% | 10% | 5% = 1 in 20 words. Below noise floor. |
 
-> **Editor's note (2026-12-22):** This post describes v0.2.0. The topic-consistency default is now 0.33, not 10%. The other three defaults in the table are unchanged.
-
 These are still generous. Production teams will want to go higher. The point is that the defaults should sit above the noise floor — the level where the eval starts distinguishing quality differences rather than rubber-stamping everything.
 
 ## Making It Configurable

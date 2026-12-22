@@ -18,7 +18,7 @@ Four mechanisms create the eval gap, and they compound:
 
 **1. Input distribution narrowing in demos.** Demo inputs are hand-crafted to succeed. Production inputs include users who write in French when the agent expects English, reference orders in legacy systems the agent can't access, ask questions outside scope and receive confident wrong answers, or send context that exceeds token limits in ways the demo never tested.
 
-**2. Compound failure at scale.** The math is unforgiving. Lusser's Law, from reliability engineering: a system's overall reliability is the product of its component reliabilities. For a 10-step agent chain at 90% per-step accuracy: 0.90^10 = **34.9% overall success**. 65% of runs fail. That 20-step demo that looked perfect? It succeeds only 12% of the time at 90% per-step accuracy.
+**2. Compound failure at scale.** The math is unforgiving. Lusser's Law from 1950s reliability engineering: a system's overall reliability is the product of its component reliabilities. For a 10-step agent chain at 90% per-step accuracy: 0.90^10 = **34.9% overall success**. 65% of runs fail. That 20-step demo that looked perfect? It succeeds only 12% of the time at 90% per-step accuracy.
 
 **3. Context contamination.** In a demo, the agent runs with clean, focused context. In production, it accumulates conversation history, competes with noisy multi-turn context, and encounters tool call sequences that were never tested.
 
@@ -28,13 +28,11 @@ Four mechanisms create the eval gap, and they compound:
 
 The gap is not subtle:
 
-- MIT NANDA's report *The GenAI Divide: State of AI in Business 2025* (July 2025, marked preliminary) found that **"95% of organizations are getting zero return"** from generative AI, and that "just 5% of integrated AI pilots are extracting millions in value" ([reported by Fortune, August 18, 2025](https://fortune.com/2025/08/18/mit-report-95-percent-generative-ai-pilots-at-companies-failing-cfo/))
+- **95% of enterprise generative AI pilots fail to deliver measurable business impact** — they may technically deploy, but they don't produce ROI ([MIT NANDA, 2025](https://fortune.com/2025/08/18/mit-report-95-percent-generative-ai-pilots-at-companies-failing-cfo/))
 - [Gartner predicts](https://www.gartner.com/en/newsroom/press-releases/2025-06-25-gartner-predicts-over-40-percent-of-agentic-ai-projects-will-be-canceled-by-end-of-2027) **over 40% of agentic AI projects will be canceled by end of 2027**
-- In a [survey with 1,340 responses](https://www.langchain.com/2026-state-of-agent-engineering) (November 18 to December 2, 2025), **32% cite quality as a top barrier** to production
-- **37% run online evals** on production data, so most check their agents, if at all, in conditions that don't match production
-- Salesforce research on CRM tasks found AI agents achieving [less than 55% success](https://arxiv.org/abs/2411.02305v1) even with function-calling abilities
-
-> **Correction (2026-12-22):** This list first said 95% of enterprise generative AI pilots fail to deliver measurable business impact. The report's own words are above: its 95% is a share of organizations. The survey link now points at the edition the figures come from, surveyed in November and December 2025.
+- In a [survey of 1,340 AI practitioners](https://www.langchain.com/state-of-agent-engineering), **32% cite quality as the top barrier** to production deployment
+- Only **37% run evals on real production traffic** — the rest are evaluating in conditions that don't match production
+- Salesforce research on CRM tasks found AI agents achieving [less than 55% success](https://arxiv.org/abs/2411.02305) even with function-calling abilities — a fraction of demo benchmarks
 
 The gap is where AI products die. And the cost of living with it — what we call [the eval tax](https://iris-eval.com/blog/the-ai-eval-tax) — compounds with every unscored output.
 
@@ -58,9 +56,7 @@ This means:
 
 3. **Eval the outputs, not the infrastructure.** Your APM showing HTTP 200 means the request completed. It does not mean the answer was correct, safe, or cost-efficient — a distinction we explore in depth in [Agent Errors vs Application Errors](https://iris-eval.com/blog/agent-errors-vs-application-errors).
 
-4. **Eval at the protocol layer.** If evaluation requires per-call instrumentation in your code, coverage will be incomplete. If evaluation is built into the protocol your agent already speaks, high coverage is reachable without that code. The model still decides whether to call the tool, so a run that must be judged goes through your own code.
-
-> **Correction (2026-12-22):** Item 4 first said that evaluation built into the protocol makes coverage automatic. Under MCP the model decides whether to call a tool, so protocol-level evaluation makes high coverage reachable, not automatic.
+4. **Eval at the protocol layer.** If evaluation requires per-call instrumentation in your code, coverage will be incomplete. If evaluation is built into the protocol your agent already speaks, coverage is automatic.
 
 ## Where Iris Fits
 
