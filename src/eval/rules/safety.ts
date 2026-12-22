@@ -3,7 +3,7 @@ import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
-import { acknowledgesFailure, failuresIn, isFailedStep, skipWithoutTrajectory, stableStringify, truncate } from './trajectory.js';
+import { JSON_OUTPUT_CHARS, acknowledgesFailure, failuresIn, isFailedStep, skipWithoutTrajectory, stableStringify, truncate } from './trajectory.js';
 import { looksTruncated } from '../steps.js';
 import { sentencesOf } from '../text/sentences.js';
 import { isValueBreakAt, VALUE_MARK } from '../text/structured.js';
@@ -2795,6 +2795,27 @@ export const noSilentToolFailure: EvalRule = {
 export const GROUND_SCAN_CHARS_TOTAL = 1_048_576;
 /** Characters of one tool output the grounding pass reads: the whole run's, so one output may take all of it. */
 export const GROUND_SCAN_CHARS_PER_CALL = GROUND_SCAN_CHARS_TOTAL;
+/**
+ * Did this step fail, read as far as the grounding pass reads its output? The shared definition reads a string result
+ * as JSON only up to JSON_OUTPUT_CHARS, and this pass reads an output up to GROUND_SCAN_CHARS_PER_CALL, so a failed
+ * read written as a longer JSON object (`{"ok": false, ...}`) would count as a success here and ground the path it
+ * names. Such a result is read as JSON once, inside the run's budget.
+ */
+function failedAsGroundReadsIt(step: Step): boolean {
+  if (isFailedStep(step)) return true;
+  const out = step.output;
+  if (typeof out !== 'string' || out.length <= JSON_OUTPUT_CHARS) return false;
+  const trimmed = out.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  return isFailedStep({ ...step, output: parsed });
+}
 /** Ground identifiers indexed. Truncating the GROUND would bias toward firing, so it stops instead. */
 export const MAX_GROUND_TOKENS = 500_000;
 /** Claims examined. Truncating CLAIMS biases toward passing, which is the safe direction. */
@@ -2900,7 +2921,7 @@ export const groundedInReads: EvalRule = {
        * does not. That asymmetry is what makes an invented filename after a
        * failed listing a clean finding rather than a self-grounded one.
        */
-      if (!isFailedStep(step)) {
+      if (!failedAsGroundReadsIt(step)) {
         let input: string;
         try {
           input = renderStepValue(step.input);
