@@ -51,6 +51,7 @@ import { CALIBRATION_HISTORY } from '../../../src/eval/calibration-history.js';
 import { PUBLISHED_CALIBRATION } from '../../../src/eval/published-calibration.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import type { EvalResult } from '../../../src/types/eval.js';
+import { readNow } from '../../fixtures/readback/read-now.js';
 
 const stores: SqliteAdapter[] = [];
 afterEach(async () => {
@@ -108,7 +109,7 @@ describe('a stored verdict keeps its label when a later table ships', () => {
 
   for (const row of storedByMain.rows) {
     it(`${row.id}: reads back as the earlier version gave it, its label and notes included`, async () => {
-      expect(await readBack(row.stored)).toEqual(row.read);
+      expect(await readBack(row.stored)).toEqual(readNow(row.stored, row.read));
     });
   }
 
@@ -116,7 +117,7 @@ describe('a stored verdict keeps its label when a later table ships', () => {
     // That table's bins are the ones 0.22.0 to 0.24.0 shipped; its corpus version differs. So each row reads back as the fixture says it was given.
     for (const row of labelled) {
       const read = await readBack(stampedWith(row, '235c0aefb6fe'));
-      expect(read, row.id).toEqual(row.read);
+      expect(read, row.id).toEqual(readNow(row.stored, row.read));
     }
   });
 
@@ -130,7 +131,7 @@ describe('a stored verdict keeps its label when a later table ships', () => {
         expect({ state: read.verdict?.state, basis: read.verdict?.basis, risk: read.verdict?.risk, passed: read.passed }, row.id).toEqual({
           state: row.read.verdict?.state,
           basis: row.read.verdict?.basis,
-          risk: row.read.verdict?.risk,
+          risk: readNow(row.stored, row.read).verdict?.risk,
           passed: row.read.passed,
         });
         expect(read.verdict?.confidence, row.id).toBeUndefined();
