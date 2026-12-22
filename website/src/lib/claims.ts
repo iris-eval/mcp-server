@@ -122,6 +122,9 @@ export const DISCLOSURE_WINDOW_DAYS = claimsRaw.security.disclosure.publicDisclo
 // `source` is "live" when the numbers came from the API at `sampledAt`, and
 // "cached" when a refresh was attempted, the API was unreachable, and the
 // previous sample was kept. The page renders the date either way.
+// The released-fix figures stop the clock at the earliest release tag that
+// holds a bug's fix, where the close time stops it at the merge; the five
+// bug counts say what the percentiles were taken over.
 export interface MaintenanceClaims {
   repo: string;
   windowDays: number;
@@ -134,8 +137,16 @@ export interface MaintenanceClaims {
     medianHoursToClose: number | null;
     p75HoursToClose: number | null;
     openNow: number;
+    bugsClosedInWindow: number;
+    bugsSampled: number;
+    bugsFixedAndReleased: number;
+    bugsFixedNotReleased: number;
+    bugsWithNoLinkedFix: number;
+    medianDaysToReleasedFix: number | null;
+    p75DaysToReleasedFix: number | null;
   };
   method: string;
+  releasedFixMethod: string;
 }
 export const MAINTENANCE = claimsRaw.maintenance as MaintenanceClaims;
 

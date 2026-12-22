@@ -5316,8 +5316,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T01:10:20.744Z",
-  "generatedFromCommit": "3c87b183",
+  "generatedAt": "2026-12-22T03:45:25.430Z",
+  "generatedFromCommit": "f067eb22",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5386,16 +5386,24 @@
   },
   "maintenance": {
     "issues": {
-      "closedAsCompleted": 79,
+      "bugsClosedInWindow": 29,
+      "bugsFixedAndReleased": 20,
+      "bugsFixedNotReleased": 1,
+      "bugsSampled": 29,
+      "bugsWithNoLinkedFix": 8,
+      "closedAsCompleted": 82,
       "closedAsNotPlanned": 1,
-      "closedInWindow": 80,
-      "medianHoursToClose": 15.1,
-      "openNow": 33,
-      "p75HoursToClose": 141.6
+      "closedInWindow": 83,
+      "medianDaysToReleasedFix": 38.6,
+      "medianHoursToClose": 17,
+      "openNow": 35,
+      "p75DaysToReleasedFix": 39.4,
+      "p75HoursToClose": 360.3
     },
-    "method": "GitHub REST /repos/iris-eval/mcp-server/issues, unauthenticated; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
+    "method": "GitHub REST /repos/iris-eval/mcp-server/issues; pull requests excluded; hours = closed_at minus created_at; median and p75 by linear interpolation between order statistics; window = issues whose closed_at falls in the last 90 days.",
+    "releasedFixMethod": "Issues labelled \"bug\" whose closed_at falls in the same 90 days, from GitHub GraphQL search. The fix is the merge commit of each merged pull request in iris-eval/mcp-server that GitHub lists as closing the issue (closedByPullRequestsReferences); with more than one, the clock stops when the last of them is in a release. An issue with no merged closing pull request is counted as having no linked fix. days = the date of the earliest tag named v* with no hyphen (so no pre-release) that contains the fix, read with git from the repository's tags, minus the issue's created_at; median and p75 by the same interpolation. A fix in no such tag yet is counted as not released.",
     "repo": "iris-eval/mcp-server",
-    "sampledAt": "2026-12-20T17:58:36.100Z",
+    "sampledAt": "2026-12-22T02:22:19.989Z",
     "source": "live",
     "windowDays": 90
   },
