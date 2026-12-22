@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NEVER_STARTED_MS } from '../helpers/start-delays.js';
 
 const host = vi.hoisted(() => ({ probes: 0, compiles: 0, loaded: (_pattern: string): boolean => false }));
 const BUSY = 'Regex pattern rejected: superlinear backtracking (judged on a loaded host)';
@@ -183,12 +184,10 @@ describe("a stored rule's slow checks run once for the rules in the file", () =>
 
 /** A pattern the probe refuses on a quiet host, in about a second (regex-budget.test.ts). */
 const REFUSED = 'a*a*a*a*a*b';
-/** Past the five seconds the sandbox waits for its worker to start a match: it gives the match up, and none of it runs. */
-const NOT_STARTED_MS = 5_100;
 
 /** Reads the rules while the sandbox's worker starts no match, and how long the read took. */
 function readWhileNotStarted(read: () => unknown): number {
-  __setSandboxStartDelayForTests(NOT_STARTED_MS);
+  __setSandboxStartDelayForTests(NEVER_STARTED_MS);
   try {
     const started = performance.now();
     read();
@@ -204,7 +203,7 @@ describe('a stored pattern the sandbox could not probe is not judged', () => {
     const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
     const readMs = readWhileNotStarted(() => expect(ids(store.list(LOCAL_TENANT))).toEqual(['rule-r1']));
     // The probe stops at the match the sandbox gave up: one wait, not one for each of its matches.
-    expect(readMs).toBeLessThan(2 * NOT_STARTED_MS);
+    expect(readMs).toBeLessThan(2 * NEVER_STARTED_MS);
     expect(store.quarantined(LOCAL_TENANT)).toEqual([]);
     expect(host.probes).toBe(1);
     // A change reads the file again, on a quiet host: the deploy's own probe, then the stored pattern's.
@@ -262,7 +261,7 @@ describe('a read while the sandbox starts no match waits for it once, whatever t
     const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
     const readMs = readWhileNotStarted(() => store.list(LOCAL_TENANT));
     // The first probe waits for the sandbox and finds no match run; every check after it that needs the sandbox answers at once.
-    expect(readMs).toBeLessThan(2 * NOT_STARTED_MS);
+    expect(readMs).toBeLessThan(2 * NEVER_STARTED_MS);
     // Every rule is enforced: the regex rules and the schema with a pattern unjudged, the schema with none compiled.
     expect(ids(store.list(LOCAL_TENANT))).toEqual(ids([...distinct, ...sharing, withPattern, withNone]));
     expect(store.quarantined(LOCAL_TENANT)).toEqual([]);

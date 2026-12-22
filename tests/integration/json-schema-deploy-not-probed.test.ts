@@ -27,12 +27,11 @@ import { __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/
 import { errorEnvelopeSchema } from '../../src/tools/respond.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { IrisConfig } from '../../src/types/config.js';
+import { NEVER_STARTED_MS } from '../helpers/start-delays.js';
 
 type Result = { content?: unknown; isError?: boolean };
 const text = (r: Result): string => (r.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')!.text!;
 
-/** Past the five seconds the sandbox waits for its worker to start a match: it gives the match up, and none of it runs. */
-const NOT_STARTED_MS = 5_100;
 /** A json_schema rule whose one pattern a probe on a quiet host passes in milliseconds. */
 const SHAPE = { type: 'json_schema', config: { schema: { type: 'object', properties: { name: { type: 'string', pattern: '^[a-z]+$' } } } } };
 /** A regex rule whose pattern a probe on a quiet host passes in milliseconds. */
@@ -41,7 +40,7 @@ const PASSES = { type: 'regex_match', config: { pattern: '^[a-z]+$' } };
 const SUPERLINEAR = { type: 'regex_match', config: { pattern: 'a*a*a*a*a*b' } };
 
 async function whileNotStarted<T>(work: () => Promise<T>): Promise<T> {
-  __setSandboxStartDelayForTests(NOT_STARTED_MS);
+  __setSandboxStartDelayForTests(NEVER_STARTED_MS);
   try {
     return await work();
   } finally {
