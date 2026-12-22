@@ -392,7 +392,7 @@ export function toResults(
     },
     humanAgreement: {
       status: 'pending',
-      note: 'founder blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)',
+      note: 'human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)',
     },
     ...(extra.latency ? { latency: extra.latency } : {}),
   };
