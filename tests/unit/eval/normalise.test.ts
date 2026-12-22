@@ -469,6 +469,7 @@ describe('letters that compose with the letter before them', () => {
 });
 
 describe('a character is folded the same each time it is met', () => {
+  // About two seconds here, and a shared runner is slower: it declares 30 seconds.
   it('the first time, the second, and with a joiner after it that the fold drops', () => {
     const different: string[] = [];
     for (let unit = 0; unit < 0x10000; unit += 1) {
@@ -479,7 +480,7 @@ describe('a character is folded the same each time it is met', () => {
       if (first.text !== joined.text || second.text !== first.text || second.unchanged !== first.unchanged || String(second.map) !== String(first.map)) different.push(unit.toString(16));
     }
     expect(different).toEqual([]);
-  });
+  }, 30_000);
 
   it('and a character that folds to a mark still counts as one in a row of them', () => {
     // Each stands in a cluster of its own, after a character that ends one and is dropped.

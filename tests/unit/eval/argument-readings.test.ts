@@ -8,13 +8,17 @@
  */
 import { readFileSync } from 'node:fs';
 import { posix, resolve, win32 } from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { addressRule, LISTED_MOST, plainTwin } from '../../../src/eval/allowed-address.js';
 import { LONG_HOST, patternReadings, readingsOf } from '../../../src/eval/argument-readings.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import type { EvalContext } from '../../../src/types/eval.js';
 import { cpuMs } from '../../helpers/cpu-time.js';
 import { allowedWhole, deniedWhole, generatedValues } from '../../helpers/whole-readings.js';
+
+// Many of this file's tables read long generated values, and on a shared runner some take past vitest's
+// five-second default (CI's Node 24 run of 2026-12-22), so the file declares 30 seconds for each test, as a local run has.
+vi.setConfig({ testTimeout: 30_000 });
 
 const passes = (config: Record<string, unknown>, value: unknown): boolean =>
   createCustomRule({ name: 'policy', type: 'action_policy', config }, 'critical').evaluate({ output: 'done', toolCalls: [{ tool_name: 'open', input: { at: value }, output: '' }] } as EvalContext).passed;

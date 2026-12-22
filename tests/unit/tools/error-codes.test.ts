@@ -355,6 +355,7 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
     provoked.add(e.code);
   });
 
+  // About two seconds here, and a shared runner is slower: it declares 30 seconds.
   it('IRIS_PROVIDER_ERROR — a rate limit keeps its code whatever the provider says to wait: the delay is told when it is a number, and left out when its milliseconds are not', async () => {
     process.env.IRIS_ANTHROPIC_API_KEY = 'test-key';
     const cases: Array<[string, number | undefined]> = [
@@ -372,7 +373,7 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
       expect(e.retryAfterMs).toBe(told);
       expect(e.recovery.length).toBeGreaterThan(0);
     }
-  });
+  }, 30_000);
 
   it('IRIS_JUDGE_FAILED — citations resolved but the judge failed on every one; nothing stored', async () => {
     process.env.IRIS_ANTHROPIC_API_KEY = 'test-key';
