@@ -2,7 +2,7 @@
 title: "What changed in Iris v0.4.0"
 description: "Iris v0.4.0 ships LLM-as-Judge (5 templates, cost-capped), semantic citation verification (SSRF-guarded fetch + per-claim LLM verdict), OpenTelemetry export, and a 9-tool MCP surface. Three vectors of the same thesis."
 date: 2026-05-02
-updated: 2026-09-03
+updated: 2026-12-22
 seoDescription: "Iris v0.4.0 ships LLM-as-Judge (5 templates, cost-capped), semantic citation verification, OpenTelemetry export, and a 9-tool MCP surface."
 author: Ian Parent
 tags: [release-notes, llm-as-judge, citation-verification, opentelemetry, mcp, agent-eval]
@@ -12,7 +12,7 @@ devto_tags: [ai, agenteval, opensource, programming]
 
 # What changed in Iris v0.4.0
 
-> **Editor's note (2026-08):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap moved from a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise) to three tracks — Proof, Coverage and Reach — and hosted/team features are now explicitly *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
+> **Editor's note (2026-08, updated 2026-12):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap is no longer a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise), and hosted and team features are *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
 
 Iris v0.4.0 ships today. It's the release where protocol-native eval crosses from "deterministic rules" into "semantic scoring" — without giving up any of what made the deterministic layer work.
 

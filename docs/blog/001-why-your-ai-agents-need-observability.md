@@ -2,15 +2,15 @@
 title: "Why Your AI Agents Need Observability"
 description: "Learn why traditional APM fails for AI agents and how MCP-native observability with Iris provides the tracing and evaluation agents need."
 date: 2026-03-13
-updated: 2026-08-13
+updated: 2026-12-22
 author: Ian Parent
 tags: [observability, agents, mcp, evaluation]
 relatedPosts: [mcp-observability-is-the-new-apm, why-every-mcp-agent-needs-an-independent-observer, the-eval-gap]
 ---
 
-> **Editor's note (2026-04):** This post was written when Iris framed itself as observability-first. Iris has since repositioned as "the agent eval standard for MCP" — scoring outputs, not just watching them. See [Closing the Eval Gap](/blog/closing-the-eval-gap) for the current thesis.
+> **Editor's note (updated 2026-12):** This post was written when Iris framed itself as observability-first. Today you send Iris a run and ask for a verdict, and it answers: pass, fail, or not checked. What it checks, and what it cannot check yet, is on [the capability map](/capabilities). The code below shows Iris as it was in March 2026.
 
-> **Editor's note (2026-08):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap moved from a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise) to three tracks — Proof, Coverage and Reach — and hosted/team features are now explicitly *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
+> **Editor's note (2026-08, updated 2026-12):** The "Cloud tier" described below is no longer a planned release. Iris's roadmap is no longer a version ladder (v0.5 Cloud / v0.6 Alerting / v0.7 Enterprise), and hosted and team features are *under consideration, not under construction*, with no pricing. The open-source server remains unlimited and free. See [the capability map](https://iris-eval.com/capabilities), which is the roadmap.
 
 # Why Your AI Agents Need Observability
 
