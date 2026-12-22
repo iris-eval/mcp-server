@@ -127,8 +127,8 @@ export interface EvalRuleResult {
   role?: 'gate' | 'veto' | 'risk' | 'advisory';
   /** On an advisory result, the rule's own reason it took no part in the verdict, when the reason is the rule's and not eval.advisoryRules. */
   advisoryWhy?: string;
-  /** Built-in or deployed by a user. */
-  origin?: 'built-in' | 'custom';
+  /** Built-in, a custom rule sent or deployed by a user, or a plugin's. */
+  origin?: 'built-in' | 'custom' | 'plugin';
   /** What the rule saw: offsets into the caller's text, a pattern count, a tool call, a citation, a measured count. */
   evidence?: Evidence[];
   /** A measurement's number, with its unit. */
