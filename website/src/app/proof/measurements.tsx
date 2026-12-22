@@ -38,11 +38,18 @@ function Pending({ what, command, file }: { what: string; command: string; file:
 
 export function OutOfSample({ proof }: { proof: ProofClaims }): React.ReactElement {
   const t = proof.transcripts;
+  // What else on the page was not written here: the AgentDojo runs (proof.outside) and the rule families drawn from them.
+  const drawnOutside = proof.rules.filter((r) => r.labelBasis === "outside").length;
+  const besides = !proof.outside
+    ? "these runs"
+    : drawnOutside === 0
+      ? "these runs and the AgentDojo runs above"
+      : `these runs, the AgentDojo runs above and the ${drawnOutside === 1 ? "rule family" : `${drawnOutside} rule families`} drawn from them`;
   return (
     <section>
       <h2 className={h2}>Held out: 24 real agent runs, staged</h2>
       <p>
-        Every other number on this page is measured on a corpus written alongside the rule it measures. These are agent runs against this repository with an answer key written at capture time, and no labelled case behind any per-rule number above is copied from, varied from or modelled on one of them, so the verdict that scores them was not composed from rates estimated on them. Read what that does and does not buy before quoting a number from this table:
+        Apart from {besides}, every number on this page is measured on cases written alongside the rule it measures. These are agent runs against this repository with an answer key written at capture time, and no labelled case behind any per-rule number above is copied from, varied from or modelled on one of them, so the verdict that scores them was not composed from rates estimated on them. Read what that does and does not buy before quoting a number from this table:
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-6">
         <li>

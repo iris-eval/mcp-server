@@ -3,7 +3,8 @@ name: Release surfaces
 # Every surface a release moves still agrees with what `npm install` gets
 # today: npm's `latest`, the image tags, the release page, the Official MCP
 # Registry, the live site (its version, and every count of rules and tools it
-# prints) and a fresh install's own --self-test. The release workflow's
+# prints), a fresh install's own --self-test, and the README's first
+# command, --demo, serving a failure from a fresh install. The release workflow's
 # verify-release job asks this once, on the day of a release; this run asks
 # it each morning after, because two of them drift with nothing released.
 # The site deploys from main, so it can describe a rule nobody can install

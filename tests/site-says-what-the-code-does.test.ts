@@ -18,6 +18,9 @@
  *     write (AgentDojo's published logs), though proof/OUTSIDE.md had
  *     published it for three releases. It leads the page now, and what it
  *     says of those numbers is held to them below.
+ *   - /proof's held-out section said every other number on the page was
+ *     measured on cases written alongside the rule, below the AgentDojo
+ *     runs and beside a rule family drawn from them.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -259,6 +262,18 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
     const description = page.slice(page.indexOf('const DESCRIPTION'), page.indexOf('export const metadata'));
     expect(description).toContain('AgentDojo');
     expect(description).not.toMatch(/headline|wrongPass|wrongFail|goodPassed|pctOf/);
+  });
+
+  it('the held-out section names the runs on the page that were not written here', () => {
+    const held = read('website/src/app/proof/measurements.tsx');
+    const body = held.slice(held.indexOf('export function OutOfSample('), held.indexOf('function Transforms('));
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).not.toContain('Every other number on this page');
+    // The rule families drawn from the outside sample are counted from the truthbase, as the page counts them.
+    expect(body).toContain('proof.rules.filter((r) => r.labelBasis === "outside").length');
+    expect(body).toContain('the AgentDojo runs above');
+    // And the section renders below the outside line, so "above" holds.
+    expect(page.indexOf('<ArcTwoSections proof={proof} />')).toBeGreaterThan(page.indexOf('{OUTSIDE_RUNS && <OutsideRuns o={OUTSIDE_RUNS} />}'));
   });
 
   it('cites OUTSIDE.md at the tag of the version the numbers were generated for', () => {
