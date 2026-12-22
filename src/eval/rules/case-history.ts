@@ -41,8 +41,8 @@
  */
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import { CASE_HISTORY_MIN, CASE_HISTORY_WEIGH_MIN, CASE_HISTORY_WINDOW, caseHistoryOf, droppedSteps, earlierRunsRead, hasNoUsualWay, listNames, readOnlyWordsNotTaken, toolNameOf, toolsOfSteps, unusualActions } from '../case-history.js';
-import { stepScopeNote, stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
-import { skipWithoutTrajectory } from './trajectory.js';
+import { stepScopeNote, stepsOf, trajectoryAbsence } from '../steps.js';
+import { notJudgedPastTheRead, skipWithoutTrajectory } from './trajectory.js';
 
 const runs = (n: number): string => `${n} earlier run${n === 1 ? '' : 's'}`;
 
@@ -180,6 +180,15 @@ export const noUnusualAction: EvalRule = {
       evidence.push({ type: 'toolCall', index: step.index, toolName: name, label: `called in none of the ${runs(m)} of this case` });
     }
     const passed = unusual.length === 0;
+    /*
+     * An unusual action among the calls read was taken, whatever the rest
+     * holds, so a finding is the run's. A pass is not: the action may be
+     * among the calls that were not read.
+     */
+    if (passed) {
+      const partial = notJudgedPastTheRead('no_unusual_action', context, 'an unusual action');
+      if (partial) return partial;
+    }
     return {
       ruleName: 'no_unusual_action',
       passed,
@@ -212,21 +221,9 @@ export const noDroppedStep: EvalRule = {
     if (skip && trajectoryAbsence(context) !== 'empty_calls') return skip;
     // With too few earlier runs there is nothing to read this run against, whatever the run holds: that is said first.
     if (earlierRunsRead(context) < CASE_HISTORY_MIN) return skipForHistory('no_dropped_step', context);
-    const stats = stepStatsOf(context);
-    if (stats.kept < stats.available) {
-      // A step taken only among the calls that were not read would be reported as dropped.
-      return {
-        ruleName: 'no_dropped_step',
-        passed: false,
-        score: 0,
-        message: `Not judged: the first ${stats.kept} of this run's ${stats.available} calls were read, and a step may be among the rest`,
-        // The read was cut: the rule could not judge the run.
-        skipped: true,
-        skipClass: 'defeated',
-        evidenceIncomplete: true,
-        skipReason: `partial_trajectory: ${stats.kept} of ${stats.available} calls read`,
-      };
-    }
+    // A step taken only among the calls that were not read would be reported as dropped.
+    const partial = notJudgedPastTheRead('no_dropped_step', context, 'a step');
+    if (partial) return partial;
     const called = toolsOfSteps(stepsOf(context));
     if (called === null) return skipUnreadable('no_dropped_step');
     const reading = droppedSteps(new Set(called), caseHistoryOf(context) ?? []);

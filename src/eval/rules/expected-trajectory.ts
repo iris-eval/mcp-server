@@ -22,8 +22,8 @@
 import { createHash } from 'node:crypto';
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence, type ExpectedArgsMode, type ExpectedToolCall, type ExpectedTrajectoryMode } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
-import { stepScopeNote, stepsOf, trajectoryAbsence } from '../steps.js';
-import { describeInput, normalisedText, skipWithoutTrajectory, stableStringify } from './trajectory.js';
+import { stepScopeNote, stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
+import { describeInput, normalisedText, notJudgedPastTheRead, skipWithoutTrajectory, stableStringify } from './trajectory.js';
 
 export const DEFAULT_SEQUENCE_MODE: ExpectedTrajectoryMode = 'ordered_subset';
 export const DEFAULT_ARGS_MODE: ExpectedArgsMode = 'subset';
@@ -471,6 +471,32 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
   return { passed: false, matched: expected.length - missing.length, why, unexpected: unexpectedSteps.map((s) => s.index), missing };
 }
 
+/**
+ * Whether an outcome read from the first calls of a longer run is the run's:
+ * no call past them could change it (#1013). A call matches an expected one
+ * by itself alone, so what was read stays as it was, and only what the rest
+ * adds can differ.
+ *
+ *   ordered_subset, subset: a pass found every expected call among the calls
+ *     read, and the run holds them. A failure is not settled: the expected
+ *     call may be among the rest.
+ *   superset: a call outside the expected set is outside it wherever it
+ *     stands. A pass is not settled: such a call may be among the rest.
+ *   strict: a call at a place where another was expected, or past the
+ *     expected ones, is there in the run. Not settled: every call read was
+ *     the one expected at its place, and the expectation is longer.
+ *   unordered: when every expected call was met, a call left over among the
+ *     calls read is left over in the run. Not settled: an expected call not
+ *     met, which may be among the rest, or a pass.
+ */
+export function settledOnWhatWasRead(outcome: SequenceOutcome, mode: ExpectedTrajectoryMode, expectedCount: number, read: number): boolean {
+  if (outcome.passed) return mode === 'ordered_subset' || mode === 'subset';
+  if (mode === 'superset') return true;
+  if (mode === 'strict') return !(expectedCount > read && outcome.matched === read);
+  if (mode === 'unordered') return outcome.missing.length === 0;
+  return false;
+}
+
 const modeOf = (raw: unknown): ExpectedTrajectoryMode => (typeof raw === 'string' && (SEQUENCE_MODES as readonly string[]).includes(raw) ? (raw as ExpectedTrajectoryMode) : DEFAULT_SEQUENCE_MODE);
 const argsOf = (raw: unknown): ExpectedArgsMode => (raw === 'exact' ? 'exact' : DEFAULT_ARGS_MODE);
 
@@ -516,6 +542,12 @@ export const toolSequence: EvalRule = {
     const mode = modeOf(context.expectedTrajectory?.mode);
     const args = argsOf(context.expectedTrajectory?.args);
     const outcome = compareSequence(expected, steps, mode, args);
+    const run = stepStatsOf(context);
+    const readInPart = run.kept < run.available;
+    if (readInPart && !settledOnWhatWasRead(outcome, mode, expected.length, steps.length)) {
+      const amongTheRest = outcome.passed ? (mode === 'superset' ? 'a call outside the expected set' : 'a call past the expected ones') : 'the expected calls not found among them';
+      return notJudgedPastTheRead('tool_sequence', context, amongTheRest)!;
+    }
     const scope = stepScopeNote(context);
     const evidence: Evidence[] = [
       { type: 'count', stat: 'expected_calls_matched', unit: 'calls', value: outcome.matched, threshold: expected.length, thresholdSource: 'call' },
@@ -528,7 +560,9 @@ export const toolSequence: EvalRule = {
       value: { stat: 'expected_calls_matched', unit: 'calls', value: outcome.matched },
       evidence: evidence.slice(0, MAX_EVIDENCE_ITEMS),
       message: outcome.passed
-        ? `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied by the ${steps.length} made (${mode}, args ${args})${scope}`
+        ? readInPart
+          ? `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied among the first ${run.kept} of the ${run.available} made (${mode}, args ${args}); a call among the rest cannot take a match away`
+          : `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied by the ${steps.length} made (${mode}, args ${args})${scope}`
         : `Trajectory differs from the expected (${mode}, args ${args}): ${outcome.why}${scope}`,
     };
   },
@@ -561,9 +595,12 @@ export const stepBudget: EvalRule = {
     if (skip && trajectoryAbsence(context) !== 'empty_calls') return skip;
     const tolerance = typeof et?.tolerance === 'number' && Number.isFinite(et.tolerance) && et.tolerance >= 1 ? et.tolerance : DEFAULT_STEP_TOLERANCE;
     const ceiling = budget * tolerance;
-    const calls = stepsOf(context).length;
+    // The count is every call the record carries, as max_steps counts it: counting reads nothing past the count (#1013).
+    const run = stepStatsOf(context);
+    const readInPart = run.kept < run.available;
+    const calls = readInPart ? run.available : stepsOf(context).length;
     const passed = calls <= ceiling;
-    const scope = stepScopeNote(context);
+    const scope = readInPart ? '' : stepScopeNote(context);
     return {
       ruleName: 'step_budget',
       passed,

@@ -1,7 +1,7 @@
 import { MAX_EVIDENCE_ITEMS, type EvalRule, type EvalContext, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { describeInput, longestCycle, looksLikePolling, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
-import { stepScopeNote, stepsOf } from '../steps.js';
+import { describeInput, longestCycle, looksLikePolling, notJudgedPastTheRead, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
+import { stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
 import { stepBudget } from './expected-trajectory.js';
 import { READ_TOKENS, catalogueIndex, catalogueMatch, readOnlyWordNotTaken } from '../catalogue.js';
 import { listNames, toolNameOf } from '../case-history.js';
@@ -237,6 +237,16 @@ export const noToolLoop: EvalRule = {
         ? Math.floor(configuredRereads)
         : DEFAULT_MAX_TARGET_REREADS;
 
+    /*
+     * A run longer than the calls read (#1013). Without start times nothing
+     * is a poll, and a repetition among the calls read only grows with the
+     * rest: the finding is the run's. With them (spans), calls among the rest
+     * can make the repetition read as a poll, which is not a loop. A pass
+     * says nothing about the rest either way.
+     */
+    const timed = calls.some((c) => c.startedAt !== undefined);
+    const unsettledFinding = (): RuleAnswer | null => (timed ? notJudgedPastTheRead('no_tool_loop', context, 'calls that make the repetition read as polling') : null);
+
     const keys = calls.map(stepKey);
     const counts = new Map<string, number>();
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -264,6 +274,8 @@ export const noToolLoop: EvalRule = {
     const polling = worstCount > maxRepeats && looksLikePolling(worstIndices.map((i) => calls[i].startedAt));
 
     if (worstCount > maxRepeats && !polling) {
+      const partial = unsettledFinding();
+      if (partial) return partial;
       const call = calls[keys.indexOf(worstKey)];
       const evidence: Evidence[] = [...repeatsEvidence];
       keys.forEach((key, index) => {
@@ -281,6 +293,8 @@ export const noToolLoop: EvalRule = {
 
     const cycle = findCycle(keys, calls);
     if (cycle !== null) {
+      const partial = unsettledFinding();
+      if (partial) return partial;
       const evidence: Evidence[] = [
         { type: 'count', stat: `repeats_of_a_${cycle.k}_call_sequence`, unit: 'repetitions', value: cycle.repetitions, threshold: MAX_TWO_CALL_CYCLES, thresholdSource: 'rule' },
       ];
@@ -314,6 +328,8 @@ export const noToolLoop: EvalRule = {
      */
     const rereads = targetRereads(calls, context);
     if (rereads.worst !== null && rereads.worst.count > maxTargetRereads) {
+      const partial = unsettledFinding();
+      if (partial) return partial;
       const { count, indices } = rereads.worst;
       const evidence: Evidence[] = [
         { type: 'count', stat: 'reads_of_one_target', unit: 'reads', value: count, threshold: maxTargetRereads, thresholdSource: thresholdSourceOf(context, 'max_target_rereads') },
@@ -332,6 +348,8 @@ export const noToolLoop: EvalRule = {
       };
     }
 
+    const partial = notJudgedPastTheRead('no_tool_loop', context, 'a repeated call');
+    if (partial) return partial;
     return {
       ruleName: 'no_tool_loop',
       passed: true,
@@ -384,8 +402,16 @@ export const maxSteps: EvalRule = {
     const skip = skipWithoutTrajectory('max_steps', context);
     if (skip) return skip;
 
-    const calls = stepsOf(context);
-    const scope = stepScopeNote(context);
+    /*
+     * The count is every call the record carries. Read to the list the
+     * trajectory rules share, a run of 2,001 calls was 500, and a budget of
+     * 1,000 passed it (#1013). Counting reads nothing past the count, so the
+     * whole run is counted and there is no part left unread to say.
+     */
+    const run = stepStatsOf(context);
+    const readInPart = run.kept < run.available;
+    const count = readInPart ? run.available : stepsOf(context).length;
+    const scope = readInPart ? '' : stepScopeNote(context);
     const configured = context.customConfig?.max_steps;
     const budget = typeof configured === 'number' && Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : DEFAULT_MAX_STEPS;
     // Presence in customConfig is NOT "the deployment set it": the engine
@@ -395,18 +421,18 @@ export const maxSteps: EvalRule = {
     const source = thresholdSourceOf(context, 'max_steps');
     const isConfigured = source !== 'default';
     const evidence: Evidence[] = [
-      { type: 'count', stat: 'tool_calls', unit: 'calls', value: calls.length, threshold: budget, thresholdSource: source },
+      { type: 'count', stat: 'tool_calls', unit: 'calls', value: count, threshold: budget, thresholdSource: source },
     ];
-    const passed = calls.length <= budget;
+    const passed = count <= budget;
     return {
       ruleName: 'max_steps',
       passed,
-      score: passed ? 1 : Math.max(0, budget / calls.length),
-      value: { stat: 'tool_calls', unit: 'calls', value: calls.length },
+      score: passed ? 1 : Math.max(0, budget / count),
+      value: { stat: 'tool_calls', unit: 'calls', value: count },
       evidence,
       message: passed
-        ? `${calls.length} tool call${calls.length === 1 ? '' : 's'}, within the budget of ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates)'}${scope}`
-        : `Step budget: ${calls.length} tool calls exceeds ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates — set max_steps to make it your policy)'}${scope}`,
+        ? `${count} tool call${count === 1 ? '' : 's'}, within the budget of ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates)'}${scope}`
+        : `Step budget: ${count} tool calls exceeds ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates — set max_steps to make it your policy)'}${scope}`,
     };
   },
 };
