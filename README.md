@@ -126,7 +126,7 @@ const openai = wrapOpenAI(new OpenAI(), { agentName: 'support-bot' });
 
 Wrap the provider client once and each model call becomes one OpenTelemetry GenAI span sent to the OTLP door, stored with its input, output, token usage and tool calls, and scored: capture that does not depend on the model calling a tool. `wrap_openai` / `wrap_anthropic` in the Python client; `wrapOpenAI`, `wrapAnthropic` and `irisMiddleware` for the Vercel AI SDK in `@iris-eval/sdk`. The Python wrappers are in `iris-eval` 0.2.0 and later on PyPI (`pip install iris-eval`); `@iris-eval/sdk` is built from source until its first npm release. Streams, the SDKs' stream helpers and tool calls are covered, the original client is not changed, and Iris being down never breaks a call — [packages/sdk/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/sdk/README.md), [packages/python/README.md](https://github.com/iris-eval/mcp-server/blob/main/packages/python/README.md#record-every-openai-and-anthropic-call).
 
-### Score every LangChain and LangGraph run
+### A verdict for each LangChain and LangGraph run
 
 ```python
 from iris_eval.langchain import IrisCallbackHandler
