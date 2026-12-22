@@ -34,7 +34,7 @@ export const PAGE_LAST_MODIFIED = {
   "/learn/agent-eval": "2026-12-22",
   "/learn/eval-coverage": "2026-12-22",
   "/learn/eval-drift": "2026-12-22",
-  "/learn/eval-driven-development": "2026-12-20",
+  "/learn/eval-driven-development": "2026-12-22",
   "/learn/eval-gap": "2026-12-22",
   "/learn/eval-loop": "2026-12-20",
   "/learn/eval-tax": "2026-12-22",
