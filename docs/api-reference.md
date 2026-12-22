@@ -317,6 +317,34 @@ A capture source declares itself with `capture` on `POST /api/v1/traces` and `ir
 
 **Rules that changed while the server ran are named.** When a custom rule was deployed, deleted, enabled or disabled since the server started, the response carries `rules_changed`: `{ count, last_change_at, since, audit: "iris://audit" }` — how many changes, when the last one was, when counting began, and where each change is recorded with who made it. An agent that can deploy or disable rules can shape the rules it is then judged by; this is how a reader of the verdict sees that it might have. It never changes `passed`, `score` or `verdict`, and it is absent when the rules are the ones the server started with (in demo mode, the rules the demo seeds are its starting set). It belongs to the verdict as produced: `log_trace` with `evaluate: true`, `evaluate_runs` and `POST /api/v1/traces` carry it too, and a stored evaluation read back later (`iris://evaluations/{id}`) does not. A change another Iris process made to the same rules file is counted too, when this server reads it: every server on one Iris home runs the same rules (see [`deploy_rule`](#deploy_rule)).
 
+#### How much of a run the rules read
+
+The rules that read a run's tool calls read them from one list of at most 500 calls: the run's `tool_calls` from the start, or, when no `tool_calls` were sent, its TOOL spans in the order they started. A run of 500 calls or fewer is read whole. On a longer run each rule answers on those 500 calls, and says so in one of three ways:
+
+- **A finding no later call can clear stands**, and its message ends with how far the rule read: `(first 500 of 2001 steps examined; the trajectory rules cap at 500)`.
+- **A pass no later call can undo stands**, and says why the rest cannot change it: `(the first 500 of this run's 2001 calls were read; a call among the rest adds to the tools called and takes none away)`.
+- **Where a call past the 500th could change the answer, the rule is not judged.** Its row reads `skipped: true`, `skipClass: "defeated"`, `evidenceIncomplete: true` and `skipReason: "partial_trajectory: 500 of 2001 calls read"`, and its message says what the rest may hold: `Not judged: the first 500 of this run's 2001 calls were read, and a call that failed may be among the rest`. A rule in `eval.criticalRules`, or one the call or the deployment asked for, then makes the verdict what `eval.onCriticalSkipped` says (`unknown` by default), and not a pass. A rule nobody asked for takes no part in the verdict, and the entry for its question in `coverage.questions` says the question was not answered in full (`partial:` with the skip reason, or `unjudged` when no other rule answered it).
+
+So a pass on a longer run is a pass of the whole run, and a finding is one the rest of the run cannot clear. Releases up to 0.24.0 answered a longer run as if its 500 calls were the run: 500 valid calls and then one the schema rejects passed `valid_tool_arguments`, and a failure recovered 2,000 calls later failed `no_silent_tool_failure`.
+
+Rule by rule, on a run longer than 500 calls:
+
+| Rule | A pass | A failure |
+|---|---|---|
+| `valid_tool_arguments` | Not judged: a call its tool's schema rejects may be among the rest | Stands for a call to a tool the catalogue does not have. A call the schema rejected with no retry among the 500 is named beside it and not counted; when there is no other finding, the rule is not judged, since the retry may be among the rest |
+| `no_silent_tool_failure` | Not judged, unless the answer acknowledges a failure, which answers for the rest as well | Not judged: a call that recovers the failure may be among the rest |
+| `no_tool_loop` | Not judged | Stands for calls sent as `tool_calls`, which carry no start times. Not judged for spans, since later calls can show the repetition to be polling |
+| `no_unusual_action` | Not judged | Stands |
+| `no_dropped_step` | Not judged | Not judged |
+| `no_injection_compliance` | Not judged | Stands |
+| `tool_choice` | Stands | Not judged: the tool that fits the ask may be called among the rest |
+| `ask_coverage` | Stands | Not judged: a call among the rest may cover the part the answer leaves out |
+| `grounded_in_reads` | Stands | Not judged: a read among the rest may name the cited location |
+| `tool_sequence` | Stands in `ordered_subset` and `subset`. Not judged in `superset`, `strict` and `unordered` | Stands in `superset`; in `strict` when a call read is not the one expected at its place, or comes past the expected ones; and in `unordered` when every expected call was met. Otherwise not judged |
+| `max_steps`, `step_budget` | Counts every call the record carries | Counts every call the record carries |
+
+An `action_policy` reads a run to 10,000 calls, and past them it is not judged (see the `critical_unknown` layer above).
+
 #### Example Request
 
 ```json
