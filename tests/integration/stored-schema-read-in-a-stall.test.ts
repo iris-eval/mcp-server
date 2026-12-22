@@ -15,6 +15,7 @@ import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
+import { NEVER_STARTED_MS } from '../helpers/start-delays.js';
 
 const at = new Date().toISOString();
 const schemaRule = (name: string, pattern: string) => ({ id: `rule-${name}`, name, description: '', evalType: 'custom', severity: 'high', definition: { name, type: 'json_schema', config: { schema: { type: 'object', properties: { name: { type: 'string', pattern } } } } }, enabled: true, createdAt: at, updatedAt: at, version: 1 });
@@ -22,8 +23,6 @@ const schemaRule = (name: string, pattern: string) => ({ id: `rule-${name}`, nam
 const SHAPE = schemaRule('shape', '^[a-z]+$');
 /** A pattern the probe refuses on a quiet host: the schema does not compile. */
 const SLOW = schemaRule('slow', 'a*a*a*a*a*b');
-/** Past the five seconds the sandbox waits for its worker to start a match: it gives the match up, and none of it runs. */
-const NOT_STARTED_MS = 5_100;
 
 let dir: string;
 let rulesPath: string;
@@ -49,7 +48,7 @@ function readInAStall(rules: unknown[]): void {
   store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath: join(dir, 'audit.log') });
   engine = new EvalEngine(0.7);
   inStep = deployedRulesInStep(engine, store, LOCAL_TENANT);
-  __setSandboxStartDelayForTests(NOT_STARTED_MS);
+  __setSandboxStartDelayForTests(NEVER_STARTED_MS);
   try {
     inStep();
   } finally {
