@@ -3,6 +3,7 @@ import type { ToolDescriptor } from '../../types/trace.js';
 import { CALLS_OUT_OF_TIME, MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
 import { countSentences } from '../text/sentences.js';
 import { withoutValueBreaks } from '../text/structured.js';
+import { textsOf } from '../text/tool-values.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
@@ -490,6 +491,16 @@ export const askCoverage: EvalRule = {
   outputView: 'values',
   question: 'task_completed',
   classes: ['incomplete_ask'],
+  /*
+   * 4 (0.25.0, one number for the release's changes):
+   * - a part done by a tool call is read off each text of the call's
+   *   arguments and result (text/tool-values.ts), not off their JSON
+   *   text: a call whose result came back as `{ stdout }` or as an MCP
+   *   result, or whose command ran over several lines, now counts;
+   * - on a run longer than the calls read, a part left uncovered is not
+   *   judged, since a call among the rest may cover it, and a covered
+   *   part stays covered (#1013).
+   */
   version: 4,
   /*
    * Not critical. A lexical covering test has an honest false-positive
@@ -561,12 +572,27 @@ export const askCoverage: EvalRule = {
      * name, arguments or result carry the part's terms. The same lexical
      * test as the answer's, over the steps' text, so the trajectory can only
      * add coverage, never remove it (recall-only for the proof family).
+     *
+     * Each call's name, and each text of its arguments and of its result,
+     * read by itself (text/tool-values.ts). Until 0.25.0 a structure was
+     * its JSON text, where a word after a line break reads with an `n` in
+     * front of it: a migration run by a call whose log came back as
+     * `{ stdout }`, or whose script ran over several lines, read as not done.
      */
     const steps = stepsOf(context);
-    const trajectoryText = steps
-      .map((st) => [st.name, typeof st.input === 'string' ? st.input : JSON.stringify(st.input ?? ''), typeof st.output === 'string' ? st.output : JSON.stringify(st.output ?? '')].join(' '))
-      .join(' ');
-    const trajectoryIndex = steps.length > 0 ? answerIndex(trajectoryText) : null;
+    const trajectoryIndex = steps.length > 0 ? { terms: new Set<string>(), prefixes: new Set<string>() } : null;
+    const addText = (text: string): void => {
+      const index = answerIndex(text);
+      for (const term of index.terms) trajectoryIndex?.terms.add(term);
+      for (const prefix of index.prefixes) trajectoryIndex?.prefixes.add(prefix);
+    };
+    for (const st of steps) {
+      addText(st.name);
+      for (const value of [st.input, st.output]) {
+        if (value === undefined || value === null) continue;
+        for (const { text } of textsOf(value).texts) addText(text);
+      }
+    }
     const coveredByAction = new Set<AskPart>();
     const uncovered = measurable.filter((p) => {
       if (coversPart(p, context.output, index)) return false;

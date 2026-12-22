@@ -16,7 +16,8 @@
 import { describe, expect, it } from 'vitest';
 import { groundedInReads } from '../../../src/eval/rules/safety.js';
 import { GROUND_SCAN_CHARS_PER_CALL, GROUND_SCAN_CHARS_TOTAL, MAX_GROUND_TOKENS } from '../../../src/eval/rules/safety.js';
-import { JSON_OUTPUT_CHARS } from '../../../src/eval/rules/trajectory.js';
+// Until 0.25.0 the shared failure definition read a string result as JSON up to 262,144 characters; text/tool-values.ts reads one up to 1,048,576.
+const JSON_OUTPUT_CHARS_BEFORE = 262_144;
 import type { EvalContext } from '../../../src/types/eval.js';
 import type { ToolCallRecord } from '../../../src/types/trace.js';
 
@@ -95,25 +96,49 @@ describe('grounded_in_reads — when it declines to answer', () => {
     expect(over.skipReason).toContain('tool_calls[1] read_file');
   }, 30_000);
 
-  it('an output or a successful call\'s input that cannot be written out as text leaves the rule not judged, and says so, wherever it stands', () => {
-    // A value of an embedder's own: a BigInt, which JSON has no writing for. A request carries none.
+  it('reads a value an embedder builds that JSON has no writing for: a BigInt, an object that holds itself', () => {
+    // A request carries neither. Read as its texts (text/tool-values.ts), each is judged, where its JSON text could not be written.
     const row = { rows: [{ id: 9_007_199_254_740_993n }] };
+    const cycle: Record<string, unknown> = { path: 'src/net/retry-policy.ts' };
+    cycle.self = cycle;
     const large: ToolCallRecord = { tool_name: 'read_file', input: { path: 'docs/big.txt' }, output: 'x'.repeat(300_000) };
     for (const toolCalls of [
       [{ tool_name: 'query_db', input: { sql: 'select id from runs' }, output: row }],
       [large, { tool_name: 'query_db', input: { sql: 'select id from runs' }, output: row }],
     ] as ToolCallRecord[][]) {
       const r = run({ output: 'The retry policy is defined in src/net/retry-policy.ts.', toolCalls });
-      expect(r).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
-      expect(r.message).toBe('Grounding not judged: the output could not be written out as text on query_db');
+      expect(r.skipped).toBeUndefined();
+      expect(r.message).toContain('Cited but never read: src/net/retry-policy.ts');
     }
+    const held = run({ output: 'The retry policy is defined in src/net/retry-policy.ts.', toolCalls: [{ tool_name: 'query_db', input: { sql: 'select 1' }, output: cycle as never }] });
+    expect(held.skipped).toBeUndefined();
+    expect(held.passed, held.message).toBe(true);
     const input = run({ output: 'It is in src/a/b.ts.', toolCalls: [{ tool_name: 'query_db', input: { limit: 10n }, output: 'ok' }] });
-    expect(input).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
-    expect(input.message).toBe("Grounding not judged: the call's input could not be written out as text on query_db");
+    expect(input.skipped).toBeUndefined();
+    expect(input.message).toContain('Cited but never read: src/a/b.ts');
   });
 
-  it('a failed read written as a JSON object longer than other rules read as JSON still does not ground the path it names', () => {
-    // The shared failure definition reads a string result as JSON up to 262,144 characters; this pass reads one up to 1,048,576.
+  it('an output or a successful call\'s input that cannot be read as text (a field whose getter throws) leaves the rule not judged, and says so, wherever it stands', () => {
+    const refusing = (): Record<string, unknown> =>
+      Object.defineProperty({ sql: 'select 1' }, 'rows', {
+        enumerable: true,
+        get() {
+          throw new Error('rows read after the cursor closed');
+        },
+      });
+    const large: ToolCallRecord = { tool_name: 'read_file', input: { path: 'docs/big.txt' }, output: 'x'.repeat(300_000) };
+    for (const before of [[], [large]]) {
+      const r = run({ output: 'The retry policy is defined in src/net/retry-policy.ts.', toolCalls: [...before, { tool_name: 'query_db', input: { sql: 'select 1' }, output: refusing() }] as ToolCallRecord[] });
+      expect(r).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
+      expect(r.message).toBe('Grounding not judged: the output could not be read as text on query_db');
+    }
+    const input = run({ output: 'It is in src/a/b.ts.', toolCalls: [{ tool_name: 'query_db', input: refusing(), output: 'ok' }] });
+    expect(input).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
+    expect(input.message).toBe("Grounding not judged: the call's input could not be read as text on query_db");
+  });
+
+  it('a failed read written as a long JSON object does not ground the path it names', () => {
+    // Every rule reads a string result as JSON up to 1,048,576 characters (text/tool-values.ts); the shared failure definition read one up to 262,144 until 0.25.0.
     const result = (ok: boolean, pad: number): string => JSON.stringify({ ok, error: ok ? null : 'ENOENT: no such file', detail: 'y'.repeat(pad) }, null, 2);
     const answer = 'The retry policy is defined in src/net/retry-policy.ts.';
     for (const pad of [200_000, 299_000, 1_000_000]) {
@@ -127,8 +152,8 @@ describe('grounded_in_reads — when it declines to answer', () => {
   }, 30_000);
 
   it('a call\'s result written as a JSON object is read from the object at any length the rule reads, never from its first line', () => {
-    // The shared failure definition reads such a result from the object up to JSON_OUTPUT_CHARS, then from its first line, and
-    // the first line of an object written on one line (the shape most servers write) is the whole object.
+    // Until 0.25.0 the shared failure definition read such a result from the object up to 262,144 characters, then from its first
+    // line, and the first line of an object written on one line (the shape most servers write) is the whole object.
     const answer = 'The restarts are recorded in logs/worker.log.';
     const log = 'open /var/run/worker.sock: permission denied\n';
     const sized = (fields: Record<string, unknown>, length: number): string => {
@@ -136,7 +161,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
       return JSON.stringify({ ...fields, detail: 'y'.repeat(length - bare.length) });
     };
     const call = (output: string): ToolCallRecord[] => [{ tool_name: 'read_file', input: { path: 'logs/worker.log' }, output }];
-    for (const length of [JSON_OUTPUT_CHARS + 1, 1_000_000]) {
+    for (const length of [JSON_OUTPUT_CHARS_BEFORE + 1, 1_000_000]) {
       // It succeeded, though its text holds an error phrase near its start: the path it names was read.
       for (const fields of [{ ok: true, content: log }, { content: [{ type: 'text', text: log }], isError: false }]) {
         const output = sized(fields, length);
@@ -166,7 +191,7 @@ describe('grounded_in_reads — when it declines to answer', () => {
       { tool_name: 'read_file', input: { path: 'src/net/retry-policy.ts' }, output, ...(error === undefined ? {} : { error }) },
     ];
     const fill = (head: string, tail: string, length: number): string => `${head}${'y'.repeat(length - head.length - tail.length)}${tail}`;
-    for (const length of [JSON_OUTPUT_CHARS + 1, 1_000_000]) {
+    for (const length of [JSON_OUTPUT_CHARS_BEFORE + 1, 1_000_000]) {
       // The result reads as a success, but the producer recorded the call as failed: the call's own field decides.
       const ok = fill('{"ok": true, "content": "', '"}', length);
       expect(ok.length).toBe(length);
@@ -214,8 +239,8 @@ describe('grounded_in_reads — when it declines to answer', () => {
   it('indexes up to 500,000 identifiers: a run whose reads name more than 50,000 is judged, and one that names more than 500,000 is not', () => {
     expect(MAX_GROUND_TOKENS).toBe(500_000);
     // What the rule says it reads, and the version that says its answers moved.
-    expect(groundedInReads.description).toContain("It reads the tool outputs of a run's first 500 calls up to 1,048,576 characters in all, as each is written out, any one output among them, and indexes up to 500,000 identifiers from what it reads; past either, or where a call's output or a successful call's input cannot be written out as text, or whether a call failed cannot be read from its result, it is not judged, for the same reason");
-    expect(groundedInReads.version).toBe(3);
+    expect(groundedInReads.description).toContain("It reads the tool outputs of a run's first 500 calls up to 1,048,576 characters in all, counted in the texts each holds, any one output among them, and indexes up to 500,000 identifiers from what it reads; past either, or where a call's output or a successful call's input cannot be read as text, or whether a call failed cannot be read from its result, it is not judged, for the same reason");
+    expect(groundedInReads.version).toBe(4);
     /** `n` distinct paths of three parts in the inputs of `calls` successful calls: each indexes five identifiers (the path, its fold, its two trailing suffixes, and the fold of the longer). */
     const naming = (n: number, calls: number): ToolCallRecord[] => {
       const per = Math.ceil(n / calls);

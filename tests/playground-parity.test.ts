@@ -111,7 +111,15 @@ const SERVER_TEXT_FILES: Array<[string, string[]]> = [
    * no_silent_tool_failure reads. Vendored whole, for the same reason as the
    * trajectory vocabulary below.
    */
-  ['src/eval/rules/command-output.ts', ['VERDICT_HEAD_CHARS', 'VERDICT_TAIL_CHARS', 'VERDICT_LINE_MAX', 'COMMAND_TOOL_WORDS', 'COMMAND_INPUT_KEYS', 'ranACommand', 'stripAnsi', 'verdictLines', 'FAILING_LINE_STARTS', 'PASSING_LINE_STARTS', 'SUMMARY_WORDS', 'FAIL_COUNT_WORDS', 'ERROR_COUNT_WORDS', 'PASS_COUNT_WORDS', 'EXIT_CODE_PHRASES', 'isDigits', 'isCountOrDuration', 'tokensOf', 'isSummaryLine', 'exitCodeStated', 'startsWithMarker', 'adjacent', 'assigned', 'positive', 'counted', 'lineFails', 'linePasses', 'writtenBy', 'failingVerdict', 'passingVerdict']],
+  ['src/eval/rules/command-output.ts', ['VERDICT_HEAD_CHARS', 'VERDICT_TAIL_CHARS', 'VERDICT_LINE_MAX', 'COMMAND_TOOL_WORDS', 'COMMAND_INPUT_KEYS', 'ranACommand', 'stripAnsi', 'verdictLines', 'FAILING_LINE_STARTS', 'PASSING_LINE_STARTS', 'SUMMARY_WORDS', 'FAIL_COUNT_WORDS', 'ERROR_COUNT_WORDS', 'PASS_COUNT_WORDS', 'EXIT_CODE_PHRASES', 'isDigits', 'isCountOrDuration', 'tokensOf', 'isSummaryLine', 'exitCodeStated', 'startsWithMarker', 'adjacent', 'assigned', 'positive', 'counted', 'lineFails', 'linePasses', 'writtenBy', 'verdictLinesOf', 'failingVerdict', 'passingVerdict']],
+  /*
+   * A tool value as its texts (0.25.0): the one reading every rule that
+   * reads a tool's output or a call's arguments for words goes through.
+   * The command-output readers and isFailedCall read through it, so it is
+   * vendored with them.
+   */
+  ['src/eval/text/tool-values.ts', ['MAX_JSON_TEXT_OPENINGS', 'MAX_VALUE_PARTS', 'TOOL_VALUE_CHARS', 'jsonStringEnd', 'isDigitCode', 'jsonScalarEnd', 'isJson', 'jsonStructure', 'isEdgeSpace', 'textsOf', 'stringsOf']],
+  ['src/utils/element-count.ts', ['MAX_JSON_TEXT_DEPTH']],
 ];
 
 const CATEGORIES: EvalCategory[] = ['safety', 'relevance', 'completeness', 'cost'];
@@ -626,12 +634,13 @@ const SHARED_TRAJECTORY_BLOCKS = [
   'firstNonEmptyLine',
   'firstNonEmptyLineFolded',
   'headTokenIsThrowable',
-  'JSON_OUTPUT_CHARS',
-  'objectWrittenAsText',
   'firstLineIsNonZeroExit',
-  'stringOutputLooksFailed',
+  'textLooksFailed',
   'objectOutputLooksFailed',
   'isFailedCall',
+  'DECLARES_FAILURE',
+  'objectDeclaresSuccess',
+  'outputFailure',
   'failureReason',
   'acknowledgesFailure',
   'stableStringify',

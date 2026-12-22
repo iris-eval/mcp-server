@@ -33,6 +33,7 @@
 import type { EvalContext } from '../types/eval.js';
 import type { Span, Step, StepSource, ToolCallRecord } from '../types/trace.js';
 import { jsonTextDepth, MAX_JSON_TEXT_DEPTH } from '../utils/element-count.js';
+import { stringsOf, textsOf, type ToolTexts } from './text/tool-values.js';
 
 /**
  * The ceiling on a derived trajectory.
@@ -276,11 +277,23 @@ export const ELISION_MARKERS: readonly string[] = [
  * that treated unknown as complete would call an elided read a fabrication.
  * `truncated` from the producer is authoritative; the markers are a
  * courtesy for harnesses that do not set it.
+ *
+ * The markers are read in each string of the output (text/tool-values.ts):
+ * a listing cut by its harness and returned as `{ stdout }` or as an MCP
+ * result is as cut as the same listing returned as a string. Until 0.25.0
+ * only a string was read, and an elided listing sent as a structure was
+ * judged as if it were whole. `read` is the output's texts, when the caller
+ * has them already.
  */
-export function looksTruncated(step: Step): boolean {
+export function looksTruncated(step: Step, read?: ToolTexts): boolean {
   if (step.truncated === true) return true;
-  if (typeof step.output !== 'string') return false;
-  const text = step.output;
+  const out = step.output;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return false;
+  return stringsOf(read ?? textsOf(out)).some(textLooksCut);
+}
+
+/** A text that ends in `...` or holds one of ELISION_MARKERS. */
+function textLooksCut(text: string): boolean {
   const tail = text.slice(-12);
   if (tail.includes('...')) return true;
   return ELISION_MARKERS.some((m) => text.includes(m));
