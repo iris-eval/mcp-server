@@ -62,6 +62,12 @@ const claims = JSON.parse(await readFile(resolve(root, '.claims.json'), 'utf-8')
 const version = args.includes('--latest')
   ? (await getJson(`https://registry.npmjs.org/-/package/${encodeURIComponent(pkg.name)}/dist-tags`)).latest
   : (flag('--version') ?? pkg.version);
+// The version goes into command lines below (`npx <package>@<version>`), and on
+// Windows those run through a shell. Only a version string goes on: digits and
+// dots, with an optional pre-release tag of letters, digits, dots and hyphens.
+if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+  throw new Error(`not a version: ${JSON.stringify(version)}`);
+}
 const prerelease = !/^\d+\.\d+\.\d+$/.test(version);
 const distTag = prerelease ? 'next' : 'latest';
 const npmPackage = pkg.name; // @iris-eval/mcp-server
