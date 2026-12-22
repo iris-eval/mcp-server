@@ -4,7 +4,7 @@ Iris is an open-source project with one maintainer. This page says who decides w
 
 ## Roles
 
-**Maintainer.** Ian Parent ([@irparent](https://github.com/irparent)), the code owner for every path in the repository ([.github/CODEOWNERS](.github/CODEOWNERS)). The maintainer sets direction, triages issues, reviews and merges pull requests, cuts releases and answers security reports.
+**Maintainer.** Ian Parent ([@irparent](https://github.com/irparent)), the code owner for every path in the repository ([.github/CODEOWNERS](.github/CODEOWNERS)). The maintainer sets direction, triages issues, merges pull requests, cuts releases and answers security reports, working with an AI coding agent from the maintainer's account ([SECURITY.md](SECURITY.md#review-posture) says what a merge waits for).
 
 **Contributors.** Anyone who opens an issue, starts a discussion, reviews a pull request or sends one. Code contributions are made under the [Contributor License Agreement](.github/CLA.md), accepted by opening the pull request.
 
