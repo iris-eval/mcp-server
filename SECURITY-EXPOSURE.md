@@ -470,6 +470,20 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** across the seven lockfiles (the root, `dashboard/`, `website/`, `packages/sdk`, `packages/langchain`, `examples/otel-recipes/js` and `tests/real-clients/clients`), `npm audit` reports `cross-spawn` in the four that hold it and nothing else, and `node scripts/security/check-exposure-coverage.mjs`, which from this change audits all seven, exits 0.
 
+### 2026-12-21 — `parse5` 8.1.1 by lockfile bump in `dashboard/`
+
+**Why.** GitHub lists [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84) (high) against `parse5` 7.0.0 up to 8.1.1: two low surrogates in a row in the HTML it reads throw an exception the parser does not catch, which can stop the process that called it. The one copy in these lockfiles is in `dashboard/`, under the dashboard's test environment. It is not reachable in what Iris ships, and this change closes it.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84) (high — two consecutive low surrogates throw an uncaught exception) | `parse5` | `dashboard/` 8.0.1 → 8.1.1, with `entities` 8.0.0 → 9.0.0, which `parse5` 8.1.1 requires (`^9.0.0`) | `dashboard/`: ← `jsdom` 30.1.3 (dev) ← `vitest`'s test environment (`dashboard/vitest.config.ts`, `environment: 'jsdom'`) | Patch |
+
+**Exposure.** `jsdom` is a development dependency of `dashboard/`, and the dashboard's tests are what load it; the only HTML it parses is what those tests render. The npm package ships `dist`, `LICENSE`, `README.md` and `server.json`, with the dashboard in `dist` as built files. The image installs `dashboard/`'s dependencies in its build stage, and its production stage copies only `dist/` from there.
+
+**Lockfile provenance.** `npm update parse5 --package-lock-only --ignore-scripts` on Linux (npm 10.8.2) wrote the two entries. That npm drops the `libc` fields newer npm keeps on platform-specific packages, so only the `parse5` and `entities` entries were taken from its output and the rest of the lockfile is unchanged. Both entries' `integrity` values match the registry's (`npm view parse5@8.1.1 dist.integrity`, `npm view entities@9.0.0 dist.integrity`). `npm ci` in `dashboard/` installs from it without changing it, and the dashboard's tests pass on it (74 files, 498 tests).
+
+**Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0, and the advisories it lists are the three in `cross-spawn` assessed on 2026-12-20.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a
