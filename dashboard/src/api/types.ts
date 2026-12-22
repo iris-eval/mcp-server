@@ -135,6 +135,8 @@ export interface EvalRuleResult {
   value?: MeasuredValue;
   question?: string;
   classes?: string[];
+  /** On a fire of a rule that looks for more than one failure class: the classes its evidence found. The risk layer names these. Absent on rows from servers before it, which name every class the rule looks for. */
+  found?: string[];
   ruleVersion?: number;
   saw?: string[];
   /** When the output was a JSON object or array: which reading of it the rule judged. Evidence offsets still point into the output as sent. */

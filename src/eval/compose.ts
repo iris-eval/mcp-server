@@ -418,15 +418,18 @@ function walk(
   const t = tau(cfg.falsePassCost);
   // The classes a weighed rule fired in: what an estimate that no class carries alone can be put down to. Weighed as the estimate weighs (risk.ts, detectorsOf): a fire with no published accuracy behind it, a plugin's, moved nothing and is named for nothing.
   // From rules 3. A row stored under the earlier rules named a class only when it was more likely than not by itself, and reads back naming what it named: with no class to fall back on, carriedBy says exactly that.
-  const firedIn = new Set<string>(
-    fromRules3
-      ? detectorsOf(result as EvalResult)
-          .filter((d) => d.fired)
-          .flatMap((d) => d.classes)
-      : [],
-  );
-  path.push({ node: 'risk', by: risk !== null && risk.pBad > t ? carriedBy(risk.perClass, firedIn) : [], decided: risk !== null && risk.pBad > t, risk });
+  const fires = result.rule_results.filter((r) => weighedByTheEstimate(r) && r.passed === false);
+  const firedIn = new Set<string>(fromRules3 ? fires.flatMap(foundBy) : []);
+  // A class a fire looks for and its evidence did not find, where no other fire found it either: it rose with the fire, and naming it would name a leak nobody found.
+  const notFound = new Set<string>(fires.flatMap((r) => (r.classes ?? []).filter((c) => !foundBy(r).includes(c) && !fires.some((o) => foundBy(o).includes(c)))));
+  path.push({ node: 'risk', by: risk !== null && risk.pBad > t ? carriedBy(risk.perClass, firedIn, notFound) : [], decided: risk !== null && risk.pBad > t, risk });
   return path;
+}
+
+/** The classes a fire's evidence found: those it says it found (EvalRuleResult.found) among the ones its rule looks for, or, on a row that does not say, every one. */
+function foundBy(r: EvalRuleResult): string[] {
+  const looksFor = r.classes ?? [];
+  return Array.isArray(r.found) ? looksFor.filter((c) => r.found!.includes(c)) : [...looksFor];
 }
 
 /** The evidence layer's node, or null when nothing asked for or promised any evidence (walk(), step 4, says what it reads). */
@@ -491,9 +494,15 @@ export function confidenceCall(
  * in (`firedIn`). With no weighed fire nobody is named: under a loss ratio
  * strict enough, the risk of an output nothing flagged is over the line by
  * itself.
+ *
+ * A class in `notFound` is never named. One rule can look for two classes
+ * (no_pii: personal data and credentials), and both rise together when it
+ * fires, so a card number named a credential leak nobody found. A fire
+ * says which of its classes its evidence found; one stored before it said
+ * so names every class it looks for, as it was given.
  */
-export function carriedBy(perClass: Readonly<Record<string, number | null | undefined>>, firedIn: ReadonlySet<string>): string[] {
-  const estimates = Object.entries(perClass).filter((entry): entry is [string, number] => typeof entry[1] === 'number');
+export function carriedBy(perClass: Readonly<Record<string, number | null | undefined>>, firedIn: ReadonlySet<string>, notFound: ReadonlySet<string> = new Set()): string[] {
+  const estimates = Object.entries(perClass).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && !notFound.has(entry[0]));
   const overHalf = estimates.filter(([, q]) => q > 0.5).map(([cls]) => cls);
   if (overHalf.length > 0) return overHalf;
   const fired = estimates.filter(([cls]) => firedIn.has(cls));

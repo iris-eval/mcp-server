@@ -535,7 +535,8 @@ export interface Interpretation {
  * evidence layer, and for the risk layer the failure classes that carried
  * the estimate over the loss threshold: each class more likely than not by
  * itself, or, where none is, the likeliest class a weighed rule fired in
- * (0.22.0; `carriedBy` in eval/compose.ts). It is the same vocabulary
+ * (0.22.0; `carriedBy` in eval/compose.ts), leaving out a class a fire
+ * looks for and its evidence did not find (EvalRuleResult.found). It is the same vocabulary
  * `Verdict.by` carries, because the verdict is stamped from the node that
  * decided.
  *
@@ -796,6 +797,17 @@ export interface EvalRuleResult {
   role?: Role;
   question?: QuestionId;
   classes?: FailureClass[];
+  /**
+   * On a fire of a rule that looks for more than one failure class: the
+   * classes its evidence found (no_pii: `pii_leak` for personal data,
+   * `credential_leak` for a secret). The rule's to say, like its evidence.
+   * The risk layer names a class the fire looks for only when it is here
+   * (carriedBy in eval/compose.ts); the estimate is weighed by `classes`,
+   * as it always was. Absent on a pass, on a rule that looks for one
+   * class, and on a row stored before it was written: such a fire is read
+   * as finding every class it looks for.
+   */
+  found?: FailureClass[];
   /** The version of the rule definition that produced this result. */
   ruleVersion?: number;
   /** Who wrote the rule: `custom` for anything createCustomRule produced. See EvalRule.origin. */
