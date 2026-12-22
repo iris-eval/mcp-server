@@ -673,10 +673,13 @@ describe('action_policy — an argument is read whole', () => {
       let passed: boolean | undefined;
       const cpu = cpuMs(() => { passed = run(policy, calls, 'critical').passed; });
       expect(passed).toBe(true);
-      // Half a second or less on a developer machine; split for each pair, it was ten to thirty.
-      expect(cpu).toBeLessThan(5_000);
+      // Half a second or less on a developer machine; split for each pair, it was ten to thirty
+      // seconds there. A CI runner with coverage on is five to ten times slower: one loop took
+      // 5,013 and 5,299 ms there (2026-12-21), and the two loops together 2.9 to 8.9 s in 28
+      // green jobs. The bound sits well above that and well below the slow path.
+      expect(cpu).toBeLessThan(15_000);
     }
-  }, 30_000);
+  }, 45_000);
 
   it('an argument is read once, however many rules name it', () => {
     let reads = 0;
