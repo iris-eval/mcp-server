@@ -394,7 +394,7 @@ describe('a rule the deployment set to report says so however it came to give no
   const ASK = 'Which file defines the retry policy, and what is the limit it sets?';
   const ANSWER = 'The retry policy is defined in src/payments/retry.ts, and it sets a limit of five attempts with a doubling delay between them.';
   const READ = { tool_name: 'read_file', input: { path: 'src/payments/retry.ts' }, output: 'export const RETRY_LIMIT = 5; // src/payments/retry.ts doubles the delay' };
-  // Four reads of 280,000 characters each, past the 1,048,576 grounded_in_reads reads of a run: its record is cut at the fourth.
+  // Four reads of 279,999 characters each, past the 1,048,576 grounded_in_reads reads of a run: its record is cut at the fourth.
   const names = (from: number, n: number): string => Array.from({ length: n }, (_, i) => `mod_${String(from + i).padStart(6, '0')}.ts`).join('\n');
   const manyReads = (): ToolCallRecord[] => [0, 1, 2, 3].map((k) => ({ tool_name: 'list_files', input: { page: k }, output: names(k * 20_000, 20_000) }));
   // A catalogue whose one schema carries a pattern that does not compile: valid_tool_arguments has a broken definition for the tool that was called.
