@@ -62,6 +62,17 @@ describe('the live playground says where the text goes', () => {
     // Nothing is written anywhere but the rate-limit counter.
     expect(route).not.toMatch(/redis\.(set|lpush|rpush|hset|append)\(/);
   });
+
+  it('the address hash is for the limit only: logged on a rate-limit hit when salted, on no other line, as the privacy page says', () => {
+    const logs = route.split('\n').filter((l) => /ip_hash=/.test(l));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/rate-limit hit ip_hash=\$\{process\.env\.RATE_LIMIT_SALT \? ipHash : 'unsalted'\}/);
+    const privacy = read('website/src/app/privacy/page.tsx');
+    expect(privacy).toMatch(/only when an address goes over the limit/);
+    expect(privacy).toMatch(/expires after one minute/);
+    expect(route).toMatch(/const RATE_LIMIT_WINDOW_SEC = 60;/);
+    expect(privacy).not.toMatch(/cannot reverse|1 hour/);
+  });
 });
 
 describe('the install buttons agree on the key', () => {
