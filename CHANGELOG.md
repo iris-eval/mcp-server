@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `judgment` plugin that is not run leaves the verdict `unknown`, not `pass`.** An evaluation that may not call a paid provider does not run a judgment rule, and its row said there was nothing to judge, so a plugin declared `kind: "judgment"` took no part: one marked critical that failed every run gave the same verdict as no plugin. Its row now says it could not answer (`skipClass: "defeated"`), and since a judgment gates, the verdict is `unknown` with the plugin named ([plugins](docs/plugins.md#what-a-loaded-plugin-does)).
   - **Behaviour change:** a deployment with a `judgment` plugin reads `unknown` where it read `pass`. `eval.onCriticalSkipped: "pass"` keeps the earlier verdict.
 - **The dashboard's `judge off` chip opens the steps to turn on the LLM judge in a panel.** The six steps (about 2,000 characters) were in its hover tooltip, which stood over 1,000 px tall. The tooltip now says the judge is off; selecting the chip opens a panel under it that scrolls, closes on Escape or a click elsewhere, and returns focus to the chip.
+- **/proof's held-out section says which numbers on the page come from runs Iris did not write.** It said every other number on the page was measured on cases written alongside the rule it measures. The page also shows the AgentDojo runs and a rule family drawn from them, neither written here. The sentence now names both, counted from the truthbase, and a test holds it to the page.
 
 ## [0.23.0] - 2026-12-20
 
