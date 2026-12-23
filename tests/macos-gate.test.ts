@@ -348,7 +348,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
     const names = namesOf('ci.yml', ci);
     const touched = ['test (22)', 'test (24)', 'test (22, node)', 'test (24, node)', 'test (22, macOS)', 'Real clients (ubuntu-latest)', 'Real clients (windows-latest)', 'Real clients (macos-latest)'];
     for (const n of touched) expect(names.filter((x) => x === n), n).toHaveLength(1);
-    expect(names.filter((n) => /^test \(/.test(n)).sort()).toEqual(['test (22)', 'test (22, macOS)', 'test (22, node)', 'test (24)', 'test (24, node)']);
+    expect(names.filter((n) => /^test \(/.test(n)).sort()).toEqual(['test (22)', 'test (22, macOS)', 'test (22, node)', 'test (22, windows, 1/2)', 'test (22, windows, 2/2)', 'test (24)', 'test (24, node)']);
   });
 
   it("each macOS job's steps are its matrix job's, line for line, and its env sets what that job's matrix sets", () => {

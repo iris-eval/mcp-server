@@ -114,6 +114,14 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
 
   On any other PR (docs, the website, the dashboard's UI, a rule or a test with none of that code in it) the two report as skipped, which GitHub counts as passed, and they run on `main` once the PR merges. The list is [`scripts/ci/macos-gate.mjs`](scripts/ci/macos-gate.mjs); if the job that reads it (`Which jobs this change runs`) fails, both run. The macOS cells that block no merge, and the WebKit end-to-end run, run once a day on `main`'s head.
 
+  **The root suite on Windows**, `test (22, windows, 1/2)` and `test (22, windows, 2/2)`, runs on every push to `main` and blocks no merge. A PR runs it wherever it runs the two macOS checks, and also when it changes this:
+
+  | What Windows can break | The change |
+  |---|---|
+  | Code that reaches the operating system, where Windows answers differently: file paths and their separators, child processes, the OS module, line endings, `.cmd` shims and the profile folders | A source file under `src/` that holds or removes an import of `path`, `child_process`, `fs`, `fs/promises` or `os`, or `path.sep`, `path.win32`, `path.delimiter`, `os.EOL`, `.cmd`, `APPDATA` or `USERPROFILE` |
+
+  The two halves run every file of the suite between them, `tests/integration/` included. A test there is given 30 s, where the other test jobs give 5 s: on a Windows runner, a test that opens a store has run past 5 s. The rule is in [`scripts/ci/change-gate.mjs`](scripts/ci/change-gate.mjs).
+
   Other workflows (Lighthouse, the upgrade and bundle jobs) run on PRs and are worth reading, but they do **not** block merge. A website change gets no preview deployment: CI builds the site on the PR (lint, typecheck and the production build), and the live site deploys when the PR merges. One of them is `Workflows security (zizmor)`: if your change touches `.github/`, fix what it reports (a step that interpolates `${{ }}` into a script, a checkout without `persist-credentials: false`, and so on) or, when a finding is intended, say why in `.github/zizmor.yml` or with a `# zizmor: ignore[...]` comment on the step. `npm run preflight -- --full` runs it too.
 
   A PR runs each of the CI jobs that do not block merge only when it changes a file that job reads: a docs or website PR runs none of them, and a change to `src/` runs the ones that build or start the server. [`scripts/ci/change-gate.mjs`](scripts/ci/change-gate.mjs) lists each job's files and says why; `npm run preflight` prints its answer for your branch before it runs anything else. A change to CI itself or to the root dependencies runs everything, and every push to `main` runs everything.
