@@ -26,7 +26,7 @@ import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../src/eval/rules/completeness.js';
 import { PROBE_NOT_RUN, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
-import { __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
 /**
@@ -156,6 +156,20 @@ describe('a probe whose match the host holds up past its deadline', () => {
     expect(held(run, PAST_DEADLINE_MS)).toMatchObject({ skipped: true, skipReason: 'no call could be checked: find (a pattern in the inputSchema was not probed: the host was too busy to start a match)', configInvalid: false });
     expect(run()).toMatchObject({ passed: false });
   }, 60_000);
+});
+
+describe("the sandbox's account of a match the host holds up past its deadline", () => {
+  it('given longer than a rule is at evaluation, as a probe is: the most it can have run, which is next to nothing', () => {
+    const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', 300), 1_000);
+    expect(stopped).toMatchObject({ kind: 'timeout' });
+    expect((stopped as { cpuMs: number }).cpuMs).toBeLessThan(50);
+  }, 30_000);
+
+  it('given no longer than a rule is at evaluation, where nothing reads it: all the time since it was posted', () => {
+    const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), 1_000);
+    expect(stopped).toMatchObject({ kind: 'timeout' });
+    expect((stopped as { cpuMs: number }).cpuMs).toBeGreaterThanOrEqual(REGEX_MATCH_BUDGET_MS - 5);
+  }, 30_000);
 });
 
 describe('a probe whose match the pattern itself keeps running to its deadline, on a host that runs it', () => {

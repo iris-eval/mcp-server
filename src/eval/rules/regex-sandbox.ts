@@ -35,6 +35,14 @@ import { StartWaits } from '../start-waits.js';
  * superlinear pattern×input combination can approach this. */
 export const REGEX_MATCH_BUDGET_MS = 100;
 
+/**
+ * A match given longer than this has the process's CPU time read across it,
+ * so that a stop of it says how much of it the match can have run: the
+ * probe's matches (regex-budget.ts), which judge a stop by that. A rule's
+ * match at evaluation is given no longer, and nothing reads its stop; the
+ * read costs about 2 µs a match on Windows, a tenth of a warm round trip.
+ */
+const STOP_READ_PAST_MS = REGEX_MATCH_BUDGET_MS;
 
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
@@ -111,7 +119,8 @@ export type SandboxedRegexResult =
   /**
    * Still running at the deadline, and stopped. `cpuMs` is no less than the
    * CPU time it ran: the process's, from the post to the stop, and never more
-   * than that wall time.
+   * than that wall time; for a match given no longer than
+   * REGEX_MATCH_BUDGET_MS, that wall time (STOP_READ_PAST_MS).
    */
   | { kind: 'timeout'; cpuMs: number }
   /** The worker did not start the match in the time it might wait: none of it ran. */
@@ -176,9 +185,10 @@ function getWorker(waits: StartWaits): Worker | undefined {
  * `timeout` means the match was still running `budgetMs` after it started,
  * and the worker was killed mid-match: the pattern is superlinear on this
  * input, or the host did not give the worker the CPU to finish it. Its
- * `cpuMs` is the most the match can have run: less than its budget says the
- * host held it up. `error` means the pattern failed to compile in the worker (callers
- * pre-validate syntax, so this is unexpected). `not_started` means the worker
+ * `cpuMs` is the most the match can have run, which tells a caller the one
+ * from the other where it is small (regex-budget.ts). `error` means the
+ * pattern failed to compile in the worker (callers pre-validate syntax, so
+ * this is unexpected). `not_started` means the worker
  * had not started the match, booting included, in what was left of `waits`:
  * START_WAIT_MS for a match on its own, and for all the matches of one read,
  * one deploy or one request together (start-waits.ts). That is the host's
@@ -204,7 +214,7 @@ export function sandboxedRegexTest(
   if (w === undefined) return { kind: 'not_started' };
   // What the process runs from here is no less than what the worker runs of
   // the match: all that can be read of a match stopped before it answers.
-  const cpuAtPost = process.cpuUsage();
+  const cpuAtPost = budgetMs > STOP_READ_PAST_MS ? process.cpuUsage() : undefined;
   w.postMessage({ flag, pattern, flags, input, startDelayMs, heldMs });
 
   // Phase 1: the worker picks the match up. Scheduling, not matching.
@@ -222,8 +232,10 @@ export function sandboxedRegexTest(
   // already finished; the checks below read the result either way.
   const outcome = Atomics.wait(view, 0, 0, budgetMs);
   if (outcome === 'timed-out') {
-    const used = process.cpuUsage(cpuAtPost);
-    const cpuMs = Math.min((used.user + used.system) / 1000, performance.now() - posted);
+    // Unread, the most the match can have run is all the time since the post.
+    const sincePost = performance.now() - posted;
+    const used = cpuAtPost === undefined ? undefined : process.cpuUsage(cpuAtPost);
+    const cpuMs = used === undefined ? sincePost : Math.min((used.user + used.system) / 1000, sincePost);
     // Still 0 → the worker is wedged inside .test(). Kill it mid-backtrack;
     // the 'exit' handler clears the singleton so the next call respawns.
     void w.terminate();
