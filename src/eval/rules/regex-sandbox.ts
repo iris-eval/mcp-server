@@ -100,7 +100,10 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
   Atomics.notify(warm, 0);
 }
 // The step this thread's CPU clock moves in, once a process: a spin on the
-// clock until it moves three times, or for 250 ms, and the smallest move.
+// clock until it moves three times, or for 250 ms, and the mean of the
+// moves. Each move is one step, as Node reads it: on Windows a tick of
+// 15.625 ms, read as 15 or 16, so the mean is the tick and the smallest
+// move reads it short.
 // A worker started after one that measured it is given it. In the ready
 // cell: slot 1 the step in microseconds, slot 2 how long the spin took in
 // microseconds, slot 3 how many moves it saw (0: the clock did not move),
@@ -113,16 +116,15 @@ if (workerData.stepUs > 0) {
   Atomics.store(ready, 1, workerData.stepUs);
 } else {
   const t = performance.now();
-  let last = cpuUs();
+  const from = cpuUs();
+  let last = from;
   let moves = 0;
-  let smallest = 0;
   while (moves < 3) {
     const spun = performance.now() - t;
     if (spun >= 250) break;
     // Test hook only: stillMs reads the clock as still for that long, as a clock whose step is that long reads.
     const now = spun < workerData.stillMs ? last : cpuUs();
     if (now !== last) {
-      if (moves === 0 || now - last < smallest) smallest = now - last;
       Atomics.store(ready, 4 + moves, now - last);
       moves += 1;
       last = now;
@@ -131,7 +133,7 @@ if (workerData.stepUs > 0) {
   const spunUs = Math.ceil((performance.now() - t) * 1000);
   // A clock that did not move in the whole spin moves in steps at least that
   // long, and a reading of it can be that far from what a match ran.
-  Atomics.store(ready, 1, moves > 0 ? smallest : Math.max(spunUs, 1000));
+  Atomics.store(ready, 1, moves > 0 ? Math.round((last - from) / moves) : Math.max(spunUs, 1000));
   Atomics.store(ready, 2, spunUs);
   Atomics.store(ready, 3, moves);
 }
@@ -177,8 +179,8 @@ let spinStillMs = 0;
 
 /**
  * The step this process's CPU clock moves in, as the sandbox's first worker
- * measured it when it started: the smallest of the first three moves of a
- * spin on the clock, cut off at 250 ms. Windows charges a thread a whole
+ * measured it when it started: the mean of the first three moves of a spin
+ * on the clock, cut off at 250 ms. Windows charges a thread a whole
  * clock tick when the tick falls while the thread runs, and Node reads that
  * clock in whole milliseconds, so there it moves in steps of 15 or 16 ms
  * (Node 24), and a match of a few microseconds can read a step: under 18

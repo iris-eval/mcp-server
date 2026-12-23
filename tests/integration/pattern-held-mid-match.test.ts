@@ -198,9 +198,10 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
     expect(sandboxedRegexTest(honest, '', 'abc', 1_000)).toMatchObject({ kind: 'match' });
     const measured = cpuClockStep();
     expect(measured).toBeDefined();
-    // The step is the smallest of the moves the sandbox's worker saw: on Windows, of 15 and 16 ms, 15. It is the one a probe reads.
-    expect(measured?.movesMs.length).toBeGreaterThan(0);
-    expect(measured?.stepMs).toBe(Math.min(...(measured?.movesMs ?? [])));
+    // The step is the mean of the moves the sandbox's worker saw, to the microsecond: on Windows, of 15 and 16 ms, 15.333 or 15.667, where a tick is 15.625. It is the one a probe reads.
+    const movesUs = (measured?.movesMs ?? []).map((ms) => Math.round(ms * 1_000));
+    expect(movesUs.length).toBeGreaterThan(0);
+    expect(measured?.stepMs).toBe(Math.round(movesUs.reduce((sum, us) => sum + us, 0) / movesUs.length) / 1_000);
     expect(cpuClockStepMs()).toBe(measured?.stepMs);
     const steps = await new Promise<number[]>((resolve, reject) => {
       const reader = new Worker(
@@ -222,7 +223,7 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
       reader.once('error', reject);
     });
     const allowedMs = allowedClockStepMs();
-    process.stdout.write(`CPU clock on ${process.platform}, Node ${process.version}: a step of ${measured?.stepMs} ms, the smallest of the moves the sandbox's worker read in ${measured?.tookMs} ms, ${measured?.movesMs.join(', ')} ms; read again, ${steps.map((us) => us / 1_000).join(', ')} ms; a probe allows for ${allowedMs} ms\n`);
+    process.stdout.write(`CPU clock on ${process.platform}, Node ${process.version}: a step of ${measured?.stepMs} ms, the mean of the moves the sandbox's worker read in ${measured?.tookMs} ms, ${measured?.movesMs.join(', ')} ms; read again, ${steps.map((us) => us / 1_000).join(', ')} ms; a probe allows for ${allowedMs} ms\n`);
     expect(steps.length).toBeGreaterThan(0);
     expect(steps.filter((us) => us / 1_000 > allowedMs + 1 && (us / 1_000) * PROBE_MATCHES >= PROBE_BUDGET_MS)).toEqual([]);
   }, 30_000);
