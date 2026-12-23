@@ -225,16 +225,17 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
 
 /**
  * Less CPU time than this, of a match stopped at REGEX_MATCH_BUDGET_MS, is a
- * match the host held up and not one that backtracked. A match that runs its
- * 100 ms reads about that on the process's clock, which Windows keeps in
- * steps of 15 to 16 ms, so from about 94 ms there; an honest one held up
- * reads what it ran before the host took the CPU from it, microseconds for a
- * pattern on an ordinary output, or one step on Windows. A quarter of the
- * time sits between the two. The process's clock counts its other threads
- * too, so it can only read more: a stop it misjudges is read as backtracking,
- * as every stop was before 0.25.0.
+ * match the host held up and not one that backtracked: it had less than half
+ * the time it may take. A match that runs its 100 ms reads about that on the
+ * process's clock, which Windows keeps in steps of 15 to 16 ms, so from about
+ * 90 ms there; an honest one held up reads what it ran before the host took
+ * the CPU from it, microseconds for a pattern on an ordinary output, and what
+ * the process's other threads ran across the stop, a step or two on Windows.
+ * Half the time sits three steps from each. The process's clock counts those
+ * other threads, so it can only read more: a stop it misjudges is read as
+ * backtracking, as every stop was before 0.25.0.
  */
-const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 4;
+const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
 
 /** Why a stopped match is not judged, where the host held it up. */
 const heldUpBy = (cpuMs: number): string =>

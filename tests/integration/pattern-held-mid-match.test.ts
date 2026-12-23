@@ -272,7 +272,7 @@ describe("the sandbox's account of a match the host holds up past its deadline",
   ])('given %s: the most it can have run, which is next to nothing', (_, budget) => {
     const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', budget), 1_000);
     expect(stopped).toMatchObject({ kind: 'timeout' });
-    expect((stopped as { cpuMs: number }).cpuMs).toBeLessThan(REGEX_MATCH_BUDGET_MS / 4);
+    expect((stopped as { cpuMs: number }).cpuMs).toBeLessThan(REGEX_MATCH_BUDGET_MS / 2);
   }, 30_000);
 });
 

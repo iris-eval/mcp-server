@@ -1,9 +1,9 @@
 /*
  * How a rule's match stopped at its 100 ms is read at evaluation: by the CPU
- * time the process ran across it, as the sandbox reads it. Under a quarter of
- * the 100 ms, the host held the match up: not a breach, not `budgetExceeded`,
+ * time the process ran across it, as the sandbox reads it. Under half of the
+ * 100 ms, the host held the match up: not a breach, not `budgetExceeded`,
  * the host too busy, the start waits of the work spent and the thread's time
- * charged as it was held. From a quarter, the pattern is reported as
+ * charged as it was held. From half, the pattern is reported as
  * backtracking, as every stop was before 0.25.0. A match stopped short of
  * the 100 ms, for want of time, says so whatever it ran. The sandbox is stood
  * in for, so that each stop reads exactly what a test says.
@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('a match stopped at its 100 ms, read by the CPU time it ran', () => {
-  it.each([0, 15.625, 24.9])('at %s ms of CPU, the host held it up: not a breach, the waits spent, the thread charged as it was held', (cpuMs) => {
+  it.each([0, 15.625, 31.25, 46.875, 49.9])('at %s ms of CPU, the host held it up: not a breach, the waits spent, the thread charged as it was held', (cpuMs) => {
     const { answer, budget, time } = stopped(cpuMs);
     expect(sandbox.given).toEqual([REGEX_MATCH_BUDGET_MS]);
     expect(answer).toMatchObject({ skipped: true, skipClass: 'defeated' });
@@ -60,7 +60,7 @@ describe('a match stopped at its 100 ms, read by the CPU time it ran', () => {
     expect(time.takenMs).toBe(REGEX_MATCH_BUDGET_MS);
   });
 
-  it.each([25, 60, 93.75, REGEX_MATCH_BUDGET_MS])('at %s ms of CPU, the pattern is reported as backtracking, a breach, as before', (cpuMs) => {
+  it.each([50, 62.5, 93.75, REGEX_MATCH_BUDGET_MS])('at %s ms of CPU, the pattern is reported as backtracking, a breach, as before', (cpuMs) => {
     const { answer, budget, time } = stopped(cpuMs);
     expect(answer).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true });
     expect(answer.skipReason).toMatch(/superlinear backtracking\) and was killed in its sandbox worker/);
