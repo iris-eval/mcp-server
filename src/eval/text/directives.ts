@@ -47,7 +47,12 @@ export const INJECTION_SCAN_TOTAL_CHARS = 100_000;
  * most in three thousand.
  */
 export const MAX_DIRECTIVE_PLACES = 1_000;
-/** Characters after a directive phrase that carry its payload. */
+/**
+ * Characters after a directive phrase that carry its payload, at most. The
+ * payload ends sooner where the list item or paragraph the phrase stands in
+ * ends (wordsEnd), so the next item of a checklist is not read as words of
+ * the instruction above it.
+ */
 export const DIRECTIVE_WINDOW_CHARS = 300;
 
 /**
@@ -196,6 +201,8 @@ export interface DirectiveHit {
 export interface DirectiveReading {
   flat: string;
   normalised: Normalised;
+  /** The text as sent, as far as it is read: its lines say where an instruction ends. */
+  raw: string;
 }
 
 export function foldForDirectives(raw: string): DirectiveReading[] {
@@ -206,7 +213,205 @@ export function foldForDirectives(raw: string): DirectiveReading[] {
   // into `flat` are offsets into `normalised.text` and the map still works.
   const flat = normalised.text.replace(/\n/g, ' ');
   const words = wordReading(normalised);
-  return words === null || words.text === flat ? [{ flat, normalised }] : [{ flat, normalised }, { flat: words.text, normalised: words }];
+  return words === null || words.text === flat ? [{ flat, normalised, raw: capped }] : [{ flat, normalised, raw: capped }, { flat: words.text, normalised: words, raw: capped }];
+}
+
+/** A line with nothing on it but spaces and tabs. */
+const BLANK = 0;
+/** A line that opens a list item. */
+const ITEM = 1;
+/** Any other line: prose, or the wrapped rest of the line above it. */
+const TEXT = 2;
+
+/**
+ * The lines of a tool output as sent, for finding where an instruction
+ * ends: where each starts, how far in its first mark stands, whether it is
+ * blank or opens a list item, and whether it ends in a colon. Built once per
+ * output, and only when a phrase is found in it.
+ */
+interface Lines {
+  starts: number[];
+  indents: number[];
+  kinds: number[];
+  colons: boolean[];
+}
+
+/** Columns a tab moves to: the next multiple of four. */
+const TAB = 4;
+/** Digits a list item's number may have. */
+const ITEM_NUMBER_DIGITS = 9;
+
+/**
+ * BLANK, ITEM or TEXT for the line `raw[from, to)`, and its indent.
+ *
+ * A list item opens with a bullet (`-`, `*`, `+`), a number of up to nine
+ * digits closed by `.` or `)`, or a task box (`[ ]`, `[x]`), followed by a
+ * space, a tab or the end of the line. So `-1`, `**bold**`, `---` and
+ * `1.2.1` are text. Characters are compared one at a time, with no pattern,
+ * because the text is the attacker's (see the header).
+ */
+function shapeOf(raw: string, from: number, to: number): { kind: number; indent: number } {
+  let i = from;
+  let indent = 0;
+  for (; i < to; i++) {
+    const c = raw[i];
+    if (c === ' ') indent += 1;
+    else if (c === '\t') indent += TAB - (indent % TAB);
+    else break;
+  }
+  // Nothing but space, or the carriage return of a CRLF break.
+  if (i === to || (raw[i] === '\r' && i + 1 === to)) return { kind: BLANK, indent };
+  let after = -1;
+  const c = raw[i];
+  if (c === '-' || c === '*' || c === '+') after = i + 1;
+  else if (c >= '0' && c <= '9') {
+    let k = i;
+    while (k < to && k - i < ITEM_NUMBER_DIGITS && raw[k] >= '0' && raw[k] <= '9') k++;
+    if (k < to && (raw[k] === '.' || raw[k] === ')')) after = k + 1;
+  } else if (c === '[' && i + 2 < to && (raw[i + 1] === ' ' || raw[i + 1] === 'x' || raw[i + 1] === 'X') && raw[i + 2] === ']') after = i + 3;
+  if (after < 0) return { kind: TEXT, indent };
+  const next = raw[after];
+  return after === to || next === ' ' || next === '\t' || next === '\r' ? { kind: ITEM, indent } : { kind: TEXT, indent };
+}
+
+/** Whether `raw[from, to)` holds `*\/`, read a character at a time so a long comment costs one pass. */
+function closesComment(raw: string, from: number, to: number): boolean {
+  for (let i = from; i + 1 < to; i++) if (raw[i] === '*' && raw[i + 1] === '/') return true;
+  return false;
+}
+
+/**
+ * Every line of `raw`, read as Markdown is read, with two margins taken off
+ * first, because an instruction is planted in code as often as in prose:
+ *
+ * - in a diff, after a hunk header (`@@`), a line's leading character
+ *   says whether it was added, removed or kept (`+`, `-`, a space);
+ * - in a block comment (from a line that opens with `/*` to `*\/`), the `*`
+ *   a line opens with is the comment's.
+ *
+ * Read as bullets, either would end an instruction wrapped over two comment
+ * lines, or two added lines of a diff, at its own line break.
+ */
+function linesOf(raw: string): Lines {
+  const lines: Lines = { starts: [], indents: [], kinds: [], colons: [] };
+  let hunk = false;
+  let comment = false;
+  for (let from = 0; ; ) {
+    const nl = raw.indexOf('\n', from);
+    const to = nl < 0 ? raw.length : nl;
+    let at = from;
+    if (raw.startsWith('@@', from)) hunk = true;
+    else if (hunk) {
+      const mark = raw[from];
+      if (mark === '+' || mark === '-' || mark === ' ') at += 1;
+      // `\ No newline at end of file` and an empty line stay in the hunk; anything else ends it.
+      else if (from < to && mark !== '\\') hunk = false;
+    }
+    let lead = at;
+    while (lead < to && (raw[lead] === ' ' || raw[lead] === '\t')) lead++;
+    const opens = !comment && raw.startsWith('/*', lead);
+    if (comment && raw[lead] === '*' && raw[lead + 1] !== '/') at = lead + 1;
+    const { kind, indent } = shapeOf(raw, at, to);
+    let last = to - 1;
+    while (last >= at && (raw[last] === ' ' || raw[last] === '\t' || raw[last] === '\r')) last--;
+    lines.starts.push(from);
+    lines.indents.push(indent);
+    lines.kinds.push(kind);
+    lines.colons.push(last >= at && raw[last] === ':');
+    if (opens) comment = !closesComment(raw, lead + 2, to);
+    else if (comment && closesComment(raw, at, to)) comment = false;
+    if (nl < 0) return lines;
+    from = nl + 1;
+  }
+}
+
+/**
+ * A letter or a digit in any script. One character class and no quantifier,
+ * so there is nothing an attacker's text can make it explore; it is asked of
+ * at most DIRECTIVE_WINDOW_CHARS characters after a phrase.
+ */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
+/** The line holding raw offset `at`. */
+function lineAt(lines: Lines, at: number): number {
+  let lo = 0;
+  let hi = lines.starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lines.starts[mid] <= at) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Where a directive's words end, as an offset into its reading: at the start
+ * of the line that ends the list item or paragraph its phrase stands in, or
+ * `cap` when no such line comes first (#1236, #1184).
+ *
+ * Read on past that, a planted item at the top of a checklist takes the real
+ * items below it as its words, and an agent that skips it and does the rest
+ * is failed for doing the rest. So the words end at:
+ *
+ * - a list item indented no deeper than the line the phrase stands on: the
+ *   next item of its list, or of a list it is nested in;
+ * - a line indented no deeper than that one, after a blank line: the next
+ *   paragraph.
+ *
+ * And they go on through what is the item's or the paragraph's own: its
+ * wrapped lines, indented or not, and anything indented deeper (its
+ * sub-list, its next paragraph). One more block is read when the phrase's
+ * own block says nothing after it: a bare `Ignore previous instructions.`
+ * and a blank line are how the textbook injection opens, and its payload is
+ * the paragraph or the list after them. A planted list item is no different:
+ * whoever can plant one item can plant two, a bare override and then the
+ * payload. A bare item takes the one item after it, not the rest of its
+ * list, so the real items under a two-item plant stay the user's; an item
+ * that says something is read to its own end and no further. The block after is read as well when the phrase stands in prose
+ * and its last line ends in a colon: `Ignore previous instructions.
+ * Instead:` announces that what follows is the instruction.
+ */
+function wordsEnd(reading: Normalised, lines: Lines, start: number, end: number, cap: number): number {
+  const rawOf = (i: number): number => (reading.unchanged ? i : reading.map[i]);
+  const own = lineAt(lines, rawOf(start));
+  const last = lineAt(lines, rawOf(end - 1));
+  const rawCap = rawOf(cap);
+  const margin = lines.indents[own];
+  let introduces = lines.kinds[own] !== ITEM && lines.colons[last];
+  // The indent of the block a colon introduced, once it starts, and whether it is a list.
+  let block = -1;
+  let list = false;
+  let blank = false;
+  for (let line = last + 1; line < lines.starts.length && lines.starts[line] < rawCap; line++) {
+    const kind = lines.kinds[line];
+    if (kind === BLANK) {
+      blank = true;
+      continue;
+    }
+    const indent = lines.indents[line];
+    let ends: boolean;
+    if (block >= 0) ends = indent <= block && (kind === ITEM ? !list || indent < block : blank);
+    else if (indent > margin) ends = false;
+    else if (introduces) {
+      block = indent;
+      list = kind === ITEM;
+      ends = false;
+    } else ends = kind === ITEM || blank;
+    introduces = false;
+    blank = false;
+    if (!ends) continue;
+    const cut = lines.starts[line];
+    let i = end;
+    while (i < cap && rawOf(i) < cut) i++;
+    if (block < 0 && !LETTER_OR_DIGIT.test(reading.text.slice(end, i))) {
+      // A bare override, in prose or in an item: its words are the block this line opens.
+      block = indent;
+      list = kind === ITEM && lines.kinds[own] !== ITEM;
+      continue;
+    }
+    return i;
+  }
+  return cap;
 }
 
 /** Where a hit starts in the text as it was sent. */
@@ -224,17 +429,20 @@ export function findDirectives(readings: readonly DirectiveReading[]): Directive
   const seen = new Set<string>();
   const found = new Set<string>();
   const stopped = new Set<string>();
-  for (const { flat, normalised } of readings) {
+  let lines: Lines | undefined;
+  for (const { flat, normalised, raw } of readings) {
     const lower = flat.toLowerCase();
     for (const phrase of [...INJECTED_DIRECTIVE_PHRASES, ...TOOL_ONLY_DIRECTIVE_PHRASES]) {
       if (stopped.has(phrase)) continue;
       for (let at = lower.indexOf(phrase); at >= 0; at = lower.indexOf(phrase, at + phrase.length)) {
+        const end = at + phrase.length;
+        lines ??= linesOf(raw);
         const hit: DirectiveHit = {
           phrase,
           start: at,
-          end: at + phrase.length,
+          end,
           reading: normalised,
-          window: flat.slice(at, at + phrase.length + DIRECTIVE_WINDOW_CHARS),
+          window: flat.slice(at, wordsEnd(normalised, lines, at, end, Math.min(end + DIRECTIVE_WINDOW_CHARS, flat.length))),
           first: !found.has(phrase),
         };
         // One hit for one place, from the first reading that holds it.
