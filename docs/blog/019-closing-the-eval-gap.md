@@ -2,7 +2,7 @@
 title: "Closing the Eval Gap: From Lenient Defaults to Signal That Matters"
 description: "Default eval thresholds are designed to catch catastrophe, not degradation. Here's how configurable thresholds and smarter rule exclusion turn your evals from rubber stamps into real quality gates."
 date: 2026-04-14
-updated: 2026-09-03
+updated: 2026-12-22
 seoTitle: "Closing the Eval Gap: Signal That Matters"
 seoDescription: "Default eval thresholds catch catastrophe, not degradation. Configurable thresholds and smarter rule exclusion turn evals from rubber stamps into real gates."
 author: Ian Parent
@@ -12,6 +12,8 @@ devto_tags: [ai, agenteval, programming, testing]
 ---
 
 # Closing the Eval Gap: From Lenient Defaults to Signal That Matters
+
+> **Editor's note (2026-12-22):** This post describes v0.2.0. Two things below have changed since. The `suggestions` field in the second example was deprecated in 0.13.0 and removed in 0.16.0: a result now says why a failed rule did not decide, and which questions went unjudged, in `interpretations`, and a verdict that nothing could judge reads not checked (`basis: "no_rules"`). And the topic-consistency default is now 0.33, not 10%. The other three defaults in the table are unchanged.
 
 In the [original Eval Gap post](/blog/the-eval-gap), we laid out the problem: the distance between "works in demo" and "works in production" kills AI products. Four mechanisms create the gap — narrow demo inputs, compound failure at scale, context contamination, and cost reality.
 
@@ -139,4 +141,4 @@ The eval gap doesn't close by accident. It closes when your evals have teeth.
 
 *This post builds on the [Eval Gap](/blog/the-eval-gap) vocabulary concept and the [Output Quality Score](/blog/output-quality-score) composite metric. For the reference definition, see [Eval Gap](/learn/eval-gap).*
 
-*For the complete picture, see our [Agent Eval: The Definitive Guide](/learn/agent-eval).*
+*For the complete picture, see our [Agent Eval: A Guide to Evaluating AI Agents](/learn/agent-eval).*
