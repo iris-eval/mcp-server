@@ -59,6 +59,10 @@ const STILL_CLOCK_STEP_MS = 15.625;
 
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
+// DIAGNOSTIC, removed by the next commit: wall-clock stamps (ms since the epoch) of one start and one match.
+const T = workerData.timeline ? new Float64Array(workerData.timeline) : null;
+const mark = (i) => { if (T) T[i] = performance.timeOrigin + performance.now(); };
+mark(0);
 // The CPU time this thread has run, in microseconds: on its own clock where
 // Node has one (22.19 and later), else on the process's, which can only
 // overstate it.
@@ -67,23 +71,28 @@ const cpuUs = typeof process.threadCpuUsage === 'function'
   : () => { const used = process.cpuUsage(); return used.user + used.system; };
 parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, chargedUs }) => {
   const view = new Int32Array(flag);
+  mark(5);
   // Test hook only: stands in for a host too busy to schedule this thread.
   if (startDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startDelayMs);
   // Slot 2: the match has started. The caller's budget clock starts here,
   // not when it posted the message (#677).
   Atomics.store(view, 2, 1);
   Atomics.notify(view, 2);
+  mark(6);
   let status;
   const started = performance.now();
   const cpuAtStart = cpuUs();
   // Test hook only: stands in for a host that takes the CPU from this thread
   // in the middle of the match. The wall clock runs on; the match does no work.
   if (heldMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, heldMs);
+  mark(7);
   try {
     status = new RegExp(pattern, flags).test(input) ? 1 : 2;
   } catch {
     status = 3;
   }
+  mark(8);
+  if (T) { T[10] = cpuAtStart / 1000; T[11] = cpuUs() / 1000; }
   // Slot 1: how long the match took from its start, on the wall clock inside
   // the worker, in microseconds: what a caller charges for the time it was
   // held. A host slow to schedule the thread to start it does not add to it.
@@ -97,6 +106,7 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
   Atomics.store(view, 3, cpuUs() - cpuAtStart + chargedUs);
   Atomics.store(view, 0, status);
   Atomics.notify(view, 0);
+  mark(9);
 });
 // Warm the path a match takes before signalling ready, so a fresh worker's
 // first match does not pay inside the caller's budget for code the isolate
@@ -111,6 +121,7 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
   Atomics.store(warm, 1, Math.ceil(performance.now() - t));
   Atomics.store(warm, 0, 1);
   Atomics.notify(warm, 0);
+  mark(1);
 }
 // The step this thread's CPU clock moves in, once a process: a spin on the
 // clock until it moves three times, or for 250 ms, and the mean of the
@@ -128,6 +139,7 @@ const ready = new Int32Array(workerData.ready);
 if (workerData.stepUs > 0) {
   Atomics.store(ready, 1, workerData.stepUs);
 } else {
+  mark(2);
   const t = performance.now();
   const from = cpuUs();
   let last = from;
@@ -149,9 +161,11 @@ if (workerData.stepUs > 0) {
   Atomics.store(ready, 1, moves > 0 ? Math.round((last - from) / moves) : ${Math.round(STILL_CLOCK_STEP_MS * 1000)});
   Atomics.store(ready, 2, spunUs);
   Atomics.store(ready, 3, moves);
+  mark(3);
 }
 // Ready handshake LAST: by the time the spawner unblocks, the message
 // listener above is installed and the first real match can be processed.
+mark(4);
 Atomics.store(ready, 0, 1);
 Atomics.notify(ready, 0);
 `;
@@ -190,6 +204,18 @@ let heldMs = 0;
 /** Test hook: how long a worker measuring its clock's step reads the clock as still (__setSandboxClockSpinForTests). */
 let spinStillMs = 0;
 
+/** DIAGNOSTIC, removed by the next commit: a timeline of one start and one match, on the wall clock. */
+let timeline: SharedArrayBuffer | undefined;
+export function __setSandboxTimelineForTests(on: boolean): void {
+  timeline = on ? new SharedArrayBuffer(8 * 32) : undefined;
+}
+export function __sandboxTimelineForTests(): number[] | undefined {
+  return timeline === undefined ? undefined : Array.from(new Float64Array(timeline));
+}
+const markHere = (i: number, value?: number): void => {
+  if (timeline !== undefined) new Float64Array(timeline)[i] = value ?? performance.timeOrigin + performance.now();
+};
+
 /**
  * The step this process's CPU clock moves in, as the sandbox's first worker
  * measured it when it started: the mean of the first three moves of a spin
@@ -222,7 +248,8 @@ function getWorker(waits: StartWaits): Worker | undefined {
      * 250 ms, out of the start waits, never a match's deadline or reading.
      */
     const ready = new SharedArrayBuffer(32);
-    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000), stillMs: spinStillMs } });
+    markHere(16);
+    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000), stillMs: spinStillMs, timeline } });
     // A crashed worker must not poison every later call: drop the handle so
     // the next call respawns. 'exit' also fires after our own terminate().
     spawned.on('error', () => {
@@ -234,6 +261,7 @@ function getWorker(waits: StartWaits): Worker | undefined {
     spawned.unref();
     const spawnedAt = performance.now();
     const booted = Atomics.wait(new Int32Array(ready), 0, 0, waits.leftMs) !== 'timed-out';
+    markHere(17);
     waits.waited(performance.now() - spawnedAt);
     if (!booted) {
       waits.gaveUp();
@@ -292,11 +320,13 @@ export function sandboxedRegexTest(
   // What the process runs from here is no less than what the worker runs of
   // the match: all that can be read of a match stopped before it answers.
   const cpuAtPost = budgetMs > STOP_READ_PAST_MS ? process.cpuUsage() : undefined;
+  markHere(18);
   w.postMessage({ flag, pattern, flags, input, startDelayMs, heldMs, chargedUs: Math.round((typeof clock.chargedMs === 'function' ? clock.chargedMs() : clock.chargedMs) * 1000) });
 
   // Phase 1: the worker picks the match up. Scheduling, not matching.
   const posted = performance.now();
   const started = Atomics.wait(view, 2, 0, waits.leftMs) !== 'timed-out';
+  markHere(19);
   waits.waited(performance.now() - posted, started);
   if (!started) {
     waits.gaveUp();
@@ -308,6 +338,13 @@ export function sandboxedRegexTest(
   // Phase 2: the match itself, held to the budget. 'not-equal' means it
   // already finished; the checks below read the result either way.
   const outcome = Atomics.wait(view, 0, 0, budgetMs);
+  markHere(20);
+  markHere(21, outcome === 'timed-out' ? 1 : 0);
+  if (outcome === 'timed-out' && timeline !== undefined) {
+    // DIAGNOSTIC only: how much later the match the deadline stopped did end.
+    markHere(23, Atomics.wait(view, 0, 0, 3_000) === 'timed-out' ? 1 : 0);
+    markHere(22);
+  }
   if (outcome === 'timed-out') {
     // Unread, the most the match can have run is all the time since the post.
     const sincePost = performance.now() - posted;
