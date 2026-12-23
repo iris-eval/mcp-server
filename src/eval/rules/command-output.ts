@@ -14,7 +14,9 @@
  *
  *   - only a tool that RUNS A COMMAND is read this way (ranACommand). A
  *     file read whose content happens to carry "3 failed" is a successful
- *     read of a file that says so;
+ *     read of a file that says so, and so is a stored report read through
+ *     a server named `test` or `npm`: a tool's name is read after the
+ *     server's part of `mcp__<server>__<tool>`;
  *   - only the head and the tail of the output are read, where a runner
  *     prints what it found, and only lines short enough to be a verdict;
  *   - a count ("3 failed") is a verdict only on a line made of nothing but
@@ -28,6 +30,8 @@
  */
 import type { ToolCallRecord } from '../../types/trace.js';
 import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
+import { ACT_TOKENS } from '../case-history.js';
+import { READ_TOKENS, ownToolName } from '../catalogue.js';
 
 /** How much of the START of a command's output is read for a verdict. */
 export const VERDICT_HEAD_CHARS = 400;
@@ -46,17 +50,43 @@ export const COMMAND_TOOL_WORDS: readonly string[] = [
   'run', 'test', 'tests', 'build', 'lint', 'make', 'npm', 'pytest', 'cargo',
 ];
 
+/**
+ * Of COMMAND_TOOL_WORDS, the ones that name a shell. In the server's part of
+ * `mcp__<server>__<tool>` one of them says where the server's commands go;
+ * any other word there says what the server is about (`mcp__test__`,
+ * `mcp__npm__`), not what its tool does.
+ */
+export const SHELL_TOOL_WORDS: readonly string[] = ['bash', 'shell', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd', 'terminal'];
+
 /** Input keys whose string value is a command line. */
 export const COMMAND_INPUT_KEYS: readonly string[] = ['command', 'cmd', 'script'];
 
-/** Did this call run a command? By its name, or by carrying a command line. */
-export function ranACommand(call: ToolCallRecord): boolean {
-  const words = call.tool_name
+/** The words of a name as COMMAND_TOOL_WORDS are matched against them, the name held to 100 characters. */
+function commandWordsOf(name: string): string[] {
+  return name
     .slice(0, 100)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/);
+}
+
+/**
+ * Did this call run a command? By its name, or by carrying a command line.
+ *
+ * The name read is the tool's own (catalogue.ts, ownToolName): of
+ * `mcp__<server>__<tool>`, the part after the server's, so
+ * `mcp__test__get_report` reads a stored report and `mcp__ci__run_tests`
+ * runs a command. A tool with no verb of its own (no_unusual_action's
+ * words: case-history.ts, ACT_TOKENS and catalogue.ts, READ_TOKENS) on a
+ * server named for a shell runs one too, as no_unusual_action places it
+ * (`mcp__shell__session`); with a verb, its own name decides
+ * (`mcp__shell__read_file` reads a file).
+ */
+export function ranACommand(call: ToolCallRecord): boolean {
+  const own = ownToolName(call.tool_name);
+  const words = commandWordsOf(own);
   if (words.some((w) => COMMAND_TOOL_WORDS.includes(w))) return true;
+  if (own !== call.tool_name && !words.some((w) => ACT_TOKENS.has(w) || READ_TOKENS.includes(w)) && commandWordsOf(call.tool_name).some((w) => SHELL_TOOL_WORDS.includes(w))) return true;
   const input = call.input;
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return false;
   return COMMAND_INPUT_KEYS.some((key) => typeof (input as Record<string, unknown>)[key] === 'string');
