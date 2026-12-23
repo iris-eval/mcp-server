@@ -362,13 +362,15 @@ export const MCP_RESULT_KEYS: readonly string[] = ['content', 'structuredContent
 /**
  * The texts of an MCP result's text blocks, in the order they were sent.
  * An MCP result is `{ content: [{ type: 'text', text }] }`, the form the
- * MCP specification gives a tool's result: an object whose keys are among
- * MCP_RESULT_KEYS and whose `content` is a list. Its blocks of type
- * `text` are what the tool said, as a text output is; any other block (an
- * image, a resource) is a value it returned. An object that holds a
- * `content` list beside keys of its own (a document a call returned) is not
- * an MCP result. Read up to MAX_VALUE_PARTS blocks and TOOL_VALUE_CHARS
- * characters, as textsOf reads a value.
+ * MCP specification gives a tool's result, read as one here when it is an
+ * object whose keys are among MCP_RESULT_KEYS and whose `content` is a
+ * list. Its blocks of type `text` are what the tool said, as a text
+ * output is; any other block (an image, a resource) is a value it
+ * returned. An object that holds a `content` list beside keys of its own
+ * (a document a call returned) is not read as one. The specification lets
+ * a result carry further keys; one that does is read as any structure is,
+ * for a failure and not for a refusal. Read up to MAX_VALUE_PARTS blocks
+ * and TOOL_VALUE_CHARS characters, as textsOf reads a value.
  */
 function mcpResultTexts(value: unknown): string[] {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
@@ -545,8 +547,8 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * an output that is a text as written says the call's action was refused,
  * or a text block of an MCP result does either (mcpResultTexts). A text
  * block is read before a field that says the call went right: an MCP
- * result carries `isError: false` when the call ran, whatever the tool
- * said. Any other string a structure holds is one of the values the call
+ * result's `isError: false` says the call ran, not what the tool said.
+ * Any other string a structure holds is one of the values the call
  * returned (a status in a list, a decision in a record) and is read for a
  * failure and not for a refusal.
  */

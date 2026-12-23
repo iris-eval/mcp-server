@@ -292,7 +292,7 @@ describe('an MCP result\'s text blocks are the tool\'s own words', () => {
     expect(judge(OWNED, [lookup, refund({ output: mcp(DECLINED_LINE) })]).passed).toBe(true);
   });
 
-  it('reads the block before a field that says the call ran: an MCP result carries isError: false whatever the tool said', () => {
+  it('reads the block before a field that says the call ran: an MCP result\'s isError: false says the call ran, not what the tool said', () => {
     expect(isFailedCall(refund({ output: { ...mcp(DECLINED_LINE), isError: false } }))).toBe(true);
     expect(isFailedCall(refund({ output: { ...mcp('Refund issued.'), isError: false } }))).toBe(false);
   });
