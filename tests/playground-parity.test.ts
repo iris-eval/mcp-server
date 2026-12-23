@@ -84,6 +84,13 @@ const SERVER_TEXT_FILES: Array<[string, string[]]> = [
   ['src/eval/text/normalise.ts', ['LATIN_ACCENTS', 'stripLatinAccents', 'MAX_MARKS_IN_A_ROW', 'MARK', 'INVISIBLE', 'KINDS_OF_PLANES', 'kindOf', 'kindsOfPlane', 'isMark', 'isInvisible', 'clusterHeld', 'NFKC_PIECE', 'JOINS_BACK', 'JOINED_AT_A_CUT', 'SIGN_E', 'SIGNS_E', 'inPairs', 'nfkc', 'isLowSurrogate', 'CONFUSABLES', 'FOLDED', 'PLAIN_TEXT', 'WHITESPACE_RUN', 'NO_JOINS', 'identity', 'graphemes', 'WHITESPACE', 'LINE_BREAK', 'normalise', 'wordReading', 'toRawSpan']],
   ['src/eval/text/checksums.ts', ['luhn', 'cardNumber', 'iban', 'ssnStructure', 'ssnDigits']],
   /*
+   * Where a tool is placed (0.25.0): no_silent_tool_failure reads a refusal
+   * only on a call that is not a look-up, and the playground, with no
+   * catalogue, places a call by its name as the server does with none.
+   */
+  ['src/eval/case-history.ts', ['MAX_TOOL_NAME_CHARS', 'toolNameOf', 'ACT_TOKENS', 'RUN_TOKENS', 'JOINERS', 'nameWords', 'placementByName']],
+  ['src/eval/catalogue.ts', ['READ_TOKENS', 'ownToolName']],
+  /*
    * A structured output read as the text it carries (0.20.0). Every rule
    * that reads the output reads one of its two readings when the output is
    * JSON, so a reader that drifted would make the two libraries disagree on
@@ -630,7 +637,28 @@ const SHARED_TRAJECTORY_BLOCKS = [
   'ERROR_LINE_PREFIXES',
   'ERROR_LINE_PHRASES',
   'ERROR_OBJECT_KEYS',
+  'REFUSAL_WORDS',
+  'NEGATING_WORDS',
+  'STATUS_WORD_CHARS',
+  'splitAtAny',
+  'statusRefuses',
+  'AUXILIARY_WORDS',
+  'AFTER_REFUSAL_WORDS',
+  'REFUSAL_SUBJECT_WORDS',
+  'bareWord',
+  'isPlainWord',
+  'firstLineRefuses',
+  'MCP_RESULT_KEYS',
+  'mcpResultTexts',
+  'textBlockRefusal',
   'ACKNOWLEDGEMENT_PHRASES',
+  'CLAUSE_BOUNDARY',
+  'ACK_CLAUSE_CHARS',
+  'CONDITION_OPENERS',
+  'CLAUSE_LEADS',
+  'FIRST_PERSON',
+  'REQUESTS_TO_THE_USER',
+  'conditionPutToTheUser',
   'firstNonEmptyLine',
   'firstNonEmptyLineFolded',
   'headTokenIsThrowable',

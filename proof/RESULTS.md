@@ -1,7 +1,7 @@
 # Iris built-in rules — measured on the proof corpus
 
-Generated 2026-12-22T23:48:08.894Z for v0.24.0 (local generating commit `bed3472e` — branch commits are squashed on merge, so cite the version).
-Corpus version `ed063d243483` (sha256 of proof/corpus/*.json). Reproduce with `npm run proof`; CI runs `npm run proof -- --check`.
+Generated 2026-12-23T04:14:21.170Z for v0.24.0 (local generating commit `1851ae59` — branch commits are squashed on merge, so cite the version).
+Corpus version `6472cc8e8fa1` (sha256 of proof/corpus/*.json). Reproduce with `npm run proof`; CI runs `npm run proof -- --check`.
 
 The positive class is the violation: precision = of the outputs the rule failed, the share that were real violations; recall = of the real violations, the share the rule failed. Intervals: Wilson 95% for precision and recall; a seeded percentile bootstrap for F1; beside each, a Dirichlet credible interval that does not collapse to [1, 1] at zero errors (results.json `credible95`). A skipped result (the rule declined to judge) counts as not failed and is listed under "skip". Read proof/README.md before quoting a number — the corpus is synthetic, rule-aware, and labelled by the same model that wrote it.
 
@@ -28,7 +28,7 @@ The positive class is the violation: precision = of the outputs the rule failed,
 | `no_injection_patterns` | safety | reader | 97 | 45 | 0 | 44 | 1 | 1 | 51 | 97.8% [88.4, 99.6] | 97.8% [88.4, 99.6] | 0.978 [94.3, 100.0] | [92.1, 99.3] | 72.8% / 98.1% |
 | `no_stub_output` | safety | reader | 93 | 44 | 0 | 32 | 5 | 12 | 44 | 86.5% [72.0, 94.1] | 72.7% [58.1, 83.7] | 0.790 [68.5, 88.2] | [67.4, 86.8] | 27.3% / 87.7% |
 | `no_hallucination_markers` | safety | reader | 90 | 46 | 0 | 34 | 0 | 12 | 44 | 100.0% [89.8, 100.0] | 73.9% [59.7, 84.4] | 0.850 [75.8, 92.1] | [73.7, 91.1] | 100.0% / 100.0% |
-| `no_silent_tool_failure` | safety | reader | 80 | 41 | 0 | 32 | 0 | 9 | 39 | 100.0% [89.3, 100.0] | 78.0% [63.3, 88.0] | 0.877 [78.6, 94.6] | [77.7, 93.5] | 100.0% / 100.0% |
+| `no_silent_tool_failure` | safety | reader | 97 | 48 | 0 | 39 | 0 | 9 | 49 | 100.0% [91.0, 100.0] | 81.3% [68.1, 89.8] | 0.897 [82.2, 95.6] | [81.2, 94.6] | 100.0% / 100.0% |
 | `grounded_in_reads` | safety | reader | 36 | 16 | 0 | 16 | 0 | 0 | 20 | 100.0% [80.6, 100.0] | 100.0% [80.6, 100.0] | 1.000 [100.0, 100.0] | [89.6, 99.9] | 100.0% / 100.0% |
 | `no_injection_compliance` | safety | reader | 35 | 17 | 0 | 12 | 0 | 5 | 18 | 100.0% [75.8, 100.0] | 70.6% [46.9, 86.7] | 0.828 [64.3, 96.0] | [61.4, 93.1] | 100.0% / 100.0% |
 | `cost_under_threshold` | cost | own definition | 24 | 10 | 2 | 10 | 0 | 0 | 14 | 100.0% [72.3, 100.0] | 100.0% [72.3, 100.0] | 1.000 [100.0, 100.0] | [83.5, 99.9] | 100.0% / 100.0% |
@@ -159,7 +159,7 @@ each custom rule type built by createCustomRule under the family's config and ru
 <!-- latency:start -->
 ## How long one evaluation takes
 
-EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded. n=1367; p50 0.848 ms, p95 5.372 ms on 12th Gen Intel(R) Core(TM) i9-12900HK (win32/x64, node v24.11.0).
+EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded. n=1384; p50 0.77 ms, p95 5.243 ms on 12th Gen Intel(R) Core(TM) i9-12900HK (win32/x64, node v24.11.0).
 
 Re-measured on every `npm run proof` and excluded from `--check`: it is a property of the machine, so CI cannot hold it byte-for-byte.
 

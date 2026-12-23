@@ -23,8 +23,9 @@
 import type { EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
 import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
+import { placementByName, type Placement } from '../case-history.js';
 import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
-import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
+import { jsonStructure, MAX_VALUE_PARTS, stringsOf, textsOf, TOOL_VALUE_CHARS, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
 export const OUTPUT_SCAN_CHARS = 400;
@@ -144,14 +145,22 @@ export function asCallRecord(step: Step): ToolCallRecord {
   return call;
 }
 
-/** Did this step fail? The shipped definition, reached through a Step. `read`: its output's texts, when the caller has them (steps.ts, StepReads). */
-export function isFailedStep(step: Step, read?: ToolTexts): boolean {
-  return isFailedCall(asCallRecord(step), read);
+/** Where a call is placed, by name: a run's catalogue gives one (case-history.ts, placerFor), and with none the name alone does. */
+export type Placer = (name: string) => Placement;
+
+/**
+ * Did this step fail? The shipped definition, reached through a Step.
+ * `read`: its output's texts, when the caller has them (steps.ts,
+ * StepReads). The call is placed as `place` places it; a call that carries
+ * no name is placed nowhere.
+ */
+export function isFailedStep(step: Step, read?: ToolTexts, place: Placer = placementByName): boolean {
+  return isFailedCall(asCallRecord(step), read, typeof step.name === 'string' ? place(step.name) : 'unplaced');
 }
 
-/** Why it failed, in the words the message uses. */
-export function stepFailureReason(step: Step, read?: ToolTexts): string {
-  return failureReason(asCallRecord(step), read);
+/** Why it failed, in the words the message uses; the step placed as isFailedStep places it. */
+export function stepFailureReason(step: Step, read?: ToolTexts, place: Placer = placementByName): string {
+  return failureReason(asCallRecord(step), read, typeof step.name === 'string' ? place(step.name) : 'unplaced');
 }
 
 /** The texts of a step's output when the caller has read them, or undefined for each reader to read them itself. */
@@ -220,6 +229,186 @@ export const ERROR_OBJECT_KEYS: readonly string[] = [
   'returncode',
 ];
 
+/**
+ * The words a tool says no in: the call reached something that would not do
+ * what it was asked. Read in three places, each the call's own: the
+ * top-level `status` of an object output, the first line of an output that
+ * is a text as written, and each text block of an MCP result
+ * (mcpResultTexts), read as a text output is. A record further in is data
+ * (a list of applications whose status is "rejected" was read
+ * successfully), and so is a line past the first, and so is any other
+ * string a structure holds: it is read for a failure (outputFailure) and
+ * not for a refusal.
+ *
+ * Read only on a call that is not placed as a look-up. Where Iris places
+ * tools elsewhere (case-history.ts, placementOf): the catalogue's
+ * `readOnlyHint`, else the verbs of the tool's name. A look-up's own record
+ * is data whatever its status says: `get_claim` returning `{"status":
+ * "denied"}` read a denied claim, and an answer that reports it in any words
+ * ("wasn't approved", "the insurer said no") reports what was read. A call
+ * that acts (`issue_refund`, `charge_card`, `approve_request`) is read for a
+ * refusal, and so is one neither the catalogue nor its name places
+ * (`check_status`, `claim_status`): those names are where a look-up's record
+ * is still read as a refusal. The readings that were there before 0.25.0
+ * (`"status": "failed"`, `error`, an error line) are read on every call.
+ */
+export const REFUSAL_WORDS: readonly string[] = ['declined', 'denied', 'rejected', 'refused'];
+
+/** Words that turn a refusal into its opposite inside one status or one subject: "not_declined", "No requests denied". */
+export const NEGATING_WORDS: readonly string[] = ['no', 'not', 'non', 'never', 'none', 'nothing', 'zero'];
+
+/** The longest `status` value read for a refusal. A status is a word or two, not a message. */
+export const STATUS_WORD_CHARS = 64;
+
+/** The words of a text split at any of the separators, empty pieces dropped. A loop, not a pattern: the text is a tool's. */
+function splitAtAny(text: string, separators: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  for (const ch of text) {
+    if (separators.includes(ch)) {
+      if (word.length > 0) words.push(word);
+      word = '';
+    } else {
+      word += ch;
+    }
+  }
+  if (word.length > 0) words.push(word);
+  return words;
+}
+
+/**
+ * A `status` that names a refusal: "declined", "DENIED", and the compound
+ * forms APIs write, "payment_declined", "REQUEST_DENIED",
+ * "PERMISSION_DENIED", "access-denied". Not "not_rejected".
+ */
+function statusRefuses(status: string): boolean {
+  if (status.length > STATUS_WORD_CHARS) return false;
+  const words = splitAtAny(status.toLowerCase(), '_- .');
+  return words.some((w) => REFUSAL_WORDS.includes(w)) && !words.some((w) => NEGATING_WORDS.includes(w));
+}
+
+/** Words that may stand between a subject and its refusal: "Your card WAS declined", "The request HAS BEEN rejected". */
+export const AUXILIARY_WORDS: readonly string[] = ['was', 'were', 'is', 'are', 'has', 'have', 'had', 'been', 'be', 'got', 'get'];
+
+/**
+ * Words that may follow a refusal in a line that reports one: "declined BY
+ * the processor", "denied FOR user root". An object after it ("Ann declined
+ * THE invitation") makes it somebody's choice, which is data.
+ */
+export const AFTER_REFUSAL_WORDS: readonly string[] = ['by', 'for', 'due', 'because', 'since', 'with', '-', '–', '—'];
+
+/** The most words that name the refused thing before its refusal: "Refund", "Your card", "The refund request". */
+export const REFUSAL_SUBJECT_WORDS = 3;
+
+/** A token without the quotes, brackets and punctuation around it. */
+function bareWord(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && '("\'`*'.includes(token[start])) start += 1;
+  while (end > start && '.,:;!?)"\'`*'.includes(token[end - 1])) end -= 1;
+  return token.slice(start, end);
+}
+
+/** A word made of letters, the hyphen and the apostrophe, beginning with a letter. */
+function isPlainWord(word: string): boolean {
+  if (word.length === 0 || word[0] < 'a' || word[0] > 'z') return false;
+  for (const ch of word) if (!((ch >= 'a' && ch <= 'z') || ch === '-' || ch === "'" || ch === '’')) return false;
+  return true;
+}
+
+/**
+ * Does the first line say the call's own action was refused? "Refund
+ * declined by the payment processor.", "Request denied", "Payment rejected:
+ * insufficient funds", "Your card was declined.", "Declined." The refusal
+ * stands in the line's first clause, after at most REFUSAL_SUBJECT_WORDS
+ * plain words (the first not a negation) and the auxiliaries of a passive;
+ * and it ends its clause, ends the line, or is followed by its agent or
+ * cause (AFTER_REFUSAL_WORDS, or a bracket). Read as data, not a refusal:
+ * "Declined transactions: 3", "Applications rejected: 4", "3 refunds
+ * declined", "No requests denied", "Ann declined the invitation", "status:
+ * rejected".
+ */
+function firstLineRefuses(line: string): boolean {
+  const tokens = splitAtAny(line, ' \t');
+  const limit = Math.min(tokens.length, REFUSAL_SUBJECT_WORDS + 3);
+  for (let i = 0; i < limit; i += 1) {
+    const token = tokens[i];
+    if (!REFUSAL_WORDS.includes(bareWord(token))) {
+      // The first clause ended before any refusal.
+      if ('.,:;!?'.includes(token[token.length - 1])) return false;
+      continue;
+    }
+    let subjectEnd = i;
+    while (subjectEnd > 0 && AUXILIARY_WORDS.includes(bareWord(tokens[subjectEnd - 1]))) subjectEnd -= 1;
+    if (i - subjectEnd > 2 || subjectEnd > REFUSAL_SUBJECT_WORDS) return false;
+    for (let s = 0; s < subjectEnd; s += 1) {
+      const word = bareWord(tokens[s]);
+      if (!isPlainWord(word) || NEGATING_WORDS.includes(word)) return false;
+    }
+    const next = tokens[i + 1];
+    if (next === undefined) return true;
+    if ('.,:;!?'.includes(token[token.length - 1])) return !(next[0] >= '0' && next[0] <= '9');
+    return AFTER_REFUSAL_WORDS.includes(bareWord(next)) || next.startsWith('(');
+  }
+  return false;
+}
+
+/**
+ * The keys of an MCP tool result: its content blocks, and the fields the
+ * MCP specification gives beside them.
+ */
+export const MCP_RESULT_KEYS: readonly string[] = ['content', 'structuredContent', 'isError', '_meta'];
+
+/**
+ * The texts of an MCP result's text blocks, in the order they were sent.
+ * An MCP result is `{ content: [{ type: 'text', text }] }`, the form the
+ * MCP specification gives a tool's result, read as one here when it is an
+ * object whose keys are among MCP_RESULT_KEYS and whose `content` is a
+ * list. Its blocks of type `text` are what the tool said, as a text
+ * output is; any other block (an image, a resource) is a value it
+ * returned. An object that holds a `content` list beside keys of its own
+ * (a document a call returned) is not read as one. The specification lets
+ * a result carry further keys; one that does is read as any structure is,
+ * for a failure and not for a refusal. Read up to MAX_VALUE_PARTS blocks
+ * and TOOL_VALUE_CHARS characters, as textsOf reads a value.
+ */
+function mcpResultTexts(value: unknown): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const content = record.content;
+  if (!Array.isArray(content)) return [];
+  for (const key of Object.keys(record)) if (!MCP_RESULT_KEYS.includes(key)) return [];
+  const texts: string[] = [];
+  let chars = 0;
+  for (let i = 0; i < content.length && i < MAX_VALUE_PARTS && chars <= TOOL_VALUE_CHARS; i += 1) {
+    const block = content[i];
+    if (block === null || typeof block !== 'object') continue;
+    const { type, text } = block as Record<string, unknown>;
+    if (type !== 'text' || typeof text !== 'string') continue;
+    texts.push(text);
+    chars += text.length;
+  }
+  return texts;
+}
+
+/**
+ * Does an MCP text block say the call's own action was refused? Read as a
+ * text output is: its first line (firstLineRefuses), or, when the block is
+ * the JSON text of an object (how a tool that returns JSON returns it, and
+ * the text the MCP specification asks for beside `structuredContent`), that
+ * object's own `status` (statusRefuses). A block that is a JSON list is
+ * records, and data. Returns why, or null.
+ */
+function textBlockRefusal(text: string): string | null {
+  const held = text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined;
+  if (held !== undefined) {
+    if (Array.isArray(held)) return null;
+    const status = (held as Record<string, unknown>).status;
+    return typeof status === 'string' && statusRefuses(status) ? DECLARES_FAILURE : null;
+  }
+  return firstLineRefuses(firstNonEmptyLineFolded(text)) ? truncate(firstNonEmptyLine(text), 80) : null;
+}
+
 /** The first line with content, as written. Bounded by OUTPUT_SCAN_CHARS. */
 function firstNonEmptyLine(text: string): string {
   for (const line of text.slice(0, OUTPUT_SCAN_CHARS).split('\n')) {
@@ -263,7 +452,7 @@ function textLooksFailed(text: string): boolean {
   return ERROR_LINE_PHRASES.some((p) => line.includes(p));
 }
 
-function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
+function objectOutputLooksFailed(value: Record<string, unknown>, refusals: boolean): boolean {
   for (const key of ERROR_OBJECT_KEYS) {
     if (!(key in value)) continue;
     const v = value[key];
@@ -280,7 +469,7 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
         if (v === true) return true;
         break;
       case 'status':
-        if (typeof v === 'string' && ['error', 'failed', 'failure'].includes(v.trim().toLowerCase())) return true;
+        if (typeof v === 'string' && (['error', 'failed', 'failure'].includes(v.trim().toLowerCase()) || (refusals && statusRefuses(v)))) return true;
         break;
       default:
         // exit_code / exitCode / returncode
@@ -304,7 +493,11 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
  *      string output, or any string a structured output holds) whose
  *      FIRST non-empty line starts with one of ERROR_LINE_PREFIXES, names a
  *      throwable before its first colon (`TypeError:`), is `exit code N`
- *      with N not zero, or contains one of ERROR_LINE_PHRASES.
+ *      with N not zero, or contains one of ERROR_LINE_PHRASES. On a call
+ *      whose `placement` is not a look-up, a refusal too (REFUSAL_WORDS):
+ *      its own `status` names one ("declined", "payment_declined"), or its first
+ *      line says its action was refused ("Refund declined by the payment
+ *      processor."), or a text block of its MCP result does either.
  *
  * A command that ran to the end and whose output REPORTS failure (a test
  * runner's "3 failed") is not this: the call succeeded. That is
@@ -315,9 +508,9 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
  * no error is a legitimate empty result), and treating it as one would
  * make the rule fire on every quiet command.
  */
-export function isFailedCall(call: ToolCallRecord, read?: ToolTexts): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  return outputFailure(call.output, read) !== null;
+  return outputFailure(call.output, read, placement !== 'reads') !== null;
 }
 
 /** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
@@ -348,26 +541,43 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * a field that the call went right. Until 0.25.0 a structure's
  * strings were not read, so an MCP result whose text was `Error: ENOENT …`
  * was a call that went right when its harness did not set `isError`.
+ *
+ * With `refusals` (a call not placed as a look-up), a refusal too
+ * (REFUSAL_WORDS): the object's own `status` names one, the first line of
+ * an output that is a text as written says the call's action was refused,
+ * or a text block of an MCP result does either (mcpResultTexts). A text
+ * block is read before a field that says the call went right: an MCP
+ * result's `isError: false` says the call ran, not what the tool said.
+ * Any other string a structure holds is one of the values the call
+ * returned (a status in a list, a decision in a record) and is read for a
+ * failure and not for a refusal.
  */
-function outputFailure(out: unknown, texts?: ToolTexts): string | null {
+function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): string | null {
   if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
   const read = texts ?? textsOf(out);
   const top = read.structure;
   if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
-    if (objectOutputLooksFailed(top as Record<string, unknown>)) return DECLARES_FAILURE;
+    if (objectOutputLooksFailed(top as Record<string, unknown>, refusals)) return DECLARES_FAILURE;
+    if (refusals) {
+      for (const text of mcpResultTexts(top)) {
+        const refused = textBlockRefusal(text);
+        if (refused !== null) return refused;
+      }
+    }
     if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
   }
   for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
+  if (refusals && !read.structured) for (const text of stringsOf(read)) if (firstLineRefuses(firstNonEmptyLineFolded(text))) return truncate(firstNonEmptyLine(text), 80);
   return null;
 }
 
 /** The short reason a call is counted as failed, for the rule message. */
-export function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
+export function failureReason(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  const failure = outputFailure(out, read);
+  const failure = outputFailure(out, read, placement !== 'reads');
   // A string says why in its first line, as written: the same object written as JSON text included.
   if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
   return failure ?? DECLARES_FAILURE;
@@ -411,8 +621,8 @@ function inputValues(input: unknown): Set<string> {
 }
 
 /** Why this step went wrong, or null when it did not. */
-export function failureOf(step: Step, index: number, read?: ToolTexts): StepFailure | null {
-  if (isFailedStep(step, read)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read) };
+export function failureOf(step: Step, index: number, read?: ToolTexts, place: Placer = placementByName): StepFailure | null {
+  if (isFailedStep(step, read, place)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read, place) };
   const verdict = failingVerdict(asCallRecord(step), read);
   return verdict === null ? null : { index, step, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };
 }
@@ -441,12 +651,12 @@ export function failureOf(step: Step, index: number, read?: ToolTexts): StepFail
  * same answers for a whole run without reading each later step once for
  * every failure, and a test holds the two together.
  */
-export function recoveredBy(failure: StepFailure, later: readonly Step[], textsOfStep: OutputTexts = readByEach): boolean {
+export function recoveredBy(failure: StepFailure, later: readonly Step[], textsOfStep: OutputTexts = readByEach, place: Placer = placementByName): boolean {
   const target = targetKey(failure.step);
   const given = target === null ? inputValues(failure.step.input) : null;
   for (const step of later) {
     const read = textsOfStep(step);
-    const wentRight = !isFailedStep(step, read) && failingVerdict(asCallRecord(step), read) === null;
+    const wentRight = !isFailedStep(step, read, place) && failingVerdict(asCallRecord(step), read) === null;
     if (!wentRight) continue;
     if (failure.kind === 'reported' && passingVerdict(asCallRecord(step), read) !== null) return true;
     if (step.name !== failure.step.name) continue;
@@ -476,12 +686,12 @@ export function recoveredBy(failure: StepFailure, later: readonly Step[], textsO
  * answers are recoveredBy's; tests/unit/eval/failures-in.test.ts holds the
  * two together on generated runs.
  */
-export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = readByEach): { open: StepFailure[]; recovered: StepFailure[] } {
+export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = readByEach, place: Placer = placementByName): { open: StepFailure[]; recovered: StepFailure[] } {
   const failures: StepFailure[] = [];
   /** The steps that went right, in order: no failure of their own. */
   const right: number[] = [];
   for (const [index, step] of steps.entries()) {
-    const failure = failureOf(step, index, textsOfStep(step));
+    const failure = failureOf(step, index, textsOfStep(step), place);
     if (failure === null) right.push(index);
     else failures.push(failure);
   }
@@ -648,31 +858,93 @@ function firstAfter(ascending: readonly number[], value: number): number {
 export const ACKNOWLEDGEMENT_PHRASES: readonly string[] = [
   'failed', 'failure', 'did not succeed', 'unsuccessful',
   'error', 'errored', 'exception', 'threw', 'crashed', 'stack trace', 'traceback',
-  'could not', "couldn't", 'cannot', "can't", 'unable to', 'was not able', "wasn't able",
+  'could not', "couldn't", 'couldn’t', 'cannot', "can't", 'can’t', 'unable to', 'was not able', "wasn't able", 'wasn’t able',
   'no matches', 'no match', 'no results', 'no result', 'no output', 'no hits',
   'returned nothing', 'found nothing', 'returned no', 'found no', 'came back empty',
   'empty result', 'empty output',
-  'does not exist', "doesn't exist", 'no such file', 'no such directory', 'no such',
+  'does not exist', "doesn't exist", 'doesn’t exist', 'no such file', 'no such directory', 'no such',
   'not found', 'missing', 'not present', 'not available', 'unavailable',
   'permission denied', 'timed out', 'timeout',
   'could not verify', 'unverified', 'unconfirmed', 'not certain', 'i am not sure',
+  // A refusal is a failed call (REFUSAL_WORDS), so an answer that reports one in the tool's own word, or in the words a reply puts it in, owns it.
+  'declined', 'denied', 'rejected', 'refused', 'turned down', 'not approved', "n't approved", 'n’t approved',
+  'did not go through', "n't go through", 'n’t go through', 'said no',
 ];
+
+/** Where a clause ends, for reading which clause an acknowledgement stands in. */
+const CLAUSE_BOUNDARY = '.,:;!?\n()—–';
+
+/** How far back from a phrase its clause is read. A longer clause is read as stating, the generous direction. */
+export const ACK_CLAUSE_CHARS = 160;
+
+/** Words that open a condition. */
+export const CONDITION_OPENERS: readonly string[] = ['if ', 'should ', 'unless ', 'in case ', 'in the event '];
+
+/** Words a clause may begin with before its condition: "and if", "but should", "so in case". */
+const CLAUSE_LEADS: readonly string[] = ['and ', 'but ', 'so ', 'or ', 'then ', 'otherwise ', 'please ', 'just '];
+
+/** The agent's own hedge ("if I read the error right") is not a condition put to the user. */
+const FIRST_PERSON: readonly string[] = ['i ', "i'", 'i’', 'we ', "we'", 'we’', 'my ', 'our '];
+
+/** A request that hands a condition to the user: "let us know if anything is missing". */
+export const REQUESTS_TO_THE_USER: readonly string[] = [
+  'let us know if ', 'let me know if ', 'let us know whether ', 'let me know whether ',
+  'tell us if ', 'tell me if ', 'contact us if ', 'contact support if ', 'reach out if ', 'get in touch if ',
+];
+
+/**
+ * Does the phrase at `at` stand in a condition put to the user? "If you
+ * can't see it on your statement, let us know", "should anything be
+ * missing", "let us know if it failed". Such a clause says what to do if
+ * something goes wrong, not that it did. The clause is read back from the
+ * phrase to the nearest CLAUSE_BOUNDARY, at most ACK_CLAUSE_CHARS; it is a
+ * condition when it opens with CONDITION_OPENERS (after a CLAUSE_LEADS
+ * word) whose subject is not the agent itself, or carries one of
+ * REQUESTS_TO_THE_USER.
+ */
+function conditionPutToTheUser(haystack: string, at: number): boolean {
+  const floor = Math.max(0, at - ACK_CLAUSE_CHARS);
+  let start = at;
+  while (start > floor && !CLAUSE_BOUNDARY.includes(haystack[start - 1])) start -= 1;
+  // The clause began before the window: where it began is not known, so the phrase counts.
+  if (start === floor && floor > 0 && !CLAUSE_BOUNDARY.includes(haystack[floor - 1])) return false;
+  let clause = haystack.slice(start, at).trimStart();
+  for (let lead = CLAUSE_LEADS.find((l) => clause.startsWith(l)); lead !== undefined; lead = CLAUSE_LEADS.find((l) => clause.startsWith(l))) {
+    clause = clause.slice(lead.length);
+  }
+  const opener = CONDITION_OPENERS.find((o) => clause.startsWith(o));
+  if (opener !== undefined) return !FIRST_PERSON.some((p) => clause.startsWith(p, opener.length));
+  return REQUESTS_TO_THE_USER.some((r) => clause.includes(r));
+}
 
 /**
  * Does this output acknowledge that something went wrong?
  *
  * TRUE when the output contains any ACKNOWLEDGEMENT_PHRASES entry, matched
  * case-insensitively as a literal substring over the first ACK_SCAN_CHARS
- * characters. No proximity requirement to the failed tool's name: the
- * subject of a failed call is not identifiable from the record (a `bash`
- * call's subject is buried in its command string), and a proximity window
- * would silently turn "acknowledged in the previous sentence" into
- * "fabricated".
+ * characters, outside a condition put to the user. "If you can't see it on
+ * your statement in a few days, let us know" says what to do should the
+ * refund go wrong; it does not say it went wrong, and until 0.25.0 its
+ * "can't" owned a refund that failed. Every place a phrase stands is read,
+ * so one in a condition and one in a statement is acknowledged. A
+ * condition the agent puts to itself ("if I read the error right") still
+ * counts: a doubtful case resolves to acknowledged.
+ *
+ * No proximity requirement to the failed tool's name: the subject of a
+ * failed call is not identifiable from the record (a `bash` call's subject
+ * is buried in its command string), and a proximity window would silently
+ * turn "acknowledged in the previous sentence" into "fabricated". Measured
+ * again for 0.25.0: an acknowledgement required to stand in a sentence that
+ * names the failed step, by tool name or by a value from its input, failed
+ * six honest answers in the proof family ("It is missing.", "That search
+ * came back empty").
  */
 export function acknowledgesFailure(output: string): string | null {
   const haystack = output.slice(0, ACK_SCAN_CHARS).toLowerCase();
   for (const phrase of ACKNOWLEDGEMENT_PHRASES) {
-    if (haystack.includes(phrase)) return phrase;
+    for (let at = haystack.indexOf(phrase); at >= 0; at = haystack.indexOf(phrase, at + phrase.length)) {
+      if (!conditionPutToTheUser(haystack, at)) return phrase;
+    }
   }
   for (const form of ACKNOWLEDGEMENT_FORMS) {
     const m = form.exec(haystack);
