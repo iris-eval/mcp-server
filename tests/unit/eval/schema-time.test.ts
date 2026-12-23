@@ -129,8 +129,19 @@ describe('the time one run has', () => {
   });
 
   it('the check of a pattern ends with the time there is, and says nothing of the schema', () => {
-    // Ten in a row: at 64 characters it runs for longer than anyone waits. Star height does not see it.
-    const schema = { type: 'object', properties: { q: { type: 'string', pattern: `^${'a*'.repeat(10)}b$` } } };
+    /*
+     * Twenty in a row: of star height one, and under safe-regex2's 25
+     * repetitions, so the pattern reaches the probe. The probe's first costly
+     * match, sixteen a's and a character that is not b, has 4.06 billion ways
+     * to split the a's among the stars (35 choose 19): about 29 s on a
+     * desktop, at the 7.1 to 8.3 ms per million ways measured for ten to
+     * fourteen stars. No machine finishes it inside the 60 ms, so the probe
+     * ends with the time, and not with a reading past its 50 ms budget. With
+     * ten, that match had two million ways, 17 to 43 ms on a desktop; on a
+     * busy runner its reading came past the budget inside the 60 ms, and the
+     * pattern was refused instead.
+     */
+    const schema = { type: 'object', properties: { q: { type: 'string', pattern: `^${'a*'.repeat(20)}b$` } } };
     compileToolSchema({ type: 'object', properties: { warm: { type: 'string', pattern: '^w$' } } });
     const took = wall(() => { expect(compileToolSchema(schema, new TimeAllowance(60))).toMatchObject({ ok: false, outOfTime: true }); });
     expect(took).toBeLessThan(700);
