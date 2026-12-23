@@ -193,6 +193,19 @@ function failMergeSteps(s: SqliteAdapter, times: number): { thrown: () => number
   return { thrown: () => thrown, restore: () => void (db.exec = exec) };
 }
 
+/**
+ * How many traces, of 600, the two tests of a failing merge sweep: few
+ * enough that the merge they fail or run again has the swept words to
+ * erase. Each delete step writes a segment on level 0, and FTS5 merges
+ * level 0 by itself once it holds 16 segments (its crisis merge, which
+ * automerge off does not stop). When the sweep's last step is that one, its
+ * merge is one into the oldest segment and drops every swept word before
+ * the merge the sweep owes runs. A step deletes one trace or more, so ten
+ * traces take ten steps at most: with the index's own segment, 11 on level
+ * 0. Ten of 600 is still more than 1 in 125, so the sweep owes a merge.
+ */
+const SWEPT_BEFORE_A_FAILING_MERGE = 10;
+
 /** Counts the event loop's turns until `work` settles. */
 async function turnsDuring<T>(work: Promise<T>): Promise<{ value: T; turns: number }> {
   let turns = 0;
@@ -352,11 +365,12 @@ describe('the retention sweep runs in steps', () => {
     const log: Log = [];
     const s = await started(path, { log });
     const word = 'ikmjunhybgtvfrcdexswzaqlop';
-    await s.insertTraces(LOCAL_TENANT, traces(600, 300, word));
+    await s.insertTraces(LOCAL_TENANT, traces(600, SWEPT_BEFORE_A_FAILING_MERGE, word));
     await s.checkpoint();
     expect(onDisk(path, word)).toBe(true);
+    expect(sweepEraseMode(SWEPT_BEFORE_A_FAILING_MERGE, 600)).toBe('merge');
     const fault = failMergeSteps(s, 2);
-    expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(300);
+    expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(SWEPT_BEFORE_A_FAILING_MERGE);
     expect(fault.thrown()).toBe(2);
     expect(owed(s)).toBe(0);
     await erased(s, path, word);
@@ -369,9 +383,10 @@ describe('the retention sweep runs in steps', () => {
     const log: Log = [];
     const s = await started(path, { log });
     const word = 'okmijnuhbygvtfcrdxeszwaqpl';
-    await s.insertTraces(LOCAL_TENANT, traces(600, 300, word));
+    await s.insertTraces(LOCAL_TENANT, traces(600, SWEPT_BEFORE_A_FAILING_MERGE, word));
+    expect(sweepEraseMode(SWEPT_BEFORE_A_FAILING_MERGE, 600)).toBe('merge');
     const fault = failMergeSteps(s, Infinity);
-    await expect(s.deleteTracesOlderThan(LOCAL_TENANT, 30)).rejects.toThrow(/^the sweep deleted 300 trace\(s\), but merging the search index after it failed \(database is locked\)/);
+    await expect(s.deleteTracesOlderThan(LOCAL_TENANT, 30)).rejects.toThrow(/^the sweep deleted 10 trace\(s\), but merging the search index after it failed \(database is locked\)/);
     // Three attempts at the step, then the merge stopped: it is still owed, and the swept words are still in the index's pages.
     expect(fault.thrown()).toBe(3);
     expect(owed(s)).toBeGreaterThan(0);
