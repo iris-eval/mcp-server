@@ -749,7 +749,13 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
   if (verdict.basis === 'no_rules') {
     const skipped = result.rule_results.filter((r) => r.skipped);
     // One sentence a rule, its reason after a colon: in brackets, a reason that ends in its own bracket closed twice, and one with a semicolon ran into the next.
-    const why = (r: EvalRuleResult): string => `${r.ruleName}: ${(r.skipReason ?? 'missing context').replace(/\.+$/, '')}.`;
+    // A reason's own closing full stops are dropped by a scan from the end, in one pass over them: a pattern such as /\.+$/ retries from every dot of a long run.
+    const withoutStops = (s: string): string => {
+      let end = s.length;
+      while (end > 0 && s.charCodeAt(end - 1) === 0x2e) end -= 1;
+      return s.slice(0, end);
+    };
+    const why = (r: EvalRuleResult): string => `${r.ruleName}: ${withoutStops(r.skipReason ?? 'missing context')}.`;
     out.push({
       severity: 'block',
       addressee: 'agent',

@@ -262,4 +262,17 @@ describe('nothing to judge', () => {
     );
     expect(block?.text).not.toMatch(/\)\)|\.\./);
   });
+
+  it('drops every closing full stop of a reason, and keeps the dots inside it', () => {
+    const r = result(
+      [
+        row({ ruleName: 'a', skipped: true, passed: false, skipReason: 'context.costUsd not provided...' }),
+        row({ ruleName: 'b', skipped: true, passed: false, skipReason: `${'.'.repeat(50_000)}x` }),
+      ],
+      { insufficient_data: true, rules_evaluated: 0 },
+    );
+    const text = interpretations(r, compose(r, cfg()), cfg()).find((n) => n.severity === 'block')?.text ?? '';
+    expect(text).toContain('a: context.costUsd not provided. ');
+    expect(text).toContain(`b: ${'.'.repeat(50_000)}x. `);
+  });
 });
