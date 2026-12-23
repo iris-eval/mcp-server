@@ -251,21 +251,82 @@ export function namersOf(names, tests, readText) {
   return tests.filter((test) => named.test(readText(test)));
 }
 
+/** The file that declares the corpus version the published accuracy was measured on. */
+export const PUBLISHED_ACCURACY = 'src/eval/published-accuracy.ts';
+/** The rows an earlier build stored, which the readback tests read back under this build. */
+export const READBACK_FIXTURES = 'tests/fixtures/readback';
+/**
+ * The tests that draw from the corpus's family files themselves:
+ * tests/proof/blind-sample.test.ts draws proof/blind-sample.json again from
+ * proof/corpus/ with its seed, through proof/blind-sample.mjs, which builds
+ * the folder's path from parts, so readersOf does not see it.
+ */
+export const CORPUS_DRAWS = ['tests/proof/blind-sample.test.ts'];
+
+/** A family file of the corpus: what proof/lib/corpus.ts hashes into the corpus version and proof/blind-sample.mjs draws from (proof/corpus/*.json, not the folders under it). */
+const corpusFamily = (f) => /^proof\/corpus\/[^/]+\.json$/.test(f);
+
+/** The corpus version a source text declares (`export const PUBLISHED_ACCURACY_CORPUS_VERSION = '…';`), or null. */
+export function corpusVersionIn(text) {
+  return text.match(/^export const PUBLISHED_ACCURACY_CORPUS_VERSION = '([0-9a-f]+)';/m)?.[1] ?? null;
+}
+
+/**
+ * The tests a move of the corpus reaches, which the import graph does not.
+ * The corpus version seeds the draws of every risk estimate
+ * (src/eval/accuracy.ts, src/eval/risk.ts), so when it moves, every stored
+ * row reads back with a different interval, and the tests that read back the
+ * rows an earlier build stored fail; and the blind sample is a seeded draw
+ * over the family files, so it moves when one of them changes. Both reach
+ * past REACHED_CAP, and neither imports what moved them.
+ *
+ * The corpus has moved when `before` and `after` (the version
+ * src/eval/published-accuracy.ts declares at the base and now) differ, or
+ * when a family file changed, which moves the version once `npm run proof`
+ * regenerates it. Then `readback` is every test that reads a file under
+ * READBACK_FIXTURES (readersOf, given `fixtures`, those files) or names the
+ * version it moved from; and `draws` is CORPUS_DRAWS when a family file
+ * changed.
+ */
+export function movedByTheCorpus({ changed, before, after, fixtures, tests, readText, exists }) {
+  const families = changed.some(corpusFamily);
+  if (!families && before === after) return { readback: [], draws: [] };
+  const readback = [...new Set([...readersOf(fixtures, tests, readText, exists), ...(before ? namersOf([before], tests, readText) : [])])].sort();
+  return { readback, draws: families ? CORPUS_DRAWS.filter((t) => tests.includes(t)) : [] };
+}
+
 /**
  * The root-suite test files the fast run executes: every file the change
  * reaches by import when there are at most REACHED_CAP of them, else only the
  * branch's own test files; and, either way, the files that read a changed file
- * as text (readersOf) and the files that name a rule whose version the change
- * moved (namersOf). Returns the files and a sentence saying which.
+ * as text (readersOf), the files that name a rule whose version the change
+ * moved (namersOf), and the files a move of the corpus reaches
+ * (movedByTheCorpus). Returns the files and a sentence saying which.
+ *
+ * @param {string[]} reached
+ * @param {string[]} own
+ * @param {string[]} [readers]
+ * @param {string[]} [namers]
+ * @param {{ readback: string[], draws: string[] }} [corpus]
  */
-export function testsToRun(reached, own, readers = [], namers = []) {
+export function testsToRun(reached, own, readers = [], namers = [], corpus = { readback: [], draws: [] }) {
   const mine = own.filter(rootSuite);
   const graph = [...new Set([...reached.filter(rootSuite), ...mine])];
   const base = graph.length <= REACHED_CAP ? graph : mine;
-  const more = [...new Set(readers.filter(rootSuite))].filter((f) => !base.includes(f));
-  const pinned = [...new Set(namers.filter(rootSuite))].filter((f) => !base.includes(f) && !more.includes(f));
-  const files = [...base, ...more, ...pinned].sort();
-  const reading = `${more.length ? `, and ${more.length} more that read a changed file` : ''}${pinned.length ? `, and ${pinned.length} more that name a rule whose version changed` : ''}`;
+  const taken = new Set(base);
+  const add = (list) => {
+    const fresh = [...new Set(list.filter(rootSuite))].filter((f) => !taken.has(f));
+    for (const f of fresh) taken.add(f);
+    return fresh.length;
+  };
+  const counts = [
+    [add(readers), 'that read a changed file'],
+    [add(namers), 'that name a rule whose version changed'],
+    [add(corpus.readback), 'that read back rows stored under the corpus version this change moves'],
+    [add(corpus.draws), 'that draw from the corpus this change edits'],
+  ];
+  const files = [...taken].sort();
+  const reading = counts.map(([n, what]) => (n ? `, and ${n} more ${what}` : '')).join('');
   if (graph.length <= REACHED_CAP) return { files, why: `${graph.length} test file(s) this change reaches${reading}` };
   return { files, why: `this change reaches ${graph.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}${reading}; CI runs the rest` };
 }
@@ -310,7 +371,16 @@ function main(scratch) {
       ruleFiles.filter((f) => existsSync(join(root, f))).map((f) => readFileSync(join(root, f), 'utf-8')),
     );
     const namers = namersOf(bumped, suite, (t) => readFileSync(join(root, t), 'utf-8'));
-    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers);
+    const corpus = movedByTheCorpus({
+      changed,
+      before: corpusVersionIn(git(['show', `${base}:${PUBLISHED_ACCURACY}`])),
+      after: corpusVersionIn(existsSync(join(root, PUBLISHED_ACCURACY)) ? readFileSync(join(root, PUBLISHED_ACCURACY), 'utf-8') : ''),
+      fixtures: git(['ls-files', READBACK_FIXTURES]).split('\n').filter(Boolean),
+      tests: suite,
+      readText: (t) => readFileSync(join(root, t), 'utf-8'),
+      exists: (p) => existsSync(join(root, p)),
+    });
+    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers, corpus);
     testFiles = chosen.files;
     if (code || testFiles.length) process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own and the ones that read a changed file, ${chosen.files.length} test file(s)`}\n`);
   }
