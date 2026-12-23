@@ -3,15 +3,20 @@
  * workflow wiring that makes a skip safe.
  *
  * A pull request skips a job only when the job is not a required check and
- * no changed file is one the job reads. This file holds three things:
+ * no changed file is one the job reads. It runs the release rehearsal
+ * (.github/workflows/release-rehearsal.yml) only when it changes a file the
+ * release reads. This file holds three things:
  *   - the decision, on the kinds of change a pull request makes, on every
  *     event, and when the gate cannot read what changed (it runs everything);
  *   - ci.yml: every gated job waits for the gate and runs unless the answer is
  *     `false`, every narrowed matrix falls back to its full list, and no job
  *     that reports a required check (but the two macOS ones) waits for it;
+ *     release-rehearsal.yml: every job waits for its own gate's answer;
  *   - the drift guard: each gated job's import closure, computed from its
  *     entry files, must lie inside the paths that run it, and each path its
- *     code reads by string must too, or be listed below with the reason. A
+ *     code reads by string must too, or be listed below with the reason; and
+ *     each path release.yml names, and each file the scripts it runs import or
+ *     name, runs the release rehearsal or is listed with the reason. A
  *     hand-kept path table goes stale; this is what notices.
  *
  * Shape (line-based, no YAML parser in the tree): jobs are the blocks under
@@ -21,7 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
+import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, RELEASE, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
 import { decide, FILE_LIST_CAP } from '../scripts/ci/macos-gate.mjs';
 
 const root = resolve(__dirname, '..');
@@ -120,6 +125,22 @@ describe('the gate: which jobs a pull request runs', () => {
     expect(running(pr(['packages/langchain/src/handler.ts']))).toEqual(['langchain-js']);
   });
 
+  it('the release rehearsal runs for a change to a file the release reads, and for every change that runs every job', () => {
+    for (const path of RELEASE) {
+      const file = typeof path === 'string' && path.endsWith('/') ? tracked.find((f) => f.startsWith(path)) : path;
+      expect(file, String(path)).toBeDefined();
+      const p = pr(['docs/x.md', file as string]);
+      expect(p.release.runs, String(path)).toBe(true);
+      if (p.everything === null) expect(p.release.why, String(path)).toBe(`${file}: a file the release reads`);
+    }
+    for (const f of ['docs/x.md', 'CHANGELOG.md', 'src/tools/get-traces.ts', 'tests/unit/eval/verdict.test.ts', 'dashboard/src/components/layout/Header.tsx', 'website/src/app/page.tsx', 'packages/sdk/src/index.ts']) {
+      expect(pr([f]).release, f).toEqual({ runs: false, why: 'no file the release reads changed' });
+    }
+    for (const f of ['.github/workflows/ci.yml', 'package.json', 'package-lock.json', 'newdir/x.ts']) expect(pr([f]).release.runs, f).toBe(true);
+    expect(plan({ event: 'push', files: [changed('docs/x.md')] }).release.runs).toBe(true);
+    expect(plan({ event: 'pull_request', error: 'gh api exited 1: HTTP 502' }).release.runs).toBe(true);
+  });
+
   it('the MCPB pack runs exactly when a job that tests its bundle runs', () => {
     expect(pr(['scripts/mcpb/pack.mjs']).jobs['mcpb-pack'].runs).toBe(true);
     expect(pr(['docs/x.md']).jobs['mcpb-pack'].runs).toBe(false);
@@ -192,8 +213,8 @@ describe('the gate: which jobs a pull request runs', () => {
     for (const files of [['docs/x.md'], ['src/tools/get-traces.ts'], ['src/storage/driver.ts'], ['tests/unit/eval/a.test.ts'], ['.github/workflows/ci.yml']]) {
       const lines = outputLines(pr(files));
       const keys = lines.map((l) => l.slice(0, l.indexOf('=')));
-      expect(keys.every((k) => OUTPUTS.includes(k)), files[0]).toBe(true);
-      for (const id of ['macos', ...ALL_JOBS]) expect(keys, `${files[0]} ${id}`).toContain(id);
+      expect(keys.every((k) => [...OUTPUTS, 'release'].includes(k)), files[0]).toBe(true);
+      for (const id of ['macos', ...ALL_JOBS, 'release']) expect(keys, `${files[0]} ${id}`).toContain(id);
       for (const l of lines) {
         const value = l.slice(l.indexOf('=') + 1);
         expect(value, l).not.toBe('');
@@ -208,6 +229,8 @@ describe('the gate: which jobs a pull request runs', () => {
     expect(lines[0]).toMatch(/^macOS: the two macOS checks are skipped/);
     expect(lines).toContain('runs  search-index (os ubuntu-latest only): src/tools/get-traces.ts: server code, and no changed file reaches Windows or macOS in its own way');
     expect(lines).toContain('skips zizmor: no file it reads changed');
+    expect(lines).toContain('skips the release rehearsal (release-rehearsal.yml): no file the release reads changed');
+    expect(describePlan(pr(['server.json']))).toContain('runs  the release rehearsal (release-rehearsal.yml): server.json: a file the release reads');
     expect(lines[lines.length - 1]).toMatch(/every required check/);
   });
 
@@ -315,6 +338,51 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
 
   it('a job that does not wait for the gate does not read its answers', () => {
     for (const [id, body] of jobs) if (!needsOf(body).includes('changes')) expect(own(body).join('\n'), id).not.toContain('needs.changes');
+  });
+});
+
+describe('release-rehearsal.yml: its gate, and the jobs that wait for it', () => {
+  const jobs = jobsOf(read('.github/workflows/release-rehearsal.yml'));
+  const job = (id: string): string => {
+    const body = jobs.get(id);
+    expect(body, `release-rehearsal.yml has a job ${id}`).toBeDefined();
+    return body as string;
+  };
+  const OWN = ['changes', 'identity', 'rehearsal'];
+
+  it('its changes job runs the gate with a read-only token, and gives the release answer alone', () => {
+    const gate = job('changes');
+    expect(key(gate, 'runs-on')).toBe('ubuntu-latest');
+    expect(key(gate, 'if')).toBeNull();
+    expect(key(gate, 'needs')).toBeNull();
+    const lines = own(gate);
+    const at = lines.indexOf('    outputs:');
+    expect(lines.slice(at + 1, lines.findIndex((l, i) => i > at && /^ {4}\S/.test(l)))).toEqual(['      release: ${{ steps.decide.outputs.release }}']);
+    expect(lines.join('\n')).toMatch(/\n {4}permissions:\n {6}contents: read\n {6}pull-requests: read\b/);
+    expect(lines.join('\n')).toMatch(/^ {8}run: node scripts\/ci\/change-gate\.mjs$/m);
+    expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
+  });
+
+  it("the identity job runs unless the answer is `false`, and every job release.yml gives waits for it and for nothing of the gate's", () => {
+    expect(needsOf(job('identity'))).toEqual(['changes']);
+    expect(key(job('identity'), 'if')).toBe("${{ !cancelled() && needs.changes.outputs.release != 'false' }}");
+    const derived = [...jobs.keys()].filter((id) => !OWN.includes(id));
+    expect(derived.length).toBeGreaterThan(5);
+    for (const id of derived) {
+      const body = job(id);
+      expect(needsOf(body), id).toContain('identity');
+      expect(own(body).join('\n'), id).not.toContain('needs.changes');
+      // A status function lifts the default rule that skips a job when a job it needs was skipped: then it must ask for a needed job's success itself.
+      const cond = key(body, 'if') ?? '';
+      if (/\b(always|cancelled|failure)\(\)/.test(cond)) expect(needsOf(body).some((n) => cond.includes(`needs.${n}.result == 'success'`)), `${id}: ${cond}`).toBe(true);
+    }
+  });
+
+  it('one check sums the run: it needs every other job, and runs unless the run was cancelled', () => {
+    const sum = job('rehearsal');
+    expect(key(sum, 'name')).toBe('Release rehearsal');
+    expect(key(sum, 'if')).toBe('${{ !cancelled() }}');
+    expect(needsOf(sum).sort()).toEqual([...jobs.keys()].filter((id) => id !== 'rehearsal').sort());
   });
 });
 
@@ -474,6 +542,78 @@ describe('the drift guard: what each gated job reads runs it', () => {
       const seen = new Set([...importClosure(ENTRIES[id]), ...ENTRIES[id]].filter((f) => CODE.test(f)).flatMap(pathsNamedIn));
       for (const p of Object.keys(paths)) expect(seen.has(p), `${id}: ${p}`).toBe(true);
     }
+  });
+});
+
+/*
+ * The same guard for the release rehearsal: each repository path a line of
+ * release.yml or of its rehearsal names, each file the scripts they run
+ * import, and each path those scripts name in a string runs it, or is listed
+ * below with why it need not.
+ */
+const FOLDERS = new Set(tracked.flatMap((f) => f.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+const releaseRuns = (path: string): boolean => pr([tracked.includes(path) ? path : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path)]).release.runs;
+
+/**
+ * The repository paths a workflow's lines (not its comments) name: a tracked
+ * file, or a tracked folder written as a path (with a `/`) or after `cd`. A
+ * bare word that happens to name a folder is prose; URLs and expressions are
+ * not paths.
+ */
+function pathsInWorkflow(text: string): string[] {
+  const found = new Set<string>();
+  for (const line of text.split('\n')) {
+    if (/^\s*#/.test(line)) continue;
+    const words = line.replace(/https?:\/\/\S+/g, ' ').replace(/\$\{\{[^}]*\}\}/g, ' ').split(/[\s"'`()<>|;&=,{}[\]$]+/);
+    for (const [i, word] of words.entries()) {
+      const clean = word.replace(/^(\.\.?\/)+/, '').replace(/[/:]+$/, '');
+      if (clean === '') continue;
+      if (tracked.includes(clean) || (FOLDERS.has(clean) && (clean.includes('/') || words[i - 1] === 'cd'))) found.add(clean);
+    }
+  }
+  return [...found];
+}
+
+/** Paths the release reads that do not run the rehearsal, each with why that is safe. */
+const RELEASE_READ_BUT_NOT_RUN: Record<string, string> = {
+  'CHANGELOG.md': 'the release reads the section for the version package.json carries, and a pull request that names a new version changes package.json',
+  dashboard: 'its manifest and lockfile run it; build and docker-build, on every pull request, install and build the rest as the release does',
+  'packages/sdk': 'its manifest and lockfile run it; sdk-js builds, typechecks and packs the rest on every pull request that changes it',
+  'packages/langchain': 'its manifest and lockfile run it; langchain-js builds, typechecks and packs the rest on every pull request that changes it',
+  'docs/launch/release-checklist.md': 'a line of output names it for the person releasing; no step reads it',
+  'packages/iris-eval': 'the release reads its package.json, which runs it',
+  // scripts/check-npm-packages.mjs imports the package list's constants and reads the package.json of the SDK, the LangChain.js handler and the launcher.
+  'packages/python': "the package list names it for the claims; what the release imports from the list reads nothing in it (publish-python.yml releases it)",
+  examples: "a folder the package list's manifest walk leaves out; the release does not run that walk",
+  tests: "a folder the package list's manifest walk leaves out; the release does not run that walk",
+  LICENSE: COPIED,
+  'README.md': COPIED,
+  '.github/required-checks.json': "the step that reads it needs the real tag (main's check runs on the tagged commit), so the rehearsal leaves it out",
+};
+
+describe('the drift guard: what the release reads runs the release rehearsal', () => {
+  const named = [...new Set(['.github/workflows/release.yml', '.github/workflows/release-rehearsal.yml'].flatMap((f) => pathsInWorkflow(read(f))))];
+  // The scripts release.yml runs, and the bundle tests its vitest config runs. The rehearsal's own jobs add the gate, whose paths are its tables, not its reads.
+  const entries = [...pathsInWorkflow(read('.github/workflows/release.yml')).filter((p) => CODE.test(p)), ...under('tests/mcpb/')];
+  const closure = [...importClosure(entries)];
+
+  it('every path release.yml or its rehearsal names runs it, or is listed with why not', () => {
+    expect(entries.length).toBeGreaterThan(5);
+    expect(named.filter((p) => !releaseRuns(p) && !RELEASE_READ_BUT_NOT_RUN[p])).toEqual([]);
+  });
+
+  it('every file the scripts they run import, and every path those name, runs it, or is listed with why not', () => {
+    const missed = [
+      ...closure.filter((f) => !releaseRuns(f)).map((f) => `imported: ${f}`),
+      ...closure.filter((f) => CODE.test(f)).flatMap((f) => pathsNamedIn(f).filter((p) => !releaseRuns(p) && !RELEASE_READ_BUT_NOT_RUN[p]).map((p) => `${f} names ${p}`)),
+    ];
+    expect(missed).toEqual([]);
+  });
+
+  it('each listed exception is still named, and each path the gate lists for the release exists', () => {
+    const seen = new Set([...named, ...closure.filter((f) => CODE.test(f)).flatMap(pathsNamedIn)]);
+    for (const p of Object.keys(RELEASE_READ_BUT_NOT_RUN)) expect(seen.has(p), p).toBe(true);
+    for (const p of RELEASE) expect(typeof p === 'string' && (tracked.includes(p) || (p.endsWith('/') && tracked.some((f) => f.startsWith(p)))), String(p)).toBe(true);
   });
 });
 

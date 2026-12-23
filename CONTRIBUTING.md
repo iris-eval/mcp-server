@@ -118,6 +118,16 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
 
   A PR runs each of the CI jobs that do not block merge only when it changes a file that job reads: a docs or website PR runs none of them, and a change to `src/` runs the ones that build or start the server. [`scripts/ci/change-gate.mjs`](scripts/ci/change-gate.mjs) lists each job's files and says why; `npm run preflight` prints its answer for your branch before it runs anything else. A change to CI itself or to the root dependencies runs everything, and every push to `main` runs everything.
 
+  **The release rehearsal** (the `Release rehearsal` check, [`.github/workflows/release-rehearsal.yml`](.github/workflows/release-rehearsal.yml)) runs the release workflow's jobs and steps on a PR with nothing published: no write permission, no OIDC identity, no environment and no secret, and the image is built with `push: false`. A step that publishes, or needs the real tag, is left out where it stood, with the reason. [`scripts/ci/release-rehearsal.mjs`](scripts/ci/release-rehearsal.mjs) derives it from `release.yml`: after a change to `release.yml`, run `node scripts/ci/release-rehearsal.mjs --write` and commit both files. The same gate runs it when a PR changes one of these, and whenever it runs everything:
+
+  | What the release reads | The change |
+  |---|---|
+  | The release workflow, its rehearsal, and the script that derives one from the other | `.github/workflows/release.yml`, `.github/workflows/release-rehearsal.yml`, `scripts/ci/release-rehearsal.mjs` |
+  | The scripts the release runs | `scripts/check-version.sh`, `scripts/changelog-section.mjs`, `scripts/check-npm-packages.mjs`, `scripts/claims/packages.mjs`, `scripts/check-pack.mjs`, `scripts/mcpb/` |
+  | The bundle's manifest and the test that starts it | `mcpb/`, `tests/mcpb/` |
+  | The registry entry and the image | `server.json`, `Dockerfile`, `.dockerignore` |
+  | What the release installs and packs from | `package.json` and `package-lock.json` at the root and in `dashboard/`, `packages/sdk/` and `packages/langchain/`; `packages/iris-eval/package.json` |
+
 - **The two claims checks are the ones docs contributors hit first.** Every public number in Iris — rule counts, pattern counts, tool counts, the current version — is generated into [`.claims.json`](.claims.json) from source. If you change any of those, or any doc that quotes them, run `npm run claims:generate` and commit the regenerated `.claims.json` in the same PR; use `npm run claims:check-hardcoded` locally to see what the scanner sees before you push.
 - **One CODEOWNER approval** is required (see [.github/CODEOWNERS](.github/CODEOWNERS)). Direct pushes to `main` are forbidden — every change goes through the PR cycle, no exceptions, including hotfixes.
 - **Squash-merge** is the default. Your branch is deleted automatically on merge; the squash commit message is what lands in `main` history, so write the PR title carefully.

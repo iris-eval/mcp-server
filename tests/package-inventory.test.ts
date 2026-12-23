@@ -191,9 +191,36 @@ describe('the workflows do what the classification says', () => {
     for (const artifact of ['`ghcr.io/iris-eval/mcp-server`', '`iris-eval.mcpb`', '.github/actions/gate']) expect(scope).toContain(artifact);
   });
 
+  /**
+   * A workflow's text without its comment lines, those whose first non-space
+   * character is `#`. A comment publishes nothing, and the release rehearsal
+   * carries release.yml's comments while it leaves out the steps that
+   * publish. A `#` later in a line leaves the line in.
+   */
+  const withoutCommentLines = (text: string): string =>
+    text
+      .split('\n')
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n');
+  const PUBLISHES = /npm publish|pypa\/gh-action-pypi-publish|twine upload|yarn npm publish|pnpm publish/;
+
   it('no other workflow publishes a package to any registry', () => {
-    const publishers = workflows.filter((f) => /npm publish|pypa\/gh-action-pypi-publish|twine upload|yarn npm publish|pnpm publish/.test(read(`.github/workflows/${f}`)));
+    const publishers = workflows.filter((f) => PUBLISHES.test(withoutCommentLines(read(`.github/workflows/${f}`))));
     expect(publishers.sort()).toEqual(['publish-python.yml', 'release.yml']);
+  });
+
+  it('reads past whole-line comments alone: a # later in a line leaves the command in', () => {
+    const publishes = (text: string): boolean => PUBLISHES.test(withoutCommentLines(text));
+    // A line whose first non-space character is # is a comment.
+    expect(publishes('      # 0.4.5 -> npm publish tries 0.4.5 -> EPUBLISHCONFLICT')).toBe(false);
+    expect(publishes('# npm publish')).toBe(false);
+    // A command with a comment after it.
+    expect(publishes('      - run: npm publish # note')).toBe(true);
+    // A command inside a run block, under a comment line of its own.
+    expect(publishes('      - run: |\n          # publish it\n          npm publish --provenance')).toBe(true);
+    // A # inside a quoted string, and in a URL's fragment, before the command.
+    expect(publishes('      - run: echo "#1" && npm publish')).toBe(true);
+    expect(publishes("      - run: curl -fsSL 'https://example.com/docs#publish' && npm publish")).toBe(true);
   });
 
   /*
