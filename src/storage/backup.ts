@@ -325,13 +325,17 @@ export async function copyDatabase(db: Driver, dest: string, options: CopyOption
   return needed;
 }
 
-function removeQuietly(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch {
-    // Nothing was written, or it is already gone.
+/** Delete a copy and anything SQLite made beside it (a copy in WAL mode, opened to be checked, gets a -wal and a -shm). */
+export function removeCopy(path: string): void {
+  for (const p of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+    try {
+      unlinkSync(p);
+    } catch {
+      // Nothing was written, or it is already gone.
+    }
   }
 }
+const removeQuietly = removeCopy;
 
 /** The first free name `name(n)` gives, created empty: a second copy in the same second gets `-1`. */
 function claimName(name: (n: number) => string): string {

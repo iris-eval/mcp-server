@@ -36,12 +36,12 @@
  * append-only, so an older one put back would erase the record of every
  * rule change since. The output says so.
  */
-import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { DatabaseHeldError, openDriver, type BackupStep, type Driver, type OpenOptions } from './driver.js';
 import { inspectMigrations, type MigrationPlan } from './migrations/index.js';
-import { copyDatabase, deleteRestoreLeftovers, noRoom, pruneBackups, restoreCopyPath, stamp, usedBytes } from './backup.js';
+import { copyDatabase, deleteRestoreLeftovers, noRoom, pruneBackups, removeCopy, restoreCopyPath, stamp, usedBytes, type CopyOptions } from './backup.js';
 import { assertIrisDatabase, describeDatabase, hasSqliteHeader, integrityProblem, isTheDatabase, type DatabaseSummary } from './database-file.js';
 import { BUSY_TIMEOUT_MS, NOT_THE_BASELINE_RUN } from './sqlite-adapter.js';
 import { ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from '../utils/write-atomic.js';
@@ -79,6 +79,8 @@ export interface RestoreOptions {
   beforeWrite?: () => void | Promise<void>;
   /** Tests: the write in steps (Driver.backupInto). */
   writeStep?: BackupStep;
+  /** Tests: runs the VACUUM INTO that stages the backup (CopyOptions.exec). */
+  exec?: CopyOptions['exec'];
 }
 
 export interface RestoreReport {
@@ -117,12 +119,7 @@ function newerSentence(source: string, plan: MigrationPlan): string {
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 function removeQuietly(path: string | undefined): void {
-  if (path === undefined) return;
-  try {
-    unlinkSync(path);
-  } catch {
-    // Already gone.
-  }
+  if (path !== undefined) removeCopy(path);
 }
 
 /** The file this restore created, deleted when it still holds nothing and no process has opened it since (a server that started meanwhile keeps it). */
@@ -138,7 +135,7 @@ function removeIfStillEmpty(dbPath: string, open: RestoreOptions['open'] = {}): 
   } catch {
     // Open elsewhere, or unreadable: left as it is.
   }
-  if (empty) for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) removeQuietly(p);
+  if (empty) removeCopy(dbPath);
 }
 
 /** The bytes the file holds on disk, its log included: at most what a copy of it takes. */
@@ -240,9 +237,6 @@ export async function restoreDatabase(dbPath: string, source: string, options: R
       }
       const plan = inspectMigrations(candidate);
       if (plan.blocking.length > 0) refuse(newerSentence(source, plan));
-      // The backup itself, before the copy below: VACUUM INTO rebuilds the indexes, so damage in the backup could pass in the copy unseen.
-      const damage = integrityProblem(candidate);
-      if (damage !== undefined) refuse(`${source} is damaged: SQLite's integrity_check found ${damage}. Nothing was changed.`);
 
       /* 2. Room: the staged copy, a copy of what it replaces (at most its size on disk), and the log the write grows to (the pages plus 24 bytes a page). */
       const stagedBytes = usedBytes(candidate);
@@ -257,7 +251,8 @@ export async function restoreDatabase(dbPath: string, source: string, options: R
       }
       staged = `${dbPath}.restoring-${stamp(at)}-${randomBytes(4).toString('hex')}`;
       try {
-        await copyDatabase(candidate, staged, { freeBytes: () => undefined });
+        // VACUUM INTO stops on a damaged table page and rebuilds every index, so the staged copy holds every row the backup does, or there is none.
+        await copyDatabase(candidate, staged, { freeBytes: () => undefined, ...(options.exec ? { exec: options.exec } : {}) });
       } catch (err) {
         staged = undefined;
         refuse(`${source} could not be read whole (${message(err)}). Nothing was changed.`);

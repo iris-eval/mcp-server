@@ -100,6 +100,19 @@ const mode = (path: string) => statSync(path).mode & 0o777;
 /** What a restore or a backup can leave beside a file: staged copies, copies kept, unfinished backups. */
 const leftovers = (dir: string) => readdirSync(dir).filter((n) => n.includes('.restoring-') || n.includes('-before-restore.') || n.includes('.partial-'));
 
+/** An Iris store with 300 rows whose traces table's root page is overwritten: SQLite opens it, and integrity_check finds it damaged. */
+function damagedStore(path: string): string {
+  addRows(path, range('d', 300));
+  const root = read<{ rootpage: number }>(path, "SELECT rootpage FROM sqlite_master WHERE name = 'traces'")[0].rootpage;
+  const fd = openSync(path, 'r+');
+  writeSync(fd, Buffer.alloc(4096, 0xff), 0, 4096, (root - 1) * 4096);
+  closeSync(fd);
+  return path;
+}
+
+/** The file a `VACUUM INTO '<path>'` statement writes. */
+const vacuumTarget = (sql: string): string => /^VACUUM INTO '(.*)'$/s.exec(sql)![1].replace(/''/g, "'");
+
 /** A fixture in its own process, on the CI cell's driver unless told otherwise. */
 function fixture(script: string, ...args: string[]) {
   const proc = spawn(process.execPath, ['--import', 'tsx', join(FIXTURES, script), ...args], {
@@ -224,13 +237,7 @@ describe('restoreDatabase refuses, and changes nothing', () => {
     const truncated = await store(join(dir, 'truncated.db'), []);
     addRows(truncated, range('t', 300));
     truncateSync(truncated, Math.floor(statSync(truncated).size / 2));
-    // Damaged: the traces table's root page overwritten.
-    const damaged = await store(join(dir, 'damaged.db'), []);
-    addRows(damaged, range('d', 300));
-    const root = (read<{ rootpage: number }>(damaged, "SELECT rootpage FROM sqlite_master WHERE name = 'traces'")[0]).rootpage;
-    const fd = openSync(damaged, 'r+');
-    writeSync(fd, Buffer.alloc(4096, 0xff), 0, 4096, (root - 1) * 4096);
-    closeSync(fd);
+    const damaged = damagedStore(await store(join(dir, 'damaged.db'), []));
 
     await expect(restoreDatabase(live, text)).rejects.toThrow(`${text} is not a SQLite database. Nothing was changed.`);
     await expect(restoreDatabase(live, other)).rejects.toThrow(`${other} is a SQLite database but not an Iris one`);
@@ -261,6 +268,17 @@ describe('restoreDatabase refuses, and changes nothing', () => {
     await restoreDatabase(live, readable);
     expect(traceIds(live)).toEqual(['r-1']);
     expect(ledger(live)).toContain('099-future');
+  }, 60_000);
+
+  it('when the staged copy fails SQLite\'s integrity_check, and removes it', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const backup = await store(join(dir, 'backup.db'), ['new-1']);
+    const broken = damagedStore(await store(join(dir, 'broken.db'), []));
+    const before = sha256(live);
+    await expect(restoreDatabase(live, backup, { exec: (sql) => copyFileSync(broken, vacuumTarget(sql)) })).rejects.toThrow(/the copy of .*backup\.db staged at .*\.restoring-\d{8}T\d{6}Z-[0-9a-f]+ fails SQLite's integrity_check \(Tree \d+ page \d+: [^;]+; [^;]+; [^;]+; and \d+ more\)\. Nothing was changed\./);
+    expect(sha256(live)).toBe(before);
+    expect(leftovers(dir)).toEqual([]);
   }, 60_000);
 
   it('when the disk has no room for the staged copy, the copy of what it replaces and the write, naming the numbers', async () => {
@@ -478,6 +496,16 @@ describe('writeBackup', () => {
         },
       }),
     ).rejects.toThrow(/writing .*copy\.db\.partial-[0-9a-f]+ failed \(disk I\/O error\)/);
+    expect(existsSync(target)).toBe(false);
+    expect(leftovers(dir)).toEqual([]);
+  }, 60_000);
+
+  it('leaves no file under the target name when the copy fails integrity_check', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const broken = damagedStore(await store(join(dir, 'broken.db'), []));
+    const target = join(dir, 'copy.db');
+    await expect(writeBackup(live, target, { exec: (sql) => copyFileSync(broken, vacuumTarget(sql)) })).rejects.toThrow(/SQLite's integrity_check found the copy damaged \(Tree \d+ page \d+: [^;]+; [^;]+; [^;]+; and \d+ more\)$/);
     expect(existsSync(target)).toBe(false);
     expect(leftovers(dir)).toEqual([]);
   }, 60_000);

@@ -82,8 +82,11 @@ export function integrityProblem(db: Driver): string | undefined {
     // A page too damaged to walk: SQLite throws rather than lists it.
     return err instanceof Error ? err.message : String(err);
   }
-  const lines = rows.map((r) => String(Object.values(r)[0]));
-  return lines.length === 1 && lines[0] === 'ok' ? undefined : lines.slice(0, 3).join('; ');
+  // One finding a line, in as many rows as SQLite gives (one row can hold them all, measured), under a header naming the schema.
+  const lines = rows.flatMap((r) => String(Object.values(r)[0]).split('\n')).map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('*** in database'));
+  if (lines.length === 1 && lines[0] === 'ok') return undefined;
+  const shown = lines.slice(0, 3).join('; ');
+  return lines.length > 3 ? `${shown}; and ${lines.length - 3} more` : shown;
 }
 
 /** The file behind a path as this process names it, whether or not it exists yet. */
