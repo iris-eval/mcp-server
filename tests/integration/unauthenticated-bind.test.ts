@@ -155,7 +155,8 @@ describe('binding beyond loopback without an API key', () => {
     expect(out.output, `the policy refused a bind the variable allows:\n${out.output}`).not.toContain('Refusing to bind');
     // Either outcome below counts: what is under test is the policy letting the bind through, not whether this OS can bind an IPv4-mapped address.
     const listened = !out.exited && out.output.includes(`HTTP transport listening on ${MAPPED_LOOPBACK}:${port}`);
-    const bindCode = out.output.match(new RegExp(`HTTP transport failed to bind ${MAPPED_LOOPBACK.replace(/\./g, '\\.')}:${port}: listen (E[A-Z]+)`))?.[1];
+    const failure = out.output.match(/HTTP transport failed to bind (\S+): listen (E[A-Z]+)/);
+    const bindCode = failure && failure[1] === `${MAPPED_LOOPBACK}:${port}` ? failure[2] : undefined;
     const bindFailed = out.exited && out.code !== 0 && out.code !== null && bindCode !== undefined;
     const outcome = listened ? `listened on ${MAPPED_LOOPBACK}` : bindFailed ? `the transport's own bind failed with ${bindCode}` : out.exited ? `exit ${out.code}` : 'a running server with no listening line for this host';
     expect(listened || bindFailed, `expected a listen on ${MAPPED_LOOPBACK}:${port} or the transport's own bind failure for it; got ${outcome}:\n${out.output}`).toBe(true);
