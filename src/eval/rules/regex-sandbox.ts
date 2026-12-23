@@ -44,20 +44,6 @@ export const REGEX_MATCH_BUDGET_MS = 100;
  */
 const STOP_READ_PAST_MS = REGEX_MATCH_BUDGET_MS;
 
-/**
- * How far a match's CPU reading can be from what it ran, in ms, on this
- * platform's clock. Windows charges a thread a whole clock tick when the
- * tick falls while the thread runs, and Node reads that clock in whole
- * milliseconds: a worker thread's CPU time moves in steps of 15 or 16 ms
- * (measured on Node 24). So each reading is a sample: on average what the
- * match ran, and any one of them up to a step from it. A match of a few
- * microseconds can read a step; under 18 busy processes on 20 cores, 173 of
- * 20,000 probe matches of ^[a-z]+$ held 5 ms did, up to 3 in one probe. A
- * reading is reported as read, and a probe allows for the spread of its
- * readings (regex-budget.ts). Elsewhere 0: the budget is what was read.
- */
-export const CPU_CLOCK_STEP_MS = process.platform === 'win32' ? 16 : 0;
-
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
 // The CPU time this thread has run, in microseconds: on its own clock where
@@ -113,23 +99,46 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
   Atomics.store(warm, 0, 1);
   Atomics.notify(warm, 0);
 }
+// The step this thread's CPU clock moves in, once a process: a spin on the
+// clock until it moves three times, or for 250 ms, and the smallest move.
+// A worker started after one that measured it is given it. In the ready
+// cell: slot 1 the step in microseconds, slot 2 how long the spin took in
+// microseconds, slot 3 how many moves it saw (0: the clock did not move).
+const ready = new Int32Array(workerData.ready);
+if (workerData.stepUs > 0) {
+  Atomics.store(ready, 1, workerData.stepUs);
+} else {
+  const t = performance.now();
+  let last = cpuUs();
+  let moves = 0;
+  let smallest = 0;
+  while (moves < 3 && performance.now() - t < 250) {
+    const now = cpuUs();
+    if (now !== last) {
+      if (moves === 0 || now - last < smallest) smallest = now - last;
+      moves += 1;
+      last = now;
+    }
+  }
+  Atomics.store(ready, 1, smallest);
+  Atomics.store(ready, 2, Math.ceil((performance.now() - t) * 1000));
+  Atomics.store(ready, 3, moves);
+}
 // Ready handshake LAST: by the time the spawner unblocks, the message
 // listener above is installed and the first real match can be processed.
-{
-  const ready = new Int32Array(workerData);
-  Atomics.store(ready, 0, 1);
-  Atomics.notify(ready, 0);
-}
+Atomics.store(ready, 0, 1);
+Atomics.notify(ready, 0);
 `;
 
 export type SandboxedRegexResult =
   /**
    * `ranMs` is how long the match took in the worker from its start: what a
    * caller charges for the time it was held. `cpuMs` is the CPU time it ran,
-   * as the clock read it: on a clock read in steps (CPU_CLOCK_STEP_MS), on
-   * average what it ran and any one reading up to a step from it; elsewhere
-   * never more than `ranMs`. What the pattern did, which a host that takes
-   * the CPU from the worker in the middle of the match does not add to.
+   * as the worker's clock read it: on a clock that moves in steps
+   * (cpuClockStepMs), on average what it ran, and any one reading up to a
+   * step from it, past `ranMs` included. What the pattern did, which a host
+   * that takes the CPU from the worker in the middle of the match does not
+   * add to.
    */
   | { kind: 'match'; matched: boolean; ranMs: number; cpuMs: number }
   /**
@@ -152,8 +161,22 @@ let startDelayMs = 0;
 /** Test hook: how long the worker is held, doing nothing, once each match has started. */
 let heldMs = 0;
 
-/** Test hook: the clock a match's CPU time is read on (__setSandboxCpuClockForTests). */
-let clock: { stepMs: number; chargedMs: number | (() => number) } = { stepMs: CPU_CLOCK_STEP_MS, chargedMs: 0 };
+/**
+ * The step this process's CPU clock moves in, as the sandbox's first worker
+ * measured it when it started: the smallest of the first three moves of a
+ * spin on the clock, cut off at 250 ms. Windows charges a thread a whole
+ * clock tick when the tick falls while the thread runs, and Node reads that
+ * clock in whole milliseconds, so there it moves in steps of 15 or 16 ms
+ * (Node 24), and a match of a few microseconds can read a step: under 18
+ * busy processes on 20 cores, 173 of 20,000 probe matches of ^[a-z]+$ held
+ * 5 ms did, up to 3 in one probe. CI's Linux runners read moves of about
+ * 1 ms. Undefined until a worker has measured it, and where the clock did
+ * not move in the spin, so the next worker measures it again.
+ */
+let measured: { stepMs: number; tookMs: number; moves: number } | undefined;
+
+/** Test hook: the clock a match's CPU time is read on (__setSandboxCpuClockForTests); a step of undefined is the one measured. */
+let clock: { stepMs: number | undefined; chargedMs: number | (() => number) } = { stepMs: undefined, chargedMs: 0 };
 
 /** The worker, started if there is none; undefined where it was not ready in what is left of `waits`, and it is stopped. */
 function getWorker(waits: StartWaits): Worker | undefined {
@@ -166,8 +189,8 @@ function getWorker(waits: StartWaits): Worker | undefined {
      * call paid spawn again — every ordinary pattern got rejected in a
      * spawn-kill loop. Boot happens once, outside any match budget.
      */
-    const ready = new SharedArrayBuffer(4);
-    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: ready });
+    const ready = new SharedArrayBuffer(16);
+    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000) } });
     // A crashed worker must not poison every later call: drop the handle so
     // the next call respawns. 'exit' also fires after our own terminate().
     spawned.on('error', () => {
@@ -185,6 +208,9 @@ function getWorker(waits: StartWaits): Worker | undefined {
       void spawned.terminate();
       return undefined;
     }
+    const cell = new Int32Array(ready);
+    const moves = Atomics.load(cell, 3);
+    if (measured === undefined && moves > 0) measured = { stepMs: Atomics.load(cell, 1) / 1000, tookMs: Atomics.load(cell, 2) / 1000, moves };
     worker = spawned;
   }
   return worker;
@@ -265,12 +291,9 @@ export function sandboxedRegexTest(
   // 'ok' (notified) or 'not-equal' (worker finished before we waited).
   const status = Atomics.load(view, 0);
   const ranMs = Atomics.load(view, 1) / 1000;
-  // On a clock read in steps (CPU_CLOCK_STEP_MS), a reading is a sample and
-  // is reported as read: capped at the match's wall time, matches of 5 ms
-  // would read 1.6 ms on average (measured). On a finer clock it is capped at
-  // the wall time, which only the two clocks' rounding can take it past.
-  const readMs = Atomics.load(view, 3) / 1000;
-  const cpuMs = clock.stepMs > 0 ? readMs : Math.min(readMs, ranMs);
+  // Reported as read: what a caller makes of it on a clock that moves in
+  // steps is the caller's (regex-budget.ts).
+  const cpuMs = Atomics.load(view, 3) / 1000;
   if (status === 1) return { kind: 'match', matched: true, ranMs, cpuMs };
   if (status === 2) return { kind: 'match', matched: false, ranMs, cpuMs };
   return { kind: 'error', ranMs };
@@ -302,22 +325,28 @@ export function __setSandboxHeldMidMatchForTests(ms: number): void {
 }
 
 /**
- * How far a match's CPU reading can be from what it ran, in ms, on the clock
- * this sandbox reads: CPU_CLOCK_STEP_MS, or the one a test set.
+ * How far a match's CPU reading can be from what it ran, in ms: the step the
+ * sandbox's worker measured its clock moving in, or the one a test set; 0
+ * before any worker has measured it.
  */
 export function cpuClockStepMs(): number {
-  return clock.stepMs;
+  return clock.stepMs ?? measured?.stepMs ?? 0;
+}
+
+/** The step of this process's CPU clock as the sandbox's first worker measured it, how long that took, and how many moves it saw; undefined until then. */
+export function cpuClockStep(): { stepMs: number; tookMs: number; moves: number } | undefined {
+  return measured;
 }
 
 /**
  * Test hook: reads each match's CPU time on a clock that moves in steps of
- * `stepMs`, as Windows' does (CPU_CLOCK_STEP_MS), and that charges a match
+ * `stepMs`, as Windows' does, and that charges a match
  * `chargedMs` it did not run (or what `chargedMs()` answers, asked once for
  * each match), the way that clock charges a thread a step when its tick
- * falls while the thread runs. With no arguments, this platform's clock
- * again.
+ * falls while the thread runs. With no arguments, this platform's clock,
+ * as measured, again.
  */
-export function __setSandboxCpuClockForTests(stepMs: number = CPU_CLOCK_STEP_MS, chargedMs: number | (() => number) = 0): void {
+export function __setSandboxCpuClockForTests(stepMs?: number, chargedMs: number | (() => number) = 0): void {
   clock = { stepMs, chargedMs };
 }
 

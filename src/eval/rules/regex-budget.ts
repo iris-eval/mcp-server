@@ -56,17 +56,31 @@ export const MAX_PATTERN_LENGTH = 1000;
  */
 const BUDGET_MS = 50;
 /**
- * Whether what a probe's matches read, `readMs` in all, comes past its
- * budget. On a clock read in steps (CPU_CLOCK_STEP_MS), each reading is a
- * sample, up to a step from what its match ran: the readings of n matches of
- * microseconds that read any time spread over about a step times the square
- * root of n, and the probe allows twice that. Nine readings of 16 ms (144
- * ms) are allowed and ten (160 ms) are not; under 18 busy processes on 20
- * cores, no probe of ^[a-z]+$ of 1,000 read more than 3. Elsewhere the step
- * is 0, and the budget is what was read.
+ * The step of the sandbox's CPU clock a probe allows for, in ms: the step
+ * the clock was measured to move in (cpuClockStepMs) where one in each of a
+ * probe's matches could come to its budget, else 0. A match of a few
+ * microseconds can read a step, so a smaller one cannot by itself carry an
+ * honest probe past the budget: CI's Linux runners read moves of about
+ * 1 ms, and twenty of them are 20 ms.
  */
-function pastBudget(readMs: number, readings: number): boolean {
-  return Math.round(readMs - 2 * cpuClockStepMs() * Math.sqrt(readings)) > BUDGET_MS;
+export function allowedClockStepMs(): number {
+  const stepMs = cpuClockStepMs();
+  return stepMs * PROBE_MATCHES_AT_MOST >= BUDGET_MS ? stepMs : 0;
+}
+
+/**
+ * Whether what a probe's matches read, `readMs` in all, comes past its
+ * budget, where the probe allows for a clock step of `stepMs`
+ * (allowedClockStepMs). There each reading is a sample, up to a step from
+ * what its match ran: the readings of n matches of microseconds that read
+ * any time spread over about a step times the square root of n, and the
+ * probe allows twice that. On a clock of 16 ms steps, nine readings of a
+ * step (144 ms) are allowed and ten (160 ms) are not; under 18 busy
+ * processes on 20 cores, no probe of ^[a-z]+$ of 1,000 read more than 3.
+ * Where the step is 0, the budget is what was read.
+ */
+function pastBudget(readMs: number, readings: number, stepMs: number): boolean {
+  return Math.round(readMs - 2 * stepMs * Math.sqrt(readings)) > BUDGET_MS;
 }
 /** Wall-clock ceiling per single probe call — the hang-killer, not the
  * meter. Generous so scheduling noise can never trip it; a genuinely
@@ -83,6 +97,10 @@ const PROBE_WALL_DEADLINE_MS = 1000;
  */
 const PROBE_SURE_MS = 500;
 const PROBE_SIZES = [16, 32, 64, 128];
+/** The alphabets every probe runs; a pattern with letters in it adds one of its own (probeAlphabets). */
+const PROBE_ALPHABETS = ['a', ' ', 'a.', 'ab'];
+/** The most matches one probe runs: each size on each alphabet. */
+const PROBE_MATCHES_AT_MOST = PROBE_SIZES.length * (PROBE_ALPHABETS.length + 1);
 /** Appended to every probe payload to force a failed match (backtracking
  * happens on failure). NUL beats a space here: space matches `\s` and
  * several probe alphabets contain it, which would let the match succeed
@@ -100,7 +118,7 @@ const TERMINATOR = '\0';
 function probeAlphabets(source: string): string[] {
   const literals = source.replace(/[^A-Za-z0-9 ._@-]/g, '');
   const fromPattern = [...new Set(literals)].join('').slice(0, 4);
-  const alphabets = ['a', ' ', 'a.', 'ab'];
+  const alphabets = [...PROBE_ALPHABETS];
   if (fromPattern.length > 0) alphabets.unshift(fromPattern);
   return alphabets;
 }
@@ -195,10 +213,18 @@ export function probePattern(
       const asked = performance.now();
       const probeWaits = oneWait ?? waits;
       const outcome = sandboxedRegexTest(source, flags, payload, wallMs, probeWaits);
-      // What the matches read with this one, a stop read as the most it can have run, and how many read any time.
-      const readMs = outcome.kind === 'match' || outcome.kind === 'timeout' ? outcome.cpuMs : 0;
+      // The clock step this probe allows for, known once the sandbox's worker has measured it.
+      const stepMs = allowedClockStepMs();
+      /*
+       * What the matches read with this one, and how many read any time. A
+       * match's reading is a sample where a step is allowed for, and cut to
+       * its wall time would read low (matches of 5 ms read 1.6 ms on average,
+       * measured on Windows); where none is, a reading past the match's wall
+       * time is that wall time. A stop is read as the most it can have run.
+       */
+      const readMs = outcome.kind === 'match' ? (stepMs > 0 ? outcome.cpuMs : Math.min(outcome.cpuMs, outcome.ranMs)) : outcome.kind === 'timeout' ? outcome.cpuMs : 0;
       const read = readings + (readMs > 0 ? 1 : 0);
-      const past = pastBudget(spentMs + readMs, read);
+      const past = pastBudget(spentMs + readMs, read, stepMs);
       /*
        * Stopped at a deadline it was given in full, and the most it can have
        * run leaves the probe inside its budget: the host held the worker up,

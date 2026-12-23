@@ -26,8 +26,8 @@ import { defaultConfig } from '../../src/config/defaults.js';
 import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../src/eval/rules/completeness.js';
-import { PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
-import { __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, CPU_CLOCK_STEP_MS, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { allowedClockStepMs, PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
+import { __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, cpuClockStep, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { StartWaits } from '../../src/eval/start-waits.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
@@ -39,7 +39,7 @@ import { LOCAL_TENANT } from '../../src/types/tenant.js';
 const HELD_MS = 5;
 /**
  * Held longer than a step of any clock the sandbox reads a match's CPU time
- * on (CPU_CLOCK_STEP_MS), so that a match's wall time taken for its CPU time
+ * on (cpuClockStepMs), so that a match's wall time taken for its CPU time
  * would count: a probe's twenty come to at least 800 ms inside the worker.
  */
 const HELD_PAST_A_STEP_MS = 40;
@@ -138,7 +138,7 @@ describe('a probe on a host that holds the worker up in the middle of each match
 describe('a probe on a host that holds the worker up, on a clock that charges matches a step they did not run', () => {
   /*
    * Windows reads a thread's CPU time in steps of 15 or 16 ms, and charges a
-   * thread a step when the tick falls while it runs (CPU_CLOCK_STEP_MS).
+   * thread a step when the tick falls while it runs (cpuClockStepMs).
    * Under 18 busy processes on 20 cores, 173 of 20,000 matches of this probe
    * read a step they did not run, up to 3 in one probe. Here the first
    * `charged` matches are charged one each.
@@ -175,25 +175,29 @@ describe('a probe on a host that holds the worker up, on a clock that charges ma
     }, 0);
     expect(ran).toMatchObject({ kind: 'match' });
     expect((ran as { cpuMs: number }).cpuMs).toBeGreaterThan(16);
-    // On a clock read finer, the step charged is read, up to the match's wall time.
-    const charged = onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 1, 0) as { ranMs: number; cpuMs: number };
-    expect(charged.cpuMs).toBeGreaterThan(0);
-    expect(charged.cpuMs).toBeLessThanOrEqual(charged.ranMs);
+    // On a clock read finer, the sandbox reports the step charged as read too: what a probe makes of it is the probe's (regex-budget.ts).
+    expect((onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 1, 0) as { cpuMs: number }).cpuMs).toBeGreaterThanOrEqual(16);
   }, 60_000);
 });
 
 describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
   /*
-   * A step the probe does not allow for (CPU_CLOCK_STEP_MS) can be read once
-   * in each of a probe's twenty matches, so twenty of them must stay inside
-   * its 50 ms budget (regex-budget.ts). Windows reads a thread's CPU time in
-   * steps of 15 or 16 ms, which the probe allows for; CI's Linux runners read
-   * it in steps of about 1 ms, which twenty matches read as 20 ms at most.
+   * The sandbox's first worker measures the step its clock moves in when it
+   * starts (cpuClockStep), and a probe allows for that step where twenty of
+   * them, one in each of its matches, could come to its 50 ms budget
+   * (allowedClockStepMs). Here the clock is read again, in a worker of its
+   * own, and the test fails on a move past the step allowed for, by more than
+   * Node's rounding to whole milliseconds, of which twenty would come to the
+   * budget: a step that could by itself carry an honest probe past it. Each
+   * run prints what it read.
    */
   const PROBE_MATCHES = 20;
   const PROBE_BUDGET_MS = 50;
 
-  it('moves in no step the probe does not allow for that, read in each of its twenty matches, would come past its budget', async () => {
+  it('is measured where it runs, and moves in no step the probe does not allow for that twenty matches could read past its budget', async () => {
+    expect(sandboxedRegexTest(honest, '', 'abc', 1_000)).toMatchObject({ kind: 'match' });
+    const measured = cpuClockStep();
+    expect(measured).toBeDefined();
     const steps = await new Promise<number[]>((resolve, reject) => {
       const reader = new Worker(
         `const { parentPort } = require('node:worker_threads');
@@ -203,7 +207,7 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
         const steps = [];
         const end = Date.now() + 2000;
         let last = read();
-        while (steps.length < 3 && Date.now() < end) { const now = read(); if (now !== last) { steps.push(now - last); last = now; } }
+        while (steps.length < 5 && Date.now() < end) { const now = read(); if (now !== last) { steps.push(now - last); last = now; } }
         parentPort.postMessage(steps);`,
         { eval: true },
       );
@@ -213,8 +217,10 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
       });
       reader.once('error', reject);
     });
+    const allowedMs = allowedClockStepMs();
+    process.stdout.write(`CPU clock on ${process.platform}, Node ${process.version}: a step of ${measured?.stepMs} ms, the smallest of ${measured?.moves} moves the sandbox's worker read in ${measured?.tookMs} ms; read again, ${steps.map((us) => us / 1_000).join(', ')} ms; a probe allows for ${allowedMs} ms\n`);
     expect(steps.length).toBeGreaterThan(0);
-    expect(steps.filter((us) => us > CPU_CLOCK_STEP_MS * 1_000 && (us / 1_000) * PROBE_MATCHES > PROBE_BUDGET_MS)).toEqual([]);
+    expect(steps.filter((us) => us / 1_000 > allowedMs + 1 && (us / 1_000) * PROBE_MATCHES >= PROBE_BUDGET_MS)).toEqual([]);
   }, 30_000);
 });
 

@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** How each match the probe asks for answers, when a test sets it; otherwise the real sandbox runs it. */
-const sandbox = vi.hoisted(() => ({ answer: undefined as undefined | { kind: 'match'; cpuMs: number } | { kind: 'timeout'; cpuMs: number }, asked: 0 }));
+const sandbox = vi.hoisted(() => ({ answer: undefined as undefined | { kind: 'match'; cpuMs: number; ranMs?: number } | { kind: 'timeout'; cpuMs: number }, asked: 0 }));
 
 vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../../src/eval/rules/regex-sandbox.js')>();
@@ -23,14 +23,14 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
       const answer = sandbox.answer;
       if (answer === undefined) return real.sandboxedRegexTest(...args);
       sandbox.asked += 1;
-      // Held up for its whole time, or run to its end: the probe reads only what the match is said to have run.
-      return answer.kind === 'timeout' ? { kind: 'timeout', cpuMs: answer.cpuMs } : { kind: 'match', matched: false, ranMs: answer.cpuMs, cpuMs: answer.cpuMs };
+      // Held up for its whole time, or run to its end: the probe reads only what the match is said to have run, and took, where a test says.
+      return answer.kind === 'timeout' ? { kind: 'timeout', cpuMs: answer.cpuMs } : { kind: 'match', matched: false, ranMs: answer.ranMs ?? answer.cpuMs, cpuMs: answer.cpuMs };
     },
   };
 });
 
-import { NO_TIME_TO_PROBE, PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../../src/eval/rules/regex-budget.js';
-import { __setSandboxCpuClockForTests, shutdownRegexSandbox } from '../../../src/eval/rules/regex-sandbox.js';
+import { allowedClockStepMs, NO_TIME_TO_PROBE, PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../../src/eval/rules/regex-budget.js';
+import { __setSandboxCpuClockForTests, cpuClockStepMs, shutdownRegexSandbox } from '../../../src/eval/rules/regex-sandbox.js';
 import { StartWaits } from '../../../src/eval/start-waits.js';
 
 /** Twenty matches: four sizes, and five alphabets for a pattern with letters in it. */
@@ -139,10 +139,46 @@ describe('on a clock that reads CPU time in steps of 16 ms, as Windows does', ()
     expect(probePattern(honest, '', reading([83]), new StartWaits())).toMatch(/still running after 83ms on a 16-character input/);
   });
 
+  it('a match whose reading is past its wall time is read as read: a sample, which cut to the wall time would read low', () => {
+    sandbox.answer = { kind: 'match', cpuMs: 16, ranMs: 2 };
+    expect(regexBacktrackingBudgetExceeded(honest)).toMatch(/superlinear backtracking \(still running after 160ms on a 32-character input/);
+  });
+
   it('a match stopped at its deadline, read at 51 ms, is inside what one reading can be off by: the host held it up', () => {
     sandbox.answer = { kind: 'timeout', cpuMs: 51 };
     const waits = new StartWaits();
     expect(probePattern(honest, '', () => 1_000, waits)).toBe(PROBE_NOT_RUN);
     expect(waits.spent).toBe(true);
+  });
+});
+
+describe('the clock step a probe allows for', () => {
+  it('is none on a clock read finer than a step: a reading past its match’s wall time is that wall time, and the sum is held to 50 ms', () => {
+    expect(allowedClockStepMs()).toBe(0);
+    sandbox.answer = { kind: 'match', cpuMs: 16, ranMs: 2 };
+    // Twenty readings of 16 ms on matches of 2 ms are 40 ms.
+    expect(regexBacktrackingBudgetExceeded(honest)).toBeNull();
+  });
+
+  it('is none on a clock of 1 ms steps, as CI’s Linux runners read: twenty of them are 20 ms, and 52 ms of readings are refused as on a finer clock', () => {
+    __setSandboxCpuClockForTests(1);
+    expect(allowedClockStepMs()).toBe(0);
+    sandbox.answer = { kind: 'match', cpuMs: 2.6 };
+    expect(regexBacktrackingBudgetExceeded(honest)).toMatch(/still running after 52ms/);
+  });
+
+  it('is a step of 2.5 ms, twenty of which come to the 50 ms', () => {
+    __setSandboxCpuClockForTests(2.5);
+    expect(allowedClockStepMs()).toBe(2.5);
+  });
+
+  it('is the step the sandbox’s worker measured, where no test sets one', () => {
+    __setSandboxCpuClockForTests();
+    sandbox.answer = undefined;
+    // The real sandbox runs these matches, and its first worker measures the clock.
+    expect(regexBacktrackingBudgetExceeded(honest)).toBeNull();
+    const stepMs = cpuClockStepMs();
+    expect(stepMs).toBeGreaterThan(0);
+    expect(allowedClockStepMs()).toBe(stepMs * 20 >= 50 ? stepMs : 0);
   });
 });
