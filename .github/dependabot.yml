@@ -146,6 +146,12 @@ updates:
       types:
         patterns:
           - "@types/*"
+      # Storybook's packages pin one another as peers, so a major moves them together or
+      # npm ci refuses it (@storybook/react-vite 11 beside storybook 10, #1173 and #1174).
+      storybook:
+        patterns:
+          - "storybook"
+          - "@storybook/*"
       # Everything else that is not a major: one PR.
       minor-and-patch:
         patterns:
