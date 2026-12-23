@@ -44,6 +44,22 @@ export const REGEX_MATCH_BUDGET_MS = 100;
  */
 const STOP_READ_PAST_MS = REGEX_MATCH_BUDGET_MS;
 
+/**
+ * How far a match's CPU reading can be from what it ran, in ms, on this
+ * platform's clock. Windows charges a thread a whole clock tick when the
+ * tick falls while the thread runs, and Node reads that clock in whole
+ * milliseconds: a worker thread's CPU time moves in steps of 15 or 16 ms
+ * (measured on Node 24). So a match that ran a few microseconds can read a
+ * step. The cap at the match's wall time stops that while the match takes
+ * less than a step, and a host that holds the worker up in the middle of a
+ * match makes it take more: under 18 busy processes on 20 cores, 173 of
+ * 20,000 probe matches of ^[a-z]+$ held 5 ms read a step they did not run,
+ * up to 3 in one probe (46 ms of its 50), and 4 refuse the pattern. A
+ * reading of no more than this is reported as none of it run. Elsewhere 0:
+ * nothing is discounted.
+ */
+export const CPU_CLOCK_STEP_MS = process.platform === 'win32' ? 16 : 0;
+
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
 // The CPU time this thread has run, in microseconds: on its own clock where
@@ -52,7 +68,7 @@ const { parentPort, workerData } = require('worker_threads');
 const cpuUs = typeof process.threadCpuUsage === 'function'
   ? () => { const used = process.threadCpuUsage(); return used.user + used.system; }
   : () => { const used = process.cpuUsage(); return used.user + used.system; };
-parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs }) => {
+parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, chargedUs }) => {
   const view = new Int32Array(flag);
   // Test hook only: stands in for a host too busy to schedule this thread.
   if (startDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startDelayMs);
@@ -79,9 +95,12 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs })
   // Slot 3: the CPU time the match ran, in microseconds, never more than
   // slot 1. A host that takes the CPU from the thread in the middle of the
   // match adds to slot 1 and not to this, so a pattern is judged by this
-  // (regex-budget.ts). Windows reads a thread's CPU time in steps of about
-  // 15.6 ms; the cap keeps a match of microseconds from reading as one step.
-  Atomics.store(view, 3, Math.min(ranUs, cpuUs() - cpuAtStart));
+  // (regex-budget.ts). Windows reads a thread's CPU time in steps of 15 or
+  // 16 ms: the cap keeps a match of microseconds from reading as one step
+  // while it takes less than a step, and the caller reads a step or less as
+  // none run (CPU_CLOCK_STEP_MS). Test hook only: chargedUs stands in for a
+  // clock that charged the match time it did not run.
+  Atomics.store(view, 3, Math.min(ranUs, cpuUs() - cpuAtStart + chargedUs));
   Atomics.store(view, 0, status);
   Atomics.notify(view, 0);
 });
@@ -112,7 +131,8 @@ export type SandboxedRegexResult =
   /**
    * `ranMs` is how long the match took in the worker from its start: what a
    * caller charges for the time it was held. `cpuMs` is the CPU time it ran,
-   * never more than `ranMs`: what the pattern did, which a host that takes
+   * never more than `ranMs`, and 0 where it read no more than a step of the
+   * clock (CPU_CLOCK_STEP_MS): what the pattern did, which a host that takes
    * the CPU from the worker in the middle of the match does not add to.
    */
   | { kind: 'match'; matched: boolean; ranMs: number; cpuMs: number }
@@ -135,6 +155,9 @@ let startDelayMs = 0;
 
 /** Test hook: how long the worker is held, doing nothing, once each match has started. */
 let heldMs = 0;
+
+/** Test hook: the clock a match's CPU time is read on (__setSandboxCpuClockForTests). */
+let clock = { stepMs: CPU_CLOCK_STEP_MS, chargedMs: 0 };
 
 /** The worker, started if there is none; undefined where it was not ready in what is left of `waits`, and it is stopped. */
 function getWorker(waits: StartWaits): Worker | undefined {
@@ -215,7 +238,7 @@ export function sandboxedRegexTest(
   // What the process runs from here is no less than what the worker runs of
   // the match: all that can be read of a match stopped before it answers.
   const cpuAtPost = budgetMs > STOP_READ_PAST_MS ? process.cpuUsage() : undefined;
-  w.postMessage({ flag, pattern, flags, input, startDelayMs, heldMs });
+  w.postMessage({ flag, pattern, flags, input, startDelayMs, heldMs, chargedUs: Math.round(clock.chargedMs * 1000) });
 
   // Phase 1: the worker picks the match up. Scheduling, not matching.
   const posted = performance.now();
@@ -246,7 +269,9 @@ export function sandboxedRegexTest(
   // 'ok' (notified) or 'not-equal' (worker finished before we waited).
   const status = Atomics.load(view, 0);
   const ranMs = Atomics.load(view, 1) / 1000;
-  const cpuMs = Atomics.load(view, 3) / 1000;
+  // A reading the clock cannot tell from none run is none run (CPU_CLOCK_STEP_MS).
+  const readMs = Atomics.load(view, 3) / 1000;
+  const cpuMs = readMs > clock.stepMs ? readMs : 0;
   if (status === 1) return { kind: 'match', matched: true, ranMs, cpuMs };
   if (status === 2) return { kind: 'match', matched: false, ranMs, cpuMs };
   return { kind: 'error', ranMs };
@@ -275,6 +300,17 @@ export function __setSandboxStartDelayForTests(ms: number): void {
  */
 export function __setSandboxHeldMidMatchForTests(ms: number): void {
   heldMs = ms;
+}
+
+/**
+ * Test hook: reads each match's CPU time on a clock that moves in steps of
+ * `stepMs`, as Windows' does (CPU_CLOCK_STEP_MS), and that charges each match
+ * `chargedMs` it did not run, the way that clock charges a thread a step when
+ * its tick falls while the thread runs. With no arguments, this platform's
+ * clock again.
+ */
+export function __setSandboxCpuClockForTests(stepMs: number = CPU_CLOCK_STEP_MS, chargedMs = 0): void {
+  clock = { stepMs, chargedMs };
 }
 
 /** Test hook: kills the singleton so suites can assert respawn behavior and

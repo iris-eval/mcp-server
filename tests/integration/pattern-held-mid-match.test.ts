@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
@@ -26,7 +27,7 @@ import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../src/eval/rules/completeness.js';
 import { PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
-import { __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, CPU_CLOCK_STEP_MS, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { StartWaits } from '../../src/eval/start-waits.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
@@ -36,6 +37,12 @@ import { LOCAL_TENANT } from '../../src/types/tenant.js';
  * pattern's matches in all, while they run for well under a millisecond.
  */
 const HELD_MS = 5;
+/**
+ * Held longer than a step of any clock the sandbox reads a match's CPU time
+ * on (CPU_CLOCK_STEP_MS), so that a match's wall time taken for its CPU time
+ * would count: a probe's twenty come to at least 800 ms inside the worker.
+ */
+const HELD_PAST_A_STEP_MS = 40;
 /** Each match starts this long after it was posted, as in slow-host-schema.test.ts. */
 const LATE_START_MS = 110;
 /** Held past the one second a probe's match is given (regex-budget.ts), by a second: the match is stopped. */
@@ -59,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   __setSandboxHeldMidMatchForTests(0);
   __setSandboxStartDelayForTests(0);
+  __setSandboxCpuClockForTests();
   shutdownRegexSandbox();
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
@@ -109,6 +117,10 @@ describe('a probe on a host that holds the worker up in the middle of each match
     expect(held(() => regexBacktrackingBudgetExceeded(honest), HELD_MS)).toBeNull();
   }, 60_000);
 
+  it('passes an honest pattern each of whose matches is held longer than a step of the clock', () => {
+    expect(held(() => regexBacktrackingBudgetExceeded(honest), HELD_PAST_A_STEP_MS)).toBeNull();
+  }, 60_000);
+
   it.each(Object.entries(definitions))('deploys %s with an honest pattern over deploy_rule, its matches also started late (the CI failure)', async (_, definition) => {
     const { answer, stored } = await deployOverMcp(definition(honest), HELD_MS, LATE_START_MS);
     expect(answer.isError, answer.content[0]?.text).toBeFalsy();
@@ -121,6 +133,73 @@ describe('a probe on a host that holds the worker up in the middle of each match
     expect(error?.message).toMatch(/superlinear backtracking/);
     expect(stored).toEqual([]);
   }, 60_000);
+});
+
+describe('a probe on a host that holds the worker up, on a clock that charges each match a step it did not run', () => {
+  /*
+   * Windows reads a thread's CPU time in steps of 15 or 16 ms, and charges a
+   * thread a step when the tick falls while it runs (CPU_CLOCK_STEP_MS).
+   * Under 18 busy processes on 20 cores, 173 of 20,000 matches of this probe
+   * read a step they did not run, up to 3 in one probe; here every match is
+   * charged one, the most it can be.
+   */
+  function onSteppedClock<T>(work: () => T, stepMs = 16): T {
+    __setSandboxCpuClockForTests(stepMs, 16);
+    try {
+      return held(work, HELD_MS);
+    } finally {
+      __setSandboxCpuClockForTests();
+    }
+  }
+
+  it('passes an honest pattern: a reading of a step says nothing of the match', () => {
+    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(honest))).toBeNull();
+  }, 60_000);
+
+  it('still refuses a*a*a*a*a*b, at the 64-character match that ran past a step', () => {
+    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(superlinear))).toMatch(/superlinear backtracking \(still running after \d+ms on a 64-character input\)/);
+  }, 60_000);
+
+  it('reads a match charged a step as none run, and one that ran past a step as what it ran', () => {
+    expect(onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000))).toMatchObject({ kind: 'match', cpuMs: 0 });
+    // Run first on short inputs, as the probe's earlier matches run it, so that V8 compiles it before the long one.
+    const ran = onSteppedClock(() => {
+      for (let i = 0; i < 2; i++) sandboxedRegexTest(superlinear, '', `${'a'.repeat(16)}\0`, 1_000);
+      return sandboxedRegexTest(superlinear, '', `${'a'.repeat(64)}\0`, 1_000);
+    });
+    expect(ran).toMatchObject({ kind: 'match' });
+    expect((ran as { cpuMs: number }).cpuMs).toBeGreaterThan(16);
+    // On a clock read finer, the step charged is read, up to the match's wall time: the clock above did charge it.
+    const charged = onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 0) as { ranMs: number; cpuMs: number };
+    expect(charged.cpuMs).toBeGreaterThan(0);
+    expect(charged.cpuMs).toBeLessThanOrEqual(charged.ranMs);
+  }, 60_000);
+});
+
+describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
+  it('moves in no step of a millisecond or more that the sandbox does not read as none run', async () => {
+    const steps = await new Promise<number[]>((resolve, reject) => {
+      const reader = new Worker(
+        `const { parentPort } = require('node:worker_threads');
+        const read = typeof process.threadCpuUsage === 'function'
+          ? () => { const used = process.threadCpuUsage(); return used.user + used.system; }
+          : () => { const used = process.cpuUsage(); return used.user + used.system; };
+        const steps = [];
+        const end = Date.now() + 2000;
+        let last = read();
+        while (steps.length < 3 && Date.now() < end) { const now = read(); if (now !== last) { steps.push(now - last); last = now; } }
+        parentPort.postMessage(steps);`,
+        { eval: true },
+      );
+      reader.once('message', (seen: number[]) => {
+        void reader.terminate();
+        resolve(seen);
+      });
+      reader.once('error', reject);
+    });
+    expect(steps.length).toBeGreaterThan(0);
+    expect(steps.filter((us) => us >= 1_000).filter((us) => us > CPU_CLOCK_STEP_MS * 1_000)).toEqual([]);
+  }, 30_000);
 });
 
 describe('a probe whose match the host holds up past its deadline', () => {
