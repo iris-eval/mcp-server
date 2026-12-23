@@ -21,10 +21,9 @@ import { loadConfig } from '../config/index.js';
 import { createStorage } from '../storage/index.js';
 import { traceExportQuerySchema, evalExportQuerySchema } from '../dashboard/validation.js';
 import { searchOf } from '../tools/get-traces.js';
-import { evalEncoder, traceEncoder } from '../export/format.js';
+import { evalEncoder, traceEncoder, withHeldBackNotes, type TraceExportRow } from '../export/format.js';
 import { writeExport } from '../export/stream.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
-import type { TraceExportRow } from '../types/query.js';
 import { COMMAND } from '../identity.js';
 
 /** The filter flags of each kind: the export endpoint's query parameters, hyphenated. */
@@ -131,12 +130,15 @@ export async function runExport(argv: string[], io: ExportCliIo): Promise<number
     if (kind === 'traces') {
       const q = checked.data as z.infer<typeof traceExportQuerySchema>;
       const search = searchOf(q.q);
-      const batches = storage.exportTraces(LOCAL_TENANT, {
-        ...(search !== undefined ? { search } : {}),
-        filter: { agent_name: q.agent_name, framework: q.framework, session_id: q.session, since: q.since, until: q.until, min_score: q.min_score, max_score: q.max_score },
-        ...(q.sort_by !== undefined ? { sort_by: q.sort_by } : {}),
-        sort_order: q.sort_order,
-      });
+      const batches = withHeldBackNotes((onHeldBack) =>
+        storage.exportTraces(LOCAL_TENANT, {
+          ...(search !== undefined ? { search } : {}),
+          filter: { agent_name: q.agent_name, framework: q.framework, session_id: q.session, since: q.since, until: q.until, min_score: q.min_score, max_score: q.max_score },
+          ...(q.sort_by !== undefined ? { sort_by: q.sort_by } : {}),
+          sort_order: q.sort_order,
+          onHeldBack,
+        }),
+      );
       written = await writeExport(out, traceEncoder(q.format), countingHeldBack(batches), () => closed);
     } else {
       const q = checked.data as z.infer<typeof evalExportQuerySchema>;

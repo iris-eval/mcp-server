@@ -36,7 +36,16 @@ export interface TraceQueryOptions {
 }
 
 /** What an export reads: a trace query without the page. */
-export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'>;
+export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'> & {
+  /**
+   * Called for each trace the export leaves out because it holds a value
+   * nested too deep to read back (src/storage/stored-depth.ts), at its place
+   * in the order: after the batches with the traces before it are yielded,
+   * before the ones with the traces after it. Without it such a trace is
+   * left out of the batches and nothing is said.
+   */
+  onHeldBack?: (held: HeldBackTrace) => void;
+};
 
 /** One trace as an export writes it: the trace, its spans and its evaluations newest first — the shape GET /api/v1/traces/:id answers. */
 export interface TraceRecord {
@@ -56,14 +65,6 @@ export interface HeldBackTrace {
   timestamp: string;
   reason: string;
 }
-
-/** What an export writes in the place of a trace it left out. */
-export interface HeldBackRecord {
-  held_back: HeldBackTrace;
-}
-
-/** One record of a trace export: the trace, or the note for one it left out. */
-export type TraceExportRow = TraceRecord | HeldBackRecord;
 
 /** The evaluation list's filters, shared by the page and the export. */
 export interface EvalResultFilter {
@@ -496,9 +497,10 @@ export interface IStorageAdapter {
    * with its spans and evaluations. Membership and order are fixed when the
    * export starts; memory is bounded by the batch, not by the store; the
    * generator yields to the event loop between batches. A trace that holds
-   * a value nested too deep to read back is a HeldBackRecord in its place.
+   * a value nested too deep to read back is left out of the batches and
+   * reported to `options.onHeldBack`.
    */
-  exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize?: number): AsyncGenerator<TraceExportRow[]>;
+  exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize?: number): AsyncGenerator<TraceRecord[]>;
   /** Every evaluation a filter matches, newest first, `batchSize` at a time — as exportTraces. */
   exportEvalResults(tenantId: TenantId, filter: EvalResultFilter, batchSize?: number): AsyncGenerator<EvalResult[]>;
   getDashboardSummary(tenantId: TenantId, sinceHours?: number): Promise<DashboardSummary>;

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT, asTenantId, type TenantId } from '../../../src/types/tenant.js';
-import type { HeldBackRecord, TraceExportOptions, TraceRecord } from '../../../src/types/query.js';
+import type { TraceExportOptions, TraceRecord } from '../../../src/types/query.js';
 import type { EvalResult } from '../../../src/types/eval.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
 
@@ -53,18 +53,12 @@ async function seed(s: SqliteAdapter, tenant: TenantId = LOCAL_TENANT, prefix = 
   }
 }
 
-/** Every trace these tests store is read back, so no row of a trace export is the note for one held back (storage/stored-depth.ts). */
-function readBack<T>(row: T): Exclude<T, HeldBackRecord> {
-  if (row !== null && typeof row === 'object' && 'held_back' in row) throw new Error(`a trace was held back: ${JSON.stringify(row)}`);
-  return row as Exclude<T, HeldBackRecord>;
-}
-
-async function collect<T>(gen: AsyncGenerator<T[]>): Promise<{ rows: Array<Exclude<T, HeldBackRecord>>; batches: number[] }> {
-  const rows: Array<Exclude<T, HeldBackRecord>> = [];
+async function collect<T>(gen: AsyncGenerator<T[]>): Promise<{ rows: T[]; batches: number[] }> {
+  const rows: T[] = [];
   const batches: number[] = [];
   for await (const batch of gen) {
     batches.push(batch.length);
-    rows.push(...batch.map(readBack));
+    rows.push(...batch);
   }
   return { rows, batches };
 }
@@ -161,7 +155,7 @@ describe('exportTraces', () => {
     const seen = new Set<string>();
     for await (const batch of s.exportTraces(LOCAL_TENANT, { search: 'refund' })) {
       n += batch.length;
-      for (const r of batch) seen.add(readBack(r).trace.trace_id);
+      for (const r of batch) seen.add(r.trace.trace_id);
     }
     expect(n).toBe(33_000);
     expect(seen.size).toBe(33_000);

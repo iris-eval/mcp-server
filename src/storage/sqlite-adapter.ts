@@ -37,7 +37,7 @@ import type {
   TraceQueryResult,
   TraceSearchInfo,
   TraceExportOptions,
-  TraceExportRow,
+  TraceRecord,
   HeldBackTrace,
   EvalResultFilter,
   SearchWorkerStatus,
@@ -1866,7 +1866,7 @@ export class SqliteAdapter implements IStorageAdapter {
    * stored after that is not included (the keyset read is bounded by the
    * largest rowid at the start), and one deleted part-way is skipped.
    */
-  async *exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize = EXPORT_BATCH): AsyncGenerator<TraceExportRow[]> {
+  async *exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize = EXPORT_BATCH): AsyncGenerator<TraceRecord[]> {
     assertTenant(tenantId);
     if (byScore(options.filter)) await this.finished.look();
     const plan = this.planTraceQuery(tenantId, { ...options, limit: Infinity, offset: 0 });
@@ -1933,13 +1933,27 @@ export class SqliteAdapter implements IStorageAdapter {
         else spans.set(traceId, [span]);
       }
       const evals = await this.getEvalsByTraceIds(tenantId, chunk);
-      // Each trace in its place, and in the place of one held back, the note that names it (format.ts writes it).
-      const batch = chunk.flatMap((id): TraceExportRow[] => {
+      /*
+       * Each trace in its place. One held back is reported to onHeldBack at
+       * its place in the order: the traces before it are yielded first, so
+       * a reader that writes a note for it in between (withHeldBackNotes,
+       * export/format.ts) keeps the export's order.
+       */
+      let batch: TraceRecord[] = [];
+      for (const id of chunk) {
         const trace = traces.get(id);
-        if (trace) return [{ trace, spans: spans.get(id) ?? [], evals: evals.get(id) ?? [] }];
+        if (trace) {
+          batch.push({ trace, spans: spans.get(id) ?? [], evals: evals.get(id) ?? [] });
+          continue;
+        }
         const note = heldBy.get(id);
-        return note ? [{ held_back: note }] : [];
-      });
+        if (note === undefined || options.onHeldBack === undefined) continue;
+        if (batch.length > 0) {
+          yield batch;
+          batch = [];
+        }
+        options.onHeldBack(note);
+      }
       if (batch.length > 0) yield batch;
     }
   }

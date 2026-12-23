@@ -76,9 +76,10 @@ async function store(): Promise<SqliteAdapter> {
   const storage = new SqliteAdapter(':memory:');
   await storage.initialize();
   cleanup.push(() => storage.close());
+  // Newest first: ordinary, past-limit, at-limit, far, far-span, so a trace held back sits between two that are returned.
   await storage.insertTrace(LOCAL_TENANT, trace(ID.ordinary, 5));
-  await storage.insertTrace(LOCAL_TENANT, trace(ID.atLimit, 4));
-  await storage.insertTrace(LOCAL_TENANT, trace(ID.pastLimit, 3));
+  await storage.insertTrace(LOCAL_TENANT, trace(ID.pastLimit, 4));
+  await storage.insertTrace(LOCAL_TENANT, trace(ID.atLimit, 3));
   await storage.insertTrace(LOCAL_TENANT, trace(ID.far, 2));
   await storage.insertTrace(
     LOCAL_TENANT,
@@ -200,6 +201,20 @@ describe('the store writes no value nested deeper than it reads back', () => {
     expect(written.trace_context).toEqual(patch.trace_context);
     expect(nestingDepth(written, Infinity)).toBe(LIMIT);
   });
+
+  it('exportTraces yields the traces it reads back, as before, and reports each one held back to onHeldBack in its place', async () => {
+    const storage = await store();
+    const seen: string[] = [];
+    for await (const batch of storage.exportTraces(LOCAL_TENANT, { onHeldBack: (held) => seen.push(`held back ${held.trace_id} (${held.agent_name})`) }, 2)) {
+      for (const record of batch) seen.push(record.trace.trace_id);
+    }
+    expect(seen).toEqual([ID.ordinary, `held back ${ID.pastLimit} (old-agent)`, ID.atLimit, `held back ${ID.far} (old-agent)`, `held back ${ID.farSpan} (old-agent)`]);
+
+    // Without onHeldBack, the same batches: the traces held back are left out.
+    const ids: string[] = [];
+    for await (const batch of storage.exportTraces(LOCAL_TENANT, {})) for (const record of batch) ids.push(record.trace.trace_id);
+    expect(ids).toEqual([ID.ordinary, ID.atLimit]);
+  });
 });
 
 describe('over MCP', () => {
@@ -319,13 +334,13 @@ describe('over the dashboard API', () => {
     const jsonl = await fetch(`${base}/traces/export?format=jsonl`);
     expect(jsonl.status).toBe(200);
     const lines = (await jsonl.text()).trimEnd().split('\n').map((line) => JSON.parse(line) as Record<string, any>);
-    expect(lines.map((r) => r.trace?.trace_id ?? r.held_back?.trace_id)).toEqual([ID.ordinary, ID.atLimit, ID.pastLimit, ID.far, ID.farSpan]);
-    expect(lines.map((r) => ('held_back' in r ? 'held back' : 'written'))).toEqual(['written', 'written', 'held back', 'held back', 'held back']);
+    expect(lines.map((r) => r.trace?.trace_id ?? r.held_back?.trace_id)).toEqual([ID.ordinary, ID.pastLimit, ID.atLimit, ID.far, ID.farSpan]);
+    expect(lines.map((r) => ('held_back' in r ? 'held back' : 'written'))).toEqual(['written', 'held back', 'written', 'held back', 'held back']);
     for (const r of lines.filter((l) => 'held_back' in l)) {
       expect(r.held_back).toMatchObject({ agent_name: 'old-agent', reason: expect.stringContaining(TOO_DEEP) });
       expect(Object.keys(r)).toEqual(['held_back']);
     }
-    expect(nestingDepth(lines[1].trace.metadata, Infinity)).toBe(LIMIT);
+    expect(nestingDepth(lines[2].trace.metadata, Infinity)).toBe(LIMIT);
 
     const csv = await fetch(`${base}/traces/export?format=csv`);
     expect(csv.status).toBe(200);

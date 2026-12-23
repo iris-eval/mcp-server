@@ -37,7 +37,7 @@
  * usual, and the export goes on.
  */
 import type { EvalResult } from '../types/eval.js';
-import type { HeldBackTrace, TraceExportRow, TraceRecord } from '../types/query.js';
+import type { HeldBackTrace, TraceRecord } from '../types/query.js';
 import { eachOnce, verdictOfRecord } from '../eval/of-record.js';
 
 export const EXPORT_FORMATS = ['csv', 'jsonl'] as const;
@@ -171,6 +171,30 @@ const HELD_BACK_CELLS: Readonly<Partial<Record<string, (h: HeldBackTrace) => Cel
   agent_name: (h) => h.agent_name,
   metadata: (h) => h.reason,
 };
+
+/** What an export writes in the place of a trace the store held back. */
+export interface HeldBackRecord {
+  held_back: HeldBackTrace;
+}
+
+/** One record of a trace export: the trace, or the note in the place of one held back. */
+export type TraceExportRow = TraceRecord | HeldBackRecord;
+
+/**
+ * A trace export's batches with a note in the place of each trace the store
+ * held back. `read` starts the store's export with the callback it reports
+ * such a trace to (TraceExportOptions.onHeldBack). The store reports it
+ * after yielding the traces before it, so its note is yielded here before
+ * the traces after it, and the export keeps its order.
+ */
+export async function* withHeldBackNotes(read: (onHeldBack: (held: HeldBackTrace) => void) => AsyncIterable<TraceRecord[]>): AsyncGenerator<TraceExportRow[]> {
+  const notes: HeldBackRecord[] = [];
+  for await (const batch of read((held) => notes.push({ held_back: held }))) {
+    if (notes.length > 0) yield notes.splice(0);
+    yield batch;
+  }
+  if (notes.length > 0) yield notes.splice(0);
+}
 
 function jsonlEncoder<T>(): ExportEncoder<T> {
   // JSON.stringify escapes every control character, LF and CR included, so a record is always one line.

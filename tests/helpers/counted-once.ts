@@ -17,8 +17,7 @@ import type { TenantId } from '../../src/types/tenant.js';
 
 const recordsOf = async (storage: SqliteAdapter, tenant: TenantId): Promise<TraceRecord[]> => {
   const records: TraceRecord[] = [];
-  // Every trace these stores hold is read back: none is held back as nested too deep (storage/stored-depth.ts).
-  for await (const batch of storage.exportTraces(tenant, {})) for (const row of batch) if ('trace' in row) records.push(row);
+  for await (const batch of storage.exportTraces(tenant, {})) records.push(...batch);
   return records;
 };
 
