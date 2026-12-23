@@ -748,12 +748,20 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
    */
   if (verdict.basis === 'no_rules') {
     const skipped = result.rule_results.filter((r) => r.skipped);
+    // One sentence a rule, its reason after a colon: in brackets, a reason that ends in its own bracket closed twice, and one with a semicolon ran into the next.
+    // A reason's own closing full stops are dropped by a scan from the end, in one pass over them: a pattern such as /\.+$/ retries from every dot of a long run.
+    const withoutStops = (s: string): string => {
+      let end = s.length;
+      while (end > 0 && s.charCodeAt(end - 1) === 0x2e) end -= 1;
+      return s.slice(0, end);
+    };
+    const why = (r: EvalRuleResult): string => `${r.ruleName}: ${withoutStops(r.skipReason ?? 'missing context')}.`;
     out.push({
       severity: 'block',
       addressee: 'agent',
       text:
         skipped.length > 0
-          ? `Nothing was judged: every rule skipped (${skipped.map((r) => `${r.ruleName} — ${r.skipReason ?? 'missing context'}`).join('; ')}). Supply what each one needs and ask again.`
+          ? `Nothing was judged: every rule skipped. ${skipped.map(why).join(' ')} Supply what each one needs and ask again.`
           : 'Nothing was judged: no rule is configured for this eval type. Deploy a rule for it, or ask for an eval type that has one.',
     });
   }
