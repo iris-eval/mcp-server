@@ -10,6 +10,7 @@
  * CUSUM test builds its own.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import type { Server } from 'node:http';
 import express from 'express';
 import { SqliteAdapter } from '../../../../src/storage/sqlite-adapter.js';
@@ -201,10 +202,11 @@ describe('regression_alarms over a stream that crossed its line', () => {
     const router = express.Router();
     registerViewRoutes(router, storage);
     app.use('/api/v1', router);
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
     try {
-      const res = await fetch(`http://localhost:${addr.port}/api/v1/views/regression_alarms`);
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/views/regression_alarms`);
       expect(res.status).toBe(200);
       const body = (await res.json()) as { rows: Array<Record<string, unknown>>; count: number; note: string };
       expect(body.count).toBeGreaterThan(0);

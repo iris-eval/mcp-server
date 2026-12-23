@@ -9,6 +9,7 @@
  * run-scoped alarm names its run.
  */
 import { describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { deriveMoment, historyBefore } from '../../../src/eval/decision-moment.js';
 import { isFailureMoment } from '../../../src/eval/failure-rank.js';
@@ -125,10 +126,11 @@ describe('the moments filter accepts the new kind', () => {
   }
 
   async function get(app: express.Express, path: string): Promise<{ status: number; body: { moments?: Array<{ id: string; significance: { kind: string } }>; error?: string } }> {
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const { port } = server.address() as { port: number };
     try {
-      const res = await fetch(`http://localhost:${port}${path}`);
+      const res = await fetch(`http://127.0.0.1:${port}${path}`);
       return { status: res.status, body: (await res.json()) as { moments?: Array<{ id: string; significance: { kind: string } }>; error?: string } };
     } finally {
       server.close();

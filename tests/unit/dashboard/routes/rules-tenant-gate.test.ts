@@ -10,6 +10,7 @@
  * these handlers, this test catches it.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerRuleRoutes } from '../../../../src/dashboard/routes/rules.js';
 import type { CustomRuleStore } from '../../../../src/custom-rule-store.js';
@@ -45,10 +46,11 @@ async function request(
   path: string,
   body?: unknown,
 ): Promise<{ status: number }> {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, {
       method,
       headers: body ? { 'content-type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,

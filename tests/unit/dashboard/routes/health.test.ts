@@ -5,6 +5,7 @@
  * server held; the number is `total` on the authenticated GET /api/v1/traces.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerHealthRoutes } from '../../../../src/dashboard/routes/health.js';
 import type { IStorageAdapter } from '../../../../src/types/query.js';
@@ -14,10 +15,11 @@ async function getHealth(storage?: IStorageAdapter): Promise<{ status: number; b
   const router = express.Router();
   registerHealthRoutes(router, storage, '9.9.9');
   app.use('/api/v1', router);
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}/api/v1/health`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/health`);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   } finally {
     server.close();

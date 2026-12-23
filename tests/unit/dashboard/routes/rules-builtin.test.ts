@@ -14,6 +14,7 @@
  * their own pipeline was doing.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerRuleRoutes, listBuiltInRules } from '../../../../src/dashboard/routes/rules.js';
 import { createTenantMiddleware } from '../../../../src/middleware/tenant.js';
@@ -41,10 +42,11 @@ async function roster(engine: EvalEngine): Promise<RosterEntry[]> {
     evalEngine: engine,
   });
   app.use('/api/v1', router);
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}/api/v1/rules/builtin`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/rules/builtin`);
     expect(res.status).toBe(200);
     return ((await res.json()) as { rules: RosterEntry[] }).rules;
   } finally {

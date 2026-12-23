@@ -11,6 +11,7 @@
  * Through the real route and a real store, so the path from a stored
  * trace's calls to the rule is the one a dashboard takes.
  */
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,10 +69,11 @@ async function preview(store: SqliteAdapter, definition: Record<string, unknown>
   const router = express.Router();
   registerRuleRoutes(router, store, { customRuleStore: {} as unknown as CustomRuleStore, evalEngine: {} as unknown as EvalEngine });
   app.use('/api/v1', router);
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${port}/api/v1/rules/custom/preview`, {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/rules/custom/preview`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ definition }),

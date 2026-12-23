@@ -10,6 +10,7 @@
  * not a parallel one.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerFailureRoutes } from '../../../../src/dashboard/routes/failures.js';
 import { createTenantMiddleware } from '../../../../src/middleware/tenant.js';
@@ -132,10 +133,11 @@ function failuresBodyOf(value: unknown): FailuresBody {
 }
 
 async function request(app: express.Express, path: string): Promise<{ status: number; readonly body: FailuresBody }> {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`);
     const json: unknown = res.status === 200 ? await res.json() : await res.json().catch(() => ({}));
     // Checked when a test reads it: the refusal cases read only the status.
     return {

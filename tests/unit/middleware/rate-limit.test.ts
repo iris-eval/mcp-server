@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { MemoryStore } from 'express-rate-limit';
 import {
@@ -33,9 +34,10 @@ describe('MCP rate limiter speaks JSON-RPC on 429', () => {
     const app = express();
     app.use(express.json());
     app.post('/mcp', createMcpRateLimiter(makeConfig(600, limit)), (_req, res) => res.json({ jsonrpc: '2.0', id: 1, result: {} }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
-    return { url: `http://localhost:${addr.port}/mcp`, close: () => server.close() };
+    return { url: `http://127.0.0.1:${addr.port}/mcp`, close: () => server.close() };
   }
 
   const post = (url: string, body: unknown) =>
@@ -90,10 +92,11 @@ describe('rate limit middleware', () => {
     const app = express();
     app.use(createApiRateLimiter(makeConfig(10)));
     app.get('/test', (_req, res) => res.json({ ok: true }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
     try {
-      const res = await fetch(`http://localhost:${addr.port}/test`);
+      const res = await fetch(`http://127.0.0.1:${addr.port}/test`);
       expect(res.status).toBe(200);
     } finally {
       server.close();
@@ -104,12 +107,13 @@ describe('rate limit middleware', () => {
     const app = express();
     app.use(createApiRateLimiter(makeConfig(2)));
     app.get('/test', (_req, res) => res.json({ ok: true }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
     try {
-      await fetch(`http://localhost:${addr.port}/test`);
-      await fetch(`http://localhost:${addr.port}/test`);
-      const res = await fetch(`http://localhost:${addr.port}/test`);
+      await fetch(`http://127.0.0.1:${addr.port}/test`);
+      await fetch(`http://127.0.0.1:${addr.port}/test`);
+      const res = await fetch(`http://127.0.0.1:${addr.port}/test`);
       expect(res.status).toBe(429);
     } finally {
       server.close();
@@ -124,7 +128,7 @@ describe('rate limit middleware', () => {
  * minute, and a request no key authenticated falls back to its address.
  */
 describe('MCP rate limiter — mcpKeyBy', () => {
-  function bootKeyed(keyBy: 'ip' | 'apiKey' | undefined, limit: number): { url: string; close: () => void } {
+  async function bootKeyed(keyBy: 'ip' | 'apiKey' | undefined, limit: number): Promise<{ url: string; close: () => void }> {
     const config = makeConfig(600, limit);
     if (keyBy) config.security.rateLimit = { ...config.security.rateLimit, mcpKeyBy: keyBy };
     const app = express();
@@ -136,9 +140,10 @@ describe('MCP rate limiter — mcpKeyBy', () => {
       next();
     });
     app.post('/mcp', createMcpRateLimiter(config), (_req, res) => res.json({ jsonrpc: '2.0', id: 1, result: {} }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
-    return { url: `http://localhost:${addr.port}/mcp`, close: () => server.close() };
+    return { url: `http://127.0.0.1:${addr.port}/mcp`, close: () => server.close() };
   }
 
   const postAs = (url: string, keyId?: string) =>
@@ -149,7 +154,7 @@ describe('MCP rate limiter — mcpKeyBy', () => {
     });
 
   it("by default the budget is per address: two keys from one address share it, and the sentence says 'client address'", async () => {
-    const { url, close } = bootKeyed(undefined, 2);
+    const { url, close } = await bootKeyed(undefined, 2);
     try {
       expect((await postAs(url, 'a')).status).toBe(200);
       expect((await postAs(url, 'b')).status).toBe(200);
@@ -163,7 +168,7 @@ describe('MCP rate limiter — mcpKeyBy', () => {
   });
 
   it("with mcpKeyBy 'apiKey' each key has its own budget, an unkeyed request falls back to its address, and the sentence says 'API key'", async () => {
-    const { url, close } = bootKeyed('apiKey', 2);
+    const { url, close } = await bootKeyed('apiKey', 2);
     try {
       expect((await postAs(url, 'a')).status).toBe(200);
       expect((await postAs(url, 'a')).status).toBe(200);
@@ -191,7 +196,7 @@ describe('MCP rate limiter — mcpKeyBy', () => {
  * none of its calls reaches the server.
  */
 describe('MCP rate limiter — every call of a batch counts', () => {
-  function bootCounting(keyBy: 'ip' | 'apiKey'): { url: string; close: () => void; ran: () => number } {
+  async function bootCounting(keyBy: 'ip' | 'apiKey'): Promise<{ url: string; close: () => void; ran: () => number }> {
     const config = makeConfig(600, 20);
     config.security.rateLimit = { ...config.security.rateLimit, mcpKeyBy: keyBy };
     const app = express();
@@ -206,9 +211,10 @@ describe('MCP rate limiter — every call of a batch counts', () => {
       ran += messagesIn(req.body);
       res.json({ jsonrpc: '2.0', id: 1, result: {} });
     });
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
-    return { url: `http://localhost:${addr.port}/mcp`, close: () => server.close(), ran: () => ran };
+    return { url: `http://127.0.0.1:${addr.port}/mcp`, close: () => server.close(), ran: () => ran };
   }
 
   const calls = (count: number) => Array.from({ length: count }, (_, n) => ({ jsonrpc: '2.0', id: n + 1, method: 'tools/list' }));
@@ -231,7 +237,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
 
     describe(`counted per ${per} (mcpKeyBy '${keyBy}')`, () => {
       it('a batch of 5 spends 5 of 20, and the calls after it meet the limit at the twentieth', async () => {
-        const { url, close, ran } = bootCounting(keyBy);
+        const { url, close, ran } = await bootCounting(keyBy);
         try {
           const five = await send(url, calls(5), key);
           expect(five.status).toBe(200);
@@ -250,7 +256,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
       });
 
       it('a batch of 25 is refused whole, none of it run, with the answer a single call over the limit gets', async () => {
-        const { url, close, ran } = bootCounting(keyBy);
+        const { url, close, ran } = await bootCounting(keyBy);
         try {
           const batch = await send(url, calls(25), key);
           expect(batch.status).toBe(429);
@@ -272,7 +278,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
       });
 
       it('a batch that does not fit in what is left of the minute is refused whole', async () => {
-        const { url, close, ran } = bootCounting(keyBy);
+        const { url, close, ran } = await bootCounting(keyBy);
         try {
           expect((await send(url, calls(18), key)).status).toBe(200);
           expect(ran()).toBe(18);
@@ -287,7 +293,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
       });
 
       it('a single call is counted and answered as before', async () => {
-        const { url, close, ran } = bootCounting(keyBy);
+        const { url, close, ran } = await bootCounting(keyBy);
         try {
           const first = await send(url, calls(1)[0], key);
           expect(first.status).toBe(200);
@@ -308,7 +314,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
   }
 
   it('a long array costs no more than the limit: counting stops once past it', async () => {
-    const { url, close, ran } = bootCounting('ip');
+    const { url, close, ran } = await bootCounting('ip');
     const increments = vi.spyOn(MemoryStore.prototype, 'increment');
     try {
       // Five thousand messages, ten kilobytes: the SDK takes at most 100 in a batch, but the limiter sees the body first.
@@ -324,7 +330,7 @@ describe('MCP rate limiter — every call of a batch counts', () => {
   });
 
   it("by API key, one key's batches spend its own minute: not another key's, and not the address bucket of unkeyed calls", async () => {
-    const { url, close, ran } = bootCounting('apiKey');
+    const { url, close, ran } = await bootCounting('apiKey');
     try {
       expect((await send(url, calls(20), 'a')).status).toBe(200);
       expect((await send(url, calls(1), 'a')).status).toBe(429);
