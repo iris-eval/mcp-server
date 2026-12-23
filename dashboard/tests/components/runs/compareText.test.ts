@@ -9,6 +9,7 @@ import {
   PER_RULE_TEXT,
   VERDICT_TEXT,
   comparisonVerdict,
+  equivalenceFinding,
   fmtDifference,
   fmtEquivalence,
   fmtFailedOfJudged,
@@ -17,6 +18,7 @@ import {
   fmtQ,
   fmtRate,
   fmtSmallestDetectable,
+  noCounterpart,
 } from '../../../src/components/runs/compareText';
 
 describe('compareText', () => {
@@ -75,5 +77,25 @@ describe('compareText', () => {
     expect(fmtEquivalence(null)).toBe('—');
     for (const s of [PER_RULE_TEXT, ...Object.values(EQUIVALENCE_TEXT)]) expect(s).toMatch(/\.$/);
     expect(PER_RULE_TEXT).toContain('Benjamini–Hochberg');
+  });
+
+  it('cases with no counterpart: the finding names them where they keep the runs from equivalent, and the pairs line counts them', () => {
+    const pairs = { margin: 0.1, margin_source: 'caller' as const, interval: { lo: -0.06, hi: 0.06 } };
+    // Inside over the pairs, outside with the cases that have no counterpart counted as pairs.
+    const apart = { ...pairs, with_no_counterpart: { lo: -0.4, hi: 0.04 }, holds: false };
+    expect(equivalenceFinding(apart)).toBe('overThePairs');
+    expect(fmtEquivalence(apart)).toBe('interval inside ±10.0 pts over the pairs alone');
+    expect(EQUIVALENCE_TEXT.overThePairs).toContain('no counterpart');
+    // Inside both ways, and still not held: a run left unfinished, as before.
+    expect(equivalenceFinding({ ...pairs, with_no_counterpart: { lo: -0.08, hi: 0.06 }, holds: false })).toBe('asItStands');
+    expect(equivalenceFinding({ ...pairs, with_no_counterpart: { lo: -0.08, hi: 0.06 }, holds: true })).toBe('holds');
+    expect(equivalenceFinding({ ...pairs, interval: { lo: -0.2, hi: 0.06 }, with_no_counterpart: { lo: -0.4, hi: 0.06 }, holds: false })).toBe('fails');
+    const paired = { method: 'mcnemar-exact' as const, b: 0, c: 0, concordant: 42, pairs: 42, p_value: 1, significant: false, fell: null };
+    expect(noCounterpart({ ...paired, no_counterpart_before: 18, no_counterpart_after: 0 })).toBe(' 18 cases of the first run have no counterpart in the second, and are in no pair.');
+    expect(noCounterpart({ ...paired, no_counterpart_before: 0, no_counterpart_after: 1 })).toBe(' 1 case of the second run has no counterpart in the first, and is in no pair.');
+    expect(noCounterpart({ ...paired, no_counterpart_before: 1, no_counterpart_after: 2 })).toBe(' 1 case of the first run and 2 of the second have no counterpart in the other, and are in no pair.');
+    expect(noCounterpart({ ...paired, no_counterpart_before: 0, no_counterpart_after: 0 })).toBe('');
+    // From a server that does not send them.
+    expect(noCounterpart(paired)).toBe('');
   });
 });

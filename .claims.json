@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T22:01:08.658Z",
-  "generatedFromCommit": "6d591a71",
+  "generatedAt": "2026-12-23T01:37:24.582Z",
+  "generatedFromCommit": "364a68fb",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -8654,7 +8654,7 @@
     ],
     "generatedAt": "2026-12-22T09:18:24.179Z",
     "humanAgreement": {
-      "note": "founder blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
+      "note": "human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
       "status": "pending"
     },
     "judge": {

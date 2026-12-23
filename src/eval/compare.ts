@@ -77,6 +77,21 @@ import {
  * rules and the settings are by now. Where they have moved since, a run is not
  * finished in place: both are scored again under today's, and those two runs
  * are compared.
+ *
+ * AND NO RUN IS CALLED THE SAME FROM PART OF IT. When the runs pair, the
+ * paired test reads the matched pairs, and a case of either run with no
+ * counterpart in the other is in none of them: a run of 60 cases compared
+ * with one that holds 42 of them, or whose other 18 were asked under new case
+ * keys and failed, read "Equivalent within 10.0 points" over the 42 pairs.
+ * So the cases each run has with no counterpart are counted and said, and
+ * equivalent is said only where they could not change it, by the comparison's
+ * own statistic: the 90% interval on the difference lies inside ±δ also with
+ * each of them counted as a pair, at both ends it can come to. At one end,
+ * every case with no counterpart that can have fallen did (a pass in the
+ * first run whose counterpart failed; a failure in the second whose
+ * counterpart passed), and the rest did not change; at the other, every one
+ * that can have risen did. `worse` and `better` are about the cases that
+ * pair, and are read as before.
  */
 
 /** How the two runs were compared, and why that one. */
@@ -171,7 +186,13 @@ export interface Equivalence {
    * unchanged ones included, which is what "how far apart" has to read.
    */
   interval: { lo: number; hi: number };
-  /** True when the whole 90% interval lies inside (−δ, +δ), as the runs stand and with the cases left unfinished counted the other way. */
+  /**
+   * Where the runs pair and a case of either has no counterpart in the other:
+   * how far the interval reaches with each such case counted as a pair, at
+   * both ends it can come to (Read.completed), as the runs stand.
+   */
+  withNoCounterpart?: { lo: number; hi: number };
+  /** True when the whole 90% interval lies inside (−δ, +δ), as the runs stand and with the cases left unfinished counted the other way, and with the cases that have no counterpart counted as pairs at both ends. */
   holds: boolean;
 }
 
@@ -217,6 +238,9 @@ export interface PairedTest extends McNemarResult {
   fellNotChecked: number;
   /** Of those, the ones left without some checks for want of time, and not of evidence. */
   fellForTime: number;
+  /** The cases of each run with no counterpart in the other, which no pair holds (Pairing.noCounterpart). */
+  noCounterpartBefore: number;
+  noCounterpartAfter: number;
 }
 
 /** The one word a caller branches on. */
@@ -360,11 +384,18 @@ function incomparabilityReasons(a: RunSummary, b: RunSummary): string[] {
   return why;
 }
 
-/** The rows of each run keyed by case, and the keys both runs share. */
+/** The rows of each run keyed by case, the keys both runs share, and the cases of each with no counterpart in the other. */
 interface Pairing {
   before: Map<string, RunResultRow>;
   after: Map<string, RunResultRow>;
   shared: string[];
+  /**
+   * The cases of each run that no pair holds because the other run has no
+   * row for them: a row with no case key, and the row a key would be paired
+   * by where the other run has none with that key. A second row of a key is
+   * not a case of its own, and is in no pair either way, as before.
+   */
+  noCounterpart: { before: RunResultRow[]; after: RunResultRow[] };
 }
 
 function pairByCaseKey(beforeRows: RunResultRow[], afterRows: RunResultRow[]): Pairing {
@@ -375,7 +406,9 @@ function pairByCaseKey(beforeRows: RunResultRow[], afterRows: RunResultRow[]): P
   };
   const before = byKey(beforeRows);
   const after = byKey(afterRows);
-  return { before, after, shared: [...before.keys()].filter((k) => after.has(k)) };
+  const alone = (rows: RunResultRow[], own: Map<string, RunResultRow>, other: Map<string, RunResultRow>): RunResultRow[] =>
+    rows.filter((r) => r.caseKey === null || (own.get(r.caseKey) === r && !other.has(r.caseKey)));
+  return { before, after, shared: [...before.keys()].filter((k) => after.has(k)), noCounterpart: { before: alone(beforeRows, before, after), after: alone(afterRows, after, before) } };
 }
 
 /** Per rule, how many rows it ran on and how many it fired on. */
@@ -539,13 +572,20 @@ function criticalRises(beforeRows: RunResultRow[], afterRows: RunResultRow[], pa
  * the product, and a comparison that makes it for the reader has not
  * tested anything.
  */
-function equivalence(spread: Difference | null, otherwise: ReadonlyArray<Difference | null>, margin: number | undefined): Equivalence | null {
+function equivalence(
+  spread: Difference | null,
+  otherwise: ReadonlyArray<Difference | null>,
+  margin: number | undefined,
+  completed?: { asTheyStand: ReadonlyArray<Difference | null>; otherwise: ReadonlyArray<Difference | null> },
+): Equivalence | null {
   if (spread === null || margin === undefined || !(margin > 0)) return null;
+  const reach = completed?.asTheyStand.filter((d): d is Difference => d !== null) ?? [];
   return {
     margin,
     marginSource: 'caller',
     interval: { lo: spread.lo, hi: spread.hi },
-    holds: [spread, ...otherwise].every((d) => d !== null && d.lo > -margin && d.hi < margin),
+    ...(reach.length > 0 ? { withNoCounterpart: { lo: Math.min(...reach.map((d) => d.lo)), hi: Math.max(...reach.map((d) => d.hi)) } } : {}),
+    holds: [spread, ...otherwise, ...(completed?.asTheyStand ?? []), ...(completed?.otherwise ?? [])].every((d) => d !== null && d.lo > -margin && d.hi < margin),
   };
 }
 
@@ -557,6 +597,14 @@ interface Read {
   worse: () => boolean;
   better: () => boolean;
   spread: () => Difference | null;
+  /**
+   * The spread with each case of either run that has no counterpart counted
+   * as a pair, at one end of where its counterpart can take it: `falls`, each
+   * that can have fallen did and the rest did not change; `rises`, each that
+   * can have risen did. Unpaired, every case is read already, and it is the
+   * spread.
+   */
+  completed: (end: 'falls' | 'rises') => Difference | null;
 }
 
 function countedAs(pairing: Pairing, beforeRows: RunResultRow[], afterRows: RunResultRow[], before: Counted, after: Counted): Read {
@@ -571,18 +619,41 @@ function countedAs(pairing: Pairing, beforeRows: RunResultRow[], afterRows: RunR
       else if (now) rose += 1;
       else bothFail += 1;
     }
+    const completed = (end: 'falls' | 'rises'): Difference | null => {
+      let [stayed, fellToo, roseToo, failedToo] = [bothPass, fell, rose, bothFail];
+      // A case of the first run: its counterpart failed (a pass fell, a failure failed again) or passed (a pass passed again, a failure rose).
+      for (const row of pairing.noCounterpart.before) {
+        if (before(row)) {
+          if (end === 'falls') fellToo += 1;
+          else stayed += 1;
+        } else if (end === 'rises') roseToo += 1;
+        else failedToo += 1;
+      }
+      // A case of the second: its counterpart passed (a pass passed again, a failure fell) or failed (a pass rose, a failure failed again).
+      for (const row of pairing.noCounterpart.after) {
+        if (after(row)) {
+          if (end === 'rises') roseToo += 1;
+          else stayed += 1;
+        } else if (end === 'falls') fellToo += 1;
+        else failedToo += 1;
+      }
+      return newcombePairedDifference(stayed, fellToo, roseToo, failedToo, Z_90);
+    };
     return {
       worse: () => found(mcnemarOneSidedWorse(fell, rose)),
       better: () => found(mcnemarOneSidedWorse(rose, fell)),
       spread: () => newcombePairedDifference(bothPass, fell, rose, bothFail, Z_90),
+      completed,
     };
   }
   const [was, now] = [beforeRows.filter(before).length, afterRows.filter(after).length];
   const [n, m] = [beforeRows.length, afterRows.length];
+  const spread = (): Difference | null => newcombeDifference(now, m, was, n, Z_90);
   return {
     worse: () => found(newcombeOneSidedWorse(was, n, now, m)),
     better: () => found(newcombeOneSidedWorse(now, m, was, n)),
-    spread: () => newcombeDifference(now, m, was, n, Z_90),
+    spread,
+    completed: spread,
   };
 }
 
@@ -596,6 +667,8 @@ interface Settled {
   alike: boolean;
   /** The spread, with the cases left unfinished counted each other way. */
   spreads: Array<Difference | null>;
+  /** And each of those with the cases that have no counterpart counted as pairs, at both ends (Read.completed). */
+  completed: Array<Difference | null>;
   /** The run that has to be finished before the two can be compared where no word is settled, and the cases of it that decide; null when no call would settle one. */
   waitsFor: { run: RunSummary; cases: RunResultRow[] } | null;
 }
@@ -665,6 +738,7 @@ function settled(pairing: Pairing, beforeRows: RunResultRow[], afterRows: RunRes
     better: hardest.better() && losesNone,
     alike: losesNone && risesNone && !hardest.worse() && !read(least, most).better(),
     spreads: [asItStands, most, least].flatMap((before) => [asItStands, most, least].map((after) => read(before, after).spread())),
+    completed: [asItStands, most, least].flatMap((before) => [asItStands, most, least].flatMap((after) => [read(before, after).completed('falls'), read(before, after).completed('rises')])),
     waitsFor: first.length > 0 ? { run: runs.before, cases: first } : second.length > 0 ? { run: runs.after, cases: second } : null,
   };
 }
@@ -787,7 +861,17 @@ export function compareRuns(
       });
     }
     const share = b + c > 0 ? clopperPearson(b, b + c, INTERVAL_LEVEL)! : null;
-    paired = { ...mcnemarExact(b, c, bothPass + bothFail), method: 'mcnemar-exact', bothPass, bothFail, fell: share ? { share: b / (b + c), lo: share.lo, hi: share.hi } : null, fellNotChecked, fellForTime };
+    paired = {
+      ...mcnemarExact(b, c, bothPass + bothFail),
+      method: 'mcnemar-exact',
+      bothPass,
+      bothFail,
+      fell: share ? { share: b / (b + c), lo: share.lo, hi: share.hi } : null,
+      fellNotChecked,
+      fellForTime,
+      noCounterpartBefore: pairing.noCounterpart.before.length,
+      noCounterpartAfter: pairing.noCounterpart.after.length,
+    };
     discordants.sort((x, y) => Number(y.direction === 'regressed') - Number(x.direction === 'regressed') || x.caseKey.localeCompare(y.caseKey));
   }
 
@@ -807,7 +891,7 @@ export function compareRuns(
   const rose = !worse && pBetter !== null && pBetter <= RULE_ALPHA;
   // Both are about the runs as they stand; what is certain however an unfinished one is finished is asked apart.
   const someLeft = [...beforeRows, ...afterRows].some((r) => r.unfinished !== undefined);
-  const certain: Settled = someLeft ? settled(pairing, beforeRows, afterRows, { before, after }) : { worse, better: rose, alike: true, spreads: [], waitsFor: null };
+  const certain: Settled = someLeft ? settled(pairing, beforeRows, afterRows, { before, after }) : { worse, better: rose, alike: true, spreads: [], completed: [], waitsFor: null };
   /*
    * An improvement is declared only when the after-run was judged on no
    * less. A rule that stopped running cannot fire, so a run that sends
@@ -829,7 +913,16 @@ export function compareRuns(
   const smallestDetectable = worse || better ? null : smallestDetectableDifference(before.n, after.n);
   // How far apart the runs are, over every case: the interval an equivalence claim reads.
   const spread = paired ? newcombePairedDifference(paired.bothPass, paired.b, paired.c, paired.bothFail, Z_90) : difference;
-  const equivalentWithin = equivalence(spread, certain.spreads, options.equivalenceMargin);
+  /*
+   * The cases with no counterpart are in no pair, so the spread does not read
+   * them, and equivalent is said only where they could not change it: with
+   * each counted as a pair, at the end where every one that can have fallen
+   * did and at the end where every one that can have risen did, the interval
+   * still lies inside ±δ (the rule is stated at the top of this file).
+   */
+  const alone = paired !== null && paired.noCounterpartBefore + paired.noCounterpartAfter > 0;
+  const asTheyStand = alone ? (['falls', 'rises'] as const).map((end) => countedAs(pairing, beforeRows, afterRows, (r) => r.passed, (r) => r.passed).completed(end)) : [];
+  const equivalentWithin = equivalence(spread, certain.spreads, options.equivalenceMargin, alone ? { asTheyStand, otherwise: certain.completed } : undefined);
   // Equivalent is a claim that nothing a reader cares about moved: not while a critical rule fires on new cases, not while coverage was lost, and not while finishing a run could bring either.
   const alike = equivalentWithin?.holds === true && rises.length === 0 && coverage.lost.length === 0 && certain.alike;
   const waitsFor = (worse && certain.worse) || better || alike ? null : certain.waitsFor;
@@ -1017,6 +1110,11 @@ function renderSummary(x: {
     const u = x.paired.fellNotChecked;
     const fell = u === 0 ? 'passed before and failed after' : `passed before and did not pass after (${u} not checked, ${x.paired.b - u} failed)`;
     parts.push(`Compared as ${x.shared} matched pairs by case key, McNemar exact: ${cases(x.paired.b)} ${fell}, ${x.paired.c} the other way, ${x.paired.concordant} unchanged${p}.`);
+    const [first, second] = [x.paired.noCounterpartBefore, x.paired.noCounterpartAfter];
+    if (first > 0 || second > 0) {
+      const of = first > 0 && second > 0 ? `${cases(first)} of "${x.before.runId}" and ${second} of "${x.after.runId}" have no counterpart in the other run` : first > 0 ? `${cases(first)} of "${x.before.runId}" ${first === 1 ? 'has' : 'have'} no counterpart in "${x.after.runId}"` : `${cases(second)} of "${x.after.runId}" ${second === 1 ? 'has' : 'have'} no counterpart in "${x.before.runId}"`;
+      parts.push(`${of}, and ${first + second === 1 ? 'is' : 'are'} in no pair, so the test above does not read ${first + second === 1 ? 'it' : 'them'}.`);
+    }
   } else {
     parts.push('No case keys are shared, so the runs are compared as two independent samples. Supplying a case key on ingest pairs them, and a paired comparison sees a change an unpaired one cannot.');
   }
@@ -1065,12 +1163,19 @@ function renderSummary(x: {
     const e = x.equivalentWithin;
     const span = `[${signed(e.interval.lo)}, ${signed(e.interval.hi)}]`;
     const over = x.paired ? `over all ${x.shared} pairs ` : '';
-    if (x.call === 'equivalent') parts.push(`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}.`);
+    const inside = (d: { lo: number; hi: number }): boolean => d.lo > -e.margin && d.hi < e.margin;
+    // The cases with no counterpart, counted as pairs at both ends (Equivalence.withNoCounterpart).
+    const alone = x.paired ? x.paired.noCounterpartBefore + x.paired.noCounterpartAfter : 0;
+    const reach = e.withNoCounterpart;
+    const counted = reach ? `with the ${cases(alone)} that ${alone === 1 ? 'has' : 'have'} no counterpart counted as pairs, at either end ${alone === 1 ? 'it' : 'they'} can come to, it reaches [${signed(reach.lo)}, ${signed(reach.hi)}]` : '';
+    if (x.call === 'equivalent') parts.push(`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}${reach ? `, and so it does ${counted}` : ''}.`);
     else if (e.holds) {
       const why = x.rises.length > 0 ? 'a critical rule fires on cases it did not before' : x.coverage.lost.length > 0 ? 'the second run was judged on less' : 'checks that were left undone for want of time can still change that';
       parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${why}.`);
-    } else if (e.interval.lo > -e.margin && e.interval.hi < e.margin) {
-      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: with the cases left without checks for want of time counted the other way, it reaches outside.`);
+    } else if (inside(e.interval) && reach && !inside(reach)) {
+      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${counted}, outside it. The pairs alone cannot say the runs are the same.`);
+    } else if (inside(e.interval)) {
+      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: with the cases left without checks for want of time counted the other way${reach ? ', and the cases with no counterpart counted as pairs' : ''}, it reaches outside.`);
     } else parts.push(`Not equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} reaches outside ±${pts(e.margin)}. That is a different statement from "not distinguishable".`);
   }
 
