@@ -36,7 +36,7 @@ In December 2023, an OpenAI account on X put it this way: "training chat models 
 
 > **Correction (2026-12-22):** This section first gave the study's results as code generation accuracy falling from 52% to 10% in three months, prime-number accuracy falling from 97.6% to 2.4%, and code answers shrinking from about 821 characters to under 4, and it said none of this came with a changelog or an API version bump. The figures above are from the paper's revised version (v3), worded as it reports them; the length figure belongs to the prime-number task, and where the post said nothing was announced, the paper says when and how the models are updated is opaque. The quotation was first given as OpenAI's response to an April 2025 update to GPT-4o; it was posted on December 9, 2023.
 
-Your agent's quality is a function of a dependency you cannot pin, cannot version, and cannot control. This is one of the key mechanisms behind [the eval tax](/blog/the-ai-eval-tax) — the compounding cost of unscored outputs.
+Your agent's quality is a function of a dependency you do not control, and a version you pin lasts as long as the provider keeps it. This is one of the key mechanisms behind [the eval tax](/blog/the-ai-eval-tax) — the compounding cost of unscored outputs.
 
 ## The Scale of the Problem
 
@@ -50,7 +50,15 @@ Every external LLM API is a live, mutating dependency. A tool call your agent ma
 
 Think of it like a shared library that updates its behavior without changing its version number. In traditional software, we have semver precisely to prevent this. When a dependency changes, the version number tells you. You can pin versions. You can test upgrades.
 
-With LLM APIs, there is no semver. There is no pinning. The dependency mutates under you, and the only way to know is to measure the outputs.
+With LLM APIs, there is no semver, and a pin holds for a time, not for good. The study above compared two dated versions of GPT-4 that OpenAI's API offered, "one snapshotted in March 2023 and another in June 2023," and OpenAI's [model page for `chat-latest`](https://developers.openai.com/api/docs/models/chat-latest) (read December 22, 2026) says snapshots "let you lock in a specific version of the model so that performance and behavior remain consistent." Three things still move under you:
+
+- **A pinned snapshot is retired on the provider's schedule.** [OpenAI's deprecations page](https://developers.openai.com/api/docs/deprecations), read the same day, gives at least six months' notice before a generally available model is retired, "unless safety or compliance concerns require a faster timeline." It lists both versions the study compared under past deprecations, with shutdown dates of March 26, 2026 for `gpt-4-0314` and October 23, 2026 for `gpt-4-0613`. Moving to the replacement is a model change, and one to measure.
+- **A name that is not a dated snapshot moves on its own.** The `chat-latest` model page says it "points to the latest Instant model currently used in ChatGPT. The underlying model snapshot will be regularly updated."
+- **A hosted product has no version to hold.** On April 29, 2025, OpenAI wrote that it had "rolled back last week's GPT-4o update in ChatGPT" ([post](https://openai.com/index/sycophancy-in-gpt-4o/)). On May 2 it wrote: "Because we expected this to be a fairly subtle update, we didn't proactively announce it" ([post](https://openai.com/index/expanding-on-sycophancy/)).
+
+The dependency changes under you, and you find out by measuring the outputs.
+
+> **Correction (2026-12-22):** This post had said, here and above, that the model behind an API cannot be pinned or versioned. The study it cites compared two dated snapshots that OpenAI's API offered, and a snapshot can be pinned. What moves under a pin is set out above: snapshots are retired on the provider's schedule, a name that is not a snapshot follows newer models, and a hosted product can change with no version to hold.
 
 ## How to Detect Eval Drift
 
