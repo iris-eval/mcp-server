@@ -46,7 +46,8 @@ afterEach(async () => {
     }
   }
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  rmSync(backupsDir(), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // The scratch home's folder, named here and not read from backupsDir(): a mutant of backupsDir() must not point this at the working tree.
+  rmSync(join(process.env.IRIS_HOME!, 'backups'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function tempDir(): string {

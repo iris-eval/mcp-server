@@ -136,17 +136,17 @@ export interface OpenOptions {
    * and hold it until the connection closes; throw DatabaseHeldError at once
    * when another connection has the file open (restore, storage/restore.ts).
    *
-   * `locking_mode = EXCLUSIVE` has to come before anything reads the file:
-   * in WAL mode the first read in exclusive mode takes the EXCLUSIVE lock
-   * before the log is opened, and every other open connection holds a
-   * SHARED lock for as long as it is open, so the read fails busy. Once the
-   * log has been opened in shared mode, the pragma no longer takes it. The
-   * node driver prepares two statements when it opens (the schema check
-   * below), which read the schema: a caller that set the pragma after
-   * openDriver returned would find nothing on that driver, and did, while
-   * a server held the file (measured). So it is set here, first. `BEGIN
-   * EXCLUSIVE` covers a file in rollback mode, which Iris itself never
-   * leaves a file in.
+   * How: `locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE`. Every open
+   * connection to a file holds a SHARED lock on it for as long as it is
+   * open, in WAL mode too, and a write transaction begun in exclusive
+   * locking mode asks for the EXCLUSIVE lock on the file, so it fails busy
+   * while any other connection is open, an idle server's included (both
+   * drivers, measured). The write transaction is what makes it reliable:
+   * in WAL mode a read in exclusive mode takes the lock only when that read
+   * is what opens the log, and the node driver's schema check (below) reads
+   * the file at open, so a probe that only read found nothing while a
+   * server held the file (measured). It runs here, first, so nothing else
+   * runs on the connection before it holds the lock.
    */
   exclusive?: boolean;
   /** Force a driver; unset reads IRIS_SQLITE_DRIVER, then defaults to native with the fallback. */
@@ -286,8 +286,9 @@ const ERASE_ON_FREE = 'secure_delete = ON';
 const ALL_PAGES = 0x7fffffff;
 
 /**
- * OpenOptions.exclusive: the lock taken before anything reads the file, with
- * no busy wait, then the deployment's timeout back. `run` runs one statement.
+ * OpenOptions.exclusive: the lock taken by a write transaction in exclusive
+ * locking mode, with no busy wait, then the deployment's timeout back. `run`
+ * runs one statement.
  */
 function takeExclusive(path: string, run: (sql: string) => void, close: () => void, timeout: number | undefined): void {
   try {
