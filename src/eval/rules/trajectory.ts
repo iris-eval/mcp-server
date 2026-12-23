@@ -22,7 +22,7 @@
 
 import type { EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
-import { stepsOf, trajectoryAbsence } from '../steps.js';
+import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
 import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
@@ -77,6 +77,48 @@ export function skipWithoutTrajectory(
     default:
       return { ruleName, passed: false, score: 0, message: 'No tool calls were made', skipped: true, skipClass: 'not_applicable', skipReason: EMPTY_TRAJECTORY_SKIP_REASON };
   }
+}
+
+/**
+ * The answer of a rule that read the first calls of a longer run, where a
+ * call among the rest could change what it found (#1013).
+ *
+ * The list the trajectory rules share stops at MAX_STEPS_DERIVED. Read to
+ * there, a pass said nothing about a bad call at the 501st place, and a
+ * failure the 600th call recovers failed the run. So each rule asks this
+ * where what it found is not yet the run's answer: a pass a later call could
+ * turn into a finding, or a finding a later call could clear. A finding no
+ * later call can clear (a call to a tool the catalogue does not have) is the
+ * run's, and the rule gives it without asking.
+ *
+ * Not judged, in no_dropped_step's words, with what may be among the rest;
+ * and `evidenceIncomplete`, so a deployment that made the rule critical gets
+ * `unknown` and not a clean pass. Null when the run was read whole.
+ */
+export function notJudgedPastTheRead(ruleName: string, context: EvalContext, mayBeAmongTheRest: string): RuleAnswer | null {
+  const { kept, available } = stepStatsOf(context);
+  if (kept >= available) return null;
+  return {
+    ruleName,
+    passed: false,
+    score: 0,
+    message: `Not judged: the first ${kept} of this run's ${available} calls were read, and ${mayBeAmongTheRest} may be among the rest`,
+    // The read was cut: the rule could not judge the run.
+    skipped: true,
+    skipClass: 'defeated',
+    evidenceIncomplete: true,
+    skipReason: `partial_trajectory: ${kept} of ${available} calls read`,
+  };
+}
+
+/**
+ * Said beside an answer read from the first calls of a longer run that no
+ * call among the rest can change, with why it cannot. Empty when the run was
+ * read whole.
+ */
+export function readInPartNote(context: EvalContext, why: string): string {
+  const { kept, available } = stepStatsOf(context);
+  return kept < available ? ` (the first ${kept} of this run's ${available} calls were read; ${why})` : '';
 }
 
 /* ------------------------------------------------------------------ *

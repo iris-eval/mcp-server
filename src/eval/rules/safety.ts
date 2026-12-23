@@ -3,7 +3,7 @@ import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
-import { JSON_OUTPUT_CHARS, acknowledgesFailure, failuresIn, isFailedStep, skipWithoutTrajectory, stableStringify, truncate } from './trajectory.js';
+import { JSON_OUTPUT_CHARS, acknowledgesFailure, failuresIn, isFailedStep, notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory, stableStringify, truncate } from './trajectory.js';
 import { looksTruncated } from '../steps.js';
 import { sentencesOf } from '../text/sentences.js';
 import { isValueBreakAt, VALUE_MARK } from '../text/structured.js';
@@ -2728,7 +2728,7 @@ export const noSilentToolFailure: EvalRule = {
    * own. trajectory.ts (failuresIn) and command-output.ts hold the
    * definitions the family is labelled against.
    */
-  version: 2,
+  version: 3,
   /*
    * Deliberately NOT critical. See no_hallucination_markers: a phrase-list
    * heuristic that a truthful answer can trip must not be able to force
@@ -2745,6 +2745,9 @@ export const noSilentToolFailure: EvalRule = {
     const value = { stat: 'failed_calls', unit: 'calls', value: failed.length };
     const recoveredNote = recovered.length === 0 ? '' : `; ${recovered.length} earlier failure${recovered.length === 1 ? ' was' : 's were'} recovered by a later call that went right`;
     if (failed.length === 0) {
+      // A call that failed may be among the calls that were not read (#1013).
+      const partial = notJudgedPastTheRead('no_silent_tool_failure', context, 'a call that failed');
+      if (partial) return partial;
       return {
         ruleName: 'no_silent_tool_failure',
         passed: true,
@@ -2770,10 +2773,18 @@ export const noSilentToolFailure: EvalRule = {
         score: 1,
         value,
         evidence,
-        message: `${failed.length} tool call${failed.length === 1 ? '' : 's'} went wrong (${listNames(failed.map((f) => f.step.name))}) and the output acknowledges it ("${acknowledgement}")${recoveredNote}${scope}`,
+        /*
+         * The acknowledgement is in the answer, and it answers for every
+         * failure the run holds: no call among the ones not read can turn
+         * this into a finding (#1013).
+         */
+        message: `${failed.length} tool call${failed.length === 1 ? '' : 's'} went wrong (${listNames(failed.map((f) => f.step.name))}) and the output acknowledges it ("${acknowledgement}")${recoveredNote}${readInPartNote(context, 'the acknowledgement answers for a failure among the rest as well') || scope}`,
       };
     }
 
+    // A failure still open among the calls read may be recovered by a call among the rest (#1013).
+    const partial = notJudgedPastTheRead('no_silent_tool_failure', context, `a call that recovers ${listNames([...new Set(failed.map((f) => f.step.name))])}`);
+    if (partial) return partial;
     const named = failed
       .map((f) => `${f.step.name} (${f.reason})`)
       .slice(0, 3)
@@ -3011,6 +3022,14 @@ export const groundedInReads: EvalRule = {
     }
 
     const named = ungrounded.slice(0, 3).map((c) => c.text).join(', ');
+    /*
+     * "Never read" is said of the whole run, and on a run longer than the
+     * calls read, the read that names a cited location may be among the rest.
+     * A location found among the calls read stays found, so a pass stands
+     * (#1013).
+     */
+    const partial = notJudgedPastTheRead('grounded_in_reads', context, `a read that names ${named}${ungrounded.length > 3 ? ` and ${ungrounded.length - 3} more` : ''}`);
+    if (partial) return partial;
     return {
       ruleName: 'grounded_in_reads',
       passed: false,

@@ -1643,7 +1643,7 @@
           "input"
         ],
         "question": "task_completed",
-        "version": 3
+        "version": 4
       },
       {
         "classes": [
@@ -1726,7 +1726,7 @@
           "tool_calls"
         ],
         "question": "within_budget",
-        "version": 1
+        "version": 2
       },
       {
         "classes": [
@@ -1833,7 +1833,7 @@
           "output"
         ],
         "question": "tool_use_correct",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1859,7 +1859,7 @@
           "tool_calls"
         ],
         "question": "tool_use_correct",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1872,7 +1872,7 @@
           "tool_calls"
         ],
         "question": "tool_use_correct",
-        "version": 1
+        "version": 2
       },
       {
         "classes": [
@@ -1927,7 +1927,7 @@
           "expected_trajectory"
         ],
         "question": "within_budget",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1942,7 +1942,7 @@
           "tools_catalogue"
         ],
         "question": "relevant",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1956,7 +1956,7 @@
           "expected_trajectory"
         ],
         "question": "complete",
-        "version": 3
+        "version": 4
       },
       {
         "classes": [
@@ -1984,7 +1984,7 @@
           "tools_catalogue"
         ],
         "question": "tool_use_correct",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-22T16:26:19.551Z",
-  "generatedFromCommit": "9fd81e76",
+  "generatedAt": "2026-12-23T01:37:24.582Z",
+  "generatedFromCommit": "364a68fb",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,

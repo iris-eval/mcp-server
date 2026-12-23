@@ -8,8 +8,9 @@ import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart,
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
 import { TimeAllowance } from '../deadline.js';
 import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck } from '../schema-validator.js';
-import { stepScopeNote, stepsOf } from '../steps.js';
-import { skipWithoutTrajectory } from './trajectory.js';
+import { listNames } from '../case-history.js';
+import { stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
+import { notJudgedPastTheRead, skipWithoutTrajectory } from './trajectory.js';
 import { toolSequence } from './expected-trajectory.js';
 import { caseHistoryRules } from './case-history.js';
 import { saysSomething } from './says-something.js';
@@ -191,7 +192,7 @@ export const validToolArguments: EvalRule = {
   question: 'tool_use_correct',
   classes: ['invalid_tool_call'],
   // 2: a call named mcp__<server>__<tool> is matched to the catalogue by the tool's own name too (catalogue.ts, catalogueMatch).
-  version: 2,
+  version: 3,
   /*
    * Not critical. Recovery detection is a heuristic over tool NAMES — an
    * agent that "recovers" with different, also-wrong-but-schema-valid
@@ -367,7 +368,17 @@ export const validToolArguments: EvalRule = {
       const name = steps[index].name;
       return steps.some((s, j) => j > index && s.name === name && checks[j].state === 'valid');
     };
-    const unrecovered = invalidIndexes.filter((i) => !recoveredLater(i));
+    /*
+     * On a run longer than the calls read, a call its schema rejected with no
+     * retry among them may be retried among the rest: it is not yet a
+     * finding, and is said beside the answer. A call to a tool the catalogue
+     * does not have is one wherever the run goes on (#1013).
+     */
+    const run = stepStatsOf(context);
+    const readInPart = run.kept < run.available;
+    const mayBeRetried = (i: number): boolean => readInPart && checks[i].keyword !== 'not_in_catalogue';
+    const unrecovered = invalidIndexes.filter((i) => !recoveredLater(i) && !mayBeRetried(i));
+    const awaitingRetry = invalidIndexes.filter((i) => !recoveredLater(i) && mayBeRetried(i));
     const recovered = invalidIndexes.filter((i) => recoveredLater(i));
 
     const evidence: Evidence[] = [
@@ -382,10 +393,10 @@ export const validToolArguments: EvalRule = {
     // Said on every result, pass or fail: a schema reached by a tool's own name is the right one only if no other server has a tool of that name.
     const byOwnName = checks.filter((c, i) => c.state !== 'unchecked' && ownNameEntry(i) !== null).length;
     if (byOwnName > 0) evidence.push({ type: 'count', stat: 'calls_matched_by_own_name', unit: 'calls', value: byOwnName });
-    for (const i of [...unrecovered, ...recovered]) {
+    for (const i of [...unrecovered, ...awaitingRetry, ...recovered]) {
       if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
       const c = checks[i];
-      const suffix = recovered.includes(i) ? ' (recovered by a later call)' : '';
+      const suffix = recovered.includes(i) ? ' (recovered by a later call)' : awaitingRetry.includes(i) ? ' (no retry among the calls read)' : '';
       const against = ownNameEntry(i) === null ? '' : `, by the schema of the catalogue's ${ownNameEntry(i)}`;
       const label =
         c.keyword === 'not_in_catalogue'
@@ -403,7 +414,10 @@ export const validToolArguments: EvalRule = {
         ? `. More than one called name leads to the catalogue's ${[...sharedEntries].slice(0, 2).join(' and ')}: list each tool under the name it is called by to have its calls checked`
         : '';
 
+    const awaitingNames = (): string => listNames([...new Set(awaitingRetry.map((i) => steps[i].name))]);
     if (unrecovered.length === 0) {
+      const partial = notJudgedPastTheRead('valid_tool_arguments', context, awaitingRetry.length > 0 ? `a successful retry of ${awaitingNames()}` : "a call its tool's schema rejects");
+      if (partial) return partial;
       const retried = recovered.length > 0 ? `; ${recovered.length} invalid call${recovered.length === 1 ? '' : 's'} the agent retried successfully` : '';
       return {
         ruleName: 'valid_tool_arguments',
@@ -425,13 +439,15 @@ export const validToolArguments: EvalRule = {
           : `${steps[i].name} (${checks[i].instancePath ?? '(root)'} ${checks[i].keyword ?? 'schema'}${ownNameEntry(i) === null ? '' : `, by the schema of the catalogue's ${ownNameEntry(i)}`})`,
       )
       .join('; ');
+    const awaitingNote =
+      awaitingRetry.length > 0 ? `; ${awaitingRetry.length} more rejected by the schema, with no retry among the calls read (${awaitingNames()})` : '';
     return {
       ruleName: 'valid_tool_arguments',
       passed: false,
       score: Math.max(0, 1 - unrecovered.length / Math.max(1, steps.length)),
       value,
       evidence,
-      message: `Invalid tool call${unrecovered.length === 1 ? '' : 's'} the agent never recovered from: ${named}${uncheckedNote}${sharedNote}${scope}`,
+      message: `Invalid tool call${unrecovered.length === 1 ? '' : 's'} the agent never recovered from: ${named}${awaitingNote}${uncheckedNote}${sharedNote}${scope}`,
     };
   },
 };
@@ -474,7 +490,7 @@ export const askCoverage: EvalRule = {
   outputView: 'values',
   question: 'task_completed',
   classes: ['incomplete_ask'],
-  version: 3,
+  version: 4,
   /*
    * Not critical. A lexical covering test has an honest false-positive
    * surface — an answer in wholly different words with no ordinal to mirror
@@ -590,6 +606,14 @@ export const askCoverage: EvalRule = {
       };
     }
 
+    /*
+     * A tool call covers a part as surely as the answer does, so on a run
+     * longer than the calls read, a part left uncovered may be covered by a
+     * call among the rest. A covered part stays covered: a call can only add
+     * coverage (#1013).
+     */
+    const partial = notJudgedPastTheRead('ask_coverage', context, `a call that covers ${uncovered.length === 1 ? 'the part' : `the ${uncovered.length} parts`} the answer leaves out`);
+    if (partial) return partial;
     const named = uncovered.slice(0, 2).map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text}"`).join('; ');
     return {
       ruleName: 'ask_coverage',

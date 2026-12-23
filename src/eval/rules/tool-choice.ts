@@ -32,7 +32,7 @@ import { catalogueIndex, catalogueMatch } from '../catalogue.js';
 import { stepScopeNote, stepsOf } from '../steps.js';
 import { contentTerms } from '../terms.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { skipWithoutTrajectory } from './trajectory.js';
+import { notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory } from './trajectory.js';
 
 export const DEFAULT_TOOL_CHOICE_MARGIN = 0.34;
 export const DEFAULT_TOOL_CHOICE_MIN_FIT = 0.5;
@@ -78,7 +78,7 @@ export const toolChoice: EvalRule = {
   question: 'relevant',
   classes: ['wrong_tool'],
   // 2: a call named mcp__<server>__<tool> counts as a call to its tool's entry (catalogue.ts, catalogueMatch).
-  version: 2,
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
       return { ruleName: 'tool_choice', passed: false, score: 0, message: 'No input provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.input not provided' };
@@ -149,7 +149,18 @@ export const toolChoice: EvalRule = {
     const margin = typeof context.customConfig?.tool_choice_margin === 'number' ? (context.customConfig.tool_choice_margin as number) : DEFAULT_TOOL_CHOICE_MARGIN;
     const minFit = typeof context.customConfig?.tool_choice_min_fit === 'number' ? (context.customConfig.tool_choice_min_fit as number) : DEFAULT_TOOL_CHOICE_MIN_FIT;
     const fired = best !== null && best.fit >= minFit && best.fit - calledFit >= margin;
-    const scope = stepScopeNote(context);
+    /*
+     * On a run longer than the calls read (#1013), a call among the rest can
+     * only add to the tools called: the fit of what was called can only rise,
+     * and the best tool not called can only fall. So a pass is the run's, and
+     * says why; a fire is not, because the call that fits may be among the
+     * rest.
+     */
+    if (fired) {
+      const partial = notJudgedPastTheRead('tool_choice', context, `a call to ${best!.tool.name}, or to another tool that fits the ask,`);
+      if (partial) return partial;
+    }
+    const scope = readInPartNote(context, 'a call among the rest adds to the tools called and takes none away') || stepScopeNote(context);
     // A call an engine built in code was handed with no name is in the list as nothing, as it always was.
     const calledList = calledAs.join(calledAs.some((c) => typeof c === 'string' && c.includes(', ')) ? '; ' : ', ');
     const evidence: Evidence[] = [
