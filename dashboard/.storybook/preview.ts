@@ -9,14 +9,22 @@ import type { Preview } from '@storybook/react-vite';
 import '../src/styles/tokens.css';
 
 const preview: Preview = {
+  // The starting values of the toolbar globals. Storybook reads the background
+  // list from parameters.backgrounds.options and the chosen one from the
+  // backgrounds global; it does not read `values` or `default`. Storybook 11
+  // seeds a toolbar global from initialGlobals only (not from a globalTypes
+  // `defaultValue`).
+  initialGlobals: {
+    theme: 'dark',
+    backgrounds: { value: 'dark' },
+  },
   parameters: {
     backgrounds: {
-      default: 'dark',
-      values: [
-        { name: 'dark', value: '#050508' },   // --bg-base
-        { name: 'raised', value: '#08080e' }, // --bg-raised
-        { name: 'surface', value: '#0d0d15' },
-      ],
+      options: {
+        dark: { name: 'dark', value: '#050508' },   // --bg-base
+        raised: { name: 'raised', value: '#08080e' }, // --bg-raised
+        surface: { name: 'surface', value: '#0d0d15' },
+      },
     },
     layout: 'padded',
     controls: {
@@ -30,7 +38,6 @@ const preview: Preview = {
     theme: {
       name: 'Theme',
       description: 'Brand theme',
-      defaultValue: 'dark',
       toolbar: {
         icon: 'circlehollow',
         items: ['dark', 'light'],
