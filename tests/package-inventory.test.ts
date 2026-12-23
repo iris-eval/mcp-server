@@ -192,7 +192,9 @@ describe('the workflows do what the classification says', () => {
   });
 
   it('no other workflow publishes a package to any registry', () => {
-    const publishers = workflows.filter((f) => /npm publish|pypa\/gh-action-pypi-publish|twine upload|yarn npm publish|pnpm publish/.test(read(`.github/workflows/${f}`)));
+    // A comment publishes nothing: the release rehearsal carries release.yml's comments, and leaves out the steps that publish.
+    const uncommented = (f: string): string => read(`.github/workflows/${f}`).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    const publishers = workflows.filter((f) => /npm publish|pypa\/gh-action-pypi-publish|twine upload|yarn npm publish|pnpm publish/.test(uncommented(f)));
     expect(publishers.sort()).toEqual(['publish-python.yml', 'release.yml']);
   });
 

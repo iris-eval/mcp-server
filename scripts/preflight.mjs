@@ -164,6 +164,15 @@ export const CI_ONLY = {
   'worker-exit.yml#worker-exit': 'worker threads started and ended thousands of times per OS and Node; 20 to 60 minutes a cell',
   'publish-python.yml#build': 'builds the Python sdist and wheel',
   'publish-python.yml#publish': 'publishes to PyPI on a tag; skipped on a pull request',
+  'release-rehearsal.yml#changes': "decides from the pull request's file list whether the release rehearsal runs; this prints the same answer from git, before the steps",
+  'release-rehearsal.yml#identity': "reads the last release from GitHub and its image's digest from GHCR, for the rehearsed jobs",
+  ...Object.fromEntries(
+    ['validate', 'build-npm', 'build-mcpb', 'publish-npm', 'build-packages', 'publish-packages', 'publish-docker', 'github-release', 'publish-registry', 'verify-release'].map((job) => [
+      `release-rehearsal.yml#${job}`,
+      `release.yml's ${job} job with nothing published; it needs a fresh runner, and its steps that read a release read the last one`,
+    ]),
+  ),
+  'release-rehearsal.yml#rehearsal': 'passes when every rehearsed job passed or was skipped',
 };
 
 function git(args) {
