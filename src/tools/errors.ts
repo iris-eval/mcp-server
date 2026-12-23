@@ -38,6 +38,7 @@ export const ERROR_CODE_CATALOGUE = [
   'IRIS_JUDGE_NOT_ENABLED',
   'IRIS_JUDGE_UNKNOWN_MODEL',
   'IRIS_BUDGET_EXCEEDED',
+  'IRIS_REQUEST_TIME_SPENT',
   'IRIS_PROVIDER_ERROR',
   'IRIS_JUDGE_FAILED',
   'IRIS_STORAGE_ERROR',
@@ -190,6 +191,20 @@ export function toIrisError(err: unknown): IrisError {
   if (name === 'InputTooDeepError') {
     return irisError('IRIS_INVALID_ARGUMENT', message, {
       recovery: ['Send the nested value flatter, or as text; a trace stored with a value this deep can be logged again without it.'],
+    });
+  }
+
+  // A deploy refused only because the request's time was spent before its checks were made (custom-rule-store.ts), by the calls sent with it in one POST or by a wait for the sandbox to start a match: nothing in the rule is at fault, so the recovery must not be to change it.
+  if (name === 'RequestTimeSpentError') {
+    return irisError('IRIS_REQUEST_TIME_SPENT', message, {
+      retryable: true,
+      recovery: [
+        // The host alone held it up: over stdio a deploy shares no request's time, and one sent over HTTP had time left.
+        (err as { hostTooBusy?: unknown }).hostTooBusy === true
+          ? 'The host was too busy to start the pattern matcher. Deploy it again.'
+          : "Send this deploy again in a request of its own. The time one request may spend on schemas and patterns was spent before this rule's checks could be made: by the checks of the calls sent with it in one POST, or waiting on a host too busy to start checking a pattern.",
+        'Nothing in the rule was found at fault, and nothing was deployed.',
+      ],
     });
   }
 

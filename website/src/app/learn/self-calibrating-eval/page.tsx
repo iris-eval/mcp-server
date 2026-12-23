@@ -65,7 +65,7 @@ export default function LearnSelfCalibratingEval(): React.ReactElement {
           A completeness threshold set at 0.7 might be perfect today — passing genuinely good outputs and catching bad ones. Three weeks later, the same threshold passes everything (because model quality improved) or fails everything (because input patterns shifted). The threshold didn&apos;t change. The world around it did. This is <Link href="/learn/eval-drift" className="text-iris-400 hover:text-iris-300">eval drift</Link> at the threshold level.
         </p>
         <CalloutBox variant="stat">
-          A 100% pass rate is not a sign of quality — it&apos;s a sign your thresholds need tightening. A 100% fail rate is not a sign of failure — it&apos;s a sign your thresholds need loosening. Both are calibration problems.
+          A 100% pass rate is not by itself a sign of quality: it can mean a threshold is too loose to fail anything. A 100% fail rate is not by itself a sign of failure: it can mean a threshold is too tight to pass anything. Either can be a calibration problem.
         </CalloutBox>
 
         <SectionHeading id="the-pattern" level={2}>The Pattern</SectionHeading>
@@ -92,7 +92,7 @@ export default function LearnSelfCalibratingEval(): React.ReactElement {
           Iris provides the scoring data that this pattern needs. Ask for a verdict on each run and the same rules judge them all, building the distribution data needed to see calibration issues. The dashboard&apos;s trend and drift views show pass rates over time — when a rule passes 100% of outputs, it&apos;s visible immediately.
         </p>
         <CalloutBox variant="definition">
-          <strong>What Iris does today, precisely.</strong> Iris does not monitor its own thresholds or recommend adjustments — the Detect and Recommend steps above are yours. Every rule threshold is a setting you choose (<code>eval.ruleThresholds</code> in <code>config.json</code>, documented in the API reference); the dashboard shows the pass rate over time so you can see when a threshold has stopped discriminating. The measured accuracy of each rule, with intervals, is on <Link href="/proof" className="text-iris-400 hover:text-iris-300">the proof page</Link>.
+          <strong>What Iris does today, precisely.</strong> Iris does part of Detect and none of Recommend. Once one agent has enough evaluations of a rule to set its baseline, a regression alarm marks the evaluation at which that rule&apos;s fail rate moved, and reports it without gating. It does not flag a rate that sits at 100% or 0%, and it proposes no threshold. Every rule threshold is a setting you choose (<code>eval.ruleThresholds</code> in <code>config.json</code>, documented in the API reference); the dashboard shows the pass rate over time so you can see when a threshold has stopped discriminating. The measured accuracy of each rule, with intervals, is on <Link href="/proof" className="text-iris-400 hover:text-iris-300">the proof page</Link>.
         </CalloutBox>
         <p className="mt-6 text-text-secondary"><Link href="/blog/self-calibrating-eval" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Self-Calibrating Eval &rarr;</Link></p>
 

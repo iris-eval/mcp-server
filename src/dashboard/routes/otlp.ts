@@ -34,6 +34,7 @@ import type { IngestEvalType } from '../../eval/ingest.js';
 import { logTraceInputShape } from '../../tools/log-trace.js';
 import { costFieldsOf } from '../../cost/trace-cost.js';
 import { newJudgeRequest } from '../../eval/llm-judge/budget.js';
+import { schemaTimeForRequest } from '../../eval/schema-validator.js';
 import { issuesText } from '../../utils/validation-errors.js';
 import { countElements, nestingDepth, tooDeepBody, tooManyElementsBody } from '../../utils/element-count.js';
 import { DEFAULT_MAX_INPUT_DEPTH, DEFAULT_MAX_INPUT_ELEMENTS, defaultConfig, protobufElementCeiling } from '../../config/defaults.js';
@@ -50,7 +51,7 @@ import { requestSizeLimitBytes } from '../../utils/size-limit.js';
  */
 export const MAX_OTLP_TRACES_PER_REQUEST = 2_000;
 
-/** Evaluate-on-ingest yields to the event loop this often, so one batch cannot starve other requests. */
+/** The batch yields to the event loop this often, so one batch cannot starve other requests. Each evaluation also waits for a turn of its own (deadline.ts, nextTurn). */
 const YIELD_EVERY = 50;
 
 export interface OtlpRouteOptions {
@@ -169,6 +170,8 @@ export function registerOtlpRoutes(router: Router, storage: IStorageAdapter, opt
      * calls, and each trace past that is scored lexically and says why.
      */
     const judgeRequest = newJudgeRequest();
+    // And one allowance for schemas: the batch's evaluations share the time one evaluation may spend on them (schema-validator.ts, schemaTimeForRequest).
+    const schemaTime = schemaTimeForRequest();
     for (const { trace, otelTraceId, lacked, evaluate: requested, evalType: requestedType } of accepted) {
       if (++done % YIELD_EVERY === 0) await new Promise((resolve) => setImmediate(resolve));
       const entry: Record<string, unknown> = {
@@ -199,6 +202,7 @@ export function registerOtlpRoutes(router: Router, storage: IStorageAdapter, opt
           dormant: options.customRuleStore ? dormantRulesFrom(options.customRuleStore.quarantined(tenantId)) : undefined,
           rulesChanged: options.customRuleStore?.changesSinceStart(tenantId),
           judgeRequest,
+          requestSchemaTime: schemaTime,
         });
         entry.evaluation = response;
       } else if (wanted && trace.output === undefined) {

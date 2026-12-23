@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Once a day on main's head: the run that adds the macOS cells which gate no
+  # merge (each matrix below says which). Each push to main runs the two macOS
+  # checks a merge needs, test (22, macOS) and Real clients (macos-latest). A
+  # pull request runs them when it changes code macOS can break in its own way
+  # (storage, platform and worker-thread code, startup, the CLI, the dashboard
+  # server, dependencies, CI or the test harness; the macos-gate job decides),
+  # and reports them skipped, which GitHub counts as passed, when it does not.
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
 
 # Top-level least-privilege default. Individual jobs override when they
 # need more (e.g., security-exposure declares contents:read; no job in
@@ -146,13 +156,52 @@ jobs:
       - run: npm ci
       - run: npm run typecheck:tests
 
+  # Whether this run needs the two required macOS checks, test (22, macOS)
+  # and Real clients (macos-latest). macOS runners are the scarce ones: in two
+  # days 188 macOS jobs were cancelled because no runner took them, while every
+  # pull request, docs and website included, waited on the two. Of 491 failed
+  # runs from 2026-04 to 2026-12-22, 10 had a macOS job fail and no other job
+  # fail, and those the change itself caused changed storage, worker-thread or
+  # startup code. scripts/ci/macos-gate.mjs reads the pull request's files
+  # from the API and answers `true` when one is a file macOS can break in its
+  # own way (the script lists them and says why), or on any other event, or
+  # when it cannot read the list whole; `false` when it read the list and
+  # found none. The two jobs run unless the answer is `false`, so a gate that
+  # failed, and gave no answer, runs them.
+  macos-gate:
+    name: Does this change run the macOS checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read   # the pull request's file list
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      # The commit under test: the platform rule reads each changed source and test file's text.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+      - name: The changed files, and whether one of them runs macOS
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: node scripts/ci/macos-gate.mjs
+
   test:
     # Branch protection requires "test (22)" and "test (24)" by name; the
-    # native cells carry those names, the built-in and macOS cells add theirs.
-    # "test (20)" is gone with Node 20 and must be removed from the required
-    # set, or it blocks every PR waiting for a check that can never report.
-    name: ${{ matrix.os == 'macos-latest' && format('test ({0}, macOS)', matrix.node-version) || (matrix.driver == 'native' && format('test ({0})', matrix.node-version) || format('test ({0}, {1})', matrix.node-version, matrix.driver)) }}
-    runs-on: ${{ matrix.os }}
+    # native cells carry those names, the built-in cells add theirs, and
+    # test (22, macOS) is the test-macos job below. "test (20)" is gone with
+    # Node 20 and must be removed from the required set, or it blocks every
+    # PR waiting for a check that cannot report.
+    name: ${{ matrix.driver == 'native' && format('test ({0})', matrix.node-version) || format('test ({0}, {1})', matrix.node-version, matrix.driver) }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       # One red cell must not cancel its siblings. Dependabot #308 sat open for
@@ -163,33 +212,62 @@ jobs:
       matrix:
         node-version: [22, 24]
         driver: [native]
-        os: [ubuntu-latest]
         # The storage driver seam: the whole suite once more on
         # Node's built-in SQLite, on both supported lines.
         include:
           - node-version: 22
             driver: node
-            os: ubuntu-latest
           - node-version: 24
             driver: node
-            os: ubuntu-latest
-          # The first macOS cell this repository has ever had: every other job
-          # runs on ubuntu, so the native SQLite addon has never been exercised
-          # on Apple Silicon at all. That is the platform where
-          # WiseLibs/better-sqlite3#1514 reports a crash on Node 20 and 22 —
-          # a crash a Linux-only matrix cannot see, and would ship.
-          - node-version: 22
-            driver: native
-            os: macos-latest
     env:
       IRIS_SQLITE_DRIVER: ${{ matrix.driver }}
+      NODE_LINE: ${{ matrix.node-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      # Coverage gate: enforces the ratchet floors in vitest.config.ts
+      # (a plain `npm test` run would leave the thresholds unenforced).
+      - run: npm run test:coverage
+
+  # The test job's steps on macOS, Node 22, the native driver. Until this
+  # cell, every job ran on ubuntu, so the native SQLite addon had not been
+  # exercised on Apple Silicon at all, the platform where
+  # WiseLibs/better-sqlite3#1514 reports a crash on Node 20 and 22, a crash a
+  # Linux matrix cannot see, and would ship.
+  #
+  # A required check, run on a pull request when macos-gate does not answer
+  # `false`, and on every other run. It is a job of its own, not a cell of the
+  # test matrix: a matrix job that is skipped reports its name unexpanded,
+  # matrix expression and all, so the required name does not report and the
+  # merge waits on it, while a skipped job with a literal name reports that
+  # name, which GitHub counts as passed. `!cancelled()` runs it when the gate
+  # failed. Its steps are the test job's, line for line, and its env sets
+  # what that job's matrix sets (tests/macos-gate.test.ts holds them equal).
+  test-macos:
+    name: test (22, macOS)
+    needs: [macos-gate]
+    if: ${{ !cancelled() && needs.macos-gate.outputs.macos != 'false' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      IRIS_SQLITE_DRIVER: native
+      NODE_LINE: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
@@ -215,9 +293,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         driver: [native, node]
         node-version: ['22.13.0', 24]
         exclude:
@@ -305,9 +384,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: [22, 24]
         exclude:
           # The node-gyp that ships with Node 22's npm 10 cannot identify the
@@ -452,9 +532,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -583,11 +664,82 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Real clients (macos-latest) is the real-clients-macos job below.
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      # The test runner only: the server under test is the tarball.
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: real-clients-tarball
+          path: ${{ runner.temp }}/pack
+      - name: Install the tarball into an empty project
+        run: |  # zizmor: ignore[adhoc-packages] the tarball this run packed, installed as a user installs it
+          tarball="$(cd "$RUNNER_TEMP/pack" && ls -- *.tgz)"
+          mkdir -p "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP/pack/$tarball"
+          ./node_modules/.bin/iris-eval --version
+      # Exact versions, from a committed lockfile: tests/real-clients/clients
+      # pins each client and its whole tree by integrity hash, and `npm ci`
+      # installs exactly that on every OS. A client release that changes
+      # what it reads is found by bumping one there (Dependabot proposes
+      # it), not by a red run.
+      - name: Install the clients from their lockfile
+        run: |
+          cd tests/real-clients/clients
+          npm ci --no-audit --no-fund
+          bin="$PWD/node_modules/.bin"
+          # Windows runners: a native path, so cmd.exe (which the tests spawn through for .cmd shims) resolves it.
+          if command -v cygpath > /dev/null; then bin="$(cygpath -w "$bin")"; fi
+          echo "$bin" >> "$GITHUB_PATH"
+          ./node_modules/.bin/claude --version
+          ./node_modules/.bin/gemini --version
+      - name: The clients connect to the server install wrote
+        env:
+          IRIS_REAL_CLIENTS: '1'
+          IRIS_REAL_CLIENTS_PROJECT: ${{ runner.temp }}/project
+        run: npx vitest run --config tests/real-clients/vitest.config.ts
+
+  # The real-clients job on macOS: Claude Code and Gemini CLI read their
+  # config from a path of their own on each OS, and the installer writes it
+  # there. A required check, gated as test-macos is and for the same reasons:
+  # run on a pull request when macos-gate does not answer `false`, and on
+  # every other run; a job of its own so that a skip reports its literal name.
+  # `!cancelled()` runs it when the pack job failed too, and its first step
+  # then fails it: skipped, it would read as passed with nothing tested. The
+  # steps after that one are the real-clients job's, line for line
+  # (tests/macos-gate.test.ts holds them equal).
+  real-clients-macos:
+    name: Real clients (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    needs: [macos-gate, real-clients-pack]
+    if: ${{ !cancelled() && needs.macos-gate.outputs.macos != 'false' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The tarball under test was packed
+        env:
+          PACK: ${{ needs.real-clients-pack.result }}
+        run: |
+          if [ "$PACK" != "success" ]; then
+            echo "::error::real-clients-pack ended '$PACK', so there is no tarball to test; this check fails rather than pass untested"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -685,9 +837,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: ['22.13.0', 24]
     defaults:
       run:
@@ -751,9 +904,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Windows, and every push to main runs both.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Windows, and the daily run on
+        # main's head runs both.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-latest","windows-latest"]' || '["windows-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -1187,8 +1341,9 @@ jobs:
   # installed for WebKit, so there is no apt step here.
   e2e-webkit:
     name: e2e (webkit, macOS)
-    # Not a required check, and macOS runners are scarce: every push to main runs it.
-    if: github.event_name != 'pull_request'
+    # Not a required check, and macOS runners are scarce: the daily run on main's
+    # head runs it.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     # The same bound as e2e, for the same reason: a cache miss downloads the
     # browser from Playwright's server.
@@ -1512,9 +1667,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and this job does not gate a merge: on a pull
-        # request it runs on Linux and Windows, and every push to main runs all three.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # macOS runners are scarce and this job does not gate a merge: a pull
+        # request and each push to main run it on Linux and Windows, and the daily
+        # run on main's head runs all three.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node-version: [22, 24]
     defaults:
       run:

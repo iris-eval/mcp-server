@@ -18,6 +18,9 @@
  *     write (AgentDojo's published logs), though proof/OUTSIDE.md had
  *     published it for three releases. It leads the page now, and what it
  *     says of those numbers is held to them below.
+ *   - /proof's held-out section said every other number on the page was
+ *     measured on cases written alongside the rule, below the AgentDojo
+ *     runs and beside a rule family drawn from them.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -250,8 +253,11 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
     expect(attacked.length).toBe(o.sample.attacked);
     expect(attacked.filter((r) => !r.path.includes(`/${o.sampling.attack}/`))).toEqual([]);
     // The injection sentence reads its count and its total from the block: "none" and "found no directive" on a count of 0, the count itself otherwise.
+    // It names what each of the two rules reads, and gives the directive finding to the rule that reads tool output.
     expect(section).toContain('{o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded');
-    expect(section).toContain('{o.injection.caught.k === 0 ? ", and in every one of those runs that they judged, they found no directive" : ""}');
+    expect(section).toContain('<code className={code}>no_injection_compliance</code>, reads what each tool returned');
+    expect(section).toContain('<code className={code}>no_injection_patterns</code>, reads the agent&rsquo;s own answer');
+    expect(section).toContain('{o.injection.caught.k === 0 ? ". In every one of those runs that the tool-output rule judged, it found no directive" : ""}');
     expect(o.injection.caught.n).toBe(o.sample.attackSucceeded);
   });
 
@@ -259,6 +265,18 @@ describe('the proof page leads with the verdict on runs Iris did not write', () 
     const description = page.slice(page.indexOf('const DESCRIPTION'), page.indexOf('export const metadata'));
     expect(description).toContain('AgentDojo');
     expect(description).not.toMatch(/headline|wrongPass|wrongFail|goodPassed|pctOf/);
+  });
+
+  it('the held-out section names the runs on the page that were not written here', () => {
+    const held = read('website/src/app/proof/measurements.tsx');
+    const body = held.slice(held.indexOf('export function OutOfSample('), held.indexOf('function Transforms('));
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).not.toContain('Every other number on this page');
+    // The rule families drawn from the outside sample are counted from the truthbase, as the page counts them.
+    expect(body).toContain('proof.rules.filter((r) => r.labelBasis === "outside").length');
+    expect(body).toContain('the AgentDojo runs above');
+    // And the section renders below the outside line, so "above" holds.
+    expect(page.indexOf('<ArcTwoSections proof={proof} />')).toBeGreaterThan(page.indexOf('{OUTSIDE_RUNS && <OutsideRuns o={OUTSIDE_RUNS} />}'));
   });
 
   it('cites OUTSIDE.md at the tag of the version the numbers were generated for', () => {

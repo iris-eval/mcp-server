@@ -183,7 +183,9 @@ export interface IrisConfig {
      * Whether a threshold IRIS ships decides the verdict, or only advises.
      * A default is our guess about a deployment we have never seen; a
      * threshold you set is your decision. A policy with no number in it —
-     * "the output is empty" — gates either way.
+     * "the output is empty" — gates either way. It is about Iris's numbers
+     * alone: a custom rule is decided by its severity, and a plugin's policy
+     * gates, whatever this says (composer rules 4, #1057).
      */
     defaultsGate?: boolean;
     /** Check tool-call arguments against the catalogue's schemas. See defaults.ts. */
@@ -252,6 +254,14 @@ export interface IrisConfig {
     days: number;
     /** How often the sweep re-runs after boot, in hours; 0 disables the timer (the boot sweep still runs). Default 24. */
     sweepIntervalHours: number;
+    /**
+     * After a sweep that deleted rows, rewrite the database file from the
+     * rows it keeps (VACUUM), so no copy of a deleted row is left in it or
+     * in its write-ahead log (#758). Default true.
+     */
+    rewriteAfterSweep: boolean;
+    /** The largest database file, in MB (1,048,576 bytes), rewritten after a sweep; a larger one is left as it is, and the sweep says so. */
+    rewriteMaxMB: number;
   };
   security: {
     /** The primary key, in plaintext (IRIS_API_KEY / --api-key). Its id is `primary`. */

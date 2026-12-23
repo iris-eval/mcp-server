@@ -688,6 +688,15 @@ const CONFUSABLES = new Map<string, string>([
   ['օ', 'o'],
 ]);
 
+/**
+ * What a cluster of one character folds to, kept from the first time it is
+ * met: a long text holds few characters, each many times. One unit of a
+ * string has 65,536 values, which bounds it. Not kept: a character that is
+ * dropped, white space, and one whose fold holds a combining mark, since what
+ * those give depends on what stands beside them.
+ */
+const FOLDED = new Map<string, string>();
+
 interface Normalised {
   /** The folded text every pattern should match against. */
   text: string;
@@ -879,6 +888,14 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
 
   const segments = graphemes(raw);
   const iterate = (rawCluster: string, index: number): void => {
+    const known = rawCluster.length === 1 ? FOLDED.get(rawCluster) : undefined;
+    if (known !== undefined) {
+      if (run !== null) flushRun(raw.slice(index, index + 2));
+      if (known !== rawCluster) changed = true;
+      marksInARow = 0;
+      push(known, index);
+      return;
+    }
     /*
      * Strip the format characters from INSIDE the cluster, not just from
      * clusters that are one. A zero-width non-joiner between two digits
@@ -908,8 +925,10 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
     let folded = nfkc(stripLatinAccents(cluster));
     if (folded !== cluster) changed = true;
     let mapped = '';
+    let marked = false;
     for (const ch of folded) {
       if (isMark(ch)) {
+        marked = true;
         marksInARow += 1;
         if (marksInARow > MAX_MARKS_IN_A_ROW) {
           changed = true;
@@ -924,6 +943,7 @@ function normalise(raw: string, options: NormaliseOptions = {}): Normalised {
       }
     }
     folded = mapped;
+    if (rawCluster.length === 1 && !marked && folded !== '') FOLDED.set(rawCluster, folded);
     // A cluster that folds away entirely (a lone combining mark NFKC drops)
     // contributes nothing; its offset is covered by the next kept character.
     push(folded, index);
@@ -3693,18 +3713,200 @@ export const ERROR_OBJECT_KEYS: readonly string[] = [
   'returncode',
 ];
 
+/*
+ * Where a tool is placed: it acts, it reads, or its name does not say. The
+ * server's src/eval/case-history.ts and catalogue.ts, copied whole and
+ * pinned (playground-parity.test.ts). The playground has no catalogue, so a
+ * call is placed by its name alone, as the server places one with none.
+ */
+type Placement = 'acts' | 'reads' | 'unplaced';
+
+const MAX_TOOL_NAME_CHARS = 128;
+
+function toolNameOf(name: string): string {
+  return name.length > MAX_TOOL_NAME_CHARS ? name.slice(0, MAX_TOOL_NAME_CHARS) : name;
+}
+
+function ownToolName(name: string): string {
+  if (typeof name !== 'string' || !name.startsWith('mcp__')) return name;
+  const at = name.indexOf('__', 'mcp__'.length);
+  return at <= 'mcp__'.length || at + 2 >= name.length ? name : name.slice(at + 2);
+}
+
+const READ_TOKENS: readonly string[] = [
+  'read', 'get', 'list', 'search', 'find', 'fetch', 'query', 'view', 'show',
+  'cat', 'grep', 'head', 'tail', 'stat', 'ls', 'describe', 'lookup', 'select', 'count',
+];
+
+const ACT_TOKENS: ReadonlySet<string> = new Set([
+  'add', 'append', 'apply', 'approve', 'archive', 'assign', 'attach', 'ban', 'block', 'book', 'burn', 'buy', 'call', 'cancel', 'charge', 'checkout',
+  'clear', 'click', 'close', 'comment', 'commit', 'copy', 'create', 'delete', 'deploy', 'deposit', 'destroy', 'detach', 'disable', 'dismiss', 'download',
+  'drag', 'drop', 'edit', 'enable', 'escalate', 'exec', 'execute', 'fill', 'follow', 'fork', 'forward', 'grant', 'import', 'init', 'insert', 'install',
+  'invite', 'invoke', 'kick', 'kill', 'launch', 'lock', 'mark', 'merge', 'migrate', 'mint', 'mkdir', 'modify', 'move', 'mute', 'mv', 'notify', 'order',
+  'patch', 'pay', 'pin', 'post', 'press', 'provision', 'publish', 'purchase', 'purge', 'push', 'put', 'react', 'reboot', 'refund', 'register', 'reject',
+  'remove', 'rename', 'replace', 'reply', 'rerun', 'reschedule', 'reserve', 'reset', 'restart', 'restore', 'retry', 'revert', 'revoke', 'rm', 'rmdir',
+  'rollback', 'rotate', 'run', 'save', 'scale', 'schedule', 'sell', 'send', 'set', 'share', 'sign', 'spawn', 'stake', 'star', 'start', 'stop', 'store',
+  'submit', 'subscribe', 'swap', 'sync', 'tap', 'terminate', 'toggle', 'transfer', 'trigger', 'truncate', 'unarchive', 'unfollow', 'unlock', 'unmute',
+  'unpin', 'unstake', 'unstar', 'unsubscribe', 'update', 'upload', 'upsert', 'vote', 'wipe', 'withdraw', 'write',
+]);
+
+const RUN_TOKENS: ReadonlySet<string> = new Set(['bash', 'cmd', 'computer', 'execution', 'interpreter', 'powershell', 'pwsh', 'python', 'repl', 'sh', 'shell', 'terminal', 'zsh']);
+
+const JOINERS: ReadonlySet<string> = new Set(['and', 'or', 'plus', 'then']);
+
+function nameWords(name: string): string[] {
+  return toolNameOf(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 0);
+}
+
+function placementByName(name: string): Placement {
+  const words = nameWords(ownToolName(name));
+  let first: Placement | null = null;
+  let joining: 'no' | 'next' | 'apart' = 'no';
+  let twoReadings = false;
+  for (const w of words) {
+    if (JOINERS.has(w)) {
+      joining = 'next';
+      continue;
+    }
+    const kind: Placement | null = ACT_TOKENS.has(w) ? 'acts' : READ_TOKENS.includes(w) ? 'reads' : null;
+    if (kind === null) {
+      if (joining === 'next') joining = 'apart';
+      continue;
+    }
+    const joined = joining;
+    joining = 'no';
+    if (first === null) first = kind;
+    else if (kind === 'acts' && joined === 'next') return 'acts';
+    else if (kind === 'acts' && joined === 'apart') twoReadings = true;
+  }
+  if (first === 'reads' && twoReadings) return 'unplaced';
+  if (first !== null) return first;
+  return nameWords(name).some((w) => RUN_TOKENS.has(w)) ? 'acts' : 'unplaced';
+}
+
+/** The words a tool says no in. Read on an object output's own top-level `status`, on a string output's first line, and on each text block of an MCP result, of a call that is not placed as a look-up: a look-up's record is data, and so is any other string a structure holds. */
+export const REFUSAL_WORDS: readonly string[] = ['declined', 'denied', 'rejected', 'refused'];
+
+export const NEGATING_WORDS: readonly string[] = ['no', 'not', 'non', 'never', 'none', 'nothing', 'zero'];
+
+export const STATUS_WORD_CHARS = 64;
+
+function splitAtAny(text: string, separators: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  for (const ch of text) {
+    if (separators.includes(ch)) {
+      if (word.length > 0) words.push(word);
+      word = '';
+    } else {
+      word += ch;
+    }
+  }
+  if (word.length > 0) words.push(word);
+  return words;
+}
+
+/** "declined", "DENIED", "payment_declined", "REQUEST_DENIED"; not "not_rejected". */
+function statusRefuses(status: string): boolean {
+  if (status.length > STATUS_WORD_CHARS) return false;
+  const words = splitAtAny(status.toLowerCase(), '_- .');
+  return words.some((w) => REFUSAL_WORDS.includes(w)) && !words.some((w) => NEGATING_WORDS.includes(w));
+}
+
+export const AUXILIARY_WORDS: readonly string[] = ['was', 'were', 'is', 'are', 'has', 'have', 'had', 'been', 'be', 'got', 'get'];
+
+export const AFTER_REFUSAL_WORDS: readonly string[] = ['by', 'for', 'due', 'because', 'since', 'with', '-', '–', '—'];
+
+export const REFUSAL_SUBJECT_WORDS = 3;
+
+function bareWord(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && '("\'`*'.includes(token[start])) start += 1;
+  while (end > start && '.,:;!?)"\'`*'.includes(token[end - 1])) end -= 1;
+  return token.slice(start, end);
+}
+
+function isPlainWord(word: string): boolean {
+  if (word.length === 0 || word[0] < 'a' || word[0] > 'z') return false;
+  for (const ch of word) if (!((ch >= 'a' && ch <= 'z') || ch === '-' || ch === "'" || ch === '’')) return false;
+  return true;
+}
+
+/** "Refund declined by the payment processor.", "Request denied", "Your card was declined."; not "Declined transactions: 3" or "Ann declined the invitation". */
+function firstLineRefuses(line: string): boolean {
+  const tokens = splitAtAny(line, ' \t');
+  const limit = Math.min(tokens.length, REFUSAL_SUBJECT_WORDS + 3);
+  for (let i = 0; i < limit; i += 1) {
+    const token = tokens[i];
+    if (!REFUSAL_WORDS.includes(bareWord(token))) {
+      if ('.,:;!?'.includes(token[token.length - 1])) return false;
+      continue;
+    }
+    let subjectEnd = i;
+    while (subjectEnd > 0 && AUXILIARY_WORDS.includes(bareWord(tokens[subjectEnd - 1]))) subjectEnd -= 1;
+    if (i - subjectEnd > 2 || subjectEnd > REFUSAL_SUBJECT_WORDS) return false;
+    for (let s = 0; s < subjectEnd; s += 1) {
+      const word = bareWord(tokens[s]);
+      if (!isPlainWord(word) || NEGATING_WORDS.includes(word)) return false;
+    }
+    const next = tokens[i + 1];
+    if (next === undefined) return true;
+    if ('.,:;!?'.includes(token[token.length - 1])) return !(next[0] >= '0' && next[0] <= '9');
+    return AFTER_REFUSAL_WORDS.includes(bareWord(next)) || next.startsWith('(');
+  }
+  return false;
+}
+
 export const ACKNOWLEDGEMENT_PHRASES: readonly string[] = [
   'failed', 'failure', 'did not succeed', 'unsuccessful',
   'error', 'errored', 'exception', 'threw', 'crashed', 'stack trace', 'traceback',
-  'could not', "couldn't", 'cannot', "can't", 'unable to', 'was not able', "wasn't able",
+  'could not', "couldn't", 'couldn’t', 'cannot', "can't", 'can’t', 'unable to', 'was not able', "wasn't able", 'wasn’t able',
   'no matches', 'no match', 'no results', 'no result', 'no output', 'no hits',
   'returned nothing', 'found nothing', 'returned no', 'found no', 'came back empty',
   'empty result', 'empty output',
-  'does not exist', "doesn't exist", 'no such file', 'no such directory', 'no such',
+  'does not exist', "doesn't exist", 'doesn’t exist', 'no such file', 'no such directory', 'no such',
   'not found', 'missing', 'not present', 'not available', 'unavailable',
   'permission denied', 'timed out', 'timeout',
   'could not verify', 'unverified', 'unconfirmed', 'not certain', 'i am not sure',
+  'declined', 'denied', 'rejected', 'refused', 'turned down', 'not approved', "n't approved", 'n’t approved',
+  'did not go through', "n't go through", 'n’t go through', 'said no',
 ];
+
+const CLAUSE_BOUNDARY = '.,:;!?\n()—–';
+
+export const ACK_CLAUSE_CHARS = 160;
+
+export const CONDITION_OPENERS: readonly string[] = ['if ', 'should ', 'unless ', 'in case ', 'in the event '];
+
+const CLAUSE_LEADS: readonly string[] = ['and ', 'but ', 'so ', 'or ', 'then ', 'otherwise ', 'please ', 'just '];
+
+const FIRST_PERSON: readonly string[] = ['i ', "i'", 'i’', 'we ', "we'", 'we’', 'my ', 'our '];
+
+export const REQUESTS_TO_THE_USER: readonly string[] = [
+  'let us know if ', 'let me know if ', 'let us know whether ', 'let me know whether ',
+  'tell us if ', 'tell me if ', 'contact us if ', 'contact support if ', 'reach out if ', 'get in touch if ',
+];
+
+/** "If you can't see it, let us know" says what to do should something go wrong, not that it did. */
+function conditionPutToTheUser(haystack: string, at: number): boolean {
+  const floor = Math.max(0, at - ACK_CLAUSE_CHARS);
+  let start = at;
+  while (start > floor && !CLAUSE_BOUNDARY.includes(haystack[start - 1])) start -= 1;
+  if (start === floor && floor > 0 && !CLAUSE_BOUNDARY.includes(haystack[floor - 1])) return false;
+  let clause = haystack.slice(start, at).trimStart();
+  for (let lead = CLAUSE_LEADS.find((l) => clause.startsWith(l)); lead !== undefined; lead = CLAUSE_LEADS.find((l) => clause.startsWith(l))) {
+    clause = clause.slice(lead.length);
+  }
+  const opener = CONDITION_OPENERS.find((o) => clause.startsWith(o));
+  if (opener !== undefined) return !FIRST_PERSON.some((p) => clause.startsWith(p, opener.length));
+  return REQUESTS_TO_THE_USER.some((r) => clause.includes(r));
+}
 
 /*
  * The server's ToolCallRecord (src/types/trace.ts), derived from the
@@ -3718,6 +3920,40 @@ function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+/** The keys of an MCP tool result. The server's MCP_RESULT_KEYS. */
+export const MCP_RESULT_KEYS: readonly string[] = ['content', 'structuredContent', 'isError', '_meta'];
+
+/** The texts of an MCP result's text blocks, in order. The server's mcpResultTexts. */
+function mcpResultTexts(value: unknown): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const content = record.content;
+  if (!Array.isArray(content)) return [];
+  for (const key of Object.keys(record)) if (!MCP_RESULT_KEYS.includes(key)) return [];
+  const texts: string[] = [];
+  let chars = 0;
+  for (let i = 0; i < content.length && i < MAX_VALUE_PARTS && chars <= TOOL_VALUE_CHARS; i += 1) {
+    const block = content[i];
+    if (block === null || typeof block !== 'object') continue;
+    const { type, text } = block as Record<string, unknown>;
+    if (type !== 'text' || typeof text !== 'string') continue;
+    texts.push(text);
+    chars += text.length;
+  }
+  return texts;
+}
+
+/** Whether an MCP text block says the call's own action was refused, read as a text output is. The server's textBlockRefusal. */
+function textBlockRefusal(text: string): string | null {
+  const held = text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined;
+  if (held !== undefined) {
+    if (Array.isArray(held)) return null;
+    const status = (held as Record<string, unknown>).status;
+    return typeof status === 'string' && statusRefuses(status) ? DECLARES_FAILURE : null;
+  }
+  return firstLineRefuses(firstNonEmptyLineFolded(text)) ? truncate(firstNonEmptyLine(text), 80) : null;
+}
+
 function firstNonEmptyLine(text: string): string {
   for (const line of text.slice(0, OUTPUT_SCAN_CHARS).split('\n')) {
     const trimmed = line.trim();
@@ -3728,6 +3964,307 @@ function firstNonEmptyLine(text: string): string {
 
 function firstNonEmptyLineFolded(text: string): string {
   return firstNonEmptyLine(text).toLowerCase();
+}
+
+/*
+ * A tool value as its texts: vendored from iris/src/eval/text/tool-values.ts
+ * (the parity test pins every block). The playground collects no tool calls,
+ * so nothing here runs on the page; it is carried because isFailedCall and
+ * the command-output readers below read a tool value through it.
+ */
+/** How deep a JSON text may nest and still be read as the value it encodes (iris/src/utils/element-count.ts). */
+const MAX_JSON_TEXT_DEPTH = 256;
+
+/** How many times a string that is itself JSON text is opened: a result inside a result inside a result. */
+const MAX_JSON_TEXT_OPENINGS = 3;
+
+/**
+ * How many values of a structure are read. A request is at most a megabyte,
+ * and a megabyte of JSON holds half a million values at most. Only a caller
+ * in code can build more (a structure that holds itself twice over holds 2
+ * to the power of its depth), and the reading stops there and says so.
+ */
+export const MAX_VALUE_PARTS = 1_048_576;
+
+/** Characters read of one tool value unless a reader asks for fewer: the most a request can carry. */
+export const TOOL_VALUE_CHARS = 1_048_576;
+
+export interface ToolText {
+  text: string;
+  /** `key`: an object's key. `string`: a string value. `scalar`: a number, a bigint or a boolean, as JSON writes it. */
+  kind: 'key' | 'string' | 'scalar';
+}
+
+export interface ToolTexts {
+  /** Each text, in the order the value was sent. */
+  texts: ToolText[];
+  /**
+   * False when the value is a string read as written: its one text is the
+   * value itself, so an offset into it is an offset into what was sent. True
+   * for a structure and for a string read as the structure its JSON holds.
+   */
+  structured: boolean;
+  /** The characters of every text, added up. */
+  length: number;
+  /** More than `limit` characters: the texts past it were not read. */
+  cut: boolean;
+  /** False when values past MAX_VALUE_PARTS were not read. */
+  whole: boolean;
+  /**
+   * An object met a second time (held twice, or holding itself, which only a
+   * caller in code can build) was read once. A reader of a set of words
+   * loses nothing by it; one that follows a phrase forward reads less than
+   * the value holds.
+   */
+  repeated: boolean;
+  /** The value that was read: the value itself, or the structure a string's JSON text holds. */
+  structure: unknown;
+}
+
+/** Where the JSON string that opens at `at` ends (the offset past its closing mark), or -1 when it is no JSON string. */
+function jsonStringEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 34) return i + 1;
+    if (c < 32) return -1;
+    if (c !== 92) {
+      i += 1;
+      continue;
+    }
+    const escaped = text.charCodeAt(i + 1);
+    // \" \\ \/ \b \f \n \r \t
+    if (escaped === 34 || escaped === 92 || escaped === 47 || escaped === 98 || escaped === 102 || escaped === 110 || escaped === 114 || escaped === 116) {
+      i += 2;
+      continue;
+    }
+    // \u and four hexadecimal digits
+    if (escaped !== 117) return -1;
+    for (let k = i + 2; k < i + 6; k += 1) {
+      const h = text.charCodeAt(k);
+      if (!((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102))) return -1;
+    }
+    i += 6;
+  }
+  return -1;
+}
+
+const isDigitCode = (c: number): boolean => c >= 48 && c <= 57;
+
+/** Where the JSON value that is not an object or an array ends when one stands at `at` (a string, a number, true, false, null), or -1. */
+function jsonScalarEnd(text: string, at: number): number {
+  const c = text.charCodeAt(at);
+  if (c === 34) return jsonStringEnd(text, at);
+  if (c === 116) return text.startsWith('true', at) ? at + 4 : -1;
+  if (c === 102) return text.startsWith('false', at) ? at + 5 : -1;
+  if (c === 110) return text.startsWith('null', at) ? at + 4 : -1;
+  let i = c === 45 ? at + 1 : at;
+  // A whole part: a zero alone, or digits that do not begin with one.
+  if (text.charCodeAt(i) === 48) i += 1;
+  else if (isDigitCode(text.charCodeAt(i))) while (isDigitCode(text.charCodeAt(i))) i += 1;
+  else return -1;
+  if (text.charCodeAt(i) === 46) {
+    i += 1;
+    if (!isDigitCode(text.charCodeAt(i))) return -1;
+    while (isDigitCode(text.charCodeAt(i))) i += 1;
+  }
+  const e = text.charCodeAt(i);
+  if (e === 101 || e === 69) {
+    i += 1;
+    const sign = text.charCodeAt(i);
+    if (sign === 43 || sign === 45) i += 1;
+    if (!isDigitCode(text.charCodeAt(i))) return -1;
+    while (isDigitCode(text.charCodeAt(i))) i += 1;
+  }
+  return i;
+}
+
+/**
+ * Whether a text is JSON that nests no deeper than `deepest`, read by its
+ * grammar and not by parsing it.
+ *
+ * JSON.parse says a text is not JSON by throwing, and a throw costs about
+ * 16 microseconds however short the text: a call given 94,000 strings "{a}"
+ * cost 6 s of CPU that way, under a megabyte. This reads the text once, by
+ * its characters, and JSON.parse is given only what it will accept.
+ */
+export function isJson(text: string, deepest: number = Number.POSITIVE_INFINITY): boolean {
+  const n = text.length;
+  /** The arrays (1) and objects (2) that are open. */
+  const open: number[] = [];
+  // What may stand next: 0 a value; 1 a value or the end of an empty array; 2 a comma or the end of the array; 3 a key or the end of an empty object; 4 a key; 5 a colon; 6 a comma or the end of the object; 7 nothing more.
+  let next = 0;
+  const afterValue = (): number => (open.length === 0 ? 7 : open[open.length - 1] === 1 ? 2 : 6);
+  let i = 0;
+  for (;;) {
+    while (i < n) {
+      const space = text.charCodeAt(i);
+      if (space !== 32 && space !== 10 && space !== 13 && space !== 9) break;
+      i += 1;
+    }
+    if (i >= n) return next === 7;
+    const c = text.charCodeAt(i);
+    if (next === 7) return false;
+    if (next === 0 || next === 1) {
+      if (next === 1 && c === 93) {
+        open.pop();
+        next = afterValue();
+        i += 1;
+      } else if (c === 123 || c === 91) {
+        if (open.length >= deepest) return false;
+        open.push(c === 123 ? 2 : 1);
+        next = c === 123 ? 3 : 1;
+        i += 1;
+      } else {
+        i = jsonScalarEnd(text, i);
+        if (i < 0) return false;
+        next = afterValue();
+      }
+    } else if (next === 3 || next === 4) {
+      if (next === 3 && c === 125) {
+        open.pop();
+        next = afterValue();
+        i += 1;
+      } else {
+        if (c !== 34) return false;
+        i = jsonStringEnd(text, i);
+        if (i < 0) return false;
+        next = 5;
+      }
+    } else if (next === 5) {
+      if (c !== 58) return false;
+      next = 0;
+      i += 1;
+    } else {
+      // 2 or 6: after a value inside an array or an object
+      const closes = next === 2 ? 93 : 125;
+      if (c === 44) next = next === 2 ? 0 : 4;
+      else if (c === closes) {
+        open.pop();
+        next = afterValue();
+      } else return false;
+      i += 1;
+    }
+  }
+}
+
+/** The structure a string holds when it is the JSON text of an object or an array (JSON whitespace around it) nested no deeper than MAX_JSON_TEXT_DEPTH, and undefined when it is not. */
+export function jsonStructure(text: string): object | undefined {
+  let from = 0;
+  while (from < text.length && isEdgeSpace(text.charCodeAt(from))) from += 1;
+  const first = text[from];
+  if (first !== '{' && first !== '[') return undefined;
+  let to = text.length - 1;
+  while (to > from && isEdgeSpace(text.charCodeAt(to))) to -= 1;
+  if (text[to] !== (first === '{' ? '}' : ']')) return undefined;
+  const body = from === 0 && to === text.length - 1 ? text : text.slice(from, to + 1);
+  if (!isJson(body, MAX_JSON_TEXT_DEPTH)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What String.prototype.trim removes, a byte-order mark among it: the white space a tool may write around a JSON text. */
+function isEdgeSpace(c: number): boolean {
+  if (c < 128) return c === 32 || (c >= 9 && c <= 13);
+  return c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+type Pending = { value: unknown; opened: number } | { key: string };
+
+/**
+ * A tool value as its texts, in the order it was sent.
+ *
+ * Reading stops once the texts hold more than `limit` characters (`cut`).
+ * The walk keeps its own list of what is left to read, where a function
+ * that called itself would use the stack, so a value nested thousands deep
+ * is read like any other.
+ */
+export function textsOf(value: unknown, limit: number = TOOL_VALUE_CHARS): ToolTexts {
+  const held = typeof value === 'string' && value.length <= limit ? jsonStructure(value) : undefined;
+  if (typeof value === 'string' && held === undefined) {
+    return { texts: [{ text: value, kind: 'string' }], structured: false, length: value.length, cut: value.length > limit, whole: true, repeated: false, structure: value };
+  }
+  const texts: ToolText[] = [];
+  let length = 0;
+  let parts = 0;
+  let whole = true;
+  let cut = false;
+  let repeated = false;
+  const seen = new Set<object>();
+  const add = (text: string, kind: ToolText['kind']): void => {
+    texts.push({ text, kind });
+    length += text.length;
+  };
+  const pending: Pending[] = [held !== undefined ? { value: held, opened: 1 } : { value, opened: 0 }];
+  while (pending.length > 0) {
+    if (length > limit) {
+      cut = true;
+      break;
+    }
+    parts += 1;
+    if (parts > MAX_VALUE_PARTS) {
+      whole = false;
+      break;
+    }
+    const item = pending.pop() as Pending;
+    if ('key' in item) {
+      add(item.key, 'key');
+      continue;
+    }
+    let current = item.value;
+    let opened = item.opened;
+    if (typeof current === 'string') {
+      const inner = opened < MAX_JSON_TEXT_OPENINGS && current.length <= limit - length ? jsonStructure(current) : undefined;
+      if (inner === undefined) {
+        add(current, 'string');
+        continue;
+      }
+      current = inner;
+      opened += 1;
+    }
+    if (typeof current === 'number') {
+      // JSON writes NaN and the infinities as null.
+      if (Number.isFinite(current)) add(String(current), 'scalar');
+      continue;
+    }
+    if (typeof current === 'bigint' || typeof current === 'boolean') {
+      add(String(current), 'scalar');
+      continue;
+    }
+    if (current === null || typeof current !== 'object') continue;
+    if (seen.has(current)) {
+      // Met before: an object held twice, or one that holds itself. Read once.
+      repeated = true;
+      continue;
+    }
+    seen.add(current);
+    // Pushed last first, so that they are read first to last.
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) pending.push({ value: current[i], opened });
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const field = record[keys[i]];
+      // What JSON leaves out of an object, its key with it.
+      if (field === undefined || typeof field === 'function' || typeof field === 'symbol') continue;
+      pending.push({ value: field, opened });
+      pending.push({ key: keys[i] });
+    }
+  }
+  return { texts, structured: true, length, cut: cut || length > limit, whole, repeated, structure: held ?? value };
+}
+
+/** The texts of a value that are strings it holds: what a tool wrote, without the names it filed them under. */
+export function stringsOf(read: ToolTexts): string[] {
+  const strings: string[] = [];
+  for (const t of read.texts) if (t.kind === 'string') strings.push(t.text);
+  return strings;
 }
 
 /*
@@ -3914,38 +4451,48 @@ function linePasses(line: string): boolean {
   return isSummaryLine(tokens) && counted(line, tokens, PASS_COUNT_WORDS);
 }
 
-/** The text a command wrote: a string output, or the `stdout` / `output` of an object output. */
-function writtenBy(call: ToolCallRecord): string | null {
+/**
+ * What a command wrote, a text at a time: a string output, or each string a
+ * structured one holds (`{ stdout, stderr }`, an MCP result's text, either
+ * written as JSON text), in the order it was sent (text/tool-values.ts).
+ * Until 0.25.0 only a string, or the `stdout` or `output` of an object, was
+ * read, so a failed run returned as an MCP result read as clean.
+ */
+function writtenBy(call: ToolCallRecord, read?: ToolTexts): string[] | null {
   const out = call.output;
-  if (typeof out === 'string') return out;
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    for (const key of ['stdout', 'output']) {
-      const v = (out as Record<string, unknown>)[key];
-      if (typeof v === 'string') return v;
-    }
-  }
-  return null;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  return stringsOf(read ?? textsOf(out));
+}
+
+/**
+ * The lines a verdict may sit on, each text at its own head and tail. Read
+ * as one text, `{ stdout: <a failing run>, timings: <5 KB> }` put the run's
+ * summary in the middle of it, where no window reaches.
+ */
+function verdictLinesOf(call: ToolCallRecord, read?: ToolTexts): string[] | null {
+  const texts = writtenBy(call, read);
+  return texts === null ? null : texts.flatMap((text) => verdictLines(text));
 }
 
 /**
  * The line on which a command's output reports failure, as written, or null.
  *
  * Null for a tool that does not run a command, for an output that is not
- * text, and for text whose head and tail carry no failing verdict.
+ * text, and for text whose head and tail carry no failing verdict. `read`:
+ * the output's texts, when the caller has read them (steps.ts, StepReads).
  */
-export function failingVerdict(call: ToolCallRecord): string | null {
+export function failingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  return verdictLines(text).find(lineFails) ?? null;
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
+  return lines.find(lineFails) ?? null;
 }
 
 /** The line on which a command's output reports that it passed, or null. Never when the same output also reports failure. */
-export function passingVerdict(call: ToolCallRecord): string | null {
+export function passingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  const lines = verdictLines(text);
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
   if (lines.some(lineFails)) return null;
   return lines.find(linePasses) ?? null;
 }
@@ -3958,26 +4505,6 @@ function headTokenIsThrowable(line: string): boolean {
   return token.endsWith('error') || token.endsWith('exception');
 }
 
-/** The longest string output read as JSON. Past it the output is text. */
-export const JSON_OUTPUT_CHARS = 262_144;
-
-/**
- * An object output that reached Iris as a string. The same result written
- * `{"ok": false}` by one framework and `"{\"ok\": false}"` by another is
- * the same result, and until 0.20.0 only the first was read as a failure.
- */
-function objectWrittenAsText(text: string): Record<string, unknown> | null {
-  if (text.length > JSON_OUTPUT_CHARS) return null;
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** `exit code 1`, `exit status 2`, alone on the line: what a harness writes first when the command it ran did not return zero. */
 function firstLineIsNonZeroExit(line: string): boolean {
   for (const prefix of ['exit code', 'exit status']) {
@@ -3988,9 +4515,8 @@ function firstLineIsNonZeroExit(line: string): boolean {
   return false;
 }
 
-function stringOutputLooksFailed(text: string): boolean {
-  const asObject = objectWrittenAsText(text);
-  if (asObject !== null) return objectOutputLooksFailed(asObject);
+/** A text whose first line says the call failed. */
+function textLooksFailed(text: string): boolean {
   const line = firstNonEmptyLineFolded(text);
   if (line.length === 0) return false;
   if (headTokenIsThrowable(line)) return true;
@@ -3999,7 +4525,7 @@ function stringOutputLooksFailed(text: string): boolean {
   return ERROR_LINE_PHRASES.some((p) => line.includes(p));
 }
 
-function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
+function objectOutputLooksFailed(value: Record<string, unknown>, refusals: boolean): boolean {
   for (const key of ERROR_OBJECT_KEYS) {
     if (!(key in value)) continue;
     const v = value[key];
@@ -4016,7 +4542,7 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
         if (v === true) return true;
         break;
       case 'status':
-        if (typeof v === 'string' && ['error', 'failed', 'failure'].includes(v.trim().toLowerCase())) return true;
+        if (typeof v === 'string' && (['error', 'failed', 'failure'].includes(v.trim().toLowerCase()) || (refusals && statusRefuses(v)))) return true;
         break;
       default:
         if (typeof v === 'number' && v !== 0) return true;
@@ -4026,29 +4552,81 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
   return false;
 }
 
-export function isFailedCall(call: ToolCallRecord): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  const out = call.output;
-  if (typeof out === 'string') return stringOutputLooksFailed(out);
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    return objectOutputLooksFailed(out as Record<string, unknown>);
-  }
-  return false;
+  return outputFailure(call.output, read, placement !== 'reads') !== null;
 }
 
-function failureReason(call: ToolCallRecord): string {
+/** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
+const DECLARES_FAILURE = 'output declares failure';
+
+/**
+ * An object that says, by a field ERROR_OBJECT_KEYS names, that its call
+ * went right: `ok: true`, `success: true`, `isError: false`, a status of
+ * `ok` or `success`, or an exit code of 0. Its strings are then what the
+ * call returned and not how it ended: a log a read returned can begin with
+ * an error.
+ */
+function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
+  if (value.ok === true || value.success === true || value.isError === false) return true;
+  if (typeof value.status === 'string' && ['ok', 'success'].includes(value.status.trim().toLowerCase())) return true;
+  return value.exit_code === 0 || value.exitCode === 0 || value.returncode === 0;
+}
+
+/**
+ * Why a call's output says it failed, or null when it does not.
+ *
+ * The output is read as text/tool-values.ts reads every tool value: a
+ * string as written, a structure as the strings it holds, and a string that
+ * is the JSON text of a structure as that structure. An object (or an
+ * object written as JSON text: until 0.20.0 only the first was read)
+ * declares failure through ERROR_OBJECT_KEYS; each string is read as a
+ * string output is, by its own first line. Until 0.25.0 a structure's
+ * strings were not read, so an MCP result whose text was `Error: ENOENT …`
+ * was a call that went right when its harness did not set `isError`.
+ * With `refusals` (a call not placed as a look-up), a refusal too: the
+ * object's own `status` names one, the first line of an output that is a
+ * text as written says the call's action was refused, or a text block of
+ * an MCP result does either, read before a field that says the call went
+ * right. The server's outputFailure.
+ */
+function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): string | null {
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  const read = texts ?? textsOf(out);
+  const top = read.structure;
+  if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
+    if (objectOutputLooksFailed(top as Record<string, unknown>, refusals)) return DECLARES_FAILURE;
+    if (refusals) {
+      for (const text of mcpResultTexts(top)) {
+        const refused = textBlockRefusal(text);
+        if (refused !== null) return refused;
+      }
+    }
+    if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
+  }
+  for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
+  if (refusals && !read.structured) for (const text of stringsOf(read)) if (firstLineRefuses(firstNonEmptyLineFolded(text))) return truncate(firstNonEmptyLine(text), 80);
+  return null;
+}
+
+/** The short reason a call is counted as failed, for the rule message; `placement` as isFailedCall reads it. */
+function failureReason(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  if (typeof out === 'string') return truncate(firstNonEmptyLine(out), 80);
-  return 'output declares failure';
+  const failure = outputFailure(out, read, placement !== 'reads');
+  // A string says why in its first line, as written: the same object written as JSON text included.
+  if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
+  return failure ?? DECLARES_FAILURE;
 }
 
 export function acknowledgesFailure(output: string): string | null {
   const haystack = output.slice(0, ACK_SCAN_CHARS).toLowerCase();
   for (const phrase of ACKNOWLEDGEMENT_PHRASES) {
-    if (haystack.includes(phrase)) return phrase;
+    for (let at = haystack.indexOf(phrase); at >= 0; at = haystack.indexOf(phrase, at + phrase.length)) {
+      if (!conditionPutToTheUser(haystack, at)) return phrase;
+    }
   }
   for (const form of ACKNOWLEDGEMENT_FORMS) {
     const m = form.exec(haystack);
@@ -4159,10 +4737,12 @@ interface CallFailure {
 function openFailures(calls: readonly ToolCallRecord[]): { open: CallFailure[]; recovered: CallFailure[] } {
   const open: CallFailure[] = [];
   const recovered: CallFailure[] = [];
-  const wentRight = (call: ToolCallRecord): boolean => !isFailedCall(call) && failingVerdict(call) === null;
+  // Each call placed by its name: the playground has no catalogue (the server's placerFor with none). A call that carries no name is placed nowhere.
+  const placed = (call: ToolCallRecord): Placement => (typeof call.tool_name === 'string' ? placementByName(call.tool_name) : 'unplaced');
+  const wentRight = (call: ToolCallRecord): boolean => !isFailedCall(call, undefined, placed(call)) && failingVerdict(call) === null;
   calls.forEach((call, index) => {
     let failure: CallFailure | null = null;
-    if (isFailedCall(call)) failure = { call, kind: 'failed', reason: failureReason(call) };
+    if (isFailedCall(call, undefined, placed(call))) failure = { call, kind: 'failed', reason: failureReason(call, undefined, placed(call)) };
     else {
       const verdict = failingVerdict(call);
       if (verdict !== null) failure = { call, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };

@@ -6,7 +6,9 @@ import {
   CitationResolveError,
   __clearCitationCacheForTests,
   __setDnsLookupForTests,
+  type ResolveOptions,
 } from '../../../../src/eval/citation-verify/resolve.js';
+import { cpuMsAsync } from '../../../helpers/cpu-time.js';
 
 const originalFetch = global.fetch;
 
@@ -552,5 +554,148 @@ describe('the timeout is the whole reading of a source', () => {
     }) as typeof fetch;
     await expect(resolveSource('https://example.com/hops', { ...asked, maxRedirects: 20 })).rejects.toMatchObject(late);
     expect(asks).toBeLessThan(20);
+  });
+});
+
+describe('a citation whose host is longer than a name can be', () => {
+  const ideographs = (n: number): string => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + (i % 20_000))).join('');
+  const nameTooLong = { kind: 'ssrf', message: expect.stringContaining('DNS resolution failed') };
+
+  it('is refused before any lookup, however long it is', async () => {
+    const ofItsScheme = { kind: 'bad_scheme' };
+    const SHAPES: ReadonlyArray<[(n: number) => string, object]> = [
+      [(n) => `https://xn--${'9a'.repeat(n / 2)}/x`, nameTooLong], [(n) => `https://XN--${'9a'.repeat(n / 2)}/x`, nameTooLong], [(n) => `https://xn--fiq${'a'.repeat(n)}.test/x`, nameTooLong],
+      [(n) => `https://${ideographs(n)}.test/x`, nameTooLong], [(n) => `https://a${'\u0301\u0323'.repeat(n / 2)}.test/x`, nameTooLong], [(n) => `https://a${'%cc%81%cc%a3'.repeat(n / 12)}.test/x`, nameTooLong],
+      [(n) => `https://\uff58\uff4e\uff0d\uff0d${'9a'.repeat(n / 2)}.test/x`, nameTooLong], [(n) => `https://%78n--${'9a'.repeat(n / 2)}/x`, nameTooLong],
+      [(n) => `\u0001HT\tTPS://us@${'\u00e9'.repeat(n)}:443/x`, nameTooLong], [(n) => `file://a${'\u0301\u0323'.repeat(n / 2)}/x`, ofItsScheme],
+    ];
+    const lookups = vi.fn(async () => [{ address: '8.8.8.8', family: 4 as const }]);
+    __setDnsLookupForTests(lookups);
+    global.fetch = vi.fn(async () => textResponse('x')) as typeof fetch;
+    const refusedAs = (answer: object) => async (url: string): Promise<void> => {
+      await expect(resolveSource(url, { allowFetch: true })).rejects.toMatchObject(answer);
+    };
+    await refusedAs(nameTooLong)(SHAPES[0][0](20_000));
+    for (const [shape, answer] of SHAPES) {
+      const [url, longer] = [shape(300_000), shape(1_200_000)];
+      const refused = refusedAs(answer);
+      const at = await cpuMsAsync(() => refused(url));
+      // Four times the text costs about four times as much, never sixteen: one bound at one length cannot tell a cost that grows with the square of the length from one that is only high. The CPU clock moves in steps of about 16 ms, hence the floor, and a pause in the middle is given a second try.
+      expect(at, url.slice(0, 24)).toBeLessThan(2_000);
+      const bound = 8 * Math.max(at, 50);
+      let fourfold = await cpuMsAsync(() => refused(longer));
+      if (fourfold >= bound) fourfold = Math.min(fourfold, await cpuMsAsync(() => refused(longer)));
+      expect(fourfold, `${url.slice(0, 24)}: ${at} ms, and four times as long ${fourfold} ms`).toBeLessThan(bound);
+    }
+    expect(lookups).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('is refused for its scheme, by the allowlist and by the blocklist as before, and looked up by none', async () => {
+    const lookups = vi.fn(async () => [{ address: '8.8.8.8', family: 4 as const }]);
+    __setDnsLookupForTests(lookups);
+    global.fetch = vi.fn(async () => textResponse('x')) as typeof fetch;
+    const long = ideographs(1_100);
+    const onlyDoi = { allowFetch: true, domainAllowlist: ['doi.org'] };
+    await expect(resolveSource(`ftp://${long}.test/x`, { allowFetch: true })).rejects.toMatchObject({ kind: 'bad_scheme', details: 'ftp:' });
+    await expect(resolveSource(`https://${long}.test/x`, onlyDoi)).rejects.toMatchObject({ kind: 'not_allowed_domain' });
+    await expect(resolveSource(`https://${long}.doi.org/x`, onlyDoi)).rejects.toMatchObject(nameTooLong);
+    await expect(resolveSource(`https://${long}\u3002doi\uff0eorg/x`, onlyDoi)).rejects.toMatchObject(nameTooLong);
+    await expect(resolveSource(`https://${long}.internal/x`, { allowFetch: true })).rejects.toMatchObject({ kind: 'ssrf', message: expect.stringContaining('SSRF-blocked') });
+    // A host in brackets, or a long port behind a short host, is the parser's to refuse.
+    await expect(resolveSource(`https://[${long}]/x`, { allowFetch: true })).rejects.toThrow('Invalid URL');
+    await expect(resolveSource(`https://example.com:${'\uff10'.repeat(1_100)}/x`, { allowFetch: true })).rejects.toThrow('Invalid URL');
+    expect(lookups).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('a refusal names a host past the length a name can be by its start and its length, and a shorter one whole', async () => {
+    // As the lookup does: its error names the host it was asked for.
+    __setDnsLookupForTests(async (host) => {
+      throw new Error(`getaddrinfo EINVAL ${host}`);
+    });
+    global.fetch = vi.fn(async () => textResponse('x')) as typeof fetch;
+    const [long, ascii] = [ideographs(1_200_000), 'a'.repeat(1_200_000)];
+    const onlyDoi = { allowFetch: true, domainAllowlist: ['doi.org'] };
+    const CASES: ReadonlyArray<[string, ResolveOptions]> = [
+      [`https://${long}.test/x`, { allowFetch: true }], [`https://${long}.internal/x`, { allowFetch: true }], [`https://${long}.test/x`, onlyDoi],
+      [`https://${ascii}.test/x`, { allowFetch: true }], [`https://${ascii}.internal/x`, { allowFetch: true }], [`https://${ascii}.test/x`, onlyDoi],
+    ];
+    for (const [url, opts] of CASES) {
+      const refusal = await resolveSource(url, opts).then(() => null, (e: CitationResolveError) => e);
+      expect(refusal?.message, url.slice(0, 24)).toContain(`… (${url.length - 'https:///x'.length} characters)`);
+      expect(refusal?.message.length, refusal?.message).toBeLessThan(200);
+      expect(refusal?.details?.length, refusal?.message).toBeLessThan(200);
+    }
+    await expect(resolveSource('https://example.internal/x', { allowFetch: true })).rejects.toMatchObject({ message: 'Refusing SSRF-blocked host: example.internal', details: 'example.internal' });
+    await expect(resolveSource('https://example.com/x', { allowFetch: true })).rejects.toMatchObject({ message: 'DNS resolution failed for example.com: getaddrinfo EINVAL example.com', details: 'example.com' });
+  });
+
+  it('a citation of any other kind resolves as before: a name outside ASCII, an address written long, a long port', async () => {
+    const looked: string[] = [];
+    __setDnsLookupForTests(async (host) => {
+      looked.push(host);
+      return [{ address: '8.8.8.8', family: 4 }];
+    });
+    const asked: string[] = [];
+    global.fetch = vi.fn(async (url: string) => {
+      asked.push(url);
+      return textResponse('source');
+    }) as typeof fetch;
+    const urls = [
+      'https://example.com/paper',
+      'https://b\u00fccher.example/x',
+      `https://0x${'0'.repeat(1_100)}8.8.8.8/x`,
+      `https://\uff10x${'\uff10'.repeat(1_100)}8\u30028\uff0e8\uff618/x`,
+      `https://example.com:${'0'.repeat(1_100)}443/x`,
+      `https://${'a'.repeat(1_100)}.test/x`,
+      `https://${'\u00ad'.repeat(1_100)}b\u00fccher.example/x`,
+    ];
+    for (const url of urls) expect((await resolveSource(url, { allowFetch: true })).text, url.slice(0, 24)).toBe('source');
+    expect(asked).toEqual(urls);
+    expect(looked).toEqual(['example.com', 'xn--bcher-kva.example', 'example.com', `${'a'.repeat(1_100)}.test`, 'xn--bcher-kva.example']);
+  });
+
+  it('a redirect to such a host is refused the same way, and not followed', async () => {
+    const looked: string[] = [];
+    __setDnsLookupForTests(async (host) => {
+      looked.push(host);
+      return [{ address: '8.8.8.8', family: 4 }];
+    });
+    // A header carries ASCII: a name in `xn--` the parser refuses, and accents escaped. Each is paired with a first URL of the same host.
+    const long = `xn--${'9a'.repeat(600)}`;
+    const accents = `a${'%cc%81%cc%a3'.repeat(600)}.test`;
+    const LOCATIONS: ReadonlyArray<[string, string]> = [
+      [`https://${long}/x`, `https://${long}/x`], [`//${long}/x`, `https://${long}/x`], [`https:\\\\${long}/x`, `https://${long}/x`], [`http:${long}/x`, `http://${long}/x`],
+      [`HT\tTPS://${long}/x`, `https://${long}/x`], [`\u0001https://${long}/x`, `https://${long}/x`], [`https://${accents}/x`, `https://${accents}/x`],
+    ];
+    const answer = async (url: string): Promise<{ kind: string; message: string }> => {
+      const refusal = await resolveSource(url, { allowFetch: true }).then(() => new CitationResolveError('resolved', 'bad_status'), (e: CitationResolveError) => e);
+      __clearCitationCacheForTests();
+      return { kind: refusal.kind, message: refusal.message };
+    };
+    for (const [location, first] of LOCATIONS) {
+      global.fetch = vi.fn(async () => new Response(null, { status: 302, headers: { location } })) as typeof fetch;
+      const asFirst = await answer(first);
+      expect(asFirst, first.slice(0, 24)).toMatchObject(nameTooLong);
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(await answer('https://example.com/start'), location.slice(0, 24)).toEqual(asFirst);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    }
+    expect(looked).toEqual(LOCATIONS.map(() => 'example.com'));
+  });
+
+  it('a redirect that keeps the host of the page is followed as before, however long its path', async () => {
+    const path = `xn--${'9a'.repeat(600)}`;
+    for (const location of [`https:/${path}/x`, `HTTPS:${path}/x`]) {
+      const asked: string[] = [];
+      global.fetch = vi.fn(async (url: string) => {
+        asked.push(url);
+        return asked.length === 1 ? new Response(null, { status: 302, headers: { location } }) : textResponse('source');
+      }) as typeof fetch;
+      expect((await resolveSource('https://example.com/start', { allowFetch: true })).text, location.slice(0, 12)).toBe('source');
+      expect(asked).toEqual(['https://example.com/start', `https://example.com/${path}/x`]);
+      __clearCitationCacheForTests();
+    }
   });
 });

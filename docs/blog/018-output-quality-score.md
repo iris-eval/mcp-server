@@ -2,7 +2,7 @@
 title: "Output Quality Score: The Single Number That Tells You If Your Agent Is Good Enough"
 description: "Output Quality Score (OQS) is a composite metric that rolls completeness, relevance, safety, and cost into one number — giving teams a single quality signal for every agent output."
 date: 2026-04-03
-updated: 2026-09-03
+updated: 2026-12-22
 seoTitle: "Output Quality Score (OQS): One Number for Every Agent Output"
 seoDescription: "Output Quality Score (OQS) rolls completeness, relevance, safety, and cost into one number — a single quality signal for every agent output."
 author: Ian Parent
@@ -87,7 +87,7 @@ Here's what OQS looks like when it's operational:
 
 ## How Iris Provides the Building Blocks
 
-Iris already evaluates each dimension independently. When you call `evaluate_output`, you get a score and detailed rule results for a given eval type:
+Iris evaluates all four dimensions in one call. When you call `evaluate_output`, you get a score and detailed rule results:
 
 ```json
 {
@@ -102,9 +102,11 @@ Iris already evaluates each dimension independently. When you call `evaluate_out
 }
 ```
 
-Run `evaluate_output` for each dimension (completeness, relevance, safety, cost), then compute your OQS as the weighted composite. The per-dimension scores are the building blocks. The composite is the decision metric. Every eval result is persisted with a timestamp, so your OQS trend is computable from the data Iris already collects.
+Call `evaluate_output` without an `eval_type` and it runs all four dimensions (completeness, relevance, safety, cost) and returns the weighted composite as `score`. The per-dimension rule results are the building blocks. The composite is the decision metric. Every eval result is persisted with a timestamp, so your OQS trend is computable from the data Iris already collects.
 
 > **Editor's note (2026-08):** this paragraph originally said a single-call composite OQS — one invocation that runs every dimension and returns the rollup — was "next". It is not built, and it is not on the roadmap; retiring the promise here rather than leaving it to age. What *did* ship, in v0.5.0, is the part that mattered most about a composite: a failing critical safety rule (`no_pii`, `no_injection_patterns`, `no_blocklist_words`) forces `passed: false` regardless of the weighted score, so a violation cannot be averaged away. The score remains a quality gradient and `passed` is the verdict. Composing the per-dimension scores into one number is still yours to do, as described above.
+
+> **Editor's note (2026-12-22):** The note above no longer holds. Since 0.7.0 (2026-09-04), `evaluate_output` runs all four dimensions when no `eval_type` is named, and its `score` is the weighted composite: a weighted mean over the rules that ran, with a fixed weight per rule. You no longer compose it yourself. The paragraphs above and the Get Started section now say so. The score is still a quality gradient: since 0.10.0 (2026-09-05) it does not decide `passed`.
 
 This is the metric that makes the rest of the vocabulary operational. [Eval-Driven Development](/blog/eval-driven-development) needs a target score to iterate toward — that's OQS. [Eval drift](/blog/eval-drift-the-silent-quality-killer) is detected by tracking OQS over time. [The eval gap](/blog/the-eval-gap) is quantified by comparing OQS in staging versus production. [Eval coverage](/blog/eval-coverage-the-metric-your-agents-are-missing) tells you what percentage of outputs have an OQS at all. OQS is the number that connects the entire evaluation practice together.
 
@@ -120,7 +122,7 @@ OQS eliminates both failure modes. One number. One threshold. One trend line. Th
 
 ## Get Started
 
-Iris gives you per-dimension eval scores today — the building blocks of OQS. Add it to your MCP config, call `evaluate_output` for each dimension, and compute the composite.
+Iris returns the composite today, as the `score` of one `evaluate_output` call over all four dimensions. Add it to your MCP config and call `evaluate_output`.
 
 ```bash
 npx @iris-eval/mcp-server@latest
@@ -128,7 +130,7 @@ npx @iris-eval/mcp-server@latest
 
 Try it in the playground: [iris-eval.com/playground](https://iris-eval.com/playground)
 
-*For the complete picture, see our [Agent Eval: The Definitive Guide](/learn/agent-eval).*
+*For the complete picture, see our [Agent Eval: A Guide to Evaluating AI Agents](/learn/agent-eval).*
 
 ---
 

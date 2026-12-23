@@ -115,6 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
+  /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
+  unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**
    * The stamp (server 0.9.0): what kind of claim this result makes, what the
    * composer did with it, which question it answers, what it saw, why it
@@ -125,8 +127,8 @@ export interface EvalRuleResult {
   role?: 'gate' | 'veto' | 'risk' | 'advisory';
   /** On an advisory result, the rule's own reason it took no part in the verdict, when the reason is the rule's and not eval.advisoryRules. */
   advisoryWhy?: string;
-  /** Built-in or deployed by a user. */
-  origin?: 'built-in' | 'custom';
+  /** Built-in, a custom rule sent or deployed by a user, or a plugin's. */
+  origin?: 'built-in' | 'custom' | 'plugin';
   /** What the rule saw: offsets into the caller's text, a pattern count, a tool call, a citation, a measured count. */
   evidence?: Evidence[];
   /** A measurement's number, with its unit. */
@@ -981,6 +983,10 @@ export interface RunResultRow {
   configHash: string | null;
   createdAt: string;
   supersededInRun?: number;
+  /** Checks were left undone for want of time: `left` when evaluate_runs over the trace's own run can finish them, `final` when nothing can. */
+  unfinished?: 'left' | 'final';
+  /** The run the trace was logged into: this one, or the one this one re-scored. */
+  traceRunId?: string | null;
 }
 
 /** GET /api/v1/cases/:key → results[]: every attempt, not collapsed. */
@@ -1039,6 +1045,8 @@ export interface CompareRunSummary {
   ruleset_hashes: string[];
   config_hashes: string[];
   superseded: number;
+  /** Of n, the verdicts left without some checks for want of time that evaluate_runs can finish in this run. */
+  unfinished?: number;
 }
 
 export interface CompareRuleDelta {
@@ -1066,6 +1074,8 @@ export interface CompareEquivalence {
   margin: number;
   margin_source: 'caller';
   interval: { lo: number; hi: number };
+  /** Where cases of either run have no counterpart: the interval's reach with each counted as a pair, at both ends; absent from an older server. */
+  with_no_counterpart?: { lo: number; hi: number };
   holds: boolean;
 }
 
@@ -1090,6 +1100,7 @@ export interface CompareCriticalRise {
 
 /** POST /api/v1/compare response — the compare_runs tool's output, unchanged. */
 export interface CompareRunsResult {
+  /** False when the runs measure different things, and nothing was compared (method `none`); and when one is not finished and could change the answer: the numbers are there, as the runs stand. */
   comparable: boolean;
   incomparable_because: string[];
   forced: boolean;
@@ -1110,11 +1121,14 @@ export interface CompareRunsResult {
     fell: { share: number; lo: number; hi: number } | null;
     /** Of b, the pairs whose second verdict was not checked rather than failed. */
     fell_not_checked?: number;
+    /** The cases of each run with no counterpart in the other, in no pair; absent from an older server. */
+    no_counterpart_before?: number;
+    no_counterpart_after?: number;
   } | null;
   worse: boolean;
-  /** True only when the second run was judged on no less than the first. */
+  /** True only when the second run was judged on no less than the first, however an unfinished run is finished. */
   better: boolean;
-  /** The rate rose by more than chance and better was not declared, because coverage was lost. */
+  /** The rate rose by more than chance and better was not declared: coverage was lost, or a run was left unfinished. */
   improvement_withheld: boolean;
   call: 'worse' | 'better' | 'equivalent' | 'undetermined';
   /** What these runs would have detected four times in five. */

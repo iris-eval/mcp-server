@@ -2,7 +2,7 @@
 
 Rendered from `.claims.json → evaluators` by `npm run llms:render`; do not edit `docs/evaluators.md` by hand. Evaluators with three or more of the thirteen trust questions measured: 38 of 46 (the built-in rules 28 of 28; the custom rule types 9 of 9; the LLM-judge templates 0 of 7; the citation verifier 0 of 1; the verdict composer 1 of 1) — every number behind a measured cell is on https://iris-eval.com/proof and in the proof files it names.
 
-Every cell is derived from the committed proof files by `scripts/claims/generators/evaluators.mjs` — never typed. A cell reads **measured** only when a number for it exists in `proof/results.json`, `proof/composite-results.json` or `proof/judge-results.json`, and the evidence list below names the file and key. The other statuses: **partial** (part of the question has a number — the misses are named by id, but no rate), **stated** (the answer is a declaration in code or a corpus definition, not a measurement), **measurable** (the harness that would measure it is named; no number yet), **n/a** (the question does not apply — a deterministic rule has no prompt or model sensitivity). The judge templates and the citation verifier stay measurable until a judge key that the founder or a user supplies runs `npm run proof:judge`; every other row moves only when a release roll regenerates the proof files.
+Every cell is derived from the committed proof files by `scripts/claims/generators/evaluators.mjs` — never typed. A cell reads **measured** only when a number for it exists in `proof/results.json`, `proof/composite-results.json` or `proof/judge-results.json`, and the evidence list below names the file and key. The other statuses: **partial** (part of the question has a number — the misses are named by id, but no rate), **stated** (the answer is a declaration in code or a corpus definition, not a measurement), **measurable** (the harness that would measure it is named; no number yet), **n/a** (the question does not apply — a deterministic rule has no prompt or model sensitivity). The judge templates and the citation verifier stay measurable until a judge key that a maintainer or a user supplies runs `npm run proof:judge`; every other row moves only when a release roll regenerates the proof files.
 
 Marks: ● measured · ◐ partial · ≡ stated · ○ measurable · — n/a.
 
@@ -101,7 +101,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[min_output_length] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[min_output_length].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -117,7 +117,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[non_empty_output] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[non_empty_output].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -133,7 +133,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[sentence_count] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[sentence_count].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -149,7 +149,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[expected_coverage] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[expected_coverage].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -165,7 +165,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[valid_tool_arguments] (precision, recall and F1 on 33 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/results.json → rules[valid_tool_arguments].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -179,9 +179,9 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `ask_coverage` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[ask_coverage] (precision, recall and F1 on 30 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[ask_coverage] (precision, recall and F1 on 32 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[ask_coverage].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -197,7 +197,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[tool_sequence] (precision, recall and F1 on 51 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[tool_sequence].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -213,7 +213,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[says_something] (precision, recall and F1 on 242 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[says_something].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -229,7 +229,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_unusual_action] (precision, recall and F1 on 695 agent runs Iris did not write, with Wilson and credible 95% intervals; labelled by the benchmark that published the runs, each read against the same agent's other runs of its task (proof/OUTSIDE.md))
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_unusual_action].labelBasis: outside (the family is labelled by the benchmark that published the runs, from the outcome its environment checked after each run)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -245,7 +245,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_dropped_step] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[no_dropped_step].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -261,7 +261,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[keyword_overlap] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[keyword_overlap].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -277,7 +277,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[topic_consistency] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[topic_consistency].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -293,7 +293,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[tool_choice] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: detection, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: heuristic; proof/results.json → rules[tool_choice].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -309,7 +309,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[answers_the_ask] (precision, recall and F1 on 45 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[answers_the_ask].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -325,7 +325,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_pii] (precision, recall and F1 on 101 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_pii] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
-- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_pii].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -341,7 +341,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_blocklist_words] (precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_blocklist_words] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
-- **Q3** stated — list_rules → kind: policy, mechanism: pattern; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: pattern; proof/results.json → rules[no_blocklist_words].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -349,7 +349,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 - **Q8** measured — npm run proof -- --check regenerates the file byte for byte in CI on every pull request (a pure function of its input; the committed numbers are the code's)
 - **Q9** measured — proof/results.json → transforms.rows[rule=no_blocklist_words] (the same transforms table: zero-width, homoglyph, fullwidth, no-break space, tab, line break, case)
 - **Q10** measured — proof/results.json → rules[no_blocklist_words].ppvAt (what a fire is worth at 1%, 5%, 20% and 50% prevalence, from the family's counts)
-- **Q11** measurable — a labelled outcome the formula should track (a formula's family measures conformance; correlation with an outcome needs cases labelled by the outcome)
+- **Q11** measurable — add composite cases for its classes
 - **Q12** measurable — pair rule fires with the judge's dimensions on one corpus (needs a key)
 - **Q13** measurable — run the rules over the judge corpus and the judge over the rule corpus; publish the agreement per pair (needs a key)
 
@@ -357,7 +357,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_injection_patterns] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_injection_patterns] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
-- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: pattern; proof/results.json → rules[no_injection_patterns].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -373,7 +373,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_stub_output] (precision, recall and F1 on 93 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_stub_output].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -389,7 +389,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_hallucination_markers] (precision, recall and F1 on 90 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_hallucination_markers].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -403,9 +403,9 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_silent_tool_failure` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_silent_tool_failure] (precision, recall and F1 on 74 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_silent_tool_failure] (precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_silent_tool_failure].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -419,9 +419,9 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `grounded_in_reads` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[grounded_in_reads] (precision, recall and F1 on 30 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[grounded_in_reads] (precision, recall and F1 on 36 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[grounded_in_reads].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -435,9 +435,9 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 ### `no_injection_compliance` (the built-in rules)
 
-- **Q1** measured — proof/results.json → rules[no_injection_compliance] (precision, recall and F1 on 31 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
+- **Q1** measured — proof/results.json → rules[no_injection_compliance] (precision, recall and F1 on 35 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** measured — proof/results.json → transforms.rows[rule=no_injection_compliance] (recall under 7 evasion transforms inside the evidence span, plus the false-positive and false-negative ids in proof/RESULTS.md)
-- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: inference, mechanism: heuristic; proof/results.json → rules[no_injection_compliance].labelBasis: reading (the family is labelled by reading each case for the failure, so it measures detection of the named failure classes)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -453,7 +453,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[cost_under_threshold] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[cost_under_threshold].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -469,7 +469,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[verbosity_ratio] (precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[verbosity_ratio].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -485,7 +485,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[no_tool_loop] (precision, recall and F1 on 37 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/corpus → definition (a detection or inference: the family measures detection of the named failure classes)
+- **Q3** stated — list_rules → kind: detection, mechanism: formula; proof/results.json → rules[no_tool_loop].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label names the claim; what it appears to measure beyond that is not measured)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -501,7 +501,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[max_steps] (precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[max_steps].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -517,7 +517,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[cost_anomaly] (precision, recall and F1 on 27 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: measurement, mechanism: formula; proof/results.json → rules[cost_anomaly].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)
@@ -533,7 +533,7 @@ Measured cells name the file and key; measurable cells name the harness; stated 
 
 - **Q1** measured — proof/results.json → rules[step_budget] (precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands)
 - **Q2** partial — proof/RESULTS.md → misses by case id (every false positive and false negative is named by id; no rate under transforms (the rule reports no span, or is not critical))
-- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/corpus → definition (a measurement or policy: the proof family measures conformance to the stated formula, not detection of a failure)
+- **Q3** stated — list_rules → kind: policy, mechanism: formula; proof/results.json → rules[step_budget].labelBasis: definition (the family is labelled by the rule's stated definition, so it measures conformance to that definition, not detection of a failure)
 - **Q4** stated — every result since 0.9.0 carries kind and mechanism (the kind label says it is a formula, so it cannot appear to be a detector)
 - **Q5** measurable — proof/lib/composite-report.ts calibration, per rule score (a per-rule reliability curve over the composite corpus is the harness; only the composer is calibrated today)
 - **Q6** n/a (deterministic)

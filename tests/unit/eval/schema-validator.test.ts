@@ -162,7 +162,7 @@ describe('the schema guard ladder', () => {
     const rule = createCustomRule({ name: 'j', type: 'json_schema', config: { schema } });
     const answer = rule.evaluate({ output: '{"q":1}' } as EvalContext);
     expect(answer.passed).toBe(false);
-    expect(answer.message).toContain('the inputSchema is marked $async');
+    expect(answer.message).toContain("the rule's schema is marked $async");
   });
 
   it('reads the validator ajv made, not the schema: an object that lost its $async after it was compiled is never answered by a promise', () => {

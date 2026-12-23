@@ -27,11 +27,17 @@ test.describe('the demo is the engine\'s own output', () => {
       const labels = await cards.locator('.moment-card__sig').allTextContents();
       expect(labels.length).toBeGreaterThan(0);
       for (const label of labels) {
+        // A run that could not be checked names no rule, because none failed: its chip says NOT CHECKED.
+        if (label.trim() === '· No verdict') continue;
         // "· Fail: min_output_length" / "· Safety: no_pii" / "· Cost: $0.1834 (…)" / "· First failure: …" — never "· Fail:" alone.
         expect(label.trim()).toMatch(/^· \S.*: \S/);
       }
       const chipCount = await cards.first().locator('.moment-card__chip').count();
       expect(chipCount).toBeGreaterThan(0);
+      // The first page shows a run Iris could not check, with the label the other lists use.
+      const notChecked = cards.filter({ has: page.locator('.moment-card__verdict', { hasText: 'NOT CHECKED' }) });
+      expect(await notChecked.count()).toBeGreaterThanOrEqual(1);
+      await expect(notChecked.first().locator('.moment-card__sig')).toHaveText('· No verdict');
 
       // Runs: the two seeded runs, compared with an interval; the bad deployment passed fewer.
       await page.goto(`${server.baseUrl}/runs`);

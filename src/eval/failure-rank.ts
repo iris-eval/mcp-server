@@ -29,11 +29,18 @@ export const FAILURE_RANK_HALF_LIFE_MS = 24 * 60 * 60 * 1000;
 const FLAGGED_KINDS = new Set(['safety-violation', 'cost-spike', 'regression-alarm']);
 
 /**
- * Is this moment a failure (verdict fail/partial) or flagged
- * (safety/cost significance regardless of verdict)?
+ * Is this moment a failure (verdict fail/partial), not checked (an
+ * evaluation was recorded and reached no verdict), or flagged (safety/cost
+ * significance regardless of verdict)?
+ *
+ * A check that could not run is something to look at, not a pass: a NOT
+ * CHECKED run used to be left off this list, so the landing screen never
+ * showed one. A trace with no evaluation at all is still left off: nobody
+ * asked for a verdict on it.
  */
 export function isFailureMoment(moment: DecisionMoment): boolean {
   if (moment.verdict === 'fail' || moment.verdict === 'partial') return true;
+  if (moment.verdict === 'unevaluated' && moment.evalCount > 0) return true;
   return FLAGGED_KINDS.has(moment.significance.kind);
 }
 

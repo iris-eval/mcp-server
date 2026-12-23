@@ -1,0 +1,148 @@
+/*
+ * What a rule's pattern takes is paid from the time an evaluation may spend
+ * on schemas and patterns (custom.ts, runSandboxed): the match's own time in
+ * the worker, never the wait for the worker; a match is given what is left;
+ * one stopped short of the full budget says the time was spent, and is no
+ * breach; and a stopped worker is started again only on the request's own
+ * time.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { __setSandboxStartDelayForTests, regexSandboxRunning, sandboxedRegexTest, shutdownRegexSandbox, REGEX_MATCH_BUDGET_MS } from '../../../src/eval/rules/regex-sandbox.js';
+import { createCustomRule } from '../../../src/eval/rules/custom.js';
+import { TimeAllowance } from '../../../src/eval/deadline.js';
+import { RUN_CHECKING_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest, UNCOUNTED_PER_EVALUATION_MS } from '../../../src/eval/schema-validator.js';
+import type { EvalContext, RuleAnswer } from '../../../src/types/eval.js';
+import { NEVER_STARTED_MS } from '../../helpers/start-delays.js';
+
+const REQUEST_SPENT = 'the time one request may spend on schemas and patterns, shared by everything it checks, was spent';
+const EVALUATION_SPENT = 'the time one evaluation may spend on schemas and patterns was spent';
+const NOT_JUDGED = 'The rule did not judge this output.';
+/** Three repeats of one character before one that never comes: cubic on a run of x's. */
+const SLOW = '^x*x*x*y$';
+/** Seconds of matching under SLOW. */
+const LONG = 'x'.repeat(2_000);
+const HONEST = '\\bTuesday\\b';
+const ON_TUESDAY = 'The launch is on Tuesday.';
+
+type Skipped = RuleAnswer & { skipReason?: string; budgetExceeded?: boolean };
+function judge(pattern: string, output: string, schemaTime?: TimeAllowance, regexBudget = { breaches: 0 }): Skipped {
+  return createCustomRule({ name: 'shape', type: 'regex_match', config: { pattern } }).evaluate({ output, regexBudget, ...(schemaTime ? { schemaTime } : {}) } as EvalContext) as Skipped;
+}
+
+afterEach(() => {
+  __setSandboxStartDelayForTests(0);
+  shutdownRegexSandbox();
+});
+
+describe('the time a rule\'s pattern takes', () => {
+  it('is the match\'s own time in the worker, not the wait for the worker to be scheduled', () => {
+    sandboxedRegexTest('a', '', 'a');
+    __setSandboxStartDelayForTests(60);
+    const time = new TimeAllowance(40);
+    expect(judge(HONEST, ON_TUESDAY, time)).toMatchObject({ passed: true });
+    // Charged the 60 ms it waited, it would have none of its 40 left. What it ran is a fraction of a millisecond on a quiet machine, and more on a busy one, which can stop the worker in the middle of a match.
+    expect(time.leftMs).toBeGreaterThan(0);
+    __setSandboxStartDelayForTests(0);
+    // A match that runs a while is charged what it ran, to the microsecond, and no more than the wall.
+    const charged = new TimeAllowance(2_000);
+    const started = performance.now();
+    expect(judge(SLOW, 'x'.repeat(150), charged)).toMatchObject({ passed: false, message: 'Regex pattern did not match' });
+    const took = performance.now() - started;
+    expect(2_000 - charged.leftMs).toBeGreaterThan(0.05);
+    expect(2_000 - charged.leftMs).toBeLessThanOrEqual(took);
+  });
+
+  it('is given what is left, and a match stopped short of the budget says the time was spent: not a breach', () => {
+    const time = new TimeAllowance(30);
+    const breaches = { breaches: 0 };
+    const r = judge(SLOW, LONG, time, breaches);
+    expect(r).toMatchObject({ passed: false, skipped: true, skipClass: 'defeated', skipReason: `Regex evaluation stopped after the 30 ms that were left: ${EVALUATION_SPENT}. ${NOT_JUDGED}` });
+    expect(r.budgetExceeded).toBeUndefined();
+    expect(breaches.breaches).toBe(0);
+    expect(time.undone).toBe(1);
+    expect(time.leftMs).toBe(0);
+  });
+
+  it('given the whole budget, a pattern still running at its end is a breach, as before, and is charged the budget', () => {
+    const time = new TimeAllowance(RUN_CHECKING_BUDGET_MS);
+    const breaches = { breaches: 0 };
+    const r = judge(SLOW, LONG, time, breaches);
+    expect(r).toMatchObject({ skipped: true, budgetExceeded: true });
+    expect(r.skipReason).toContain('superlinear backtracking');
+    expect(breaches.breaches).toBe(1);
+    expect(time.leftMs).toBe(RUN_CHECKING_BUDGET_MS - REGEX_MATCH_BUDGET_MS);
+    expect(time.undone).toBe(0);
+  });
+
+  it('with no allowance, a rule called on its own, a match has the whole budget', () => {
+    expect(judge(SLOW, LONG)).toMatchObject({ skipped: true, budgetExceeded: true });
+    expect(judge(HONEST, ON_TUESDAY)).toMatchObject({ passed: true });
+  });
+
+  it('with no time left the pattern is not run, and the reason names whose time it was', () => {
+    // The worker is running, so nothing but the time keeps the pattern from it.
+    sandboxedRegexTest('a', '', 'a');
+    const evaluation = new TimeAllowance(10);
+    evaluation.charge(10);
+    expect(judge(HONEST, ON_TUESDAY, evaluation)).toMatchObject({
+      passed: false,
+      skipped: true,
+      skipClass: 'defeated',
+      skipReason: `Regex evaluation skipped: ${EVALUATION_SPENT}, so the pattern was not run. ${NOT_JUDGED}`,
+    });
+    expect(evaluation.undone).toBe(1);
+
+    const request = schemaTimeForRequest();
+    request.charge(RUN_CHECKING_BUDGET_MS);
+    const inIt = schemaTimeForEvaluation(request);
+    inIt.charge(UNCOUNTED_PER_EVALUATION_MS);
+    expect(judge(HONEST, ON_TUESDAY, inIt).skipReason).toBe(`Regex evaluation skipped: ${REQUEST_SPENT}, so the pattern was not run. ${NOT_JUDGED}`);
+    expect(request.undone).toBe(1);
+    // Not run, so not stopped either.
+    expect(regexSandboxRunning()).toBe(true);
+  });
+
+  it('past the request\'s time, an evaluation still matches in its own first milliseconds, and the worker a match stopped is not started again on them', () => {
+    const request = schemaTimeForRequest();
+    request.charge(RUN_CHECKING_BUDGET_MS);
+    sandboxedRegexTest('a', '', 'a');
+    const first = schemaTimeForEvaluation(request);
+    expect(first.countedLeftMs).toBe(0);
+    expect(judge(HONEST, ON_TUESDAY, first)).toMatchObject({ passed: true });
+    const stopped = judge(SLOW, LONG, first);
+    expect(stopped.skipReason).toMatch(new RegExp(`^Regex evaluation stopped after the \\d+ ms that were left: ${REQUEST_SPENT}\\. `));
+    expect(stopped.budgetExceeded).toBeUndefined();
+    expect(regexSandboxRunning()).toBe(false);
+
+    const next = schemaTimeForEvaluation(request);
+    expect(next.leftMs).toBe(UNCOUNTED_PER_EVALUATION_MS);
+    expect(judge(HONEST, ON_TUESDAY, next).skipReason).toBe(
+      `Regex evaluation skipped: ${REQUEST_SPENT}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run. ${NOT_JUDGED}`,
+    );
+    expect(regexSandboxRunning()).toBe(false);
+    expect(request.undone).toBe(2);
+
+    // A request with time of its own starts it again.
+    const fresh = schemaTimeForEvaluation(schemaTimeForRequest());
+    expect(fresh.countedLeftMs).toBe(RUN_CHECKING_BUDGET_MS);
+    expect(judge(HONEST, ON_TUESDAY, fresh)).toMatchObject({ passed: true });
+    expect(regexSandboxRunning()).toBe(true);
+  });
+
+  it('a match the sandbox could not run is charged its wait, so the patterns after it are not run on that time', () => {
+    sandboxedRegexTest('a', '', 'a');
+    // The worker not starting the match in five seconds: the sandbox gives up on it and stops the worker.
+    __setSandboxStartDelayForTests(NEVER_STARTED_MS);
+    const time = new TimeAllowance(RUN_CHECKING_BUDGET_MS);
+    const started = performance.now();
+    expect(judge(HONEST, ON_TUESDAY, time).skipReason).toBe(`Regex evaluation skipped: the host was too busy to start a match, so the pattern was not run. ${NOT_JUDGED}`);
+    expect(time.undone).toBe(1);
+    expect(time.leftMs).toBeLessThan(1);
+    // The next is not run, and the worker is not started for it: one wait, not one for each rule.
+    const next = judge(HONEST, ON_TUESDAY, time);
+    expect(next.skipped).toBe(true);
+    expect(next.skipReason).toBe(`Regex evaluation skipped: ${EVALUATION_SPENT}, so the pattern was not run. ${NOT_JUDGED}`);
+    expect(regexSandboxRunning()).toBe(false);
+    expect(performance.now() - started).toBeLessThan(10_000);
+  }, 30_000);
+});

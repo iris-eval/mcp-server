@@ -26,6 +26,14 @@ on:
 permissions:
   contents: read
 
+# One run at a time. Each run reads every post and brings Dev.to up to date, so
+# a run that waits behind another does all of the waiting one's work, and a
+# pending run that a newer one replaces loses nothing. Two runs at once could
+# each find a new post missing on Dev.to and create it twice.
+concurrency:
+  group: devto-crosspost
+  cancel-in-progress: false
+
 jobs:
   crosspost:
     runs-on: ubuntu-latest

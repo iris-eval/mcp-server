@@ -207,7 +207,7 @@ describe('a check that could not answer leaves the verdict unknown where its ans
       ["a deployment's own policy, loaded as a plugin", { ruleName: 'no_refund_promise', kind: 'policy', origin: 'plugin' }],
       ['a judgment', { ruleName: 'tone_judge', kind: 'judgment' }],
       ['a policy at a shipped threshold where the deployment made defaults gate', { ruleName: 'cost_under_threshold', kind: 'policy' }, { defaultsGate: true }],
-      ['a custom rule below gating severity where the deployment made defaults gate', { ruleName: 'no_internal_draft', kind: 'policy', origin: 'custom' }, { defaultsGate: true }],
+      ['a custom rule below gating severity where the deployment made defaults gate, on a row stored under composer rules 3', { ruleName: 'no_internal_draft', kind: 'policy', origin: 'custom' }, { defaultsGate: true, rules: 3 }],
       ['a policy whose threshold somebody set', { ruleName: 'cost_under_threshold', kind: 'policy', asked: 'config' }],
     ];
     for (const [what, r, over] of GATES) {
@@ -216,6 +216,12 @@ describe('a check that could not answer leaves the verdict unknown where its ans
         expect(roleOf(rows[0], cfg(over)), what).toBe('gate');
         expect(compose(evaluation(rows), cfg(over)), `${what}: ${how}`).toMatchObject({ state: 'unknown', passed: false, basis: 'critical_unknown', by: [r.ruleName] });
       }
+    }
+    // From composer rules 4 a custom rule is decided by its severity whatever eval.defaultsGate says (#1057): below gating severity it reports, and its silence takes no part.
+    for (const [how, flags] of STOPPED) {
+      const custom = unanswered({ ruleName: 'no_internal_draft', kind: 'policy', origin: 'custom', ...flags });
+      expect(roleOf(custom, cfg({ defaultsGate: true })), how).toBe('advisory');
+      expect(unknownOf([custom, plain], { defaultsGate: true }), how).toEqual([]);
     }
   });
 

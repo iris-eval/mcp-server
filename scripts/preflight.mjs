@@ -4,8 +4,9 @@
  *
  * By default it runs the fast ones, in a few minutes: the claims and render
  * checks, lint, the type checks, the dashboard's and the website's checks
- * when the branch touches them, and the test files the branch adds or
- * changes. CI then runs everything, in parallel, in about eleven minutes.
+ * when the branch touches them, and the test files the change reaches: those
+ * that import a changed file and those that read one as text. CI then runs
+ * everything, in parallel, in about eleven minutes.
  *
  * Not the whole suite, and not every test a change reaches: on a Windows
  * desktop the suite takes 12 minutes (most of it starting git and node
@@ -33,9 +34,9 @@
  * when a job is neither.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -114,7 +115,7 @@ export const STEPS = [
   { name: 'stall guard (native driver)', ci: ['ci.yml#stall-guard'], run: 'npx vitest run --config tests/stall/vitest.config.ts' },
   {
     name: 'every test, with the coverage floors',
-    ci: ['ci.yml#test', 'ci.yml#integration', 'ci.yml#search-index'],
+    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#integration', 'ci.yml#search-index'],
     run: `npx vitest run --coverage --reporter=dot --reporter=json --outputFile.json="${ROOT_REPORT}"`,
   },
   { name: 'truthbase regenerated matches the committed one', fast: true, ci: ['claims-alignment.yml#check-truthbase-regen'], run: 'node scripts/claims/generate.mjs --check' },
@@ -137,6 +138,8 @@ export const CI_ONLY = {
   'ci.yml#real-clients-pack': 'packs a throwaway version for the real-client jobs',
   'ci.yml#no-native-sqlite': 'installs the packed server into an empty project without better-sqlite3',
   'ci.yml#real-clients': 'installs Claude Code, Gemini CLI and the other MCP clients and drives them',
+  'ci.yml#real-clients-macos': 'the real-clients job on a macOS runner',
+  'ci.yml#macos-gate': "reads the pull request's file list from GitHub's API to decide whether the two macOS checks run",
   'ci.yml#mcpb-pack': 'packs the MCPB bundle for the bundle jobs',
   'ci.yml#mcpb': 'unpacks and validates the MCPB bundle on each OS',
   'ci.yml#mcpb-electron': "runs the bundle inside Electron's Node",
@@ -174,17 +177,160 @@ export function stepsFor(full, changed) {
   return STEPS.filter((s) => s.fast === true || prefixes(s).some((p) => changed.some((f) => f.startsWith(p))));
 }
 
+/** A test file of the root suite; the other folders run under their own CI jobs. */
+const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+
+/**
+ * The tests that read a changed file as text. vitest's import graph sees what
+ * a test imports, not what it reads, so a test that holds a page's sentence
+ * word for word (tests/site-says-what-the-code-does.test.ts reads
+ * website/src/app/proof/page.tsx) was left to CI, and CI failed it. A test is
+ * taken to read each file or folder it names in a string, from the
+ * repository's root or from its own folder, that exists or that the change
+ * deletes; a change to that file, or under that folder, reaches it. A path a
+ * test builds from parts is not seen.
+ */
+export function readersOf(changed, tests, readText, exists) {
+  const named = (test) => {
+    const found = new Set();
+    for (const [, lit] of readText(test).matchAll(/['"`]((?:\.{1,2}\/)*[\w.@[\]-]+(?:\/[\w.@[\]-]+)*)\/?['"`]/g)) {
+      if (!lit.includes('/') && !/\.\w+$/.test(lit)) continue;
+      const at = [posix.join(posix.dirname(test), lit)];
+      if (!/^\.{1,2}\//.test(lit)) at.push(posix.normalize(lit));
+      for (const p of at) if (p !== '.' && !p.startsWith('../') && (exists(p) || changed.includes(p))) found.add(p);
+    }
+    return found;
+  };
+  return tests.filter((test) => {
+    const paths = [...named(test)];
+    return changed.some((f) => paths.some((n) => f === n || f.startsWith(`${n}/`)));
+  });
+}
+
+/**
+ * The built-in rules in a source file and the version each declares: every
+ * `export const x: EvalRule = { ... }` object, read as the truthbase's
+ * generator reads it (scripts/claims/generators/eval-rules.mjs), from the
+ * export to the first line that closes it. Each entry carries the rule's
+ * name and the name it is exported under, since a test may name either.
+ */
+export function ruleVersionsIn(text) {
+  const rules = [];
+  for (const m of text.matchAll(/export\s+const\s+(\w+)\s*:\s*EvalRule\s*=\s*\{/g)) {
+    const end = text.indexOf('\n};', m.index);
+    const block = text.slice(m.index, end === -1 ? undefined : end);
+    const name = block.match(/^\s*name:\s*'([a-z_]+)',/m)?.[1];
+    const version = block.match(/^\s*version:\s*(\d+),/m)?.[1];
+    if (name && version) rules.push({ name, exported: m[1], version: Number(version) });
+  }
+  return rules;
+}
+
+/**
+ * The rules whose version a change moved, from the rule files as they were at
+ * the base and as they are now (each a list of file texts). A rule that moved
+ * from one file to another keeps its version and is not among them; a rule
+ * the change adds or deletes is not either, since no test held its old
+ * version. Returns each such rule's name and the name it is exported under.
+ */
+export function bumpedRules(before, after) {
+  const was = new Map(before.flatMap(ruleVersionsIn).map((r) => [r.name, r.version]));
+  return after.flatMap(ruleVersionsIn).filter((r) => was.has(r.name) && was.get(r.name) !== r.version).flatMap((r) => [r.name, r.exported]);
+}
+
+/**
+ * The tests that name a rule whose version the change moved. A test that
+ * holds a rule's version (`ruleVersion: 3`, `askCoverage.version`) imports
+ * the engine or the rule file, which most of the suite imports too, so a
+ * change that bumps a version reaches more files than REACHED_CAP and such a
+ * test was left to CI, which failed it. A test is taken to name a rule when
+ * its text holds the rule's name or the name it is exported under as a whole
+ * word.
+ */
+export function namersOf(names, tests, readText) {
+  if (names.length === 0) return [];
+  const named = new RegExp(`\\b(?:${[...new Set(names)].join('|')})\\b`);
+  return tests.filter((test) => named.test(readText(test)));
+}
+
+/** The file that declares the corpus version the published accuracy was measured on. */
+export const PUBLISHED_ACCURACY = 'src/eval/published-accuracy.ts';
+/** The rows an earlier build stored, which the readback tests read back under this build. */
+export const READBACK_FIXTURES = 'tests/fixtures/readback';
+/**
+ * The tests that draw from the corpus's family files themselves:
+ * tests/proof/blind-sample.test.ts draws proof/blind-sample.json again from
+ * proof/corpus/ with its seed, through proof/blind-sample.mjs, which builds
+ * the folder's path from parts, so readersOf does not see it.
+ */
+export const CORPUS_DRAWS = ['tests/proof/blind-sample.test.ts'];
+
+/** A family file of the corpus: what proof/lib/corpus.ts hashes into the corpus version and proof/blind-sample.mjs draws from (proof/corpus/*.json, not the folders under it). */
+const corpusFamily = (f) => /^proof\/corpus\/[^/]+\.json$/.test(f);
+
+/** The corpus version a source text declares (`export const PUBLISHED_ACCURACY_CORPUS_VERSION = '…';`), or null. */
+export function corpusVersionIn(text) {
+  return text.match(/^export const PUBLISHED_ACCURACY_CORPUS_VERSION = '([0-9a-f]+)';/m)?.[1] ?? null;
+}
+
+/**
+ * The tests a move of the corpus reaches, which the import graph does not.
+ * The corpus version seeds the draws of every risk estimate
+ * (src/eval/accuracy.ts, src/eval/risk.ts), so when it moves, every stored
+ * row reads back with a different interval, and the tests that read back the
+ * rows an earlier build stored fail; and the blind sample is a seeded draw
+ * over the family files, so it moves when one of them changes. Both reach
+ * past REACHED_CAP, and neither imports what moved them.
+ *
+ * The corpus has moved when `before` and `after` (the version
+ * src/eval/published-accuracy.ts declares at the base and now) differ, or
+ * when a family file changed, which moves the version once `npm run proof`
+ * regenerates it. Then `readback` is every test that reads a file under
+ * READBACK_FIXTURES (readersOf, given `fixtures`, those files) or names the
+ * version it moved from; and `draws` is CORPUS_DRAWS when a family file
+ * changed.
+ */
+export function movedByTheCorpus({ changed, before, after, fixtures, tests, readText, exists }) {
+  const families = changed.some(corpusFamily);
+  if (!families && before === after) return { readback: [], draws: [] };
+  const readback = [...new Set([...readersOf(fixtures, tests, readText, exists), ...(before ? namersOf([before], tests, readText) : [])])].sort();
+  return { readback, draws: families ? CORPUS_DRAWS.filter((t) => tests.includes(t)) : [] };
+}
+
 /**
  * The root-suite test files the fast run executes: every file the change
- * reaches when there are at most REACHED_CAP of them, else only the
- * branch's own test files. Returns the files and a sentence saying which.
+ * reaches by import when there are at most REACHED_CAP of them, else only the
+ * branch's own test files; and, either way, the files that read a changed file
+ * as text (readersOf), the files that name a rule whose version the change
+ * moved (namersOf), and the files a move of the corpus reaches
+ * (movedByTheCorpus). Returns the files and a sentence saying which.
+ *
+ * @param {string[]} reached
+ * @param {string[]} own
+ * @param {string[]} [readers]
+ * @param {string[]} [namers]
+ * @param {{ readback: string[], draws: string[] }} [corpus]
  */
-export function testsToRun(reached, own) {
-  const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+export function testsToRun(reached, own, readers = [], namers = [], corpus = { readback: [], draws: [] }) {
   const mine = own.filter(rootSuite);
-  const all = [...new Set([...reached.filter(rootSuite), ...mine])].sort();
-  if (all.length <= REACHED_CAP) return { files: all, why: `${all.length} test file(s) this change reaches` };
-  return { files: mine, why: `this change reaches ${all.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}; CI runs the rest` };
+  const graph = [...new Set([...reached.filter(rootSuite), ...mine])];
+  const base = graph.length <= REACHED_CAP ? graph : mine;
+  const taken = new Set(base);
+  const add = (list) => {
+    const fresh = [...new Set(list.filter(rootSuite))].filter((f) => !taken.has(f));
+    for (const f of fresh) taken.add(f);
+    return fresh.length;
+  };
+  const counts = [
+    [add(readers), 'that read a changed file'],
+    [add(namers), 'that name a rule whose version changed'],
+    [add(corpus.readback), 'that read back rows stored under the corpus version this change moves'],
+    [add(corpus.draws), 'that draw from the corpus this change edits'],
+  ];
+  const files = [...taken].sort();
+  const reading = counts.map(([n, what]) => (n ? `, and ${n} more ${what}` : '')).join('');
+  if (graph.length <= REACHED_CAP) return { files, why: `${graph.length} test file(s) this change reaches${reading}` };
+  return { files, why: `this change reaches ${graph.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}${reading}; CI runs the rest` };
 }
 
 function main(scratch) {
@@ -215,12 +361,30 @@ function main(scratch) {
   const changed = git(['diff', '--name-only', `${base}...HEAD`]).split('\n').filter(Boolean);
   // The tests the change reaches (vitest's own import graph), capped; the dashboard runs its own, and the excluded folders run in their own CI jobs.
   let testFiles = [];
-  if (!full && changed.some((f) => /\.(ts|tsx|mts|mjs|js|json)$/.test(f))) {
-    const listed = spawnSync(`npx vitest list --filesOnly --changed ${base}`, { cwd: root, shell: true, encoding: 'utf-8' });
+  if (!full && changed.length) {
+    const code = changed.some((f) => /\.(ts|tsx|mts|mjs|js|json)$/.test(f));
+    const listed = code ? spawnSync(`npx vitest list --filesOnly --changed ${base}`, { cwd: root, shell: true, encoding: 'utf-8' }) : { status: 0, stdout: '' };
     const reached = listed.status === 0 ? listed.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
-    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))));
+    const suite = git(['ls-files', 'tests']).split('\n').filter(rootSuite);
+    const readers = readersOf(changed, suite, (t) => readFileSync(join(root, t), 'utf-8'), (p) => existsSync(join(root, p)));
+    const ruleFiles = changed.filter((f) => /^src\/eval\/.*\.ts$/.test(f));
+    const bumped = bumpedRules(
+      ruleFiles.map((f) => git(['show', `${base}:${f}`])),
+      ruleFiles.filter((f) => existsSync(join(root, f))).map((f) => readFileSync(join(root, f), 'utf-8')),
+    );
+    const namers = namersOf(bumped, suite, (t) => readFileSync(join(root, t), 'utf-8'));
+    const corpus = movedByTheCorpus({
+      changed,
+      before: corpusVersionIn(git(['show', `${base}:${PUBLISHED_ACCURACY}`])),
+      after: corpusVersionIn(existsSync(join(root, PUBLISHED_ACCURACY)) ? readFileSync(join(root, PUBLISHED_ACCURACY), 'utf-8') : ''),
+      fixtures: git(['ls-files', READBACK_FIXTURES]).split('\n').filter(Boolean),
+      tests: suite,
+      readText: (t) => readFileSync(join(root, t), 'utf-8'),
+      exists: (p) => existsSync(join(root, p)),
+    });
+    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers, corpus);
     testFiles = chosen.files;
-    process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own ${chosen.files.length} test file(s)`}\n`);
+    if (code || testFiles.length) process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own and the ones that read a changed file, ${chosen.files.length} test file(s)`}\n`);
   }
   const steps = stepsFor(full, changed).filter((s) => !(s.run?.includes(TEST_FILES) && testFiles.length === 0));
   const started = Date.now();

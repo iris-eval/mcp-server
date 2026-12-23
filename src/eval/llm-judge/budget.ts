@@ -306,17 +306,28 @@ export class JudgeBudget {
  * The calls one request may still make. A door that scores many traces in
  * one request (an OTLP batch, evaluate_runs) creates one and passes it on
  * every evaluation; a door that scores one trace passes none, and the
- * judge treats that evaluation as a request of its own.
+ * judge treats that evaluation as a request of its own. The calls of one
+ * POST /mcp share one (src/tools/post-time.ts), and a request made inside
+ * it is part `of` it: the cap counts across both.
  */
 export interface JudgeRequest {
   /** Judge calls this request has made. */
   calls: number;
   /** Evaluations this request left to the lexical reading because the cap was reached. */
   withheld: number;
+  /** The request this one is part of, when it came in one POST with others. */
+  of?: JudgeRequest;
 }
 
-export function newJudgeRequest(): JudgeRequest {
-  return { calls: 0, withheld: 0 };
+export function newJudgeRequest(of?: JudgeRequest): JudgeRequest {
+  return of === undefined ? { calls: 0, withheld: 0 } : { calls: 0, withheld: 0, of };
+}
+
+/** The request and each one it is part of, itself first: what a judge call counts against. */
+export function judgeRequestsOf(request: JudgeRequest): JudgeRequest[] {
+  const all: JudgeRequest[] = [];
+  for (let r: JudgeRequest | undefined = request; r !== undefined; r = r.of) all.push(r);
+  return all;
 }
 
 export interface JudgeBudgetEnvOptions {

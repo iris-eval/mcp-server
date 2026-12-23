@@ -15,6 +15,10 @@
  *   - for each join, start from the table the read is designed to start
  *     from and find the other side through the index it is designed for.
  *
+ * The reads that count evaluations are asked twice, the second time of a store
+ * where some were finished in steps, for which they have another statement
+ * (storage/finished-verdicts.ts).
+ *
  * On both drivers (node:sqlite where this Node has it), with the search
  * index and without it (a SQLite without FTS5 has no covering search
  * index), and under four sets of statistics: none (every store Iris writes;
@@ -33,6 +37,7 @@ import { nodeSqliteAvailable, type Driver, type Statement } from '../../../src/s
 import { LOCAL_TENANT, asTenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
 import { driverHasFts5 } from './fts5-here.js';
+import { FINISHES_AS_STORED } from '../../../src/storage/finished-verdicts.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -204,6 +209,11 @@ const JOINS: Array<{ name: string; sql: RegExp; order: RegExp[] }> = [
     order: [/^SEARCH e USING INDEX idx_eval_results_tenant_created \(tenant_id=\?\)/, TRACE_BY_ID],
   },
   {
+    name: 'the verdicts of a run left unfinished',
+    sql: /FROM traces t INDEXED BY idx_traces_tenant_run\s+CROSS JOIN eval_results e/,
+    order: [/^SEARCH t USING INDEX idx_traces_tenant_run \(tenant_id=\? AND run_id=\?\)/, /^SEARCH e USING INDEX idx_eval_results_tenant_trace \(tenant_id=\? AND trace_id=\?\)/, /^SEARCH n USING INDEX idx_eval_results_tenant_trace \(tenant_id=\? AND trace_id=\?\)/],
+  },
+  {
     name: 'search, the matches joined to their traces',
     sql: /\) m CROSS JOIN traces ON traces\.trace_id = m\.matched_id/,
     order: [/VIRTUAL TABLE INDEX/, /^SEARCH traces USING (COVERING )?INDEX (sqlite_autoindex_traces_1|idx_traces_search_filter) \(trace_id=\?/],
@@ -221,6 +231,16 @@ const SHAPES: Array<{ name: string; sql: RegExp; fts?: true; plan: (lines: strin
     name: 'the latest evaluation of a trace, for min_score / max_score',
     sql: /SELECT e2\.rowid FROM eval_results e2/,
     plan: (lines) => expect(lines).toContainEqual(expect.stringMatching(/^SEARCH e2 USING INDEX idx_eval_results_tenant_trace \(tenant_id=\? AND trace_id=\?\)/)),
+  },
+  {
+    name: 'the latest evaluation of each trace of a run, for evaluate_runs',
+    sql: /SELECT e\.id FROM eval_results e/,
+    plan: (lines) => expect(lines).toContainEqual(expect.stringMatching(/^SEARCH e USING INDEX idx_eval_results_tenant_trace \(tenant_id=\? AND trace_id=\?\)/)),
+  },
+  {
+    name: 'the verdicts that finished another are looked for by their ids alone, no row of a store without one opened',
+    sql: /^SELECT rowid AS r FROM eval_results .*WHERE id >= \?/s,
+    plan: (lines) => expect(lines).toContainEqual(expect.stringMatching(/^SEARCH eval_results USING COVERING INDEX sqlite_autoindex_eval_results_1 \(id>\? AND id<\?\)/)),
   },
   {
     name: 'a page in time order streams from its index, never sorts the traces',
@@ -275,6 +295,9 @@ const HOT: Array<{ name: string; fts?: true; indexOnly?: true; read: (s: SqliteA
   { name: 'case results by session', read: (s) => s.getCaseResults(T, { session: 's-0', groupBy: 'session' }) },
   { name: 'case results for every case', read: (s) => s.getCaseResults(T) },
   { name: 'case results for a run', read: (s) => s.getCaseResults(T, { run: 'r-1' }) },
+  // What evaluate_runs asks before it scores: once for every call, and a run is finished by calling again.
+  { name: 'the state of a run, trace by trace', read: (s) => s.getRunTraceEvaluationState(T, 'r-1', { rulesetHash: 'ruleset', configHash: 'config', engineVersion: '0.0.0' }) },
+  { name: 'what a run a re-evaluation wrote into holds', read: (s) => s.getVerdictsWrittenInto(T, 'r-1+reeval') },
   // get_traces and the dashboard trace list, the moments window, the failures scan.
   { name: 'get_traces, first page', read: (s) => s.queryTraces(T, { limit: 50 }) },
   { name: 'get_traces, one agent', read: (s) => s.queryTraces(T, { limit: 50, filter: { agent_name: 'a1' } }) },
@@ -337,6 +360,46 @@ const HOT: Array<{ name: string; fts?: true; indexOnly?: true; read: (s: SqliteA
   },
 ];
 
+/** The reads that count evaluations, each over a period that holds all there are. */
+const COUNTING: typeof HOT = [
+  { name: 'summary', indexOnly: true, read: (s) => s.getDashboardSummary(T, 24 * 3650) },
+  { name: 'eval-stats', read: (s) => s.getEvalStats(T, 'all') },
+  { name: 'eval-stats trend', read: (s) => s.getEvalStatsTrend(T, 'all') },
+  { name: 'eval-stats trend, by run', read: (s) => s.getEvalStatsTrend(T, 'all', 'run') },
+  { name: 'eval-stats rules', read: (s) => s.getEvalStatsRules(T, 'all') },
+  { name: 'eval-stats failures', read: (s) => s.getEvalStatsFailures(T, 'all', 20) },
+  { name: 'drift, since a time', read: (s) => s.getDriftWindow(T, at(0), null) },
+  { name: 'drift, a window', read: (s) => s.getDriftWindow(T, at(0), at(400)) },
+  { name: 'drift, a run', read: (s) => s.getDriftWindow(T, at(0), null, 'r-1') },
+  { name: 'fire rates', read: (s) => s.ruleFireStats(T, 50) },
+  { name: 'issues', read: (s) => s.listIssues(T, 50) },
+  { name: 'the evaluations a view counts over', read: (s) => s.countedEvalResults(T, null, 50) },
+  { name: 'the labels of an evaluation', read: (s) => s.getLabelsForEval(T, 'e-a0-0') },
+  { name: 'failure log, windowed walk', read: (s) => s.getAgentFailureLog(T, 'a0', 5) },
+];
+/** Of those statements, how one that leaves out the steps of a verdict finds what it reads: every row by its date, or by its number. */
+const COUNTED_ONCE = /FROM eval_results x INDEXED BY/;
+const BY_DATE = /^SEARCH x USING (COVERING )?INDEX idx_eval_results_(tenant_created|not_checked) \(tenant_id=\? AND created_at(>\?|>\? AND created_at<\?|=\? AND rowid=\?)\)/;
+const BY_ROW = /^SEARCH x USING INTEGER PRIMARY KEY \(rowid=\?\)/;
+
+/** The read whose statement places a verdict that finished another where that one stood, and asks what it always asked where none did. */
+const SCORED = 'get_traces, min_score and max_score';
+
+/** Two of a0's evaluations finished in two steps each. */
+async function finishSome(store: SqliteAdapter): Promise<void> {
+  for (const k of [10, 20]) {
+    const first = (await store.getEvalById(T, `e-a0-${k}`))!;
+    for (const step of [1, 2])
+      await store.insertEvalResult(T, {
+        ...first,
+        id: `step-${k}-${step}`,
+        trace_id: `a0-${k}`,
+        created_at: new Date(BASE + 500_000 + k * 1000 + step).toISOString(),
+        provenance: { supersedes: step === 1 ? first.id : `step-${k}-1`, finishes: { evalId: first.id, createdAt: first.created_at! }, thresholds: { default: 0.7 } } as never,
+      });
+  }
+}
+
 /* ---- The variants ---- */
 
 const DRIVERS: Array<'native' | 'node'> = ['native', ...(nodeSqliteAvailable() ? (['node'] as const) : [])];
@@ -377,7 +440,8 @@ describe('every hot read keeps its plan', () => {
         expect(statsRows).toBe(stats === 'none' ? 0 : 1);
         const joinsSeen = new Set<string>();
         const shapesSeen = new Set<string>();
-        for (const hot of HOT) {
+        const countedOnce = new Set<string>();
+        for (const hot of [...HOT, ...COUNTING]) {
           if (hot.fts && !fts5) continue;
           const { issued, restore } = capture(db);
           try {
@@ -405,7 +469,54 @@ describe('every hot read keeps its plan', () => {
             }
             if (hot.indexOnly) for (const line of lines.filter((l) => /^SEARCH (traces|t|spans|s) /.test(l))) expect(line, where).toMatch(/ USING COVERING INDEX /);
           }
+          // No verdict was finished in steps: none is read for what it finished, and the latest of a trace is found by its own date.
+          if (hot.name === SCORED) expect(issued.map((statement) => statement.sql).join('\n'), hot.name).not.toContain('provenance');
         }
+        await finishSome(store);
+        {
+          // Some were: a verdict that finished another stands where that one stood, by the same index.
+          const { issued, restore } = capture(db);
+          try {
+            await HOT.find((hot) => hot.name === SCORED)!.read(store);
+          } finally {
+            restore();
+          }
+          const latest = issued.filter((statement) => /SELECT e2\.rowid FROM eval_results e2/.test(statement.sql));
+          expect(latest.length, SCORED).toBeGreaterThan(0);
+          for (const statement of latest) expect(statement.sql, SCORED).toContain(FINISHES_AS_STORED);
+          for (const statement of issued) {
+            const rows = explain(db, statement);
+            const lines = rows.map((r) => r.detail);
+            const where = `${SCORED}, some finished in steps\n${statement.sql.replace(/\s+/g, ' ')}\n${lines.join('\n')}`;
+            for (const line of lines) expect(line, where).not.toMatch(FULL_SCAN);
+            expect(lines.join('\n'), where).not.toMatch(/AUTOMATIC/);
+            // The look at the rows added since, by their numbers, is in it too: only the score filter's own shape is asked of it here.
+            for (const s of SHAPES.filter((x) => x.sql.test(statement.sql) && x.name.includes('min_score'))) s.plan(lines, rows);
+          }
+        }
+        for (const read of COUNTING) {
+          const { issued, restore } = capture(db);
+          try {
+            await read.read(store);
+          } finally {
+            restore();
+          }
+          for (const statement of issued) {
+            const lines = explain(db, statement).map((r) => r.detail);
+            const where = `${read.name}, some finished in steps\n${statement.sql.replace(/\s+/g, ' ')}\n${lines.join('\n')}`;
+            // What the statement calls `e` is then made of the two halves, and is read whole.
+            for (const line of lines) if (line !== 'SCAN e' || !lines.includes('CO-ROUTINE e')) expect(line, where).not.toMatch(FULL_SCAN);
+            expect(lines.join('\n'), where).not.toMatch(/AUTOMATIC|SCAN x\b/);
+            for (const [, index] of statement.sql.matchAll(/INDEXED BY (\w+)/g)) expect(lines.join('\n'), where).toContain(index);
+            if (!COUNTED_ONCE.test(statement.sql)) continue;
+            const reads = lines.filter((line) => / x\b/.test(line));
+            expect(reads.length, where).toBeGreaterThanOrEqual(2);
+            for (const line of reads) expect(BY_DATE.test(line) || BY_ROW.test(line), where).toBe(true);
+            countedOnce.add(read.name);
+          }
+        }
+        // Each of them has a statement for such a store, but the two that look up the evaluations of a trace and of a label.
+        expect([...countedOnce].sort()).toEqual(COUNTING.map((r) => r.name).filter((name) => !/labels|failure log/.test(name)).sort());
         // Every join was exercised, including both ways of reading the failure log.
         expect([...joinsSeen].sort()).toEqual(JOINS.map((j) => j.name).filter((n) => fts5 || !n.startsWith('search')).sort());
         // And every shape was checked on some statement.

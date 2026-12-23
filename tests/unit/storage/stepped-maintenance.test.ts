@@ -5,7 +5,9 @@
  * The retention sweep deletes a few traces per transaction and then merges
  * the index in steps, with the event loop turning between them; it can be
  * stopped by close() at any step and finishes on the next sweep or start,
- * and every route leaves none of the swept words in the file. An index
+ * and every route leaves none of the swept words in the file once the file
+ * is rewritten after the sweep, as the retention sweep does (#758): before
+ * the rewrite, none in a row, a freeblock, a free page or the log. An index
  * retired at the start (#695) is erased a bounded number of rows at a time
  * before the rebuild indexes anything, with a one-statement fallback for a
  * connection that refuses the writes. And the build says what it is doing.
@@ -20,6 +22,7 @@ import { deleteOwingMerge, deletesKept, eraseRetiredStep, levelMergeStep, mergeO
 import { LOCAL_TENANT, asTenantId, type TenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
+import { heldOutsideUnusedSpace, placesHolding } from './places-holding.js';
 
 // File-backed stores, several opens per test (see trace-search.test.ts).
 vi.setConfig({ testTimeout: 60_000 });
@@ -58,57 +61,11 @@ async function closed(s: SqliteAdapter): Promise<void> {
 }
 
 const dbOf = (s: SqliteAdapter) => (s as unknown as { db: Driver }).db;
-/**
- * The pages of a database file that hold `word`: each page's number, the
- * first byte of its b-tree header (2, 5, 10, 13 for b-tree pages), whether
- * the file's free list names it, and on a b-tree page where in it the word
- * is: in a cell, in a freeblock, or in the unused space between the cell
- * pointers and the cells (where a row the b-tree moved to another page can
- * leave its old copy). Read from the file itself, so it says where the
- * bytes are, not what the connection believes.
- */
-const pagesHolding = (file: string, word: string): Array<{ page: number; type: number; free: boolean; at?: string }> => {
-  if (!existsSync(file)) return [];
-  const buf = readFileSync(file);
-  if (buf.length < 100) return [];
-  const raw = buf.readUInt16BE(16);
-  const pageSize = raw === 1 ? 65536 : raw;
-  const free = new Set<number>();
-  // The free list: trunk pages from the header (offset 32), each naming the next trunk and its leaves.
-  for (let trunk = buf.readUInt32BE(32), seen = 0; trunk !== 0 && seen < 100_000; seen++) {
-    free.add(trunk);
-    const base = (trunk - 1) * pageSize;
-    if (base + 8 > buf.length) break;
-    const leaves = buf.readUInt32BE(base + 4);
-    for (let i = 0; i < leaves && base + 12 + 4 * i <= buf.length; i++) free.add(buf.readUInt32BE(base + 8 + 4 * i));
-    trunk = buf.readUInt32BE(base);
-  }
-  const out: Array<{ page: number; type: number; free: boolean; at?: string }> = [];
-  const needle = Buffer.from(word);
-  for (let at = buf.indexOf(needle); at !== -1 && out.length < 8; at = buf.indexOf(needle, at + 1)) {
-    const page = Math.floor(at / pageSize) + 1;
-    if (out.some((p) => p.page === page)) continue;
-    const base = (page - 1) * pageSize;
-    const header = base + (page === 1 ? 100 : 0);
-    const type = buf[header];
-    const entry: { page: number; type: number; free: boolean; at?: string } = { page, type, free: free.has(page) };
-    if ([2, 5, 10, 13].includes(type) && !entry.free) {
-      const offset = at - base;
-      const pointersEnd = header - base + (type === 2 || type === 5 ? 12 : 8) + 2 * buf.readUInt16BE(header + 3);
-      const cellsStart = buf.readUInt16BE(header + 5) || 65536;
-      let inFreeblock = false;
-      for (let fb = buf.readUInt16BE(header + 1), n = 0; fb !== 0 && n < 1000; fb = buf.readUInt16BE(base + fb), n++) if (offset >= fb && offset < fb + buf.readUInt16BE(base + fb + 2)) inFreeblock = true;
-      entry.at = offset >= pointersEnd && offset < cellsStart ? 'unused space' : inFreeblock ? 'freeblock' : 'cell';
-    }
-    out.push(entry);
-  }
-  return out;
-};
 /** Where a word left on disk is, and the store's state: the message when an erasure assertion fails. */
 const residue = (s: SqliteAdapter, path: string, word: string): string => {
   const w = (s as unknown as { checkpointer?: { active: boolean; stopped: string; truncateInProgress: boolean } }).checkpointer;
   const has = (file: string) => existsSync(file) && readFileSync(file).includes(Buffer.from(word));
-  return JSON.stringify({ inDb: has(path), inWal: has(`${path}-wal`), walBytes: existsSync(`${path}-wal`) ? readFileSync(`${path}-wal`).length : -1, worker: w ? { active: w.active, stopped: w.stopped, truncating: w.truncateInProgress } : null, retrying: (s as unknown as { eraseRetry?: unknown }).eraseRetry !== undefined, passive: dbOf(s).pragma('wal_checkpoint(PASSIVE)'), pages: pagesHolding(path, word).map((p) => ({ ...p, table: tableOf(s, p.page) })), secureDelete: dbOf(s).pragma('secure_delete'), freelist: dbOf(s).pragma('freelist_count'), owedMerge: owedRows(s) });
+  return JSON.stringify({ inDb: has(path), inWal: has(`${path}-wal`), walBytes: existsSync(`${path}-wal`) ? readFileSync(`${path}-wal`).length : -1, worker: w ? { active: w.active, stopped: w.stopped, truncating: w.truncateInProgress } : null, retrying: (s as unknown as { eraseRetry?: unknown }).eraseRetry !== undefined, passive: dbOf(s).pragma('wal_checkpoint(PASSIVE)'), pages: placesHolding(path, word).map((p) => ({ ...p, table: tableOf(s, p.page) })), secureDelete: dbOf(s).pragma('secure_delete'), freelist: dbOf(s).pragma('freelist_count'), owedMerge: owedRows(s) });
 };
 /** The table or index a page belongs to, from SQLite's dbstat table, or null where this SQLite has none. */
 const tableOf = (s: SqliteAdapter, page: number): string | null => {
@@ -129,6 +86,21 @@ const owedRows = (s: SqliteAdapter): number | null => {
 const fileHolds = (path: string, needle: string): boolean => existsSync(path) && readFileSync(path).includes(needle);
 /** Whether the word is in iris.db or its WAL. FTS5 stores a term after the prefix it shares with the term before it, so look for its tail. */
 const onDisk = (path: string, word: string) => fileHolds(path, word.slice(4)) || fileHolds(`${path}-wal`, word.slice(4));
+/**
+ * The erasure a retention sweep makes after its deletes (src/retention.ts):
+ * the checkpoint, then the rewrite of the file. After the checkpoint, none
+ * of the swept words is in a row, a freeblock, a free page or the log; a
+ * copy the b-tree left in the unused space of a page when it moved a row
+ * can be (#758), and the rewrite is what removes it. After the rewrite,
+ * none is anywhere in the file or the log.
+ */
+async function erased(s: SqliteAdapter, path: string, word: string): Promise<void> {
+  await s.checkpoint();
+  const outside = [...heldOutsideUnusedSpace(path, word.slice(4)), ...(fileHolds(`${path}-wal`, word.slice(4)) ? ['the log'] : [])];
+  expect(outside, residue(s, path, word)).toEqual([]);
+  expect(await s.rewriteFile(Number.POSITIVE_INFINITY)).toMatchObject({ rewritten: true, logEmptied: true });
+  expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+}
 const OLD = '2020-01-01T00:00:00.000Z';
 const recent = () => new Date().toISOString();
 
@@ -162,17 +134,38 @@ function mergeIntoOne(db: Driver): void {
 }
 
 /**
- * An index of several pages, merged into one segment, then nearly all of it
- * swept: the sweep's merge leaves one segment of one page on the last of
- * four levels. Leaves four traces of `tenant`, none older than the window.
+ * Whether a merge of level 0 writes a level other than the index's last.
+ * FTS5 drops what was deleted only in a merge into the oldest segment, the
+ * one on the last level (fts5IndexMergeLevel, bOldest). Level 0 merges
+ * into level 1, so from three levels on, that merge keeps every deleted
+ * entry, and with it each word.
  */
-async function oneSmallSegmentOnLevelFour(s: SqliteAdapter, tenant: TenantId): Promise<void> {
+const level0MergeKeepsDeletes = (levels: number[][]) => levels.length >= 3;
+
+/**
+ * An index of several pages, merged into one segment, then nearly all of it
+ * swept: the sweep's merge leaves one segment of one page on its last
+ * level, the third or the fourth. Which one depends on how many steps the
+ * sweep took, and they are sized by time (nextStepSize). FTS5 merges
+ * level 0 by itself once it holds 16 segments (its crisis merge, which
+ * automerge off does not stop). A sweep whose last delete step ends in one
+ * leaves every segment on level 1, which the merge it owes merges into a
+ * third level. Any other count leaves segments on two levels, which that
+ * merge gathers onto a third and merges into a fourth. Leaves four traces
+ * of `tenant`, none older than the window.
+ */
+async function oneSmallSegmentOnItsLastLevel(s: SqliteAdapter, tenant: TenantId): Promise<void> {
   await s.insertTraces(tenant, Array.from({ length: 300 }, (_, i) => ({ trace_id: `f-${i}`, agent_name: 'a', output: `filler${i} text${i * 7} more${i * 13}`, timestamp: i < 297 ? OLD : recent() })));
   await s.insertTraces(tenant, [{ trace_id: 'k', agent_name: 'a', output: 'kept text', timestamp: recent() }]);
   await s.checkpoint();
   mergeIntoOne(dbOf(s));
   expect(await s.deleteTracesOlderThan(tenant, 30)).toBe(297);
-  expect(segmentsByLevel(dbOf(s), 'trace_search')).toEqual([[], [], [], [1]]);
+  const levels = segmentsByLevel(dbOf(s), 'trace_search');
+  // One segment, of one page, on the last level: a segment of one page written next moves it to level 0 (FTS5's promotion).
+  expect(levels.flat(), JSON.stringify(levels)).toEqual([1]);
+  expect(levels.at(-1), JSON.stringify(levels)).toEqual([1]);
+  // On the third level or deeper, so the callers' next merge of level 0 is not one into the oldest segment.
+  expect(level0MergeKeepsDeletes(levels), JSON.stringify(levels)).toBe(true);
 }
 
 /** Whether every segment of an index is on its last level: where a merge drops what was deleted. */
@@ -199,6 +192,19 @@ function failMergeSteps(s: SqliteAdapter, times: number): { thrown: () => number
   };
   return { thrown: () => thrown, restore: () => void (db.exec = exec) };
 }
+
+/**
+ * How many traces, of 600, the two tests of a failing merge sweep: few
+ * enough that the merge they fail or run again has the swept words to
+ * erase. Each delete step writes a segment on level 0, and FTS5 merges
+ * level 0 by itself once it holds 16 segments (its crisis merge, which
+ * automerge off does not stop). When the sweep's last step is that one, its
+ * merge is one into the oldest segment and drops every swept word before
+ * the merge the sweep owes runs. A step deletes one trace or more, so ten
+ * traces take ten steps at most: with the index's own segment, 11 on level
+ * 0. Ten of 600 is still more than 1 in 125, so the sweep owes a merge.
+ */
+const SWEPT_BEFORE_A_FAILING_MERGE = 10;
 
 /** Counts the event loop's turns until `work` settles. */
 async function turnsDuring<T>(work: Promise<T>): Promise<{ value: T; turns: number }> {
@@ -231,8 +237,7 @@ describe('the retention sweep runs in steps', () => {
     // Steps start at one trace and at most double: 300 traces take at least nine, and the loop turned between each.
     expect(turns).toBeGreaterThanOrEqual(8);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
     expect((await s.queryTraces(LOCAL_TENANT, { search: word })).total).toBe(0);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'ordinary' })).total).toBe(300);
@@ -250,8 +255,7 @@ describe('the retention sweep runs in steps', () => {
     expect(sweepEraseMode(2, 400)).toBe('rows');
     expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(2);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
   });
 
@@ -278,8 +282,7 @@ describe('the retention sweep runs in steps', () => {
     await next.whenIdle();
     expect(owed(next)).toBe(0);
     expect(await next.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(299);
-    await next.checkpoint();
-    expect(onDisk(path, word), residue(next, path, word)).toBe(false);
+    await erased(next, path, word);
     integrity(next);
   });
 
@@ -300,8 +303,7 @@ describe('the retention sweep runs in steps', () => {
 
     const next = await started(path);
     expect(owed(next)).toBe(0);
-    await next.checkpoint();
-    expect(onDisk(path, word), residue(next, path, word)).toBe(false);
+    await erased(next, path, word);
     integrity(next);
   });
 
@@ -310,16 +312,16 @@ describe('the retention sweep runs in steps', () => {
     const s = await started(path);
     const db = dbOf(s);
     const levels = () => segmentsByLevel(db, 'trace_search');
-    await oneSmallSegmentOnLevelFour(s, LOCAL_TENANT);
+    await oneSmallSegmentOnItsLastLevel(s, LOCAL_TENANT);
 
-    // A segment written below one that size moves it down a level (FTS5's promotion), so the traces stored next put every segment on level 0 of four.
+    // A segment written below one that size moves it down a level (FTS5's promotion), so the traces stored next put every segment on level 0, of three levels or more.
     const word = 'lkjhgfdsapoiuytrewqmnbvcxz';
     await s.insertTraces(LOCAL_TENANT, [
       { trace_id: 'a', agent_name: 'a', output: `old ${word} one`, timestamp: OLD },
       { trace_id: 'b', agent_name: 'a', output: `old ${word} two`, timestamp: OLD },
     ]);
     await s.checkpoint();
-    expect(levels().length).toBe(4);
+    expect(level0MergeKeepsDeletes(levels()), JSON.stringify(levels())).toBe(true);
     expect(levels().slice(1).every((l) => l.length === 0)).toBe(true);
     expect(onDisk(path, word)).toBe(true);
 
@@ -328,8 +330,7 @@ describe('the retention sweep runs in steps', () => {
     expect(owed(s)).toBe(0);
     expect(deletesKept(db, 'trace_search')).toBe(false);
     expect(onlyLast(levels())).toBe(true);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'kept' })).total).toBe(1);
     expect((await s.queryTraces(LOCAL_TENANT, { search: 'pad0' })).total).toBe(0);
@@ -339,7 +340,7 @@ describe('the retention sweep runs in steps', () => {
     const path = tempDb();
     const s = await started(path);
     const db = dbOf(s);
-    await oneSmallSegmentOnLevelFour(s, LOCAL_TENANT);
+    await oneSmallSegmentOnItsLastLevel(s, LOCAL_TENANT);
     const other = asTenantId('acme');
     const word = 'mnbvcxzlkjhgfdsapoiuytrewq';
     await s.insertTraces(other, [
@@ -347,7 +348,8 @@ describe('the retention sweep runs in steps', () => {
       { trace_id: 'b', agent_name: 'a', output: `${word} two`, timestamp: recent() },
     ]);
     await s.checkpoint();
-    // Every segment on level 0 of four: 'optimize' merges them into level 1, not into the oldest segment.
+    // Every segment on level 0, of three levels or more: 'optimize' merges them into level 1, not into the oldest segment.
+    expect(level0MergeKeepsDeletes(segmentsByLevel(db, 'trace_search'))).toBe(true);
     expect(segmentsByLevel(db, 'trace_search').slice(1).every((l) => l.length === 0)).toBe(true);
     expect(onDisk(path, word)).toBe(true);
 
@@ -363,15 +365,15 @@ describe('the retention sweep runs in steps', () => {
     const log: Log = [];
     const s = await started(path, { log });
     const word = 'ikmjunhybgtvfrcdexswzaqlop';
-    await s.insertTraces(LOCAL_TENANT, traces(600, 300, word));
+    await s.insertTraces(LOCAL_TENANT, traces(600, SWEPT_BEFORE_A_FAILING_MERGE, word));
     await s.checkpoint();
     expect(onDisk(path, word)).toBe(true);
+    expect(sweepEraseMode(SWEPT_BEFORE_A_FAILING_MERGE, 600)).toBe('merge');
     const fault = failMergeSteps(s, 2);
-    expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(300);
+    expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(SWEPT_BEFORE_A_FAILING_MERGE);
     expect(fault.thrown()).toBe(2);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     expect(log.filter(([level]) => level === 'warn')).toEqual([]);
     integrity(s);
   });
@@ -381,9 +383,10 @@ describe('the retention sweep runs in steps', () => {
     const log: Log = [];
     const s = await started(path, { log });
     const word = 'okmijnuhbygvtfcrdxeszwaqpl';
-    await s.insertTraces(LOCAL_TENANT, traces(600, 300, word));
+    await s.insertTraces(LOCAL_TENANT, traces(600, SWEPT_BEFORE_A_FAILING_MERGE, word));
+    expect(sweepEraseMode(SWEPT_BEFORE_A_FAILING_MERGE, 600)).toBe('merge');
     const fault = failMergeSteps(s, Infinity);
-    await expect(s.deleteTracesOlderThan(LOCAL_TENANT, 30)).rejects.toThrow(/^the sweep deleted 300 trace\(s\), but merging the search index after it failed \(database is locked\)/);
+    await expect(s.deleteTracesOlderThan(LOCAL_TENANT, 30)).rejects.toThrow(/^the sweep deleted 10 trace\(s\), but merging the search index after it failed \(database is locked\)/);
     // Three attempts at the step, then the merge stopped: it is still owed, and the swept words are still in the index's pages.
     expect(fault.thrown()).toBe(3);
     expect(owed(s)).toBeGreaterThan(0);
@@ -394,8 +397,7 @@ describe('the retention sweep runs in steps', () => {
     fault.restore();
     expect(await s.deleteTracesOlderThan(LOCAL_TENANT, 30)).toBe(0);
     expect(owed(s)).toBe(0);
-    await s.checkpoint();
-    expect(onDisk(path, word), residue(s, path, word)).toBe(false);
+    await erased(s, path, word);
     integrity(s);
   });
 

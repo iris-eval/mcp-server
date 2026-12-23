@@ -1,6 +1,6 @@
 {
   "name": "@iris-eval/mcp-server",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost.",
   "mcpName": "io.github.iris-eval/mcp-server",
   "type": "module",
@@ -138,7 +138,7 @@
     "body-parser": "^2.4.0",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.6",
-    "helmet": "^8.1.0",
+    "helmet": "^9.0.0",
     "pino": "^10.3.1",
     "safe-regex2": "^5.1.0",
     "zod": "^4.6.7"

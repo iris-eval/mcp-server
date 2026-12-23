@@ -2,7 +2,7 @@
 title: "Why On-Chain Agent Actions Need Pre-Flight Eval"
 description: "On-chain actions are irreversible. With 250K daily AI agents on blockchain and $3.4B stolen in 2025, real-time pre-execution eval isn't optional — it's the missing safety layer between agent decision and permanent consequence."
 date: 2026-03-29
-updated: 2026-09-03
+updated: 2026-12-22
 seoDescription: "On-chain agent actions are irreversible. Pre-execution eval is the missing safety layer between an agent's decision and its permanent consequence."
 author: Ian Parent
 tags: [crypto, defi, blockchain, agent-eval, pre-flight-eval, mcp, safety]
@@ -96,7 +96,7 @@ The same pattern that catches PII leaks in a customer service agent catches priv
 
 ## This Isn't a Pivot. It's an Extension.
 
-The eval standard for MCP doesn't care whether the irreversible action is "leaked a customer's SSN" or "drained a liquidity pool." The principle is the same: **score the action before it executes, block it if it fails.**
+Pre-flight eval doesn't care whether the irreversible action is "leaked a customer's SSN" or "drained a liquidity pool." The principle is the same: **score the action before it executes, block it if it fails.**
 
 What changes between domains is the rule pack. PII detection rules for healthcare agents. Transaction safety rules for DeFi agents. Compliance rules for financial agents. The evaluation architecture — sitting at the protocol layer, running in real time, scoring every action — is universal.
 

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { IStorageAdapter } from '../../types/query.js';
 import type { CustomRuleStore } from '../../custom-rule-store.js';
-import { RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../../custom-rule-store.js';
+import { DuplicateRuleNameError, RequestTimeSpentError, RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../../custom-rule-store.js';
 import type { EvalEngine } from '../../eval/engine.js';
 import { createCustomRule } from '../../eval/rules/custom.js';
 import { builtInRuleRoster, type BuiltInRuleMeta } from '../../eval/criticality.js';
@@ -10,10 +10,13 @@ import { builtInNameNotEnabled, builtInNameRefusal, isBuiltInRuleName } from '..
 import { requireTenant } from '../../middleware/tenant.js';
 import type { TenantId } from '../../types/tenant.js';
 import type { RulePreviewResult } from '../../types/custom-rule.js';
-import type { CustomRuleDefinition } from '../../types/eval.js';
-import { DuplicateRuleNameError, replacedRulesWarning, retireSameNamedRules } from '../../tools/deploy-rule.js';
+import type { CustomRuleDefinition, EvalContext, EvalRuleResult } from '../../types/eval.js';
+import { nextTurn } from '../../eval/deadline.js';
+import { schemaTimeForEvaluation, schemaTimeForRequest } from '../../eval/schema-validator.js';
+import { replacedRulesWarning, unregisterReplaced } from '../../tools/deploy-rule.js';
 import { strictBody } from '../validation.js';
 import { costContextOf } from '../../eval/cost-basis.js';
+import { withoutNulls } from '../../eval/without-nulls.js';
 import { validationErrorBody } from '../../utils/validation-errors.js';
 import { nestsDeeperThanEvaluated } from '../../utils/element-count.js';
 
@@ -55,7 +58,8 @@ const DeploySchema = strictBody({
   /**
    * Same contract as deploy_rule's `replace`: a name that is already
    * deployed is refused (409) unless this is true, in which case the
-   * existing same-named rule(s) are deleted and this one takes their place.
+   * existing same-named rule(s) are deleted, once this one has passed its
+   * checks, and this one takes their place.
    */
   replace: z.boolean().default(false),
 });
@@ -160,24 +164,16 @@ export function registerRuleRoutes(
       };
 
       /*
-       * Same-name redeploy — the SAME helper deploy_rule uses, so the
-       * dashboard cannot accept a duplicate the tool refuses (two rules
-       * with one name both fire with indistinguishable rule_results).
-       * Throws before anything is written when the name is taken and
-       * `replace` is false; with `replace: true` the earlier rule(s) are
-       * deleted (audit rows kept, unregistered from the engine) beforehand.
+       * Same-name redeploy — the store's own check, as deploy_rule's is
+       * (DeployRuleInput.replace), so the dashboard cannot accept a
+       * duplicate the tool refuses (two rules with one name both fire
+       * with indistinguishable rule_results). Throws before anything is written when the name is taken and
+       * `replace` is false; with `replace: true` the store deletes the
+       * earlier rule(s) in the deploy's own change, once the new rule has
+       * passed its checks (audit rows kept), and they leave the engine after.
        */
-      const replaced = retireSameNamedRules(
-        opts.customRuleStore,
-        opts.evalEngine,
-        tenantId,
-        input.name,
-        input.replace,
-        'local',
-      );
-
-      const rule = opts.customRuleStore.deploy(tenantId, {
-        replaces: replaced.map((r) => r.id),
+      const { rule, replaced } = opts.customRuleStore.deployReplacing(tenantId, {
+        replace: input.replace,
         name: input.name,
         description: input.description,
         evalType: input.evalType,
@@ -192,6 +188,7 @@ export function registerRuleRoutes(
       // is process-global in v0.4 — Cloud multi-tenant engine wiring is a
       // v0.5 architectural item. Severity rides along: high/critical makes
       // the rule hard-failing (same as the MCP deploy path and boot loading).
+      unregisterReplaced(opts.evalEngine, opts.customRuleStore, tenantId, replaced);
       opts.evalEngine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
 
       res.status(201).json({
@@ -208,7 +205,13 @@ export function registerRuleRoutes(
         res.status(409).json({
           error: err.message,
           existing: err.existing.map((r) => ({ id: r.id, evalType: r.evalType, severity: r.severity, enabled: r.enabled })),
+          ...(err.quarantined.length > 0 ? { quarantined: err.quarantined.map((q) => ({ id: q.id })) } : {}),
         });
+        return;
+      }
+      if (err instanceof RequestTimeSpentError) {
+        // 503, not 400: the time for the rule's checks was spent before they were made, waiting on a host too busy to start checking a pattern of its schema. Nothing in the rule is at fault, and sent again it is checked in full.
+        res.status(503).json({ error: err.message, code: 'IRIS_REQUEST_TIME_SPENT', retryable: true });
         return;
       }
       throw err;
@@ -331,6 +334,25 @@ async function previewRule(
   // anyway); the evaluator wants a name for its result rows.
   const rule = createCustomRule({ ...input.definition, name: input.definition.name ?? 'preview' });
 
+  /*
+   * ONE allowance for schemas, too: a json_schema rule over up to maxTraces
+   * stored outputs spends what one evaluation may in all, and not that much
+   * for each output (schema-validator.ts, schemaTimeForRequest). So the
+   * waits for a busy host are one request's (start-waits.ts), the probe's
+   * below among them. The rule runs on each output in a turn of the thread
+   * of its own, as an evaluation does (deadline.ts, nextTurn), so the server
+   * answers between them.
+   */
+  const schemaTime = schemaTimeForRequest();
+  const inATurn = async (context: EvalContext): Promise<EvalRuleResult> => {
+    const endTurn = await nextTurn();
+    try {
+      return rule.evaluate({ ...context, schemaTime: schemaTimeForEvaluation(schemaTime) });
+    } finally {
+      endTurn();
+    }
+  };
+
   // Sanity-probe the rule against an empty input. A broken DEFINITION —
   // invalid regex, pattern too long, ReDoS rejection, missing required
   // config — comes back marked configInvalid (custom.ts routes every
@@ -339,11 +361,28 @@ async function previewRule(
   // only on the definition, never the trace, so one probe hit means every
   // trace would "skip" identically. Surface as a 422 so the UI can show
   // the error instead of a misleading "N traces would skip."
-  const probe = rule.evaluate({ output: '' });
+  const probe = await inATurn({ output: '' });
   if (probe.configInvalid) {
     const err = new Error(probe.message) as Error & { status?: number };
     err.status = 422;
     throw err;
+  }
+
+  /*
+   * The sample first, with a breaker of its own: it is the one output the
+   * author is actually asking about, and it must not inherit a breaker the
+   * replay may already have opened, nor find the time for schemas spent.
+   */
+  let sample: SamplePreview | undefined;
+  if (input.sampleOutput !== undefined) {
+    const r = await inATurn({ output: input.sampleOutput, regexBudget: { breaches: 0 } });
+    sample = {
+      passed: r.passed,
+      score: r.score,
+      message: r.message,
+      skipped: r.skipped === true,
+      ...(r.skipReason !== undefined ? { skipReason: r.skipReason } : {}),
+    };
   }
 
   let wouldPass = 0;
@@ -366,13 +405,15 @@ async function previewRule(
   const readsCalls = (rule.needs ?? []).includes('tool_calls');
 
   for (const trace of traceResult.traces) {
-    if (trace.output === undefined) {
+    // The store reads an output a trace was logged without back as null (without-nulls.ts).
+    if (trace.output === undefined || trace.output === null) {
       wouldSkip++;
       continue;
     }
     // A trace that arrived over OTLP stores its calls as TOOL spans and no tool_calls, and a page of traces does not carry spans: one indexed read for such a trace, and only for a rule that reads the calls.
     const spans = readsCalls && (trace.tool_calls === undefined || trace.tool_calls.length === 0) ? (trace.spans ?? (await storage.getSpansByTraceId(tenantId, trace.trace_id))) : trace.spans;
-    const context = {
+    // Read as the engine reads a call: a field the trace was logged without, which the store gives back as null, is not sent.
+    const context = withoutNulls({
       output: trace.output,
       input: trace.input,
       /*
@@ -387,7 +428,7 @@ async function previewRule(
       ...costContextOf(trace),
       tokenUsage: trace.token_usage,
       regexBudget,
-    };
+    });
     /*
      * The rule is called here without an evaluation, so the measure the
      * engine takes before its first rule is taken here, of what the rule is
@@ -402,7 +443,7 @@ async function previewRule(
       wouldSkip++;
       continue;
     }
-    const result = rule.evaluate(context);
+    const result = await inATurn(context);
     if (result.skipped) {
       wouldSkip++;
     } else if (result.passed) {
@@ -418,23 +459,6 @@ async function previewRule(
         });
       }
     }
-  }
-
-  /*
-   * The sample gets its own budget: it is the one output the author is
-   * actually asking about, and it must not inherit a breaker the replay
-   * may already have opened.
-   */
-  let sample: SamplePreview | undefined;
-  if (input.sampleOutput !== undefined) {
-    const r = rule.evaluate({ output: input.sampleOutput, regexBudget: { breaches: 0 } });
-    sample = {
-      passed: r.passed,
-      score: r.score,
-      message: r.message,
-      skipped: r.skipped === true,
-      ...(r.skipReason !== undefined ? { skipReason: r.skipReason } : {}),
-    };
   }
 
   return {

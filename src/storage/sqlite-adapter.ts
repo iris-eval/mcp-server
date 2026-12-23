@@ -20,6 +20,7 @@
  *     its own data.
  */
 import { openDriver, isBusyError, type Driver, type DriverName } from './driver.js';
+import { FINISHES_AS_STORED, FinishedVerdicts, NOT_CHECKED } from './finished-verdicts.js';
 import { storedRowOriginSql } from './label-rows.js';
 import { resolveCaseKey } from '../eval/case-key.js';
 import { caseRunOf } from '../eval/case-history.js';
@@ -52,10 +53,12 @@ import type {
   LabelTallyRow,
   RuleFireStat,
   VerdictLabel,
+  FileRewrite,
 } from '../types/query.js';
 import type { Trace, Span, TraceCapture } from '../types/trace.js';
-import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence } from '../types/eval.js';
-import { deriveCoverage, deriveCriticalSkipped } from '../eval/verdict.js';
+import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence, JudgedUnder, Unfinished } from '../types/eval.js';
+import { isLeft, UNFINISHED_AS_STORED, unfinishedOf } from '../eval/unfinished.js';
+import { deriveCoverage, deriveCriticalSkipped, judgedAlike } from '../eval/verdict.js';
 import { compose, interpretations, DEFAULT_COMPOSE, type ComposeConfig } from '../eval/compose.js';
 import { rememberRiskEstimate, storedRiskEstimate, RISK_KEY_VERSION } from '../eval/risk.js';
 import type { TenantId } from '../types/tenant.js';
@@ -94,6 +97,14 @@ function traceIndexes(filter: TraceQueryOptions['filter']): { countIndex: string
     pageIndex: narrowest ?? 'idx_traces_tenant_timestamp_cover',
   };
 }
+
+/**
+ * Whether a trace query keeps the traces whose latest verdict is in a score's
+ * bounds: the one query that asks which verdict stands latest, and so the one
+ * that looks at what was finished in steps first. Any other starts at once, as
+ * it always did.
+ */
+const byScore = (filter: TraceQueryOptions['filter']): boolean => filter?.min_score !== undefined || filter?.max_score !== undefined;
 
 /** An id list read in one statement, handed out `size` at a time. */
 function* chunks(ids: readonly string[], size: number): Generator<string[]> {
@@ -365,7 +376,49 @@ export interface RunResultRow {
   createdAt: string;
   /** How many older evaluations of these traces were collapsed away. */
   supersededInRun?: number;
+  /** Present when checks were left undone for want of time: `left` when evaluate_runs over the trace's own run (`traceRunId`) can finish them, `final` when nothing can (eval/unfinished.ts). */
+  unfinished?: 'left' | 'final';
+  /** The rules that left checks which can still be made, and whether each is critical; present when there are any. */
+  leftBy?: Array<{ rule: string; critical: boolean }>;
+  /** It passed, and would not have if those rules had failed: finishing it can make it a failure. */
+  canFall?: true;
+  /** The run the trace was logged into: this one, or the one that this one re-scored. */
+  traceRunId?: string | null;
 }
+
+/** One trace of a run, as evaluate_runs reads it before it scores anything. */
+export interface RunTraceEvaluationState {
+  traceId: string;
+  /** It has no verdict, or the latest on it, in whichever run that was written, is not current (judgedAlike): it is to be scored whole. */
+  toScore: boolean;
+  /**
+   * The current verdicts on it left without some checks, which can be made
+   * where they stand, each the latest on the trace in its run. `runId` is the run it was written into, and null for the
+   * trace's own.
+   */
+  unfinished: Array<{ evalId: string; runId: string | null; createdAt: string } & Unfinished>;
+  /** Those left so by the same ruleset under another configuration or another minor version: nothing is added to them. */
+  standing: Array<{ evalId: string; runId: string | null }>;
+  /** A current verdict on it left checks undone that no repeat finishes, and none is left that one does. */
+  unfinishable: boolean;
+  /** The run its latest verdict was written into, and null for the trace's own; absent when it has none. */
+  latestIn?: string | null;
+}
+
+/** The latest verdict on a trace in one run, by its id, its date and what it was reached under. */
+export interface VerdictInRun {
+  evalId: string;
+  createdAt: string;
+  under: { [K in keyof JudgedUnder]: string | null };
+}
+
+/** The columns that hold what a verdict was reached under. */
+type StoredUnder = { ruleset_hash: string | null; config_hash: string | null; engine_version: string | null };
+
+const underOfStored = (row: StoredUnder): VerdictInRun['under'] => ({ rulesetHash: row.ruleset_hash, configHash: row.config_hash, engineVersion: row.engine_version });
+
+/** What became of a verdict written only if none had come before it (insertEvalResultAfter): `latest` is the one that had, or null when the one expected is gone. */
+export type WrittenAfter = { written: true } | { written: false; latest: string | null };
 
 /** One attempt at one case — every attempt, because repetition is what is being measured. */
 export interface CaseResultRow {
@@ -440,6 +493,8 @@ function filledState(row: { passed?: unknown }, result: EvalResult): VerdictStat
 
 /** One row of an agent's evaluated history, as agentLogRows reads it. */
 interface AgentLogRow {
+  id: string;
+  created_at: string;
   rule_results: string | null;
   run_id: string | null;
   trace_id: string;
@@ -489,6 +544,55 @@ export const RISK_FILL_QUERIES = [
   'SELECT rowid AS rid, * FROM eval_results INDEXED BY idx_eval_results_risk_version WHERE risk_version < ? LIMIT ?',
   'SELECT rowid AS rid, * FROM eval_results INDEXED BY idx_eval_results_risk_version WHERE risk_version > ? LIMIT ?',
 ] as const;
+/*
+ * WHICH VERDICT STANDS, where several could: the newest on a trace, and of the
+ * traces of a run that ask one case the one whose verdict is newest. A verdict
+ * that finished another (Provenance.finishes, eval/unfinished.ts) is no newer
+ * answer: it is the same one with more of its checks made, days later perhaps.
+ * It is placed by the date and the id of the first verdict it finished, so
+ * finishing one never makes another stand; its own date orders only the steps
+ * that finished it. Its own `created_at` stays the day it was written, which is
+ * what a listing and an export of evaluations read. What counts evaluations
+ * counts it once, at the date of the first (finished-verdicts.ts).
+ */
+/** `e.created_at`, or of a verdict that finished another that one's. Read from the provenance only where it says so. */
+const placedAt = (e: string): string => `CASE WHEN instr(${e}.provenance, '${FINISHES_AS_STORED}') > 0 THEN json_extract(${e}.provenance, '$.finishes.createdAt') ELSE ${e}.created_at END`;
+const placedAs = (e: string): string => `CASE WHEN instr(${e}.provenance, '${FINISHES_AS_STORED}') > 0 THEN json_extract(${e}.provenance, '$.finishes.evalId') ELSE ${e}.id END`;
+/** The provenance of a verdict that finished another, and nothing of any other: what inPlace reads, for a query over every verdict there is. */
+const provenanceToPlace = (e: string): string => `CASE WHEN instr(${e}.provenance, '${FINISHES_AS_STORED}') > 0 THEN ${e}.provenance END AS provenance`;
+/** ORDER BY for the verdicts of one trace, the one that stands first. */
+const standingFirst = (e: string): string => `${placedAt(e)} DESC, ${placedAs(e)} DESC, ${e}.created_at DESC, ${e}.id DESC`;
+
+/** The same of rows read newest first: each that finished another in the place of that one. */
+function inPlace<T>(rows: readonly T[], of: (row: T) => { id: string; at: string; finishes: Provenance['finishes'] }): readonly T[] {
+  const read = rows.map((row, n) => ({ row, n, ...of(row) }));
+  if (read.every(({ finishes }) => finishes === undefined)) return rows;
+  const place = new Map(read.map(({ id, n }) => [id, n]));
+  const placed = read.map(({ row, n, at, finishes }) => ({ row, n, at: finishes?.createdAt ?? at, as: finishes === undefined ? n : (place.get(finishes.evalId) ?? n) }));
+  return placed.sort((a, b) => (a.at === b.at ? a.as - b.as || a.n - b.n : a.at < b.at ? 1 : -1)).map(({ row }) => row);
+}
+
+const placeOfStored = (row: Record<string, unknown>): { id: string; at: string; finishes: Provenance['finishes'] } => ({
+  id: String(row.id),
+  at: String(row.created_at),
+  finishes: typeof row.provenance === 'string' && row.provenance.includes(FINISHES_AS_STORED) ? (JSON.parse(row.provenance) as Provenance).finishes : undefined,
+});
+const placeOfResult = (e: EvalResult): { id: string; at: string; finishes: Provenance['finishes'] } => ({ id: e.id, at: e.created_at ?? '', finishes: e.provenance?.finishes });
+
+/**
+ * Whether a stored pass would be none, had the checks it was left without each
+ * found something: what is stored is composed again under the settings it was
+ * composed by, with those rules failed. A rule that only reports leaves it a
+ * pass; one that decides is accepted unanswered only where the deployment said
+ * so (eval.onCriticalSkipped), and one that is weighed adds to the estimate.
+ */
+function canFall(rows: EvalRuleResult[], stored: unknown): boolean {
+  if (typeof stored !== 'string') return true;
+  const provenance = JSON.parse(stored) as Provenance;
+  const found = rows.map((row): EvalRuleResult => (isLeft(row) ? { ...row, skipped: false, passed: false, score: 0 } : row));
+  return compose({ rule_results: found, provenance } as EvalResult, composeConfigOf(provenance)).state !== 'pass';
+}
+
 /** Newest first by `created_at`; equal times keep the order they were read in. */
 const newestFirst = (a: EvalResult, b: EvalResult): number => {
   const x = a.created_at ?? '';
@@ -533,6 +637,8 @@ export class SqliteAdapter implements IStorageAdapter {
     return this.db.reason;
   }
   private db: Driver;
+  /** Which verdicts are one, finished in steps: every read that counts evaluations asks it for the ones to count. */
+  private readonly finished: FinishedVerdicts;
   private readonly dbPath: string;
 
   /** storage.redact — see SqliteAdapterOptions. */
@@ -614,6 +720,7 @@ export class SqliteAdapter implements IStorageAdapter {
      * BEGIN IMMEDIATE; the statement before it was never covered.
      */
     this.db = openDriver(dbPath, { timeout: BUSY_TIMEOUT_MS, ...(options?.driver ? { driver: options.driver } : {}) });
+    this.finished = new FinishedVerdicts(this.db, yieldToRequests);
     installSearchFunctions(this.db);
     // A store in memory has no file a second connection could open: it searches on this one.
     this.searchOnWorker = (options?.searchWorker ?? true) && dbPath !== ':memory:';
@@ -1701,6 +1808,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async queryTraces(tenantId: TenantId, options: TraceQueryOptions): Promise<TraceQueryResult> {
     assertTenant(tenantId);
+    if (byScore(options.filter)) await this.finished.look();
     const plan = this.planTraceQuery(tenantId, options);
     if (plan.search) {
       return await this.searchTraces(tenantId, plan.search, plan);
@@ -1753,6 +1861,7 @@ export class SqliteAdapter implements IStorageAdapter {
    */
   async *exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize = EXPORT_BATCH): AsyncGenerator<TraceRecord[]> {
     assertTenant(tenantId);
+    if (byScore(options.filter)) await this.finished.look();
     const plan = this.planTraceQuery(tenantId, { ...options, limit: Infinity, offset: 0 });
     const { pageIndex } = traceIndexes(options.filter);
     let pages: Generator<string[]>;
@@ -1890,7 +1999,10 @@ export class SqliteAdapter implements IStorageAdapter {
        * The latest eval is found through the (tenant, trace) index, named
        * (#711): left to the planner, it walked the tenant's evaluations by
        * time for every trace, to skip a sort of the one or two a trace has
-       * — more than 20 s for one page at 100,000 evaluated traces.
+       * — more than 20 s for one page at 100,000 evaluated traces. A verdict
+       * that finished another is placed as that one is (standingFirst); in
+       * a store where none did, which is most, each is placed by its own
+       * date, and the index alone orders them.
        */
       const scoreBounds: string[] = [];
       if (filter.min_score !== undefined) {
@@ -1902,7 +2014,10 @@ export class SqliteAdapter implements IStorageAdapter {
       conditions.push(
         'EXISTS (SELECT 1 FROM eval_results e WHERE e.rowid = ' +
           '(SELECT e2.rowid FROM eval_results e2 INDEXED BY idx_eval_results_tenant_trace WHERE e2.tenant_id = traces.tenant_id AND e2.trace_id = traces.trace_id ' +
-          'ORDER BY e2.created_at DESC, e2.rowid DESC LIMIT 1) ' +
+          (this.finished.now().holds(tenantId)
+            ? `ORDER BY ${placedAt('e2')} DESC, ` +
+              `CASE WHEN instr(e2.provenance, '${FINISHES_AS_STORED}') > 0 THEN COALESCE((SELECT f.rowid FROM eval_results f WHERE f.id = json_extract(e2.provenance, '$.finishes.evalId')), e2.rowid) ELSE e2.rowid END DESC, e2.rowid DESC LIMIT 1) `
+            : 'ORDER BY e2.created_at DESC, e2.rowid DESC LIMIT 1) ') +
           `AND ${scoreBounds.join(' AND ')})`,
       );
       if (filter.min_score !== undefined) params.push(filter.min_score);
@@ -2059,6 +2174,41 @@ export class SqliteAdapter implements IStorageAdapter {
     this.ensureCheckpointer();
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
+    this.writeEvalResult(tenantId, result);
+    this.tellEvalListeners(tenantId, result);
+  }
+
+  /**
+   * One transaction reads the latest verdict and writes this one, so of two
+   * calls that finish one verdict at once, in one process or in two, the
+   * later adds nothing over what the first has written: without it a verdict
+   * the first had finished could stand behind one still left unfinished.
+   */
+  async insertEvalResultAfter(tenantId: TenantId, result: EvalResult & { trace_id: string }, after: string | null): Promise<WrittenAfter> {
+    assertTenant(tenantId);
+    this.ensureCheckpointer();
+    // After any TRUNCATE in flight (insertTraces says why).
+    while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
+    const write = this.db.transaction((): WrittenAfter => {
+      const own = (this.db.prepare('SELECT run_id FROM traces WHERE tenant_id = ? AND trace_id = ?').get(tenantId, result.trace_id) as { run_id: string | null } | undefined)?.run_id ?? null;
+      const latest = this.db
+        .prepare(
+          `SELECT e.id AS id FROM eval_results e INDEXED BY idx_eval_results_tenant_trace
+            WHERE e.tenant_id = ? AND e.trace_id = ? AND COALESCE(e.run_id, ?) IS ?
+            ORDER BY ${standingFirst('e')} LIMIT 1`,
+        )
+        .get(tenantId, result.trace_id, own, result.run_id ?? own) as { id: string } | undefined;
+      if ((latest?.id ?? null) !== after) return { written: false, latest: latest?.id ?? null };
+      this.writeEvalResult(tenantId, result);
+      return { written: true };
+    });
+    const outcome = write.immediate();
+    if (outcome.written) this.tellEvalListeners(tenantId, result);
+    return outcome;
+  }
+
+  /** The row itself, inside whatever transaction the caller holds. */
+  private writeEvalResult(tenantId: TenantId, result: EvalResult): void {
     /*
      * created_at is written EXPLICITLY as ISO-8601. Leaving it to the
      * column DEFAULT (datetime('now')) stored "2026-08-09 15:00:00", which
@@ -2089,7 +2239,7 @@ export class SqliteAdapter implements IStorageAdapter {
       result.id,
       result.trace_id ?? null,
       result.eval_type,
-      this.storedOutputText(result),
+      this.storedOutputText(tenantId, result),
       result.expected_text ?? null,
       result.score,
       result.passed ? 1 : 0,
@@ -2128,7 +2278,10 @@ export class SqliteAdapter implements IStorageAdapter {
       // Which of the three states the caller was given (migration 021).
       stateColumn(result),
     );
-    // The row is durable; tell whoever asked. A listener's failure is its own.
+  }
+
+  /** The row is durable; tell whoever asked. A listener's failure is its own. */
+  private tellEvalListeners(tenantId: TenantId, result: EvalResult): void {
     for (const listener of this.evalListeners) {
       try {
         listener(tenantId, result);
@@ -2142,8 +2295,9 @@ export class SqliteAdapter implements IStorageAdapter {
    * Every evaluation about a trace: its verdicts (`trace_id`) and the ones
    * made beside it (`reference_trace_id`, migration 020), newest first. Two
    * reads, one per index, rather than an OR the planner would answer with a
-   * scan. A caller that wants the trace's VERDICT takes the newest row that
-   * carries `trace_id` (verdictOfRecord, eval/of-record.ts), never `[0]`.
+   * scan. A caller that wants the trace's VERDICT takes the first row that
+   * carries `trace_id` (verdictOfRecord, eval/of-record.ts), never `[0]`. A
+   * verdict that finished another stands in its place (inPlace).
    */
   async getEvalsByTraceId(tenantId: TenantId, traceId: string): Promise<EvalResult[]> {
     assertTenant(tenantId);
@@ -2154,7 +2308,7 @@ export class SqliteAdapter implements IStorageAdapter {
       .prepare('SELECT * FROM eval_results WHERE tenant_id = ? AND reference_trace_id = ? ORDER BY created_at DESC')
       .all(tenantId, traceId) as Array<Record<string, unknown>>;
     const all = [...rows, ...beside].map((row) => this.rowToEvalResult(row));
-    return beside.length === 0 ? all : all.sort(newestFirst);
+    return [...inPlace(beside.length === 0 ? all : all.sort(newestFirst), placeOfResult)];
   }
 
   async getEvalsByTraceIds(tenantId: TenantId, traceIds: readonly string[]): Promise<Map<string, EvalResult[]>> {
@@ -2192,6 +2346,7 @@ export class SqliteAdapter implements IStorageAdapter {
       }
       for (const key of touched) out.get(key)!.sort(newestFirst);
     }
+    for (const [key, list] of out) out.set(key, [...inPlace(list, placeOfResult)]);
     return out;
   }
 
@@ -2436,37 +2591,90 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   /**
-   * Every trace in a run, with whether its latest evaluation was produced
-   * under a given ruleset. This is the question `evaluate_runs` asks:
-   * re-evaluating a trace whose verdict already came from the current rules
-   * would spend work to reproduce a row that exists.
+   * Every trace in a run, with whether its latest evaluation was reached
+   * under what is in force. This is the question `evaluate_runs` asks:
+   * re-evaluating a trace whose verdict is current would spend work to
+   * reproduce a row that exists. And with the verdicts reached so that were
+   * left unfinished for want of time (eval/unfinished.ts), which
+   * it does finish: read run by run, since a trace finished in one run
+   * may still stand unfinished in another, and a comparison of that one reads
+   * it there (getRunResults). Each index is named: left to choose,
+   * SQLite walks every verdict of the tenant by date, once for each trace.
    */
-  async getRunTraceEvaluationState(
-    tenantId: TenantId,
-    runId: string,
-    rulesetHash: string,
-  ): Promise<Array<{ traceId: string; evaluatedUnderRuleset: boolean }>> {
+  async getRunTraceEvaluationState(tenantId: TenantId, runId: string, under: JudgedUnder): Promise<RunTraceEvaluationState[]> {
     assertTenant(tenantId);
     const rows = this.db
       .prepare(
-        `SELECT t.trace_id AS trace_id,
-                (SELECT e.ruleset_hash FROM eval_results e
-                  WHERE e.tenant_id = t.tenant_id AND e.trace_id = t.trace_id
-                  ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS latest_ruleset
-           FROM traces t
+        `SELECT t.trace_id AS trace_id, l.id AS latest, l.run_id AS latest_run, l.ruleset_hash AS ruleset_hash, l.config_hash AS config_hash, l.engine_version AS engine_version
+           FROM traces t INDEXED BY idx_traces_tenant_run
+           LEFT JOIN eval_results l INDEXED BY sqlite_autoindex_eval_results_1
+             ON l.id = (SELECT e.id FROM eval_results e INDEXED BY idx_eval_results_tenant_trace
+                         WHERE e.tenant_id = t.tenant_id AND e.trace_id = t.trace_id
+                         ORDER BY ${standingFirst('e')} LIMIT 1)
           WHERE t.tenant_id = ? AND t.run_id = ?
           ORDER BY t.timestamp ASC`,
       )
-      .all(tenantId, runId) as Array<{ trace_id: string; latest_ruleset: string | null }>;
-    return rows.map((r) => ({ traceId: r.trace_id, evaluatedUnderRuleset: r.latest_ruleset === rulesetHash }));
+      .all(tenantId, runId) as Array<{ trace_id: string; latest: string | null; latest_run: string | null } & StoredUnder>;
+    const marked = this.db
+      .prepare(
+        `SELECT e.id AS id, e.trace_id AS trace_id, e.run_id AS run_id, e.created_at AS created_at, e.ruleset_hash AS ruleset_hash, e.config_hash AS config_hash, e.engine_version AS engine_version, e.rule_results AS rule_results
+           FROM traces t INDEXED BY idx_traces_tenant_run
+           CROSS JOIN eval_results e INDEXED BY idx_eval_results_tenant_trace ON e.tenant_id = t.tenant_id AND e.trace_id = t.trace_id
+          WHERE t.tenant_id = ? AND t.run_id = ? AND e.ruleset_hash = ? AND instr(e.rule_results, ?) > 0
+            AND e.id = (SELECT n.id FROM eval_results n INDEXED BY idx_eval_results_tenant_trace
+                         WHERE n.tenant_id = e.tenant_id AND n.trace_id = e.trace_id AND COALESCE(n.run_id, t.run_id) = COALESCE(e.run_id, t.run_id)
+                         ORDER BY ${standingFirst('n')} LIMIT 1)
+          ORDER BY e.created_at ASC, e.id ASC`,
+      )
+      .all(tenantId, runId, under.rulesetHash, UNFINISHED_AS_STORED) as Array<
+      { id: string; trace_id: string; run_id: string | null; created_at: string; rule_results: string } & StoredUnder
+    >;
+    const left = new Map<string, Pick<RunTraceEvaluationState, 'unfinished' | 'standing'>>();
+    const unfinishable = new Set<string>();
+    for (const row of marked) {
+      const mark = unfinishedOf(parseRuleResults<Pick<EvalRuleResult, 'unfinished'>>(row.rule_results));
+      if (mark === undefined) continue;
+      const current = judgedAlike(underOfStored(row), under);
+      if (mark.final) {
+        if (current) unfinishable.add(row.trace_id);
+        continue;
+      }
+      const of = left.get(row.trace_id) ?? { unfinished: [], standing: [] };
+      left.set(row.trace_id, of);
+      if (current) of.unfinished.push({ evalId: row.id, runId: row.run_id, createdAt: row.created_at, ...mark });
+      else of.standing.push({ evalId: row.id, runId: row.run_id });
+    }
+    return rows.map((r) => {
+      const { unfinished, standing } = left.get(r.trace_id) ?? { unfinished: [], standing: [] };
+      return {
+        traceId: r.trace_id,
+        toScore: !judgedAlike(underOfStored(r), under),
+        unfinished,
+        standing,
+        unfinishable: unfinishable.has(r.trace_id) && unfinished.length === 0,
+        ...(r.latest === null ? {} : { latestIn: r.latest_run }),
+      };
+    });
+  }
+
+  async getVerdictsWrittenInto(tenantId: TenantId, runId: string): Promise<Map<string, VerdictInRun>> {
+    assertTenant(tenantId);
+    const rows = this.db
+      .prepare(
+        `SELECT id, trace_id, created_at, ruleset_hash, config_hash, engine_version, ${provenanceToPlace('e')} FROM eval_results e INDEXED BY idx_eval_results_tenant_run
+          WHERE tenant_id = ? AND run_id = ? AND trace_id IS NOT NULL
+          ORDER BY created_at DESC, id DESC`,
+      )
+      .all(tenantId, runId) as Array<{ id: string; trace_id: string; created_at: string; provenance: string | null } & StoredUnder>;
+    return new Map([...inPlace(rows, placeOfStored)].reverse().map((r) => [r.trace_id, { evalId: r.id, createdAt: r.created_at, under: underOfStored(r) }]));
   }
 
   async getRunResults(tenantId: TenantId, runId: string): Promise<RunResultRow[]> {
     assertTenant(tenantId);
     const rows = this.db
       .prepare(
-        `SELECT e.id, e.trace_id, e.passed, e.verdict_state, e.rule_results, e.engine_version, e.ruleset_hash, e.config_hash, e.created_at,
-                t.case_key, t.agent_name
+        `SELECT e.id, e.trace_id, e.passed, e.verdict_state, e.rule_results, e.engine_version, e.ruleset_hash, e.config_hash, e.created_at, e.provenance,
+                t.case_key, t.agent_name, t.run_id AS trace_run_id
            FROM eval_results e
            LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
           WHERE e.tenant_id = ? AND COALESCE(e.run_id, t.run_id) = ?
@@ -2474,18 +2682,20 @@ export class SqliteAdapter implements IStorageAdapter {
       )
       .all(tenantId, runId) as Array<Record<string, unknown>>;
 
+    // Newest first, and of the traces that ask one question the first is the one a comparison reads (compare.ts, pairByCaseKey): to finish one trace is not to have another answer for its case (inPlace).
     const seen = new Set<string>();
     const out: RunResultRow[] = [];
     let superseded = 0;
-    for (const row of rows) {
+    for (const row of inPlace(rows, placeOfStored)) {
       const traceId = (row.trace_id as string | null) ?? `eval:${String(row.id)}`;
       if (seen.has(traceId)) {
         superseded += 1;
         continue;
       }
       seen.add(traceId);
-      const ruleResults = parseRuleResults<{ ruleName: string; passed: boolean; skipped?: boolean; critical?: boolean }>(row.rule_results);
+      const ruleResults = parseRuleResults<EvalRuleResult>(row.rule_results);
       const fired = ruleResults.filter((r) => r.skipped !== true && r.passed === false);
+      const unfinished = unfinishedOf(ruleResults);
       out.push({
         evalId: String(row.id),
         traceId: (row.trace_id as string | null) ?? null,
@@ -2500,6 +2710,10 @@ export class SqliteAdapter implements IStorageAdapter {
         rulesetHash: (row.ruleset_hash as string | null) ?? null,
         configHash: (row.config_hash as string | null) ?? null,
         createdAt: String(row.created_at),
+        ...(unfinished ? { unfinished: unfinished.final ? ('final' as const) : ('left' as const) } : {}),
+        ...(unfinished?.final === false ? { leftBy: ruleResults.filter(isLeft).map((r) => ({ rule: r.ruleName, critical: r.critical === true })) } : {}),
+        ...(unfinished?.final === false && (row.passed === 1 || row.passed === true) && canFall(ruleResults, row.provenance) ? { canFall: true as const } : {}),
+        traceRunId: (row.trace_run_id as string | null) ?? null,
       });
     }
     if (superseded > 0) out.forEach((r) => (r.supersededInRun = superseded));
@@ -2550,14 +2764,29 @@ export class SqliteAdapter implements IStorageAdapter {
     }
     const rows = this.db
       .prepare(
-        `SELECT e.id, e.trace_id, e.passed, e.verdict_state, e.created_at, e.rule_results, t.case_key, t.session_id, COALESCE(e.run_id, t.run_id) AS run_id
+        `SELECT e.id, e.trace_id, e.passed, e.verdict_state, e.created_at, e.rule_results, ${provenanceToPlace('e')}, t.case_key, t.session_id, COALESCE(e.run_id, t.run_id) AS run_id
            ${from}
           WHERE ${where.join(' AND ')}
-          ORDER BY e.created_at ASC, e.id ASC`,
+          ORDER BY e.created_at DESC, e.id DESC`,
       )
       .all(...params) as Array<Record<string, unknown>>;
+    // The attempts in the order the agent made them, as far as their verdicts tell: one finished since stays where it was.
+    const attempts = [...inPlace(rows, placeOfStored)].reverse();
+    /*
+     * An attempt is the agent's. A verdict left unfinished for want of time
+     * and scored again since, in the same run, is one attempt read twice
+     * (eval/unfinished.ts): counted as two, a case the agent answered once
+     * would read as flaky, not checked the first time and passed the second.
+     */
+    const place = (row: Record<string, unknown>): string => JSON.stringify([row.trace_id, row.run_id]);
+    const last = new Map(attempts.map((row) => [place(row), row.id]));
+    const finishedSince = (row: Record<string, unknown>): boolean =>
+      last.get(place(row)) !== row.id &&
+      String(row.rule_results).includes(UNFINISHED_AS_STORED) &&
+      unfinishedOf(parseRuleResults<Pick<EvalRuleResult, 'unfinished'>>(row.rule_results))?.final === false;
     const out: CaseResultRow[] = [];
-    for (const row of rows) {
+    for (const row of attempts) {
+      if (finishedSince(row)) continue;
       let passed = row.passed === 1 || row.passed === true;
       let state = storedState(row);
       if (filter.question !== undefined) {
@@ -2644,6 +2873,16 @@ export class SqliteAdapter implements IStorageAdapter {
     };
   }
 
+  async countedEvalResults(tenantId: TenantId, since: string | null, limit: number): Promise<{ results: EvalResult[]; total: number }> {
+    assertTenant(tenantId);
+    await this.finished.look();
+    const all = this.finished.counted(tenantId, since ?? '', null);
+    const { n } = this.db.prepare(`SELECT COUNT(*) AS n FROM ${all.from} WHERE ${all.where}`).get(...all.params) as { n: number | bigint };
+    const counted = this.finished.counted(tenantId, since ?? '', null, { newest: limit });
+    const rows = this.db.prepare(`SELECT e.* FROM ${counted.from} WHERE ${counted.where} ORDER BY e.created_at DESC LIMIT ?`).all(...counted.params, limit) as Array<Record<string, unknown>>;
+    return { results: rows.map((row) => this.rowToEvalResult(row)), total: Number(n) };
+  }
+
   /** Every evaluation a filter matches, newest first as the list pages them, a batch at a time: by keyset on (created_at, rowid), as exportTraces reads in time order. */
   async *exportEvalResults(tenantId: TenantId, filter: EvalResultFilter, batchSize = EXPORT_BATCH): AsyncGenerator<EvalResult[]> {
     assertTenant(tenantId);
@@ -2698,6 +2937,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getDashboardSummary(tenantId: TenantId, sinceHours = 24): Promise<DashboardSummary> {
     assertTenant(tenantId);
+    await this.finished.look();
     const since = new Date(Date.now() - sinceHours * 60 * 60 * 1000).toISOString();
 
     /*
@@ -2726,12 +2966,13 @@ export class SqliteAdapter implements IStorageAdapter {
         AND t.trace_id IN (SELECT s.trace_id FROM spans s ${this.pinned('idx_spans_tenant_error')} WHERE s.tenant_id = ? AND s.status_code = 'ERROR')
     `).get(tenantId, since, tenantId) as { count: number };
 
+    const counted = this.finished.counted(tenantId, since, null);
     const evalStats = this.db.prepare(`
       SELECT
         COUNT(*) as total,
-        SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) as passed_count
-      FROM eval_results INDEXED BY idx_eval_results_tenant_created WHERE tenant_id = ? AND created_at >= ?
-    `).get(tenantId, since) as { total: number; passed_count: number };
+        SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END) as passed_count
+      FROM ${counted.from} WHERE ${counted.where}
+    `).get(...counted.params) as { total: number; passed_count: number };
 
     const tracesPerHour = this.db.prepare(`
       SELECT strftime('%Y-%m-%dT%H:00:00', timestamp) as hour, COUNT(*) as count
@@ -2790,14 +3031,14 @@ export class SqliteAdapter implements IStorageAdapter {
    * costs what those rows cost and never a read of the window.
    */
   private notCheckedSince(tenantId: TenantId, since: string): number {
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM eval_results INDEXED BY idx_eval_results_not_checked WHERE tenant_id = ? AND created_at >= ? AND verdict_state = 'unknown'")
-      .get(tenantId, since) as { n: number | bigint };
+    const counted = this.finished.counted(tenantId, since, null, NOT_CHECKED);
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM ${counted.from} WHERE ${counted.where}`).get(...counted.params) as { n: number | bigint };
     return Number(row.n);
   }
 
   async getEvalStats(tenantId: TenantId, period: EvalStatsPeriod): Promise<EvalStats> {
     assertTenant(tenantId);
+    await this.finished.look();
     const since = this.periodToSince(period);
 
     /*
@@ -2814,14 +3055,15 @@ export class SqliteAdapter implements IStorageAdapter {
      * SQLite read the whole table instead, and statistics from another day
      * would have done the same for a window of an hour.
      */
+    const counted = this.finished.counted(tenantId, since, null);
     const agg = this.db.prepare(`
       SELECT
-        COUNT(*)                                     AS total_evals,
-        COALESCE(AVG(score), 0)                      AS avg_score,
-        SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_count
-      FROM eval_results INDEXED BY idx_eval_results_tenant_created
-      WHERE tenant_id = ? AND created_at >= ?
-    `).get(tenantId, since) as { total_evals: number; avg_score: number; passed_count: number };
+        COUNT(*)                                       AS total_evals,
+        COALESCE(AVG(e.score), 0)                      AS avg_score,
+        SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END) AS passed_count
+      FROM ${counted.from}
+      WHERE ${counted.where}
+    `).get(...counted.params) as { total_evals: number; avg_score: number; passed_count: number };
     const notChecked = this.notCheckedSince(tenantId, since);
 
     // The window's cost and agents come from the covering time index, named so statistics cannot trade it for a walk of every trace (#711).
@@ -2863,11 +3105,11 @@ export class SqliteAdapter implements IStorageAdapter {
      * over-count.
      */
     const safetyRows = this.db.prepare(`
-      SELECT rule_results
-      FROM eval_results INDEXED BY idx_eval_results_tenant_created
-      WHERE tenant_id = ? AND created_at >= ?
-        AND eval_type IN ('safety', 'all')
-    `).all(tenantId, since) as Array<{ rule_results: string }>;
+      SELECT e.rule_results AS rule_results
+      FROM ${counted.from}
+      WHERE ${counted.where}
+        AND e.eval_type IN ('safety', 'all')
+    `).all(...counted.params) as Array<{ rule_results: string }>;
 
     const violations = { pii: 0, injection: 0, hallucination: 0 };
     for (const row of safetyRows) {
@@ -2899,8 +3141,11 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getEvalStatsTrend(tenantId: TenantId, period: EvalStatsPeriod, cohortBy?: TrendCohort): Promise<EvalStatsTrendBucket[]> {
     assertTenant(tenantId);
+    await this.finished.look();
     const since = this.periodToSince(period);
 
+    const counted = this.finished.counted(tenantId, since, null);
+    const notChecking = this.finished.counted(tenantId, since, null, NOT_CHECKED);
     let bucketExpr: string;
     if (period === '24h') {
       bucketExpr = "strftime('%Y-%m-%dT%H:00:00Z', e.created_at)";
@@ -2932,12 +3177,12 @@ export class SqliteAdapter implements IStorageAdapter {
           ELSE 0 END                                   AS pass_rate,
         SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END)  AS passed,
         COUNT(*)                                       AS eval_count
-      FROM eval_results e
+      FROM ${counted.from}
       LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
-      WHERE e.tenant_id = ? AND e.created_at >= ?
+      WHERE ${counted.where}
       GROUP BY bucket, cohort
       ORDER BY bucket, cohort
-    `).all(tenantId, since) as Array<{
+    `).all(...counted.params) as Array<{
       bucket: string;
       cohort: string | null;
       avg_score: number;
@@ -2949,11 +3194,11 @@ export class SqliteAdapter implements IStorageAdapter {
     // Read on their own from the index that holds only those rows, as notCheckedSince reads them: the scan above never opens verdict_state.
     const unknowns = this.db.prepare(`
       SELECT ${bucketExpr} AS bucket, ${cohortExpr} AS cohort, COUNT(*) AS n
-      FROM eval_results e INDEXED BY idx_eval_results_not_checked
+      FROM ${notChecking.from}
       LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
-      WHERE e.tenant_id = ? AND e.created_at >= ? AND e.verdict_state = 'unknown'
+      WHERE ${notChecking.where}
       GROUP BY bucket, cohort
-    `).all(tenantId, since) as Array<{ bucket: string; cohort: string | null; n: number }>;
+    `).all(...notChecking.params) as Array<{ bucket: string; cohort: string | null; n: number }>;
     const keyOf = (bucket: string, cohort: string | null): string => JSON.stringify([bucket, cohort]);
     const notChecked = new Map(unknowns.map((u) => [keyOf(u.bucket, u.cohort), u.n]));
 
@@ -2995,16 +3240,26 @@ export class SqliteAdapter implements IStorageAdapter {
    */
   async getAgentFailureLog(tenantId: TenantId, agentName: string, limit = 500): Promise<AgentFailureLogEntry[]> {
     assertTenant(tenantId);
-    const rows = this.agentLogRows(tenantId, agentName, limit);
+    await this.finished.look();
+    // The steps of one verdict take no other's place among the `limit` (finished-verdicts.ts): as many more are read.
+    const finished = this.finished.now();
+    let rows: AgentLogRow[];
+    for (let read = limit; ; read *= 2) {
+      const stored = this.agentLogRows(tenantId, agentName, read);
+      rows = stored.filter((row) => !finished.isHistory(row.id)).slice(0, limit);
+      if (rows.length >= limit || stored.length < read) break;
+    }
 
     // A trace evaluated more than once contributes ONE entry, its newest —
     // the same collapse every run read performs, for the same reason: a
-    // re-evaluated trace is one trace, not two.
-    const seen = new Set<string>();
+    // re-evaluated trace is one trace, not two. The verdicts on a trace are
+    // together or, where others share its time, near it: each keeps its order.
+    const onTrace = new Map<string, AgentLogRow[]>();
+    for (const row of rows) onTrace.set(row.trace_id, [...(onTrace.get(row.trace_id) ?? []), row]);
+    const placed = (row: AgentLogRow): ReturnType<typeof placeOfStored> => ({ id: row.id, at: row.created_at, finishes: finished.firstOf(row.id) });
     const out: AgentFailureLogEntry[] = [];
-    for (const row of rows) {
-      if (seen.has(row.trace_id)) continue;
-      seen.add(row.trace_id);
+    for (const verdicts of onTrace.values()) {
+      const row = verdicts.length === 1 ? verdicts[0]! : inPlace(verdicts, placed)[0]!;
       const results = parseRuleResults<{ ruleName: string; passed: boolean; skipped?: boolean }>(row.rule_results);
       out.push({
         traceId: row.trace_id,
@@ -3063,7 +3318,7 @@ export class SqliteAdapter implements IStorageAdapter {
    */
   private agentLogRows(tenantId: TenantId, agentName: string, limit: number): AgentLogRow[] {
     const byEvaluation = this.db.prepare(
-      `SELECT e.rule_results AS rule_results, e.run_id AS run_id, t.trace_id AS trace_id, t.timestamp AS timestamp, t.cost_usd AS cost_usd
+      `SELECT e.id AS id, e.created_at AS created_at, e.rule_results AS rule_results, e.run_id AS run_id, t.trace_id AS trace_id, t.timestamp AS timestamp, t.cost_usd AS cost_usd
          FROM eval_results e INDEXED BY idx_eval_results_tenant_trace
          CROSS JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
         WHERE e.tenant_id = ? AND +t.agent_name = ?
@@ -3071,7 +3326,7 @@ export class SqliteAdapter implements IStorageAdapter {
         LIMIT ?`,
     );
     const byTrace = this.db.prepare(
-      `SELECT e.rule_results AS rule_results, e.run_id AS run_id, t.trace_id AS trace_id, t.timestamp AS timestamp, t.cost_usd AS cost_usd
+      `SELECT e.id AS id, e.created_at AS created_at, e.rule_results AS rule_results, e.run_id AS run_id, t.trace_id AS trace_id, t.timestamp AS timestamp, t.cost_usd AS cost_usd
          FROM traces t ${this.pinned('idx_traces_tenant_agent_timestamp')}
          CROSS JOIN eval_results e INDEXED BY idx_eval_results_tenant_trace ON e.tenant_id = t.tenant_id AND e.trace_id = t.trace_id
         WHERE t.tenant_id = ? AND t.agent_name = ? AND t.timestamp >= ?
@@ -3107,15 +3362,18 @@ export class SqliteAdapter implements IStorageAdapter {
    * One opinion per (evaluation, rule): labelling a fire that already
    * carries a label REPLACES it. A reader who changes their mind has one
    * current judgement, and counting both would weigh one fire twice in the
-   * precision every verdict then reads.
+   * precision every verdict then reads. The steps a verdict was finished in
+   * carry the same fire, so a label on one of them is on them all.
    */
   async insertVerdictLabel(tenantId: TenantId, label: Omit<VerdictLabel, 'labelledAt'> & { labelledAt?: string; rowOrigin?: string | null }): Promise<VerdictLabel> {
     assertTenant(tenantId);
+    await this.finished.look();
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
     const labelledAt = label.labelledAt ?? new Date().toISOString();
     const write = this.db.transaction(() => {
-      this.db.prepare('DELETE FROM verdict_labels WHERE tenant_id = ? AND eval_id = ? AND rule_name IS ?').run(tenantId, label.evalId, label.ruleName);
+      const replace = this.db.prepare('DELETE FROM verdict_labels WHERE tenant_id = ? AND eval_id = ? AND rule_name IS ?');
+      for (const step of this.finished.now().stepsOf(label.evalId)) replace.run(tenantId, step, label.ruleName);
       // Whose row the label stands on, kept with it (migration 024): the tally reads it after the evaluation is swept.
       this.db
         .prepare('INSERT INTO verdict_labels (id, tenant_id, eval_id, rule_name, label, note, labelled_at, row_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -3128,9 +3386,10 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getLabelsForEval(tenantId: TenantId, evalId: string): Promise<VerdictLabel[]> {
     assertTenant(tenantId);
+    await this.finished.look();
     const rows = this.db
-      .prepare('SELECT id, eval_id, rule_name, label, note, labelled_at FROM verdict_labels WHERE tenant_id = ? AND eval_id = ? ORDER BY labelled_at DESC')
-      .all(tenantId, evalId) as Array<{ id: string; eval_id: string; rule_name: string | null; label: 'right' | 'wrong'; note: string | null; labelled_at: string }>;
+      .prepare('SELECT id, eval_id, rule_name, label, note, labelled_at FROM verdict_labels WHERE tenant_id = ? AND eval_id IN (SELECT value FROM json_each(?)) ORDER BY labelled_at DESC')
+      .all(tenantId, JSON.stringify(this.finished.now().stepsOf(evalId))) as Array<{ id: string; eval_id: string; rule_name: string | null; label: 'right' | 'wrong'; note: string | null; labelled_at: string }>;
     return rows.map((r) => ({ id: r.id, evalId: r.eval_id, ruleName: r.rule_name, label: r.label, note: r.note, labelledAt: r.labelled_at }));
   }
 
@@ -3191,16 +3450,18 @@ export class SqliteAdapter implements IStorageAdapter {
     tenantId: TenantId,
     window: number,
   ): Array<{ id: string; traceId: string | null; createdAt: string; agent: string | null; results: Array<{ ruleName: string; passed: boolean; skipped?: boolean; evidence?: unknown[]; message?: string }> }> {
+    const newest = Math.max(1, Math.floor(window));
+    const counted = this.finished.counted(tenantId, '', null, { newest });
     const rows = this.db
       .prepare(
         `SELECT e.id AS id, e.trace_id AS trace_id, e.rule_results AS rule_results, e.created_at AS created_at, t.agent_name AS agent_name
-           FROM eval_results e
+           FROM ${counted.from}
            LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
-          WHERE e.tenant_id = ?
+          WHERE ${counted.where}
           ORDER BY e.created_at DESC
           LIMIT ?`,
       )
-      .all(tenantId, Math.max(1, Math.floor(window))) as Array<{ id: string; trace_id: string | null; rule_results: string | null; created_at: string; agent_name: string | null }>;
+      .all(...counted.params, newest) as Array<{ id: string; trace_id: string | null; rule_results: string | null; created_at: string; agent_name: string | null }>;
     return rows.map((row) => ({
       id: row.id,
       traceId: row.trace_id,
@@ -3212,6 +3473,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async ruleFireStats(tenantId: TenantId, window: number): Promise<RuleFireStat[]> {
     assertTenant(tenantId);
+    await this.finished.look();
     const stats = new Map<string, RuleFireStat>();
     for (const row of this.recentRuleResults(tenantId, window)) {
       for (const r of row.results) {
@@ -3227,11 +3489,14 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async listIssues(tenantId: TenantId, window: number, options: { rule?: string; limit?: number } = {}): Promise<IssueGroup[]> {
     assertTenant(tenantId);
+    await this.finished.look();
+    const finished = this.finished.now();
+    const fire = (evalId: string, rule: string): string => `${finished.firstOf(evalId)?.evalId ?? evalId}|${rule}`;
     const labels = new Map<string, 'right' | 'wrong'>();
     for (const l of this.db
       .prepare("SELECT eval_id, rule_name, label FROM verdict_labels WHERE tenant_id = ? AND rule_name IS NOT NULL")
       .all(tenantId) as Array<{ eval_id: string; rule_name: string; label: 'right' | 'wrong' }>) {
-      labels.set(`${l.eval_id}|${l.rule_name}`, l.label);
+      labels.set(fire(l.eval_id, l.rule_name), l.label);
     }
     const groups = new Map<string, IssueGroup>();
     // Rows arrive newest first, so the first sighting of a group is its lastSeen and every later one pushes firstSeen back.
@@ -3249,7 +3514,7 @@ export class SqliteAdapter implements IStorageAdapter {
           g.exampleEvalIds.push(row.id);
           g.exampleTraceIds.push(row.traceId);
         }
-        const l = labels.get(`${row.id}|${r.ruleName}`);
+        const l = labels.get(fire(row.id, r.ruleName));
         if (l === 'right') g.labelled.right += 1;
         else if (l === 'wrong') g.labelled.wrong += 1;
         groups.set(key, g);
@@ -3261,39 +3526,34 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getDriftWindow(tenantId: TenantId, since: string, until: string | null, run?: string): Promise<DriftWindow> {
     assertTenant(tenantId);
-    const where: string[] = ['e.tenant_id = ?', 'e.created_at >= ?'];
-    const params: unknown[] = [tenantId, since];
-    if (until !== null) {
-      where.push('e.created_at < ?');
-      params.push(until);
-    }
-    if (run !== undefined) {
-      where.push('COALESCE(e.run_id, t.run_id) = ?');
-      params.push(run);
-    }
+    await this.finished.look();
+    const ofRun = run === undefined ? '' : ' AND COALESCE(e.run_id, t.run_id) = ?';
+    const runParam = run === undefined ? [] : [run];
+    const counted = this.finished.counted(tenantId, since, until);
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS evaluated,
                 SUM(CASE WHEN e.passed = 1 THEN 1 ELSE 0 END) AS passed
-           FROM eval_results e
+           FROM ${counted.from}
            LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
-          WHERE ${where.join(' AND ')}`,
+          WHERE ${counted.where}${ofRun}`,
       )
-      .get(...params) as { evaluated: number; passed: number | null };
+      .get(...counted.params, ...runParam) as { evaluated: number; passed: number | null };
     /*
      * The not-checked verdicts of the same window, in a statement of their
      * own that starts from the index holding only those rows (migration
      * 021). Counted in the statement above, the state would be read from
      * the end of every row in the window, past its rule results.
      */
+    const notChecking = this.finished.counted(tenantId, since, until, NOT_CHECKED);
     const unchecked = this.db
       .prepare(
         `SELECT COUNT(*) AS n
-           FROM eval_results e INDEXED BY idx_eval_results_not_checked
+           FROM ${notChecking.from}
            LEFT JOIN traces t ON t.trace_id = e.trace_id AND t.tenant_id = e.tenant_id
-          WHERE ${where.join(' AND ')} AND e.verdict_state = 'unknown'`,
+          WHERE ${notChecking.where}${ofRun}`,
       )
-      .get(...params) as { n: number | bigint };
+      .get(...notChecking.params, ...runParam) as { n: number | bigint };
 
     const evaluated = Number(row.evaluated ?? 0);
     const passed = Number(row.passed ?? 0);
@@ -3311,13 +3571,15 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getEvalStatsRules(tenantId: TenantId, period: EvalStatsPeriod): Promise<EvalStatsRuleBreakdown[]> {
     assertTenant(tenantId);
+    await this.finished.look();
     const since = this.periodToSince(period);
 
+    const counted = this.finished.counted(tenantId, since, null);
     const rows = this.db.prepare(`
-      SELECT rule_results
-      FROM eval_results INDEXED BY idx_eval_results_tenant_created
-      WHERE tenant_id = ? AND created_at >= ?
-    `).all(tenantId, since) as Array<{ rule_results: string }>;
+      SELECT e.rule_results AS rule_results
+      FROM ${counted.from}
+      WHERE ${counted.where}
+    `).all(...counted.params) as Array<{ rule_results: string }>;
 
     const ruleMap = new Map<string, { totalRun: number; failCount: number }>();
 
@@ -3351,8 +3613,10 @@ export class SqliteAdapter implements IStorageAdapter {
 
   async getEvalStatsFailures(tenantId: TenantId, period: EvalStatsPeriod, limit: number): Promise<EvalStatsFailure[]> {
     assertTenant(tenantId);
+    await this.finished.look();
     const since = this.periodToSince(period);
 
+    const counted = this.finished.counted(tenantId, since, null, { only: (e) => `${e}.passed = 0 AND ${e}.verdict_state IS NOT 'unknown'`, newest: limit });
     const rows = this.db.prepare(`
       SELECT
         e.trace_id,
@@ -3360,15 +3624,13 @@ export class SqliteAdapter implements IStorageAdapter {
         e.rule_results,
         e.score,
         e.output_text,
-        e.created_at
-      FROM eval_results e
+        e.created_at AS created_at
+      FROM ${counted.from}
       LEFT JOIN traces t ON t.tenant_id = e.tenant_id AND t.trace_id = e.trace_id
-      WHERE e.tenant_id = ? AND e.created_at >= ?
-        AND e.passed = 0
-        AND e.verdict_state IS NOT 'unknown'
+      WHERE ${counted.where}
       ORDER BY e.created_at DESC
       LIMIT ?
-    `).all(tenantId, since, limit) as Array<{
+    `).all(...counted.params, limit) as Array<{
       trace_id: string | null;
       agent_name: string;
       rule_results: string;
@@ -3599,6 +3861,78 @@ export class SqliteAdapter implements IStorageAdapter {
     await this.eraseFromFile(true);
   }
 
+  /**
+   * Rewrite iris.db from the rows it keeps, then copy the log into it and
+   * empty it (#758): what the retention sweep runs after it deleted rows
+   * (src/retention.ts, retention.rewriteAfterSweep).
+   *
+   * secure_delete zeroes a row where it is when it is deleted. But SQLite's
+   * b-tree moves rows between pages as pages fill and empty, and a page a
+   * row left can keep the old copy in its unused space, readable with
+   * `strings`, for as long as that page holds other rows. No delete reaches
+   * that copy. VACUUM builds the file again from the live rows, so no
+   * such copy is carried over, and the TRUNCATE checkpoint after it puts the
+   * rebuilt pages over the old ones and empties iris.db-wal.
+   *
+   * It runs once the store's own background writes are done (the index
+   * build, the risk fill, a merge the sweep owed), on the checkpoint
+   * worker's connection, so the event loop is free while it runs. It holds
+   * the write lock from start to end and counts as a TRUNCATE in flight
+   * (checkpointer.ts, vacuum), so every write of this process that waits
+   * for a TRUNCATE (log_trace, an ingest batch, delete_trace, the
+   * background steps) waits for it the same way, off the event loop, and
+   * cannot time out on the lock. A writer that does not wait there, another
+   * process or the judge's spend ledger, waits in its busy handler, at most
+   * BUSY_TIMEOUT_MS: retention.rewriteMaxMB is set from what a rewrite
+   * takes, so that one ends well inside that. Without a worker, it runs on
+   * this connection and holds the event loop for its length, as the
+   * upgrade's copy does without one.
+   *
+   * VACUUM keeps a rowid where the table has an INTEGER PRIMARY KEY or an
+   * index, and every rowid table here has one or the other (a test reads
+   * the schema for it), so the rowids the search index walks are the same
+   * after it.
+   */
+  async rewriteFile(maxBytes: number): Promise<FileRewrite> {
+    if (this.dbPath === ':memory:') return { rewritten: false, reason: 'in-memory' };
+    if (this.closing) return { rewritten: false, reason: 'closing' };
+    const bytes = this.fileBytes();
+    if (bytes > maxBytes) return { rewritten: false, reason: 'over-size', bytes };
+    return this.tracked(this.rewriteNow(bytes));
+  }
+
+  private async rewriteNow(bytesBefore: number): Promise<FileRewrite> {
+    const began = performance.now();
+    while (this.filterIndex || this.readPaths || this.searchBuild || this.merging || this.riskFill) await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill]);
+    this.ensureCheckpointer();
+    const worker = this.checkpointer;
+    const onWorker = worker !== undefined && (await worker.whenStarted()) && worker.active;
+    if (this.closing) return { rewritten: false, reason: 'closing' };
+    let on: 'worker' | 'connection' = 'connection';
+    if (onWorker) {
+      try {
+        await worker.vacuum();
+        on = 'worker';
+      } catch (err) {
+        // Refused there: thrown as SQLite said it. A worker that stopped mid-way rolled its VACUUM back, and this connection runs it instead.
+        if (worker.active) throw err;
+      }
+    }
+    if (on === 'connection') {
+      // After any TRUNCATE in flight (insertTraces says why).
+      while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
+      this.db.exec('VACUUM');
+    }
+    const logEmptied = await this.eraseFromFile(true);
+    return { rewritten: true, ms: performance.now() - began, bytesBefore, bytesAfter: this.fileBytes(), on, logEmptied };
+  }
+
+  /** The file's size as this connection reads it: its pages times the page size. */
+  private fileBytes(): number {
+    const out = this.db.pragma('page_count') as Array<{ page_count: number }> | { page_count: number };
+    return Number((Array.isArray(out) ? out[0] : out).page_count) * this.pageBytes();
+  }
+
   async deleteTrace(tenantId: TenantId, traceId: string): Promise<boolean> {
     assertTenant(tenantId);
     // Tenant-scoped: a trace id owned by a different tenant is
@@ -3649,9 +3983,11 @@ export class SqliteAdapter implements IStorageAdapter {
    * machine in the changelog). So it is tried without waiting, and while a
    * reader holds it off, tried again every ERASE_RETRY_MS, off the event
    * loop's back; close() makes the last try, after the worker has closed.
+   * Whether the WAL was emptied before it returned.
    */
-  private async eraseFromFile(onWorker = false): Promise<void> {
-    if (this.dbPath === ':memory:' || this.closing || (await this.truncateCheckpointNow(onWorker))) return;
+  private async eraseFromFile(onWorker = false): Promise<boolean> {
+    if (this.dbPath === ':memory:' || this.closing) return false;
+    if (await this.truncateCheckpointNow(onWorker)) return true;
     /*
      * Held off. The checkpoint worker's own work can do that: its
      * connection opening (it starts at the store's first write, so a delete
@@ -3675,7 +4011,7 @@ export class SqliteAdapter implements IStorageAdapter {
       const until = performance.now() + ERASE_WAIT_MS;
       for (;;) {
         if (this.closing) break;
-        if (await this.truncateCheckpointNow(true)) return;
+        if (await this.truncateCheckpointNow(true)) return true;
         if (performance.now() + ERASE_RETRY_MS > until) break;
         await new Promise((r) => setTimeout(r, ERASE_RETRY_MS));
       }
@@ -3691,6 +4027,7 @@ export class SqliteAdapter implements IStorageAdapter {
         this.eraseRetry = undefined;
       });
     }, ERASE_RETRY_MS).unref();
+    return false;
   }
 
   /**
@@ -3784,8 +4121,13 @@ export class SqliteAdapter implements IStorageAdapter {
    * evidence that the verdict points at, leaving a finding whose subject no
    * longer exists. A deployment that must not retain such text deletes the
    * trace, which erases it.
+   *
+   * A verdict that finished another (Provenance.finishes) carries the text
+   * that one was stored with, by whichever process stored it. Where spans were
+   * cut from it already these offsets no longer index it, and it is kept as it
+   * is; where it is the trace's own still, it is cut here like any other.
    */
-  private storedOutputText(result: EvalResult): string | null {
+  private storedOutputText(tenantId: TenantId, result: EvalResult): string | null {
     const text = result.output_text;
     if (this.redact !== 'critical_spans' || !text) return text ?? null;
     const spans = result.rule_results
@@ -3793,6 +4135,10 @@ export class SqliteAdapter implements IStorageAdapter {
       // `source === 'output'` is load-bearing: see the note above.
       .flatMap((r) => (r.evidence ?? []).filter((e): e is Extract<Evidence, { type: 'span' }> => e.type === 'span' && e.source === 'output'));
     if (spans.length === 0) return text;
+    if (result.provenance?.finishes !== undefined) {
+      const trace = this.db.prepare('SELECT output FROM traces WHERE tenant_id = ? AND trace_id = ?').get(tenantId, result.trace_id ?? null) as { output: string | null } | undefined;
+      if (trace?.output !== text) return text;
+    }
     const seen = new Set<string>();
     let out = text;
     for (const s of [...spans].sort((a, b) => b.start - a.start)) {
@@ -3941,9 +4287,10 @@ export class SqliteAdapter implements IStorageAdapter {
      * under eval.priorMode "per-class" read back under the per-output
      * default and could flip from fail to pass. calibration: the confidence
      * label is re-derived only under the calibration table it was given
-     * with; a row stamped under another table, or before the stamp existed,
-     * reads back with no label and a note saying why, instead of silently
-     * taking the label today's table would give.
+     * with, which this build carries for every table a release has shipped
+     * since 0.20.0; a row stamped under a table it does not carry, or before
+     * the stamp existed, reads back with no label and a note saying why,
+     * instead of silently taking the label today's table would give.
      */
     if (result.provenance) {
       const cfg = composeConfigOf(result.provenance);

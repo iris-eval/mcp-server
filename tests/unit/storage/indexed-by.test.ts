@@ -21,7 +21,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-const ADAPTER = readFileSync(fileURLToPath(new URL('../../../src/storage/sqlite-adapter.ts', import.meta.url)), 'utf8');
+const ADAPTER = ['sqlite-adapter', 'finished-verdicts'].map((name) => readFileSync(fileURLToPath(new URL(`../../../src/storage/${name}.ts`, import.meta.url)), 'utf8')).join('\n');
 // Named inline (INDEXED BY idx_...) or held in a string the query interpolates; a primary key's or a UNIQUE column's own index too (sqlite_autoindex_...).
 const NAMED = [...new Set([...ADAPTER.matchAll(/\b((?:idx|sqlite_autoindex)_[a-z0-9_]+)\b/g)].map((m) => m[1]))].sort();
 

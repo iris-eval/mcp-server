@@ -44,8 +44,9 @@ import type { EvalResult, EvalRuleResult, EvidenceRecord, Interpretation, Need, 
 import { CALLS_OUT_OF_TIME } from '../types/eval.js';
 import { riskEstimate, detectorsOf, weighedByTheEstimate, DEFAULT_PRIOR, DEFAULT_PRIOR_MODE, DEFAULT_FALSE_PASS_COST, type PriorMode } from './risk.js';
 import { publishedAccuracyFor } from './accuracy.js';
-import { verdictConfidence, MIN_BIN_N, MIN_BIN_PATTERNS, type ConfidenceCall } from './confidence.js';
+import { verdictConfidence, MIN_BIN_N, MIN_BIN_PATTERNS, type CalibrationTable, type ConfidenceCall } from './confidence.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
+import { CALIBRATION_HISTORY } from './calibration-history.js';
 import { couldNotAnswer, decides, isCritical } from './gate.js';
 import { LOCAL_LABEL_MIN } from './labels.js';
 import { RELEVANCE_JUDGE_MODEL_VAR } from './llm-judge/relevance-judge.js';
@@ -81,12 +82,12 @@ export interface ComposeConfig {
   /** How that prior is spread over the failure classes the detectors examine. */
   priorMode: PriorMode;
   /**
-   * The calibration table the confidence label is read from, by composite
+   * The calibration table the confidence label is read from, by the table's
    * version. Absent when judging now: the table this build ships. A stored
    * row passes the version it was stamped with (null when it carries none),
-   * and its label is re-derived only when that is the table this build
-   * ships — a label read from a different table would be a different
-   * statement than the one the caller was given.
+   * and its label is re-derived under that same table when this build
+   * carries it (calibrationOf) — a label read from a different table would
+   * be a different statement than the one the caller was given.
    */
   calibration?: string | null;
   /**
@@ -114,13 +115,25 @@ export interface ComposeConfig {
  *      that threw (no release stored one, and a build since #1012 did), a
  *      gate that could not answer and was not critical, a risk failure in
  *      which no class is more likely than not. Each reads back as given.
+ *   4  from 0.25.0: a custom rule is decided by its severity whatever
+ *      `eval.defaultsGate` says, and a plugin's policy gates whatever its
+ *      evidence carries (gate.ts, decides; #1057). A row stored under 3 or
+ *      earlier holds results that compose otherwise under 4: where defaults
+ *      gate, a custom rule below gating severity that fired (a failure as
+ *      given) or could not answer (not checked as given), each a pass
+ *      under 4; and a plugin's policy that fired with a count against a
+ *      threshold that names no source, or names `default` (a pass as
+ *      given, a failure under 4). Each reads back as given: without the
+ *      number, one such evaluation read `pass` on a read of it while
+ *      `compare_runs` and the failures list, which read the stored state,
+ *      held it `fail`.
  *
  * Moved only when the same stored rule results would compose to a different
  * verdict: another state, another basis, or other names in it. A new rule,
  * a new stamp or a new layer input does not move it: an old row does not
  * carry them and reads as it did.
  */
-export const COMPOSER_RULES = 3;
+export const COMPOSER_RULES = 4;
 
 export const DEFAULT_COMPOSE: ComposeConfig = {
   composer: 'risk',
@@ -164,7 +177,7 @@ export function roleOf(r: EvalRuleResult, cfg: ComposeConfig): Role {
   // The result reports only: the deployment named the rule in eval.advisoryRules, or the rule gave its own reason (advisoryWhy). It is in no layer below.
   if (r.advisory === true) return 'advisory';
   if (r.kind === 'judgment') return 'gate';
-  if (r.kind === 'policy') return decides(r, cfg.defaultsGate) ? 'gate' : 'advisory';
+  if (r.kind === 'policy') return decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES) ? 'gate' : 'advisory';
   if (isCritical(r)) return 'veto';
   // A detection or an inference is weighed by its published accuracy. One with none (a plugin's) is read by no layer: it reports.
   if (r.kind === 'detection' || r.kind === 'inference') return publishedAccuracyFor(r.ruleName) !== null ? 'risk' : 'advisory';
@@ -339,7 +352,7 @@ function walk(
    * measured run exists for its template and model, so the risk layer would
    * drop it silently and a paid-for "fail" would read as clean.
    */
-  const gates = rows.filter((r) => fired(r) && ((r.kind === 'policy' && decides(r, cfg.defaultsGate)) || r.kind === 'judgment'));
+  const gates = rows.filter((r) => fired(r) && ((r.kind === 'policy' && decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) || r.kind === 'judgment'));
   path.push({ node: 'gate', by: gates.map((r) => r.ruleName), decided: gates.length > 0 });
   if (stopAtDecision && gates.length > 0) return path;
 
@@ -429,26 +442,43 @@ function evidenceNode(result: Pick<EvalResult, 'rule_results' | 'provenance'>, c
   return { node: 'evidence', by: missing, decided: missing.length > 0 };
 }
 
+/** Every calibration table a verdict can have been labelled under, by version: the tables releases shipped, and this build's. */
+const CALIBRATION_BY_VERSION: ReadonlyMap<string, CalibrationTable> = new Map([
+  ...CALIBRATION_HISTORY.map((t) => [t.version, t] as const),
+  [PUBLISHED_CALIBRATION.version, PUBLISHED_CALIBRATION as CalibrationTable],
+]);
+
 /**
- * Whether a verdict's confidence label can be derived under this
- * configuration: always when judging now, and on a stored row only when it
- * was stamped with the calibration table this build ships. The stamp is the
- * table's own version, which changes with its content, not the corpus's:
- * the table is regenerated whenever a rule moves a verdict, and the corpus
- * stays the same.
+ * The calibration table a verdict's confidence label is read from: this
+ * build's when judging now, and on a stored row the table it was stamped
+ * with, so the row reads back with the label its caller was given after a
+ * later release ships another table (./calibration-history.ts keeps every
+ * one). Undefined when the row carries no stamp, or one this build does not
+ * carry: a table it does not know, or the corpus version 0.19.0 stamped,
+ * which named more than one table in turn. The stamp is the table's own
+ * version, which changes with its content, not the corpus's: the table is
+ * regenerated whenever a rule moves a verdict, and the corpus stays the same.
  */
-export function calibrationAvailable(cfg: Pick<ComposeConfig, 'calibration'>): boolean {
-  return cfg.calibration === undefined || cfg.calibration === PUBLISHED_CALIBRATION.version;
+export function calibrationOf(cfg: Pick<ComposeConfig, 'calibration'>): CalibrationTable | undefined {
+  if (cfg.calibration === undefined) return PUBLISHED_CALIBRATION as CalibrationTable;
+  if (cfg.calibration === null) return undefined;
+  return CALIBRATION_BY_VERSION.get(cfg.calibration);
 }
 
-/** The confidence label and why, for a verdict that came through the risk node. */
+/** Whether a verdict's confidence label can be derived under this configuration (calibrationOf). */
+export function calibrationAvailable(cfg: Pick<ComposeConfig, 'calibration'>): boolean {
+  return calibrationOf(cfg) !== undefined;
+}
+
+/** The confidence label and why, for a verdict that came through the risk node, read from the table calibrationOf names. */
 export function confidenceCall(
   result: Pick<EvalResult, 'rule_results'>,
   risk: { pBad: number; lo: number; hi: number },
-  cfg: Pick<ComposeConfig, 'prior' | 'priorMode' | 'falsePassCost'>,
+  cfg: Pick<ComposeConfig, 'prior' | 'priorMode' | 'falsePassCost' | 'calibration'>,
 ): ConfidenceCall {
   const localLabels = detectorsOf(result as EvalResult).some((d) => d.local !== undefined);
-  return verdictConfidence(risk, tau(cfg.falsePassCost), { prior: cfg.prior, priorMode: cfg.priorMode, localLabels });
+  const table = calibrationOf(cfg) ?? (PUBLISHED_CALIBRATION as CalibrationTable);
+  return verdictConfidence(risk, tau(cfg.falsePassCost), { prior: cfg.prior, priorMode: cfg.priorMode, localLabels }, table);
 }
 
 /**
@@ -584,7 +614,8 @@ export function compose(
   /*
    * Decisive only where the composite corpus measured the estimate to hold
    * (./confidence.ts), and only under the table the verdict was given with:
-   * a stored row labelled under another table carries no label on read.
+   * a stored row is labelled again under that table, and carries no label
+   * on read when this build does not carry it.
    */
   const confidence: Verdict['confidence'] = calibrationAvailable(cfg) ? confidenceCall(result, risk, cfg).confidence : undefined;
   if (head === null) return { state: 'pass', passed: true, basis: 'clean', by: [], risk, confidence };
@@ -822,7 +853,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.ruleName === 'answers_the_ask' && r.kind === 'policy' && r.judge === undefined && !decides(r, cfg.defaultsGate)) {
+    if (r.ruleName === 'answers_the_ask' && r.kind === 'policy' && r.judge === undefined && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       /*
        * Without a judge the rule advises, and says why (#649): the generic
        * sentence below names only the thresholds, and the setting that turns
@@ -837,9 +868,11 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.kind === 'policy' && r.origin === 'custom' && !decides(r, cfg.defaultsGate)) {
+    if (r.kind === 'policy' && r.origin === 'custom' && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       // The deployment's own rule: nothing Iris ships was involved, so the
       // threshold note below would blame the wrong party (2026-09-23 review).
+      // From composer rules 4 it is said under eval.defaultsGate too, where
+      // the rule now advises by its severity as it does everywhere else.
       out.push({
         severity: 'warn',
         addressee: 'operator',
@@ -849,7 +882,14 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.kind === 'policy' && !decides(r, cfg.defaultsGate)) {
+    /*
+     * A policy at a number Iris ships. From composer rules 4 a plugin's
+     * policy never comes here: it gates, and Iris ships no number for a
+     * plugin. A row stored under an earlier number, whose plugin returned a
+     * count against a threshold that named no source, reads back with the
+     * sentence its caller was given.
+     */
+    if (r.kind === 'policy' && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       out.push({
         severity: 'warn',
         addressee: 'operator',

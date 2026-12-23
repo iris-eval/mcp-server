@@ -74,7 +74,7 @@ Four steps, in the order the person who gates deploys does them; each prints one
 ## GitHub Actions — the action (0.16.0)
 
 ```yaml
-- uses: iris-eval/mcp-server/.github/actions/gate@v0.23.0
+- uses: iris-eval/mcp-server/.github/actions/gate@v0.24.0
   with:
     traces: traces.ndjson
 ```
@@ -104,12 +104,12 @@ permissions:
   contents: read
   pull-requests: write
 steps:
-  - uses: actions/checkout@v4
-  - uses: actions/cache@v4
+  - uses: actions/checkout@v7
+  - uses: actions/cache@v6
     with:
       path: ${{ runner.temp }}/iris
       key: iris-${{ github.ref_name }}
-  - uses: iris-eval/mcp-server/.github/actions/gate@v0.23.0
+  - uses: iris-eval/mcp-server/.github/actions/gate@v0.24.0
     with:
       traces: traces.ndjson
       fail-on: detector_veto

@@ -466,3 +466,114 @@ describe('every word matches its number', () => {
     expect(checked).toBeGreaterThan(700);
   });
 });
+
+/*
+ * A case left without some of its checks for want of time did not pass, and
+ * no evidence is missing: scoring it again finishes it. The summary names the
+ * call that does, whatever the comparison calls.
+ */
+describe('a run with verdicts left unfinished for want of time', () => {
+  const ofTime = (n: number, count: number, over: Partial<RunResultRow> = {}): RunResultRow[] =>
+    run(n, n - count, { paired: true }).map((r, i) => (i < n - count ? r : { ...r, state: 'unknown', failedRules: [], judgedRules: [], unfinished: 'left', traceRunId: 'v2', ...over }));
+  const FINISH = 'left with checks undone for want of time: call evaluate_runs with run "v2" to finish';
+  const SEND = 'Send it and compare again';
+
+  it('called worse: says how many, in which run, and the call that finishes them, and not to send evidence', () => {
+    const c = compareRuns('one', run(12, 12, { paired: true }), 'two', ofTime(12, 9));
+    // The arithmetic is as it was: a case not checked did not pass.
+    expect(c).toMatchObject({ worse: true, call: 'worse', after: { passed: 3, notChecked: 9, unfinished: { left: 9 } }, paired: { b: 9, fellNotChecked: 9, fellForTime: 9 } });
+    expect(c.summary).toContain(`9 cases in "two" were ${FINISH} them, until its answer says unfinished 0, and compare again.`);
+    expect(c.summary).toContain('That is time that ran out, not a finding about the answers.');
+    expect(c.summary).not.toContain(SEND);
+  });
+
+  it('called undetermined, not compared, or empty on the other side: says it too', () => {
+    const one = compareRuns('one', run(12, 12, { paired: true }), 'two', ofTime(12, 1));
+    expect(one.call).toBe('undetermined');
+    expect(one.summary).toContain(`1 case in "two" was ${FINISH} it, until`);
+    const first = compareRuns('one', ofTime(12, 1), 'two', run(12, 12, { paired: true }));
+    expect(first.summary).toContain(`1 case in "one" was ${FINISH} it, until`);
+    const unlike = compareRuns('one', run(12, 12, { paired: true }), 'two', ofTime(12, 2).map((r) => ({ ...r, configHash: 'cfg-2' })));
+    expect(unlike.comparable).toBe(false);
+    expect(unlike.summary).toContain(`2 cases in "two" were ${FINISH} them`);
+    expect(compareRuns('none', [], 'two', ofTime(12, 2)).summary).toContain(`2 cases in "two" were ${FINISH} them`);
+  });
+
+  it('an improvement it holds back is held back for time, and asks for no evidence; with evidence missing elsewhere it asks for that', () => {
+    const before = run(12, 2, { paired: true });
+    const after = (rest: Partial<RunResultRow>) => run(12, 12, { paired: true }).map((r, i) => (i === 11 ? { ...r, judgedRules: ['no_pii'], ...rest } : r));
+    const time = compareRuns('one', before, 'two', after({ unfinished: 'left', traceRunId: 'v2' }));
+    expect(time.improvementWithheld).toBe(true);
+    expect(time.summary).toContain(FINISH);
+    expect(time.summary).not.toContain('Send the same evidence');
+    const evidence = compareRuns('one', before, 'two', after({}));
+    expect(evidence.improvementWithheld).toBe(true);
+    expect(evidence.summary).toContain('Send the same evidence in both runs to compare them.');
+    expect(evidence.summary).not.toContain('want of time');
+  });
+
+  it('where evidence stopped arriving as well, asks for that and finishes the rest', () => {
+    const after = ofTime(12, 9).map((r, i) => (i >= 9 ? { ...r, unfinished: undefined } : r));
+    const c = compareRuns('one', run(12, 12, { paired: true }), 'two', after);
+    expect(c.summary).toContain('For 6 of them the time ran out, and for 3 evidence stopped arriving: neither is a finding about the answers. Send that evidence, and compare again.');
+    expect(c.summary).toContain(`6 cases in "two" were ${FINISH} them`);
+  });
+
+  it('names each run the traces were logged into, and its own where a trace was scored as it was stored', () => {
+    const two = ofTime(12, 3).map((r, i) => (i === 11 ? { ...r, traceRunId: 'v3' } : r));
+    expect(compareRuns('one', run(12, 12, { paired: true }), 'two', two).summary).toContain('call evaluate_runs with run "v2", and again with run "v3" to finish them');
+    expect(compareRuns('one', run(12, 12, { paired: true }), 'v2', ofTime(12, 1)).summary).toContain(`1 case in "v2" was ${FINISH} it`);
+  });
+
+  const [first] = ofTime(1, 0);
+  const same = { rulesetHash: first!.rulesetHash!, configHash: first!.configHash!, engineVersion: first!.engineVersion! };
+  const [major, minor, patch] = same.engineVersion.split('.').map(Number) as [number, number, number];
+  const moved: Array<[string, Partial<typeof same>]> = [['rules', { rulesetHash: 'rs-9' }], ['settings', { configHash: 'cfg-9' }], ['the minor version of Iris', { engineVersion: `${major}.${minor + 1}.0` }]];
+  const twoOf = (rows: RunResultRow[]): RunResultRow[] => rows.map((r) => ({ ...r, traceId: `two-${r.traceId}`, traceRunId: 'v2' }));
+
+  it.each(moved)('under other %s since: both runs are scored again under today\'s, and it says which to compare then', (_, changed) => {
+    const c = compareRuns('one', run(12, 12, { paired: true }).map((r) => ({ ...r, traceRunId: 'v1' })), 'two', twoOf(ofTime(12, 9)), { under: { ...same, ...changed } });
+    expect(c.after.unfinished).toMatchObject({ left: 0, standing: 9 });
+    expect(c.summary).toContain('9 cases in "two" were left with checks undone for want of time, under rules, settings or a version of Iris that have changed since, and stand so.');
+    expect(c.summary).toContain('To compare the two with every check made, call evaluate_runs with run "v1", and with run "v2", each until its answer says unfinished 0, to score again, whole, what was judged otherwise than it would be today. Then compare the run it names for "v1" with the run it names for "v2".');
+    expect(c.summary).not.toContain(FINISH);
+  });
+
+  it.each(moved)('of traces the first run holds verdicts on as well, under other %s since: they would be one run, so none is named to compare', (_, changed) => {
+    const two = ofTime(12, 9);
+    const c = compareRuns('one', run(12, 12, { paired: true }).map((r, i) => ({ ...r, traceId: two[i]!.traceId })), 'two', two, { under: { ...same, ...changed } });
+    expect(c.summary).toContain(`9 cases in "two" were left with checks undone for want of time, under rules, settings or a version of Iris that have changed since, and stand so: evaluate_runs with run "v2" scores them again under today's, into another run, and finishes them here only under what they were reached under.`);
+    expect(c.summary).not.toContain('Then compare');
+  });
+
+  it('by another patch of the same version: finished where they stand', () => {
+    for (const under of [same, { ...same, engineVersion: `${major}.${minor}.${patch + 1}` }]) {
+      const c = compareRuns('one', run(12, 12, { paired: true }), 'two', twoOf(ofTime(12, 9)), { under });
+      expect(c.after.unfinished).toMatchObject({ left: 9, standing: 0 });
+      expect(c.summary).toContain(FINISH);
+    }
+  });
+
+  it('beside a run judged otherwise, which has to be scored again before the two compare at all: names both calls', () => {
+    const c = compareRuns('one', twoOf(ofTime(12, 9)), 'other', run(12, 12, { paired: true }).map((r) => ({ ...r, traceRunId: 'v3', configHash: 'cfg-0' })), { under: same });
+    expect(c.comparable).toBe(false);
+    expect(c.summary).toContain('call evaluate_runs with run "v2", and with run "v3", each until its answer says unfinished 0');
+    expect(c.summary).toContain('Then compare "one" with the run it names for "v3".');
+    expect(c.summary).not.toContain(FINISH);
+  });
+
+  it('put together from the traces of two runs: scored again into one, by the name the caller gives it', () => {
+    const pooled = twoOf(ofTime(12, 9)).map((r, i) => ({ ...r, traceRunId: i < 6 ? 'v2' : 'v3' }));
+    const c = compareRuns('one', pooled, 'other', run(12, 12, { paired: true }).map((r) => ({ ...r, traceRunId: 'v4' })), { under: { ...same, configHash: 'cfg-9' } });
+    expect(c.summary).toContain('call evaluate_runs with run "v2" and run "v3", into one new run, and with run "v4", each until its answer says unfinished 0');
+    expect(c.summary).toContain('Then compare that new run with the run it names for "v4".');
+  });
+
+  it('that no call finishes: says so, and names no call', () => {
+    const c = compareRuns('one', run(12, 12, { paired: true }), 'two', ofTime(12, 9, { unfinished: 'final' }));
+    expect(c.after.unfinished).toMatchObject({ left: 0, final: 9 });
+    expect(c.summary).toContain('9 cases in "two" have checks undone that evaluate_runs does not make, which each verdict names: calling it again would not finish them.');
+    expect(c.summary).not.toContain('evaluate_runs with');
+    expect(c.summary).not.toContain(SEND);
+  });
+});

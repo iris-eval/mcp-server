@@ -36,6 +36,18 @@ export function verdictOfRecord<T extends Pick<EvalResult, 'trace_id'>>(evals: r
   return evals.find((e) => e.trace_id !== undefined && e.trace_id !== null && e.trace_id !== '');
 }
 
+/**
+ * These evaluations of one trace with each verdict once: one that was finished
+ * in steps (eval/unfinished.ts) is stored for each, and the last of them says
+ * all that the others did. What sums up or counts a trace's evaluations reads
+ * these; a list of them shows every one. Of many traces at a time, the store
+ * tells (storage/finished-verdicts.ts).
+ */
+export function eachOnce<T extends Pick<EvalResult, 'id' | 'provenance'>>(evals: readonly T[]): readonly T[] {
+  const finished = new Set(evals.flatMap((e) => (e.provenance?.finishes === undefined ? [] : [e.provenance.supersedes])));
+  return finished.size === 0 ? evals : evals.filter((e) => !finished.has(e.id));
+}
+
 /** JSON with object keys in one order, so two values that say the same thing compare equal however they were built. */
 function stable(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>

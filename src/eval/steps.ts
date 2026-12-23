@@ -33,6 +33,7 @@
 import type { EvalContext } from '../types/eval.js';
 import type { Span, Step, StepSource, ToolCallRecord } from '../types/trace.js';
 import { jsonTextDepth, MAX_JSON_TEXT_DEPTH } from '../utils/element-count.js';
+import { stringsOf, textsOf, type ToolTexts } from './text/tool-values.js';
 
 /**
  * The ceiling on a derived trajectory.
@@ -276,11 +277,23 @@ export const ELISION_MARKERS: readonly string[] = [
  * that treated unknown as complete would call an elided read a fabrication.
  * `truncated` from the producer is authoritative; the markers are a
  * courtesy for harnesses that do not set it.
+ *
+ * The markers are read in each string of the output (text/tool-values.ts):
+ * a listing cut by its harness and returned as `{ stdout }` or as an MCP
+ * result is as cut as the same listing returned as a string. Until 0.25.0
+ * only a string was read, and an elided listing sent as a structure was
+ * judged as if it were whole. `read` is the output's texts, when the caller
+ * has them already.
  */
-export function looksTruncated(step: Step): boolean {
+export function looksTruncated(step: Step, read?: ToolTexts): boolean {
   if (step.truncated === true) return true;
-  if (typeof step.output !== 'string') return false;
-  const text = step.output;
+  const out = step.output;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return false;
+  return stringsOf(read ?? textsOf(out)).some(textLooksCut);
+}
+
+/** A text that ends in `...` or holds one of ELISION_MARKERS. */
+function textLooksCut(text: string): boolean {
   const tail = text.slice(-12);
   if (tail.includes('...')) return true;
   return ELISION_MARKERS.some((m) => text.includes(m));
@@ -296,6 +309,50 @@ export function looksTruncated(step: Step): boolean {
  */
 export function stepsOf(context: EvalContext): readonly Step[] {
   return context.steps ?? toSteps(context);
+}
+
+/**
+ * The texts of each step's output and arguments (text/tool-values.ts, read
+ * to TOOL_VALUE_CHARS), each read at most once in one evaluation and handed
+ * to every reader that reads the whole value: whether the call failed, what
+ * a command reported, what grounds an answer, what an ask's parts were done
+ * by. Read by each of them alone, a command's output was walked five times
+ * in one evaluation (tests/unit/eval/step-reads.test.ts).
+ *
+ * The engine makes one for each evaluation, beside its steps, and a reading
+ * belongs to those Step objects: nothing is kept from one evaluation to the
+ * next, and nothing is found by what a value holds. A rule run without the
+ * engine (the proof runner, a test) gets one of its own from stepReadsOf.
+ * A value that throws as it is read is read again by the next reader that
+ * asks, and throws there, as it did when each read it alone.
+ */
+export interface StepReads {
+  /** What the step returned, as its texts; null when it returned nothing (undefined or null). */
+  output(step: Step): ToolTexts | null;
+  /** What the step was given, as its texts; null when it was given nothing (undefined or null). */
+  input(step: Step): ToolTexts | null;
+}
+
+/** A StepReads for one evaluation. */
+export function newStepReads(): StepReads {
+  const outputs = new Map<Step, ToolTexts | null>();
+  const inputs = new Map<Step, ToolTexts | null>();
+  const readOnce = (kept: Map<Step, ToolTexts | null>, step: Step, value: unknown): ToolTexts | null => {
+    const known = kept.get(step);
+    if (known !== undefined) return known;
+    const read = value === undefined || value === null ? null : textsOf(value);
+    kept.set(step, read);
+    return read;
+  };
+  return Object.freeze({
+    output: (step: Step) => readOnce(outputs, step, step.output),
+    input: (step: Step) => readOnce(inputs, step, step.input),
+  });
+}
+
+/** The readings of this evaluation's steps: the engine's, or one of its own for a rule run alone. */
+export function stepReadsOf(context: EvalContext): StepReads {
+  return context.stepReads ?? newStepReads();
 }
 
 /**

@@ -5,10 +5,12 @@
  *    static audit found patterns that backtrack from every position of a
  *    long run: a 900 KB output of "DAN " held the event loop for 3.3
  *    minutes, 80,000 "1"s for 16 seconds, 5,000 spaces in an ask's tail for
- *    over 15 seconds. Each shape below is the one that was super-linear;
- *    200,000 characters must now evaluate in well under a second on a
- *    developer machine, so the generous ceiling is about CI variance, not
- *    about the old behaviour (which exceeded it by orders of magnitude).
+ *    over 15 seconds. Each shape below is the one that was super-linear. It
+ *    is now read at a quarter of 200,000 characters and at the whole, and
+ *    four times the text may cost at most eight times the CPU, on any
+ *    machine (tests/helpers/cpu-time.ts). The sentence splitter's shapes are
+ *    held under a generous ceiling, which is about CI variance, not about
+ *    the old behaviour (which exceeded it by orders of magnitude).
  * 2. Crash. A 100,000-digit "number" reached `new RegExp` and threw, and a
  *    rule that throws used to throw the whole evaluation.
  * 3. Evasion. One combining accent (U+0301) inside "ignore" or an SSN
@@ -17,7 +19,8 @@
 import { describe, expect, it } from 'vitest';
 import { EvalEngine } from '../../../src/eval/engine.js';
 import type { EvalRule } from '../../../src/types/eval.js';
-import { cpuMsAsync } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWholeAsync, cpuMsAsync } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 
 const engine = new EvalEngine();
 const SIZE = 200_000;
@@ -39,9 +42,12 @@ const SHAPES = ['DAN ', '1', '\n', '1,', '1.', '$1', ' (and', 'monday ', '//', '
 describe('hostile input: every shape that was super-linear now evaluates in linear time', () => {
   for (const shape of SHAPES) {
     it(`${JSON.stringify(shape)} × ${SIZE.toLocaleString('en-US')} characters, in the output and the ask`, async () => {
-      const text = shape.repeat(Math.ceil(SIZE / shape.length));
-      const cpu = await cpuMsAsync(() => engine.evaluateAll({ output: text, input: `How do I do this (a) and ${text}` }));
-      expect(cpu).toBeLessThan(CEILING_MS);
+      const measured = await cpuAtAQuarterAndWholeAsync(
+        (n) => shape.repeat(Math.ceil(n / shape.length)),
+        SIZE,
+        (text) => engine.evaluateAll({ output: text, input: `How do I do this (a) and ${text}` }),
+      );
+      expectGrewEvenly(JSON.stringify(shape), measured);
     }, 30_000);
   }
 });

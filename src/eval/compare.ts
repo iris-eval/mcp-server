@@ -1,4 +1,6 @@
 import type { RunResultRow } from '../storage/sqlite-adapter.js';
+import type { JudgedUnder } from '../types/eval.js';
+import { judgedAlike, minorOf } from './verdict.js';
 import {
   benjaminiHochberg,
   clopperPearson,
@@ -61,6 +63,35 @@ import {
  * the number printed beside its word is that: the share of changed cases
  * that fell, with its exact interval. One interval per sentence, and each
  * is the one the sentence is about.
+ *
+ * AND NO RUN IS CALLED FINE BECAUSE THE OTHER WAS LEFT UNFINISHED. A case
+ * scored without some of its checks for want of time (unfinished.ts) is
+ * counted as it stands: not passed where one of them would decide the
+ * verdict. In the second run that is the careful way to count it. In the first it is the other way about: a baseline that passes 60 of
+ * 60, and was scored on a busy host as 19 passed and 41 not checked, makes a
+ * second run that broke 15 cases look like an improvement. So `better` and
+ * `equivalent` are said only where they hold at every end those cases can
+ * still come to, and while no word is settled and finishing a run could
+ * settle one, the two are not comparable yet: the numbers are given as the
+ * runs stand, with the call to make (settled, below). That is so whatever the
+ * rules and the settings are by now. Where they have moved since, a run is not
+ * finished in place: both are scored again under today's, and those two runs
+ * are compared.
+ *
+ * AND NO RUN IS CALLED THE SAME FROM PART OF IT. When the runs pair, the
+ * paired test reads the matched pairs, and a case of either run with no
+ * counterpart in the other is in none of them: a run of 60 cases compared
+ * with one that holds 42 of them, or whose other 18 were asked under new case
+ * keys and failed, read "Equivalent within 10.0 points" over the 42 pairs.
+ * So the cases each run has with no counterpart are counted and said, and
+ * equivalent is said only where they could not change it, by the comparison's
+ * own statistic: the 90% interval on the difference lies inside ±δ also with
+ * each of them counted as a pair, at both ends it can come to. At one end,
+ * every case with no counterpart that can have fallen did (a pass in the
+ * first run whose counterpart failed; a failure in the second whose
+ * counterpart passed), and the rest did not change; at the other, every one
+ * that can have risen did. `worse` and `better` are about the cases that
+ * pair, and are read as before.
  */
 
 /** How the two runs were compared, and why that one. */
@@ -86,6 +117,14 @@ export interface RunSummary {
   configHashes: string[];
   /** Older evaluations of the same traces that were collapsed away. */
   superseded: number;
+  /**
+   * Of `n`, the verdicts left without some checks for want of time:
+   * `left`, which evaluate_runs over the runs in `from` finishes in this
+   * one; `standing`, which are not current (verdict.ts, judgedAlike), so that
+   * call scores their traces into another run; and `final`, which no call
+   * finishes.
+   */
+  unfinished: { left: number; from: string[]; standing: number; standingFrom: string[]; final: number };
 }
 
 export interface RuleDelta {
@@ -147,7 +186,13 @@ export interface Equivalence {
    * unchanged ones included, which is what "how far apart" has to read.
    */
   interval: { lo: number; hi: number };
-  /** True when the whole 90% interval lies inside (−δ, +δ). */
+  /**
+   * Where the runs pair and a case of either has no counterpart in the other:
+   * how far the interval reaches with each such case counted as a pair, at
+   * both ends it can come to (Read.completed), as the runs stand.
+   */
+  withNoCounterpart?: { lo: number; hi: number };
+  /** True when the whole 90% interval lies inside (−δ, +δ), as the runs stand and with the cases left unfinished counted the other way, and with the cases that have no counterpart counted as pairs at both ends. */
   holds: boolean;
 }
 
@@ -191,12 +236,18 @@ export interface PairedTest extends McNemarResult {
    * them are evidence that stopped arriving, not ten wrong answers.
    */
   fellNotChecked: number;
+  /** Of those, the ones left without some checks for want of time, and not of evidence. */
+  fellForTime: number;
+  /** The cases of each run with no counterpart in the other, which no pair holds (Pairing.noCounterpart). */
+  noCounterpartBefore: number;
+  noCounterpartAfter: number;
 }
 
 /** The one word a caller branches on. */
 export type ComparisonCall = 'worse' | 'better' | 'equivalent' | 'undetermined';
 
 export interface Comparison {
+  /** False when the runs measure different things, and nothing is compared unless it is forced; and when one of them is not finished and could decide the answer, with the numbers given as the runs stand. */
   comparable: boolean;
   /** Present when comparable is false, or when force made it proceed anyway. */
   incomparableBecause: string[];
@@ -218,9 +269,9 @@ export interface Comparison {
   paired: PairedTest | null;
   /** True only when the evidence licenses the word. */
   worse: boolean;
-  /** True only when the evidence licenses the word AND the after-run was judged on no less than the before-run. */
+  /** True only when the evidence licenses the word, as the runs stand and with the cases left unfinished counted the other way, AND the after-run was judged on no less than the before-run. */
   better: boolean;
-  /** True when the pass rate rose by more than chance and `better` was not declared because coverage was lost. */
+  /** True when the pass rate rose by more than chance and `better` was not declared: coverage was lost, or a run was left unfinished. */
   improvementWithheld: boolean;
   /** worse, better, equivalent (only against a margin the caller chose), or undetermined. */
   call: ComparisonCall;
@@ -248,7 +299,33 @@ export interface Comparison {
 
 const distinct = (values: Array<string | null>): string[] => [...new Set(values.filter((v): v is string => v !== null))].sort();
 
-function summarise(runId: string, rows: RunResultRow[]): RunSummary {
+/** The runs these traces were logged into, which are the ones to call evaluate_runs over. */
+const loggedInto = (runId: string, rows: RunResultRow[]): string[] => distinct(rows.map((r) => r.traceRunId ?? runId));
+
+/** Whether a verdict was reached under what is in force: evaluate_runs adds to one that was, and to no other. */
+const isCurrent = (r: RunResultRow, under: JudgedUnder | undefined): boolean => under === undefined || judgedAlike(r, under);
+
+/**
+ * The verdicts of a run that were left without some checks for want of time
+ * (unfinished.ts), and what finishes them: evaluate_runs over the run each
+ * trace was logged into, while they are current. Of one that is not, that call
+ * scores the trace again under today's, into another run, and this one stays
+ * as it is.
+ */
+function leftForTime(runId: string, rows: RunResultRow[], under: JudgedUnder | undefined): RunSummary['unfinished'] {
+  const left = rows.filter((r) => r.unfinished === 'left');
+  const now = left.filter((r) => isCurrent(r, under));
+  const standing = left.filter((r) => !isCurrent(r, under));
+  return {
+    left: now.length,
+    from: loggedInto(runId, now),
+    standing: standing.length,
+    standingFrom: loggedInto(runId, standing),
+    final: rows.filter((r) => r.unfinished === 'final').length,
+  };
+}
+
+function summarise(runId: string, rows: RunResultRow[], under: JudgedUnder | undefined): RunSummary {
   const n = rows.length;
   const passed = rows.filter((r) => r.passed).length;
   const w = n > 0 ? wilson(passed, n) : null;
@@ -264,6 +341,7 @@ function summarise(runId: string, rows: RunResultRow[]): RunSummary {
     rulesetHashes: distinct(rows.map((r) => r.rulesetHash)),
     configHashes: distinct(rows.map((r) => r.configHash)),
     superseded: rows[0]?.supersededInRun ?? 0,
+    unfinished: leftForTime(runId, rows, under),
   };
 }
 
@@ -283,7 +361,6 @@ function summarise(runId: string, rows: RunResultRow[]): RunSummary {
  */
 function incomparabilityReasons(a: RunSummary, b: RunSummary): string[] {
   const why: string[] = [];
-  const minor = (v: string): string => v.split('.').slice(0, 2).join('.');
   const mixed = (s: RunSummary, field: 'engineVersions' | 'rulesetHashes' | 'configHashes', label: string): void => {
     if (s[field].length > 1) why.push(`run "${s.runId}" contains more than one ${label} (${s[field].join(', ')}), so it is not one measurement`);
   };
@@ -294,7 +371,7 @@ function incomparabilityReasons(a: RunSummary, b: RunSummary): string[] {
 
   const va = a.engineVersions[0];
   const vb = b.engineVersions[0];
-  if (va && vb && minor(va) !== minor(vb)) why.push(`the engine version differs (${va} against ${vb}); a rule change between minors moves a pass rate for reasons the agent had nothing to do with`);
+  if (va && vb && minorOf(va) !== minorOf(vb)) why.push(`the engine version differs (${va} against ${vb}); a rule change between minors moves a pass rate for reasons the agent had nothing to do with`);
   const ra = a.rulesetHashes[0];
   const rb = b.rulesetHashes[0];
   if (ra && rb && ra !== rb) why.push(`the ruleset differs (${ra} against ${rb}); different rules were asked, so a difference in the answers is not a difference in the agent`);
@@ -307,11 +384,18 @@ function incomparabilityReasons(a: RunSummary, b: RunSummary): string[] {
   return why;
 }
 
-/** The rows of each run keyed by case, and the keys both runs share. */
+/** The rows of each run keyed by case, the keys both runs share, and the cases of each with no counterpart in the other. */
 interface Pairing {
   before: Map<string, RunResultRow>;
   after: Map<string, RunResultRow>;
   shared: string[];
+  /**
+   * The cases of each run that no pair holds because the other run has no
+   * row for them: a row with no case key, and the row a key would be paired
+   * by where the other run has none with that key. A second row of a key is
+   * not a case of its own, and is in no pair either way, as before.
+   */
+  noCounterpart: { before: RunResultRow[]; after: RunResultRow[] };
 }
 
 function pairByCaseKey(beforeRows: RunResultRow[], afterRows: RunResultRow[]): Pairing {
@@ -322,7 +406,9 @@ function pairByCaseKey(beforeRows: RunResultRow[], afterRows: RunResultRow[]): P
   };
   const before = byKey(beforeRows);
   const after = byKey(afterRows);
-  return { before, after, shared: [...before.keys()].filter((k) => after.has(k)) };
+  const alone = (rows: RunResultRow[], own: Map<string, RunResultRow>, other: Map<string, RunResultRow>): RunResultRow[] =>
+    rows.filter((r) => r.caseKey === null || (own.get(r.caseKey) === r && !other.has(r.caseKey)));
+  return { before, after, shared: [...before.keys()].filter((k) => after.has(k)), noCounterpart: { before: alone(beforeRows, before, after), after: alone(afterRows, after, before) } };
 }
 
 /** Per rule, how many rows it ran on and how many it fired on. */
@@ -486,13 +572,174 @@ function criticalRises(beforeRows: RunResultRow[], afterRows: RunResultRow[], pa
  * the product, and a comparison that makes it for the reader has not
  * tested anything.
  */
-function equivalence(spread: Difference | null, margin: number | undefined): Equivalence | null {
+function equivalence(
+  spread: Difference | null,
+  otherwise: ReadonlyArray<Difference | null>,
+  margin: number | undefined,
+  completed?: { asTheyStand: ReadonlyArray<Difference | null>; otherwise: ReadonlyArray<Difference | null> },
+): Equivalence | null {
   if (spread === null || margin === undefined || !(margin > 0)) return null;
+  const reach = completed?.asTheyStand.filter((d): d is Difference => d !== null) ?? [];
   return {
     margin,
     marginSource: 'caller',
     interval: { lo: spread.lo, hi: spread.hi },
-    holds: spread.lo > -margin && spread.hi < margin,
+    ...(reach.length > 0 ? { withNoCounterpart: { lo: Math.min(...reach.map((d) => d.lo)), hi: Math.max(...reach.map((d) => d.hi)) } } : {}),
+    holds: [spread, ...otherwise, ...(completed?.asTheyStand ?? []), ...(completed?.otherwise ?? [])].every((d) => d !== null && d.lo > -margin && d.hi < margin),
+  };
+}
+
+/** Whether a case counts as passed. */
+type Counted = (row: RunResultRow) => boolean;
+
+/** The one-sided tests of a comparison, and its spread over every case, with the cases of each run counted so. */
+interface Read {
+  worse: () => boolean;
+  better: () => boolean;
+  spread: () => Difference | null;
+  /**
+   * The spread with each case of either run that has no counterpart counted
+   * as a pair, at one end of where its counterpart can take it: `falls`, each
+   * that can have fallen did and the rest did not change; `rises`, each that
+   * can have risen did. Unpaired, every case is read already, and it is the
+   * spread.
+   */
+  completed: (end: 'falls' | 'rises') => Difference | null;
+}
+
+function countedAs(pairing: Pairing, beforeRows: RunResultRow[], afterRows: RunResultRow[], before: Counted, after: Counted): Read {
+  const found = (p: number | null): boolean => p !== null && p <= RULE_ALPHA;
+  if (pairing.shared.length > 0) {
+    let [bothPass, fell, rose, bothFail] = [0, 0, 0, 0];
+    for (const key of pairing.shared) {
+      const was = before(pairing.before.get(key)!);
+      const now = after(pairing.after.get(key)!);
+      if (was && now) bothPass += 1;
+      else if (was) fell += 1;
+      else if (now) rose += 1;
+      else bothFail += 1;
+    }
+    const completed = (end: 'falls' | 'rises'): Difference | null => {
+      let [stayed, fellToo, roseToo, failedToo] = [bothPass, fell, rose, bothFail];
+      // A case of the first run: its counterpart failed (a pass fell, a failure failed again) or passed (a pass passed again, a failure rose).
+      for (const row of pairing.noCounterpart.before) {
+        if (before(row)) {
+          if (end === 'falls') fellToo += 1;
+          else stayed += 1;
+        } else if (end === 'rises') roseToo += 1;
+        else failedToo += 1;
+      }
+      // A case of the second: its counterpart passed (a pass passed again, a failure fell) or failed (a pass rose, a failure failed again).
+      for (const row of pairing.noCounterpart.after) {
+        if (after(row)) {
+          if (end === 'rises') roseToo += 1;
+          else stayed += 1;
+        } else if (end === 'falls') fellToo += 1;
+        else failedToo += 1;
+      }
+      return newcombePairedDifference(stayed, fellToo, roseToo, failedToo, Z_90);
+    };
+    return {
+      worse: () => found(mcnemarOneSidedWorse(fell, rose)),
+      better: () => found(mcnemarOneSidedWorse(rose, fell)),
+      spread: () => newcombePairedDifference(bothPass, fell, rose, bothFail, Z_90),
+      completed,
+    };
+  }
+  const [was, now] = [beforeRows.filter(before).length, afterRows.filter(after).length];
+  const [n, m] = [beforeRows.length, afterRows.length];
+  const spread = (): Difference | null => newcombeDifference(now, m, was, n, Z_90);
+  return {
+    worse: () => found(newcombeOneSidedWorse(was, n, now, m)),
+    better: () => found(newcombeOneSidedWorse(now, m, was, n)),
+    spread,
+    completed: spread,
+  };
+}
+
+/** What a comparison of runs left unfinished can say already. */
+interface Settled {
+  /** `worse` holds however the first run is finished, with the cases of the second as they stand. */
+  worse: boolean;
+  /** `better` holds however either run is finished, and no coverage is lost by it. */
+  better: boolean;
+  /** However either run is finished, it reads neither worse nor better, no critical rule comes to fire on more cases, and no coverage is lost. */
+  alike: boolean;
+  /** The spread, with the cases left unfinished counted each other way. */
+  spreads: Array<Difference | null>;
+  /** And each of those with the cases that have no counterpart counted as pairs, at both ends (Read.completed). */
+  completed: Array<Difference | null>;
+  /** The run that has to be finished before the two can be compared where no word is settled, and the cases of it that decide; null when no call would settle one. */
+  waitsFor: { run: RunSummary; cases: RunResultRow[] } | null;
+}
+
+/**
+ * What is certain while a run is unfinished, from what finishing it can do.
+ *
+ * A case that did not pass for want of time can pass once it is finished.
+ * One that passed stays a pass where none of the checks it was left without
+ * could fail it, as a rule that only reports cannot. It can still fail where
+ * one could (RunResultRow.canFall): a rule that decides, accepted unanswered
+ * by eval.onCriticalSkipped "pass", or one the risk estimate weighs, once the
+ * others it adds to are over the line with it. Both tests move one way with
+ * each case: the more cases passed in the first run, and the fewer in the
+ * second, the nearer to worse and the further from better. So a word is tried
+ * once, at the end where it is hardest to say.
+ *
+ *   worse   Finishing the first run adds to the cases that passed in it, so
+ *           what is worse over an unfinished baseline is worse over the
+ *           finished one. The exception is the cases that passed and can
+ *           still fail: it is settled when it holds without those. The cases
+ *           of the second run are counted as they stand, as they always were.
+ *   better  It has to hold with every case the first run was left unfinished
+ *           on passed, one that failed included (it can have failed on a call
+ *           whose retry was not checked), and with those that can still fail
+ *           in the second failed.
+ *
+ * While no word is settled, equivalent among them (compareRuns), the runs wait
+ * for a call that can finish the first, and for one that can finish the second
+ * where cases of it passed and can still fail. A case of the second that did
+ * not pass keeps nothing waiting: it is counted against the run already. Nor
+ * do cases no call finishes: they are only counted the other way.
+ *
+ * None of it reads what is in force: a rule or a setting that moved since
+ * changes which calls settle the comparison (toFinish), and never whether
+ * these verdicts already do.
+ */
+function settled(pairing: Pairing, beforeRows: RunResultRow[], afterRows: RunResultRow[], runs: { before: RunSummary; after: RunSummary }): Settled {
+  const read = (before: Counted, after: Counted): Read => countedAs(pairing, beforeRows, afterRows, before, after);
+  const asItStands: Counted = (r) => r.passed;
+  const most: Counted = (r) => r.passed || r.unfinished !== undefined;
+  const isLeft: Counted = (r) => r.unfinished === 'left';
+  const falls: Counted = (r) => r.passed && r.canFall === true && isLeft(r);
+  const least: Counted = (r) => r.passed && !falls(r);
+
+  // Each run with every rule that left checks having answered, and a critical one having fired.
+  const answered = (rows: RunResultRow[]): RunResultRow[] =>
+    rows.map((r) => {
+      if (!isLeft(r)) return r;
+      const left = r.leftBy ?? [];
+      return {
+        ...r,
+        judgedRules: [...new Set([...r.judgedRules, ...left.map((l) => l.rule)])],
+        criticalFailed: [...new Set([...r.criticalFailed, ...left.filter((l) => l.critical).map((l) => l.rule)])],
+      };
+    });
+  const [fullBefore, fullAfter] = [answered(beforeRows), answered(afterRows)];
+  const losesNone = coverageChanges(fullBefore, afterRows, pairByCaseKey(fullBefore, afterRows)).lost.length === 0;
+  const risesNone = criticalRises(beforeRows, fullAfter, pairByCaseKey(beforeRows, fullAfter)).length === 0;
+
+  const hardest = read(most, least);
+  const compared = (rows: RunResultRow[], by: Map<string, RunResultRow>): RunResultRow[] => (pairing.shared.length > 0 ? pairing.shared.map((key) => by.get(key)!) : rows);
+  const first = compared(beforeRows, pairing.before).filter(isLeft);
+  const second = compared(afterRows, pairing.after).filter(falls);
+  return {
+    worse: read(least, asItStands).worse(),
+    better: hardest.better() && losesNone,
+    alike: losesNone && risesNone && !hardest.worse() && !read(least, most).better(),
+    spreads: [asItStands, most, least].flatMap((before) => [asItStands, most, least].map((after) => read(before, after).spread())),
+    completed: [asItStands, most, least].flatMap((before) => [asItStands, most, least].flatMap((after) => [read(before, after).completed('falls'), read(before, after).completed('rises')])),
+    waitsFor: first.length > 0 ? { run: runs.before, cases: first } : second.length > 0 ? { run: runs.after, cases: second } : null,
   };
 }
 
@@ -501,6 +748,8 @@ export interface CompareOptions {
   force?: boolean;
   /** δ for the equivalence test, as a difference in pass rate in (0, 1]. Absent: equivalence is not tested. */
   equivalenceMargin?: number;
+  /** What a verdict is reached under now, which says which calls finish a run: it is finished in place, or scored again. Absent: taken to be what its verdicts were reached under. */
+  under?: JudgedUnder;
 }
 
 export function compareRuns(
@@ -510,16 +759,18 @@ export function compareRuns(
   afterRows: RunResultRow[],
   options: CompareOptions = {},
 ): Comparison {
-  const before = summarise(beforeId, beforeRows);
-  const after = summarise(afterId, afterRows);
+  const before = summarise(beforeId, beforeRows, options.under);
+  const after = summarise(afterId, afterRows, options.under);
+  // Said whatever the comparison calls: a check that ran out of time is not a finding about the answers.
+  const calls = callsToMake({ run: before, rows: beforeRows }, { run: after, rows: afterRows }, options.under);
+  const toFinish = finishing(before, after, calls);
   const incomparableBecause = incomparabilityReasons(before, after);
-  const forced = incomparableBecause.length > 0 && options.force === true;
-  const comparable = incomparableBecause.length === 0;
+  const unlike = incomparableBecause.length > 0;
 
   const blank: Comparison = {
-    comparable,
+    comparable: !unlike,
     incomparableBecause,
-    forced,
+    forced: unlike && options.force === true,
     method: 'none',
     before,
     after,
@@ -543,8 +794,8 @@ export function compareRuns(
     summary: '',
   };
 
-  if (!comparable && !forced) {
-    return { ...blank, summary: `Not compared: ${incomparableBecause[0]}. Pass force to compare anyway; the response will still say what changed.` };
+  if (unlike && !blank.forced) {
+    return { ...blank, summary: [`Not compared: ${incomparableBecause[0]}. Pass force to compare anyway; the response will still say what changed.`, ...toFinish].join(' ') };
   }
   if (before.n === 0 || after.n === 0) {
     const empty = before.n === 0 ? beforeId : afterId;
@@ -552,7 +803,7 @@ export function compareRuns(
     // used to answer comparable: true beside a summary saying there was
     // nothing to compare (2026-09-23 review).
     const why = `run "${empty}" has no evaluations`;
-    return { ...blank, comparable: false, incomparableBecause: [...incomparableBecause, why], summary: `Nothing to compare: ${why}.` };
+    return { ...blank, comparable: false, incomparableBecause: [...incomparableBecause, why], summary: [`Nothing to compare: ${why}.`, ...toFinish].join(' ') };
   }
 
   /*
@@ -576,6 +827,7 @@ export function compareRuns(
     let bothPass = 0;
     let bothFail = 0;
     let fellNotChecked = 0;
+    let fellForTime = 0;
     for (const key of pairing.shared) {
       const wasRow = pairing.before.get(key)!;
       const nowRow = pairing.after.get(key)!;
@@ -589,6 +841,7 @@ export function compareRuns(
       if (was && !now) {
         b += 1;
         if (nowRow.state === 'unknown') fellNotChecked += 1;
+        if (nowRow.state === 'unknown' && nowRow.unfinished !== undefined) fellForTime += 1;
       } else c += 1;
       // The pair, named: which rules answered differently on the two evaluations.
       const failedBefore = new Set(wasRow.failedRules);
@@ -608,7 +861,17 @@ export function compareRuns(
       });
     }
     const share = b + c > 0 ? clopperPearson(b, b + c, INTERVAL_LEVEL)! : null;
-    paired = { ...mcnemarExact(b, c, bothPass + bothFail), method: 'mcnemar-exact', bothPass, bothFail, fell: share ? { share: b / (b + c), lo: share.lo, hi: share.hi } : null, fellNotChecked };
+    paired = {
+      ...mcnemarExact(b, c, bothPass + bothFail),
+      method: 'mcnemar-exact',
+      bothPass,
+      bothFail,
+      fell: share ? { share: b / (b + c), lo: share.lo, hi: share.hi } : null,
+      fellNotChecked,
+      fellForTime,
+      noCounterpartBefore: pairing.noCounterpart.before.length,
+      noCounterpartAfter: pairing.noCounterpart.after.length,
+    };
     discordants.sort((x, y) => Number(y.direction === 'regressed') - Number(x.direction === 'regressed') || x.caseKey.localeCompare(y.caseKey));
   }
 
@@ -626,6 +889,9 @@ export function compareRuns(
   const pBetter = paired ? mcnemarOneSidedWorse(paired.c, paired.b) : newcombeOneSidedWorse(after.passed, after.n, before.passed, before.n);
   const worse = pWorse !== null && pWorse <= RULE_ALPHA;
   const rose = !worse && pBetter !== null && pBetter <= RULE_ALPHA;
+  // Both are about the runs as they stand; what is certain however an unfinished one is finished is asked apart.
+  const someLeft = [...beforeRows, ...afterRows].some((r) => r.unfinished !== undefined);
+  const certain: Settled = someLeft ? settled(pairing, beforeRows, afterRows, { before, after }) : { worse, better: rose, alike: true, spreads: [], completed: [], waitsFor: null };
   /*
    * An improvement is declared only when the after-run was judged on no
    * less. A rule that stopped running cannot fire, so a run that sends
@@ -633,18 +899,43 @@ export function compareRuns(
    * reward withholding it. A regression is declared either way: failing
    * more under fewer checks is still failing more.
    */
-  const improvementWithheld = rose && coverage.lost.length > 0;
-  const better = rose && !improvementWithheld;
+  const better = rose && coverage.lost.length === 0 && certain.better;
+  const improvementWithheld = rose && !better;
+  // Whether a rule judged less for some other reason than the time: on a shared case that was not left unfinished, or, unpaired, in a run none of whose cases was.
+  const lostToEvidence =
+    pairing.shared.length > 0
+      ? pairing.shared.some((key) => {
+          const now = pairing.after.get(key)!;
+          return now.unfinished === undefined && pairing.before.get(key)!.judgedRules.some((rule) => !now.judgedRules.includes(rule));
+        })
+      : afterRows.every((r) => r.unfinished === undefined);
   const difference = paired ? mcnemarDifference(paired.b, paired.c, paired.concordant, INTERVAL_LEVEL) : newcombeDifference(after.passed, after.n, before.passed, before.n, Z_90);
   const smallestDetectable = worse || better ? null : smallestDetectableDifference(before.n, after.n);
   // How far apart the runs are, over every case: the interval an equivalence claim reads.
   const spread = paired ? newcombePairedDifference(paired.bothPass, paired.b, paired.c, paired.bothFail, Z_90) : difference;
-  const equivalentWithin = equivalence(spread, options.equivalenceMargin);
-  // Equivalent is a claim that nothing a reader cares about moved: not while a critical rule fires on new cases, and not while coverage was lost.
-  const call: ComparisonCall = worse ? 'worse' : better ? 'better' : equivalentWithin?.holds === true && rises.length === 0 && coverage.lost.length === 0 ? 'equivalent' : 'undetermined';
+  /*
+   * The cases with no counterpart are in no pair, so the spread does not read
+   * them, and equivalent is said only where they could not change it: with
+   * each counted as a pair, at the end where every one that can have fallen
+   * did and at the end where every one that can have risen did, the interval
+   * still lies inside ±δ (the rule is stated at the top of this file).
+   */
+  const alone = paired !== null && paired.noCounterpartBefore + paired.noCounterpartAfter > 0;
+  const asTheyStand = alone ? (['falls', 'rises'] as const).map((end) => countedAs(pairing, beforeRows, afterRows, (r) => r.passed, (r) => r.passed).completed(end)) : [];
+  const equivalentWithin = equivalence(spread, certain.spreads, options.equivalenceMargin, alone ? { asTheyStand, otherwise: certain.completed } : undefined);
+  // Equivalent is a claim that nothing a reader cares about moved: not while a critical rule fires on new cases, not while coverage was lost, and not while finishing a run could bring either.
+  const alike = equivalentWithin?.holds === true && rises.length === 0 && coverage.lost.length === 0 && certain.alike;
+  const waitsFor = (worse && certain.worse) || better || alike ? null : certain.waitsFor;
+  if (waitsFor !== null) incomparableBecause.push(notFinished(waitsFor, waitsFor.run === before, calls));
+  const comparable = incomparableBecause.length === 0;
+  const forced = !comparable && options.force === true;
+  const waits = waitsFor === null || forced ? null : waitsFor.run === before ? 'first' : 'second';
+  const call: ComparisonCall = worse ? 'worse' : better ? 'better' : alike ? 'equivalent' : 'undetermined';
 
   return {
     ...blank,
+    comparable,
+    forced,
     method,
     difference,
     paired,
@@ -669,6 +960,9 @@ export function compareRuns(
       worse,
       better,
       improvementWithheld,
+      lostToEvidence,
+      waits,
+      toFinish,
       call,
       pWorse,
       pBetter,
@@ -685,6 +979,79 @@ export function compareRuns(
   };
 }
 
+/** Why every case that fell was not checked: the time for it ran out, the evidence stopped arriving, or both. */
+function whyNotChecked(fell: number, forTime: number): string {
+  if (forTime === 0) return 'That is evidence that stopped arriving, not a finding about the answers. Send it and compare again.';
+  if (forTime === fell) return 'That is time that ran out, not a finding about the answers.';
+  return `For ${forTime} of them the time ran out, and for ${fell - forTime} evidence stopped arriving: neither is a finding about the answers. Send that evidence, and compare again.`;
+}
+
+/** evaluate_runs over each of these runs. */
+const over = (runs: string[]): string => `evaluate_runs with run ${runs.map((id) => `"${id}"`).join(', and again with run ')}`;
+
+/** How two runs come to be finished: each where it stands, or both scored under what is in force now, with the calls that do it and the runs to compare then. */
+type Calls = { inPlace: true; over: string[] } | { inPlace: false; sayWhich: string };
+
+/**
+ * A verdict is finished where it stands only while it is current. Once the
+ * rules, their settings or the version have moved, evaluate_runs scores the
+ * traces of its run again, whole, into another, and what is comparable to that
+ * one is the other run scored so too, though nothing was left undone in it.
+ *
+ * Two runs that hold verdicts on the same traces are one run scored so. They
+ * are finished under what they were reached under, or not at all. And a run
+ * with no verdicts is compared with nothing, whatever is finished.
+ */
+function callsToMake(first: { run: RunSummary; rows: RunResultRow[] }, second: { run: RunSummary; rows: RunResultRow[] }, under: JudgedUnder | undefined): Calls {
+  const sides = [first, second].map(({ run, rows }) => ({ run, current: rows.every((r) => isCurrent(r, under)), from: loggedInto(run.runId, rows) }));
+  const traces = new Set(first.rows.map((r) => r.traceId));
+  if (sides.every((s) => s.current) || traces.size === 0 || second.rows.length === 0 || second.rows.some((r) => r.traceId !== null && traces.has(r.traceId))) {
+    return { inPlace: true, over: [...new Set([first, second].flatMap(({ run, rows }) => loggedInto(run.runId, rows.filter((r) => r.unfinished === 'left'))))] };
+  }
+  const made = sides.flatMap(({ run, current, from }) => {
+    if (!current) return [`run ${from.map((id) => `"${id}"`).join(' and run ')}${from.length > 1 ? ', into one new run' : ''}`];
+    return run.unfinished.left > 0 ? [`run ${run.unfinished.from.map((id) => `"${id}"`).join(' and run ')}`] : [];
+  });
+  const then = sides.map(({ run, current, from }) => (current ? `"${run.runId}"` : from.length > 1 ? `that new run` : `the run it names for "${from[0]}"`));
+  return { inPlace: false, sayWhich: `call evaluate_runs with ${made.join(', and with ')}, ${made.length > 1 ? 'each ' : ''}until its answer says unfinished 0, to score again, whole, what was judged otherwise than it would be today. Then compare ${then[0]} with ${then[1]}` };
+}
+
+/** Why two runs are not comparable until one of them is finished. */
+function notFinished({ run, cases }: NonNullable<Settled['waitsFor']>, isFirst: boolean, calls: Calls): string {
+  const [n, were] = cases.length === 1 ? ['1 case', 'was'] : [`${cases.length} cases`, 'were'];
+  const what = isFirst
+    ? `${n} of it ${were} left with checks undone for want of time, and which run reads better can turn on what those answer`
+    : `${n} of it passed with checks left undone for want of time, and can still fail on those`;
+  const standing = run.unfinished.standing > 0;
+  const how = !calls.inPlace
+    ? `${standing ? 'The rules, their settings or the version of Iris have changed since: ' : ''}${calls.sayWhich}`
+    : `${standing ? 'Once the rules and settings they were reached under are in force again, call' : 'Call'} ${over(calls.over)} until its answer says unfinished 0, and compare again`;
+  return `the ${isFirst ? 'first' : 'second'} run, "${run.runId}", is not finished: ${what}. ${how[0]!.toUpperCase()}${how.slice(1)}`;
+}
+
+/**
+ * What the unfinished verdicts of two runs are, and the calls that finish
+ * them, one sentence for each kind; none for runs whose every check was made.
+ */
+function finishing(before: RunSummary, after: RunSummary, calls: Calls): string[] {
+  const said = [before, after].flatMap((run) => {
+    const { left, from, standing, standingFrom, final } = run.unfinished;
+    const were = (n: number): string => `${n} case${n === 1 ? '' : 's'} in "${run.runId}" ${n === 1 ? 'was' : 'were'} left with checks undone for want of time`;
+    const since = 'under rules, settings or a version of Iris that have changed since';
+    return [
+      left === 0 ? '' : calls.inPlace ? `${were(left)}: call ${over(from)} to finish ${left === 1 ? 'it' : 'them'}, until its answer says unfinished 0, and compare again.` : `${were(left)}.`,
+      standing === 0
+        ? ''
+        : calls.inPlace
+          ? `${were(standing)}, ${since}, and ${standing === 1 ? 'stands' : 'stand'} so: ${over(standingFrom)} scores ${standing === 1 ? 'it' : 'them'} again under today's, into another run, and finishes ${standing === 1 ? 'it' : 'them'} here only under what ${standing === 1 ? 'it was' : 'they were'} reached under.`
+          : `${were(standing)}, ${since}, and ${standing === 1 ? 'stands' : 'stand'} so.`,
+      final === 0 ? '' : `${final} case${final === 1 ? '' : 's'} in "${run.runId}" ${final === 1 ? 'has' : 'have'} checks undone that evaluate_runs does not make, which each verdict names: calling it again would not finish ${final === 1 ? 'it' : 'them'}.`,
+    ];
+  });
+  const some = [before, after].some((run) => run.unfinished.left + run.unfinished.standing > 0);
+  return [...said, !calls.inPlace && some ? `To compare the two with every check made, ${calls.sayWhich}.` : ''].filter(Boolean);
+}
+
 function renderSummary(x: {
   before: RunSummary;
   after: RunSummary;
@@ -693,6 +1060,10 @@ function renderSummary(x: {
   worse: boolean;
   better: boolean;
   improvementWithheld: boolean;
+  lostToEvidence: boolean;
+  /** The run that has to be finished before the two are comparable, where that was not forced. */
+  waits: 'first' | 'second' | null;
+  toFinish: string[];
   call: ComparisonCall;
   /** The one-sided p in each direction. The summary prints the one for the way the changed cases went. */
   pWorse: number | null;
@@ -715,6 +1086,8 @@ function renderSummary(x: {
   const parts: string[] = [];
   const unchecked = (s: RunSummary): string => (s.notChecked > 0 ? `, ${s.notChecked} not checked` : '');
   parts.push(`"${x.before.runId}" passed ${x.before.passed} of ${x.before.n} (${pct(x.before.rate)}${unchecked(x.before)}); "${x.after.runId}" passed ${x.after.passed} of ${x.after.n} (${pct(x.after.rate)}${unchecked(x.after)}).`);
+  parts.push(...x.toFinish);
+  if (x.waits !== null) parts.push(`The runs are not comparable until the ${x.waits} one is finished: what follows counts the cases as they stand.`);
 
   /*
    * What the runs were judged on comes before what they scored: a reader
@@ -737,16 +1110,26 @@ function renderSummary(x: {
     const u = x.paired.fellNotChecked;
     const fell = u === 0 ? 'passed before and failed after' : `passed before and did not pass after (${u} not checked, ${x.paired.b - u} failed)`;
     parts.push(`Compared as ${x.shared} matched pairs by case key, McNemar exact: ${cases(x.paired.b)} ${fell}, ${x.paired.c} the other way, ${x.paired.concordant} unchanged${p}.`);
+    const [first, second] = [x.paired.noCounterpartBefore, x.paired.noCounterpartAfter];
+    if (first > 0 || second > 0) {
+      const of = first > 0 && second > 0 ? `${cases(first)} of "${x.before.runId}" and ${second} of "${x.after.runId}" have no counterpart in the other run` : first > 0 ? `${cases(first)} of "${x.before.runId}" ${first === 1 ? 'has' : 'have'} no counterpart in "${x.after.runId}"` : `${cases(second)} of "${x.after.runId}" ${second === 1 ? 'has' : 'have'} no counterpart in "${x.before.runId}"`;
+      parts.push(`${of}, and ${first + second === 1 ? 'is' : 'are'} in no pair, so the test above does not read ${first + second === 1 ? 'it' : 'them'}.`);
+    }
   } else {
     parts.push('No case keys are shared, so the runs are compared as two independent samples. Supplying a case key on ingest pairs them, and a paired comparison sees a change an unpaired one cannot.');
   }
 
   if (x.worse && x.paired !== null && x.paired.b > 0 && x.paired.fellNotChecked === x.paired.b) {
-    parts.push(`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. None of the cases that fell was judged a failure: every one was not checked in the second run. That is evidence that stopped arriving, not a finding about the answers. Send it and compare again.`);
-  } else if (x.worse) parts.push(`This is a regression: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
+    parts.push(`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. None of the cases that fell was judged a failure: every one was not checked in the second run. ${whyNotChecked(x.paired.b, x.paired.fellForTime)}`);
+  } else if (x.worse && x.waits !== null) parts.push(`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. It would not if the cases that passed in the first run with checks left undone fail on those.`);
+  else if (x.worse) parts.push(`This is a regression: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
   else if (x.better) parts.push(`This is an improvement: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
-  else if (x.improvementWithheld) {
-    parts.push('More cases passed than chance explains, and this is not called an improvement: the second run was judged on less, and passing more under fewer checks cannot be told from failing less. Send the same evidence in both runs to compare them.');
+  else if (x.improvementWithheld && x.coverage.lost.length === 0) {
+    parts.push('More cases passed than chance explains, and this is not called an improvement: it rests on checks that were left undone for want of time.');
+  } else if (x.improvementWithheld) {
+    parts.push('More cases passed than chance explains, and this is not called an improvement: the second run was judged on less, and passing more under fewer checks cannot be told from failing less. ' + (x.lostToEvidence ? 'Send the same evidence in both runs to compare them.' : 'It was judged on less for want of time alone, as said above.'));
+  } else if (x.waits !== null) {
+    parts.push('It is not called either way until then.');
   } else if (x.paired) {
     // The smallest detectable difference is worked out for two independent samples. What a paired test needs is cases that changed.
     const changed = x.paired.b + x.paired.c;
@@ -780,10 +1163,19 @@ function renderSummary(x: {
     const e = x.equivalentWithin;
     const span = `[${signed(e.interval.lo)}, ${signed(e.interval.hi)}]`;
     const over = x.paired ? `over all ${x.shared} pairs ` : '';
-    if (x.call === 'equivalent') parts.push(`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}.`);
+    const inside = (d: { lo: number; hi: number }): boolean => d.lo > -e.margin && d.hi < e.margin;
+    // The cases with no counterpart, counted as pairs at both ends (Equivalence.withNoCounterpart).
+    const alone = x.paired ? x.paired.noCounterpartBefore + x.paired.noCounterpartAfter : 0;
+    const reach = e.withNoCounterpart;
+    const counted = reach ? `with the ${cases(alone)} that ${alone === 1 ? 'has' : 'have'} no counterpart counted as pairs, at either end ${alone === 1 ? 'it' : 'they'} can come to, it reaches [${signed(reach.lo)}, ${signed(reach.hi)}]` : '';
+    if (x.call === 'equivalent') parts.push(`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}${reach ? `, and so it does ${counted}` : ''}.`);
     else if (e.holds) {
-      const why = x.rises.length > 0 ? 'a critical rule fires on cases it did not before' : 'the second run was judged on less';
+      const why = x.rises.length > 0 ? 'a critical rule fires on cases it did not before' : x.coverage.lost.length > 0 ? 'the second run was judged on less' : 'checks that were left undone for want of time can still change that';
       parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${why}.`);
+    } else if (inside(e.interval) && reach && !inside(reach)) {
+      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${counted}, outside it. The pairs alone cannot say the runs are the same.`);
+    } else if (inside(e.interval)) {
+      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: with the cases left without checks for want of time counted the other way${reach ? ', and the cases with no counterpart counted as pairs' : ''}, it reaches outside.`);
     } else parts.push(`Not equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} reaches outside ±${pts(e.margin)}. That is a different statement from "not distinguishable".`);
   }
 

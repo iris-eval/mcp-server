@@ -50,27 +50,29 @@ function atMostEvery<T extends void | Promise<void>>(everyMs: number, check: () 
  * enabled rules. Call it once at start (it registers everything), and give
  * it to the engine (`setSharedState`) so every evaluation calls it.
  *
- * It removes only what the store listed the last time it ran and no longer
- * does, so a plugin rule or anything else registered under an id the store
- * never held is left alone. A rule whose content changed under the same id
- * (a hand-edited file) is registered again.
+ * It removes every deployed rule the engine holds that the store does not
+ * list as enabled now: one it registered itself, and one a deploy
+ * registered (deploy_rule, the dashboard) that left the store before this
+ * ran again, deleted or disabled by another process or put in quarantine
+ * by a read. A plugin rule is left alone: the engine tells a deployed rule
+ * by its origin (deployedRuleIds). The engine is the process's, and holds
+ * one tenant's deployed rules. A rule whose content changed under the same
+ * id (a hand-edited file) is registered again.
  */
 export function deployedRulesInStep(engine: EvalEngine, store: CustomRuleStore, tenantId: TenantId): () => void {
   let seen: number | null = null;
-  let live = new Set<string>();
   return () => {
     const revision = store.revision(tenantId);
     if (revision === seen) return;
     const enabled = store.enabledRules(tenantId);
     const now = new Set(enabled.map((r) => r.id));
-    for (const id of live) if (!now.has(id)) engine.unregisterRule(id);
+    for (const id of engine.deployedRuleIds()) if (!now.has(id)) engine.unregisterRule(id);
     for (const rule of enabled) {
       const registered = engine.registeredAs(rule.id);
       if (registered?.evalType === rule.evalType && registered.contentHash === ruleContentHash(rule.definition, rule.severity)) continue;
       // Severity rides along: high and critical deployed rules fail the evaluations they lose.
       engine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
     }
-    live = now;
     seen = revision;
   };
 }

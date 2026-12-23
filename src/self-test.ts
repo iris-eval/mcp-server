@@ -474,7 +474,9 @@ export async function runSelfTest(write: WriteLine = stdoutLine, options: SelfTe
    * Retention, read from THIS install's config before the scrub.
    * The sweep deletes traces and evaluations older than retention.days at
    * startup and every retention.sweepIntervalHours — a data-loss surprise
-   * unless the diagnostic says so where the user is already reading.
+   * unless the diagnostic says so where the user is already reading. And
+   * whether the file is rewritten after a sweep that deleted rows, up to
+   * what size (#758): what is left of a deleted row in the file depends on it.
    * Informational and independent: a config that fails to load prints a
    * cross here and the install checks still run.
    */
@@ -488,7 +490,10 @@ export async function runSelfTest(write: WriteLine = stdoutLine, options: SelfTe
       retention.sweepIntervalHours === 0
         ? 'at startup only'
         : `at startup and every ${retention.sweepIntervalHours} hours`;
-    return `traces and evaluations older than ${retention.days} days are deleted ${cadence}, except the pinned baseline run (${where})`;
+    const rewrite = retention.rewriteAfterSweep
+      ? `after a sweep that deletes any, the database file is rewritten when it is ${retention.rewriteMaxMB} MB or less (retention.rewriteMaxMB)`
+      : 'the database file is not rewritten after a sweep (retention.rewriteAfterSweep is false)';
+    return `traces and evaluations older than ${retention.days} days are deleted ${cadence}, except the pinned baseline run (${where}); ${rewrite}`;
   }, { independent: true });
 
   /*

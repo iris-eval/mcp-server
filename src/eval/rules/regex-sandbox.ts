@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { StartWaits } from '../start-waits.js';
 
 /*
  * Hard-deadline execution for user-supplied regex patterns.
@@ -34,16 +35,6 @@ import { Worker } from 'node:worker_threads';
  * superlinear pattern×input combination can approach this. */
 export const REGEX_MATCH_BUDGET_MS = 100;
 
-/** How long a fresh worker may take to boot before we give up on it. */
-const WORKER_BOOT_TIMEOUT_MS = 5000;
-
-/**
- * How long a posted match may wait for the worker thread to pick it up.
- * This is the host's scheduling, not the pattern's work, so it is not the
- * match budget (#677); a worker that has not started by then is treated as
- * a sandbox failure, never as backtracking.
- */
-const WORKER_START_TIMEOUT_MS = 5000;
 
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
@@ -62,10 +53,10 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs }) => {
   } catch {
     status = 3;
   }
-  // Slot 1: how long the match ITSELF ran, measured inside the worker.
-  // Callers meter budgets on this, not on wall-clock, so OS scheduling
-  // pressure on a busy host cannot masquerade as backtracking.
-  Atomics.store(view, 1, Math.ceil(performance.now() - started));
+  // Slot 1: how long the match ITSELF ran, measured inside the worker, in
+  // microseconds. Callers meter budgets on this, not on wall-clock, so OS
+  // scheduling pressure on a busy host cannot masquerade as backtracking.
+  Atomics.store(view, 1, Math.ceil((performance.now() - started) * 1000));
   Atomics.store(view, 0, status);
   Atomics.notify(view, 0);
 });
@@ -92,16 +83,21 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs }) => {
 `;
 
 export type SandboxedRegexResult =
-  | { kind: 'match'; matched: boolean; durationMs: number }
+  /** `durationMs` is the match's own time in the worker rounded up to the millisecond, `ranMs` the same unrounded: what a caller charges for it. */
+  | { kind: 'match'; matched: boolean; durationMs: number; ranMs: number }
   | { kind: 'timeout' }
-  | { kind: 'error' };
+  /** The worker did not start the match in the time it might wait: none of it ran. */
+  | { kind: 'not_started' }
+  /** The match threw in the worker, `ranMs` after it started. */
+  | { kind: 'error'; ranMs: number };
 
 let worker: Worker | null = null;
 
 /** Test hook: how long the worker waits before starting each match. */
 let startDelayMs = 0;
 
-function getWorker(): Worker {
+/** The worker, started if there is none; undefined where it was not ready in what is left of `waits`, and it is stopped. */
+function getWorker(waits: StartWaits): Worker | undefined {
   if (worker === null) {
     /*
      * Spawn, then BLOCK until the worker signals ready. Without this, the
@@ -122,7 +118,14 @@ function getWorker(): Worker {
       if (worker === spawned) worker = null;
     });
     spawned.unref();
-    Atomics.wait(new Int32Array(ready), 0, 0, WORKER_BOOT_TIMEOUT_MS);
+    const spawnedAt = performance.now();
+    const booted = Atomics.wait(new Int32Array(ready), 0, 0, waits.leftMs) !== 'timed-out';
+    waits.waited(performance.now() - spawnedAt);
+    if (!booted) {
+      waits.gaveUp();
+      void spawned.terminate();
+      return undefined;
+    }
     worker = spawned;
   }
   return worker;
@@ -141,31 +144,42 @@ function getWorker(): Worker {
  *
  * `timeout` means the match was still running `budgetMs` after it started,
  * and the worker was killed mid-match: the pattern is superlinear on this
- * input. `error` means the sandbox could not run the match: the pattern
- * failed to compile in the worker (callers pre-validate syntax, so this is
- * unexpected), or the worker had not started it within
- * WORKER_START_TIMEOUT_MS.
+ * input. `error` means the pattern failed to compile in the worker (callers
+ * pre-validate syntax, so this is unexpected). `not_started` means the worker
+ * had not started the match, booting included, in what was left of `waits`:
+ * START_WAIT_MS for a match on its own, and for all the matches of one read,
+ * one deploy or one request together (start-waits.ts). That is the host's
+ * scheduling and not the pattern's work, so it is neither the match budget
+ * (#677) nor backtracking. With nothing left to wait, the worker is not asked;
+ * and after a `not_started` there is nothing left, whichever way it came.
  */
 export function sandboxedRegexTest(
   pattern: string,
   flags: string,
   input: string,
   budgetMs: number = REGEX_MATCH_BUDGET_MS,
+  waits: StartWaits = new StartWaits(),
 ): SandboxedRegexResult {
+  if (waits.spent) return { kind: 'not_started' };
   // Fresh signal cells per call (slot 0 = status, slot 1 = worker-measured
   // duration, slot 2 = started): a terminated worker can never write into a
   // later call's cells.
   const flag = new SharedArrayBuffer(12);
   const view = new Int32Array(flag);
 
-  const w = getWorker();
+  const w = getWorker(waits);
+  if (w === undefined) return { kind: 'not_started' };
   w.postMessage({ flag, pattern, flags, input, startDelayMs });
 
   // Phase 1: the worker picks the match up. Scheduling, not matching.
-  if (Atomics.wait(view, 2, 0, WORKER_START_TIMEOUT_MS) === 'timed-out') {
+  const posted = performance.now();
+  const started = Atomics.wait(view, 2, 0, waits.leftMs) !== 'timed-out';
+  waits.waited(performance.now() - posted, started);
+  if (!started) {
+    waits.gaveUp();
     void w.terminate();
     worker = null;
-    return { kind: 'error' };
+    return { kind: 'not_started' };
   }
 
   // Phase 2: the match itself, held to the budget. 'not-equal' means it
@@ -181,10 +195,19 @@ export function sandboxedRegexTest(
 
   // 'ok' (notified) or 'not-equal' (worker finished before we waited).
   const status = Atomics.load(view, 0);
-  const durationMs = Atomics.load(view, 1);
-  if (status === 1) return { kind: 'match', matched: true, durationMs };
-  if (status === 2) return { kind: 'match', matched: false, durationMs };
-  return { kind: 'error' };
+  const ranMs = Atomics.load(view, 1) / 1000;
+  const durationMs = Math.ceil(ranMs);
+  if (status === 1) return { kind: 'match', matched: true, durationMs, ranMs };
+  if (status === 2) return { kind: 'match', matched: false, durationMs, ranMs };
+  return { kind: 'error', ranMs };
+}
+
+/**
+ * Whether the worker is running, so that a match now does not first start
+ * one: about 26 ms on Windows, measured, which the caller is held for.
+ */
+export function regexSandboxRunning(): boolean {
+  return worker !== null;
 }
 
 /**

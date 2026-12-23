@@ -233,7 +233,7 @@ export function createDashboardServer(
   registerSummaryRoutes(router, storage);
   registerEvaluationRoutes(router, storage);
   registerEvalStatsRoutes(router, storage);
-  registerRunRoutes(router, storage);
+  registerRunRoutes(router, storage, engine ? () => engine.judgesUnder() : undefined);
   registerDatasetRoutes(router, storage);
   registerViewRoutes(router, storage);
   registerFilterRoutes(router, storage);

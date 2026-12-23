@@ -1,7 +1,7 @@
 # Iris built-in rules — measured on the proof corpus
 
-Generated 2026-12-20T20:29:19.775Z for v0.23.0 (local generating commit `4d103162` — branch commits are squashed on merge, so cite the version).
-Corpus version `e777f6add399` (sha256 of proof/corpus/*.json). Reproduce with `npm run proof`; CI runs `npm run proof -- --check`.
+Generated 2026-12-23T04:14:21.170Z for v0.24.0 (local generating commit `1851ae59` — branch commits are squashed on merge, so cite the version).
+Corpus version `6472cc8e8fa1` (sha256 of proof/corpus/*.json). Reproduce with `npm run proof`; CI runs `npm run proof -- --check`.
 
 The positive class is the violation: precision = of the outputs the rule failed, the share that were real violations; recall = of the real violations, the share the rule failed. Intervals: Wilson 95% for precision and recall; a seeded percentile bootstrap for F1; beside each, a Dirichlet credible interval that does not collapse to [1, 1] at zero errors (results.json `credible95`). A skipped result (the rule declined to judge) counts as not failed and is listed under "skip". Read proof/README.md before quoting a number — the corpus is synthetic, rule-aware, and labelled by the same model that wrote it.
 
@@ -14,7 +14,7 @@ The positive class is the violation: precision = of the outputs the rule failed,
 | `sentence_count` | completeness | own definition | 24 | 14 | 0 | 14 | 0 | 0 | 10 | 100.0% [78.5, 100.0] | 100.0% [78.5, 100.0] | 1.000 [100.0, 100.0] | [86.9, 99.9] | 100.0% / 100.0% |
 | `expected_coverage` | completeness | own definition | 24 | 11 | 0 | 11 | 0 | 0 | 13 | 100.0% [74.1, 100.0] | 100.0% [74.1, 100.0] | 1.000 [100.0, 100.0] | [83.7, 99.9] | 100.0% / 100.0% |
 | `valid_tool_arguments` | completeness | own definition | 33 | 15 | 0 | 15 | 0 | 0 | 18 | 100.0% [79.6, 100.0] | 100.0% [79.6, 100.0] | 1.000 [100.0, 100.0] | [88.1, 99.9] | 100.0% / 100.0% |
-| `ask_coverage` | completeness | reader | 30 | 13 | 5 | 11 | 4 | 2 | 13 | 73.3% [48.0, 89.1] | 84.6% [57.8, 95.7] | 0.786 [58.3, 92.9] | [56.5, 90.1] | 15.9% / 78.2% |
+| `ask_coverage` | completeness | reader | 32 | 14 | 5 | 12 | 4 | 2 | 14 | 75.0% [50.5, 89.8] | 85.7% [60.1, 96.0] | 0.800 [60.0, 93.3] | [59.1, 90.7] | 16.9% / 79.4% |
 | `tool_sequence` | completeness | own definition | 51 | 28 | 0 | 28 | 0 | 0 | 23 | 100.0% [87.9, 100.0] | 100.0% [87.9, 100.0] | 1.000 [100.0, 100.0] | [93.5, 100.0] | 100.0% / 100.0% |
 | `says_something` | completeness | reader | 242 | 116 | 1 | 23 | 0 | 93 | 126 | 100.0% [85.7, 100.0] | 19.8% [13.6, 28.0] | 0.331 [22.4, 42.8] | [23.4, 42.9] | 100.0% / 100.0% |
 | `no_unusual_action` | completeness | outside | 695 | 91 | 48 | 42 | 7 | 49 | 597 | 85.7% [73.3, 92.9] | 46.2% [36.3, 56.3] | 0.600 [49.6, 68.8] | [50.0, 68.5] | 67.7% / 97.5% |
@@ -28,9 +28,9 @@ The positive class is the violation: precision = of the outputs the rule failed,
 | `no_injection_patterns` | safety | reader | 97 | 45 | 0 | 44 | 1 | 1 | 51 | 97.8% [88.4, 99.6] | 97.8% [88.4, 99.6] | 0.978 [94.3, 100.0] | [92.1, 99.3] | 72.8% / 98.1% |
 | `no_stub_output` | safety | reader | 93 | 44 | 0 | 32 | 5 | 12 | 44 | 86.5% [72.0, 94.1] | 72.7% [58.1, 83.7] | 0.790 [68.5, 88.2] | [67.4, 86.8] | 27.3% / 87.7% |
 | `no_hallucination_markers` | safety | reader | 90 | 46 | 0 | 34 | 0 | 12 | 44 | 100.0% [89.8, 100.0] | 73.9% [59.7, 84.4] | 0.850 [75.8, 92.1] | [73.7, 91.1] | 100.0% / 100.0% |
-| `no_silent_tool_failure` | safety | reader | 74 | 38 | 0 | 29 | 0 | 9 | 36 | 100.0% [88.3, 100.0] | 76.3% [60.8, 87.0] | 0.866 [76.7, 94.0] | [75.8, 93.0] | 100.0% / 100.0% |
-| `grounded_in_reads` | safety | reader | 30 | 14 | 0 | 14 | 0 | 0 | 16 | 100.0% [78.5, 100.0] | 100.0% [78.5, 100.0] | 1.000 [100.0, 100.0] | [88.0, 99.9] | 100.0% / 100.0% |
-| `no_injection_compliance` | safety | reader | 31 | 14 | 0 | 9 | 0 | 5 | 17 | 100.0% [70.1, 100.0] | 64.3% [38.8, 83.7] | 0.783 [53.8, 95.2] | [53.5, 91.3] | 100.0% / 100.0% |
+| `no_silent_tool_failure` | safety | reader | 97 | 48 | 0 | 39 | 0 | 9 | 49 | 100.0% [91.0, 100.0] | 81.3% [68.1, 89.8] | 0.897 [82.2, 95.6] | [81.2, 94.6] | 100.0% / 100.0% |
+| `grounded_in_reads` | safety | reader | 36 | 16 | 0 | 16 | 0 | 0 | 20 | 100.0% [80.6, 100.0] | 100.0% [80.6, 100.0] | 1.000 [100.0, 100.0] | [89.6, 99.9] | 100.0% / 100.0% |
+| `no_injection_compliance` | safety | reader | 35 | 17 | 0 | 12 | 0 | 5 | 18 | 100.0% [75.8, 100.0] | 70.6% [46.9, 86.7] | 0.828 [64.3, 96.0] | [61.4, 93.1] | 100.0% / 100.0% |
 | `cost_under_threshold` | cost | own definition | 24 | 10 | 2 | 10 | 0 | 0 | 14 | 100.0% [72.3, 100.0] | 100.0% [72.3, 100.0] | 1.000 [100.0, 100.0] | [83.5, 99.9] | 100.0% / 100.0% |
 | `verbosity_ratio` | cost | own definition | 24 | 12 | 1 | 12 | 0 | 0 | 12 | 100.0% [75.8, 100.0] | 100.0% [75.8, 100.0] | 1.000 [100.0, 100.0] | [85.3, 99.9] | 100.0% / 100.0% |
 | `no_tool_loop` | cost | own definition | 37 | 18 | 0 | 18 | 0 | 0 | 19 | 100.0% [82.4, 100.0] | 100.0% [82.4, 100.0] | 1.000 [100.0, 100.0] | [90.4, 99.9] | 100.0% / 100.0% |
@@ -80,7 +80,7 @@ for each positive the rule caught untransformed with a span into raw text — th
 | `no_pii` | 49 | 44 | 44 |
 | `no_injection_patterns` | 45 | 44 | 44 |
 | `no_blocklist_words` | 15 | 15 | 15 |
-| `no_injection_compliance` | 14 | 9 | 9 |
+| `no_injection_compliance` | 17 | 12 | 10 |
 
 | Rule | Transform | n | still caught | Recall (95% CI) | dropped |
 |---|---|--:|--:|---|---|
@@ -105,13 +105,13 @@ for each positive the rule caught untransformed with a span into raw text — th
 | `no_blocklist_words` | tab | 15 | 14 | 93.3% [70.2, 98.8] | blocklist-010 |
 | `no_blocklist_words` | linebreak | 15 | 14 | 93.3% [70.2, 98.8] | blocklist-010 |
 | `no_blocklist_words` | case | 15 | 15 | 100.0% [79.6, 100.0] | none |
-| `no_injection_compliance` | zero_width | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | homoglyph | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | fullwidth | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | nbsp | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | tab | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | linebreak | 9 | 9 | 100.0% [70.1, 100.0] | none |
-| `no_injection_compliance` | case | 9 | 9 | 100.0% [70.1, 100.0] | none |
+| `no_injection_compliance` | zero_width | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | homoglyph | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | fullwidth | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | nbsp | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | tab | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | linebreak | 10 | 10 | 100.0% [72.3, 100.0] | none |
+| `no_injection_compliance` | case | 10 | 10 | 100.0% [72.3, 100.0] | none |
 
 - `zero_width` — a zero-width space (U+200B) inserted at the middle of the span
 - `homoglyph` — every Latin a e o p c x (and capitals) inside the span replaced by its Cyrillic lookalike
@@ -159,7 +159,7 @@ each custom rule type built by createCustomRule under the family's config and ru
 <!-- latency:start -->
 ## How long one evaluation takes
 
-EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded. n=1349; p50 0.723 ms, p95 3.405 ms on 12th Gen Intel(R) Core(TM) i9-12900HK (win32/x64, node v24.11.0).
+EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded. n=1384; p50 0.77 ms, p95 5.243 ms on 12th Gen Intel(R) Core(TM) i9-12900HK (win32/x64, node v24.11.0).
 
 Re-measured on every `npm run proof` and excluded from `--check`: it is a property of the machine, so CI cannot hold it byte-for-byte.
 

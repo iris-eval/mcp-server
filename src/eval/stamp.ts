@@ -127,10 +127,24 @@ export function askedOf(rule: EvalRule, context: EvalContext, effective: Effecti
   if (effective.critical && effective.source === 'config') return 'config';
   // A rule somebody wrote and gave a gating severity: the deployment's when it was deployed, the call's when it came inline.
   if (effective.critical && rule.origin === 'custom') return options.deployed === true ? 'config' : 'call';
-  // A threshold somebody set. Any kind of rule: a deployment that set max_tool_repeats asked for the loop check as surely as one that set a cost ceiling.
-  const setBy = (rule.thresholdKeys ?? []).map((key) => thresholdSetBy(context, key));
-  if (setBy.includes('config')) return 'config';
-  if (setBy.includes('call')) return 'call';
+  /*
+   * A threshold somebody set, on a rule whose fire takes part in the
+   * verdict: a deployment that set max_tool_repeats asked for the loop check
+   * as surely as one that set a cost ceiling. A measurement's fire takes no
+   * part (it reports a number), so a threshold set for it asks for nothing,
+   * and its silence takes no part either: until 0.25.0 a deployment that set
+   * max_token_ratio left a verdict unknown on a call that sent no token
+   * usage, where the ratio it would have read changed nothing (#1058). A
+   * measurement made critical is asked for above. Read by the kind the rule
+   * declares, so a stored row keeps the `asked` it was given and reads back
+   * as it was given; tests/unit/eval/who-gates.test.ts lists every built-in
+   * that declares a threshold, with its kind.
+   */
+  if (rule.kind !== 'measurement') {
+    const setBy = (rule.thresholdKeys ?? []).map((key) => thresholdSetBy(context, key));
+    if (setBy.includes('config')) return 'config';
+    if (setBy.includes('call')) return 'call';
+  }
   /*
    * The deployment installed a judge for this rule. Until 0.22.0 this asked
    * for a rule by its NAME, so a custom rule called `answers_the_ask` that
@@ -253,7 +267,9 @@ export function uncertaintyOf(rule: EvalRule, raw: EvalRuleResult, options: Stam
  * against a number a deployment can set (it declares `thresholdKeys`):
  * `config` when the deployment or the call set one of them, `default` when
  * the number is the one Iris ships. undefined for a rule that declares
- * none. From the same answer `askedOf` reads, so the two cannot disagree.
+ * none. From the same answer `askedOf` reads, so the two cannot disagree
+ * about who set a number. Whether that asks for the rule is askedOf's: on a
+ * measurement it does not, and the row still says whose number it was.
  */
 export function thresholdStandingOf(rule: Pick<EvalRule, 'thresholdKeys'>, context: EvalContext): 'default' | 'config' | undefined {
   const keys = rule.thresholdKeys ?? [];

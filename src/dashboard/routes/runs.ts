@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { IStorageAdapter } from '../../types/query.js';
+import type { JudgedUnder } from '../../types/eval.js';
 import { requireTenant } from '../../middleware/tenant.js';
 import { runsQuerySchema, caseQuerySchema } from '../validation.js';
 import { compareStoredRuns } from '../../tools/compare-runs.js';
@@ -32,7 +33,7 @@ const baselineBodySchema = z.object({ baseline: z.boolean() }).strict();
  * traces with it, and inventing one from a GET would produce a grouping
  * nobody asked for.
  */
-export function registerRunRoutes(router: Router, storage: IStorageAdapter): void {
+export function registerRunRoutes(router: Router, storage: IStorageAdapter, judgesUnder?: () => Promise<JudgedUnder>): void {
   /**
    * GET /runs
    * Every run, newest first. Registered runs and runs that exist only
@@ -114,7 +115,7 @@ export function registerRunRoutes(router: Router, storage: IStorageAdapter): voi
     try {
       const tenantId = requireTenant(req);
       const body = compareBodySchema.parse(req.body);
-      res.json(await compareStoredRuns(storage, tenantId, body));
+      res.json(await compareStoredRuns(storage, tenantId, body, judgesUnder));
     } catch (err) {
       if (err instanceof Error && err.name === 'ZodError') {
         res.status(400).json(validationErrorBody('Invalid request body', (err as unknown as { issues: unknown }).issues));

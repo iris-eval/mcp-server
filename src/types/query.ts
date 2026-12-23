@@ -1,6 +1,6 @@
-import type { CaseHistoryRow, CaseResultRow, DatasetCase, DatasetDetail, DatasetSummary, RunResultRow, RunSummaryRow, StoreReadiness, UpgradeReport } from '../storage/sqlite-adapter.js';
+import type { CaseHistoryRow, CaseResultRow, DatasetCase, DatasetDetail, DatasetSummary, RunResultRow, RunSummaryRow, RunTraceEvaluationState, StoreReadiness, UpgradeReport, VerdictInRun, WrittenAfter } from '../storage/sqlite-adapter.js';
 import type { Trace, Span } from './trace.js';
-import type { EvalResult, QuestionId } from './eval.js';
+import type { EvalResult, JudgedUnder, QuestionId } from './eval.js';
 import type { TenantId } from './tenant.js';
 import type { RegressionAlarm } from '../eval/cusum.js';
 import type { MigrationState } from '../storage/migrations/index.js';
@@ -323,6 +323,28 @@ export interface DashboardSummary {
   top_agents: Array<{ agent_name: string; count: number }>;
 }
 
+/** What IStorageAdapter.rewriteFile did. */
+export type FileRewrite =
+  | {
+      rewritten: true;
+      /** From the call until the log was emptied, or until it was left to empty once a reader is done, in milliseconds. */
+      ms: number;
+      /** The file's size before and after, in bytes. */
+      bytesBefore: number;
+      bytesAfter: number;
+      /** Where VACUUM ran: on the checkpoint worker's connection, or on the store's own, holding the event loop, when the worker is not running. */
+      on: 'worker' | 'connection';
+      /**
+       * Whether the log was copied into the file and emptied before the call
+       * returned. False when something was reading the file then (a search, or
+       * another process): the file keeps its old pages until that reader is
+       * done, and the store copies the log over them then.
+       */
+      logEmptied: boolean;
+    }
+  | { rewritten: false; reason: 'over-size'; bytes: number }
+  | { rewritten: false; reason: 'in-memory' | 'closing' };
+
 /*
  * IStorageAdapter — tenant-aware contract.
  *
@@ -386,6 +408,8 @@ export interface IStorageAdapter {
   insertSpan(tenantId: TenantId, span: Span): Promise<void>;
   getSpansByTraceId(tenantId: TenantId, traceId: string): Promise<Span[]>;
   insertEvalResult(tenantId: TenantId, result: EvalResult): Promise<void>;
+  /** Stores a verdict on a trace only while the latest on it in the run it belongs to is still `after`, or there is none when `after` is null; checked and written in one step, whichever process writes. */
+  insertEvalResultAfter(tenantId: TenantId, result: EvalResult & { trace_id: string }, after: string | null): Promise<WrittenAfter>;
   /**
    * Called after an evaluation row is durable, whichever door wrote it
    * — the webhook's seam. Returns the unsubscribe. A listener
@@ -412,8 +436,10 @@ export interface IStorageAdapter {
   setRunBaseline(tenantId: TenantId, runId: string, baseline: boolean): Promise<void>;
   /** The pinned baseline's run id, or null. */
   getBaselineRun(tenantId: TenantId): Promise<string | null>;
-  /** Each trace in a run and whether its latest evaluation already came from the given ruleset. */
-  getRunTraceEvaluationState(tenantId: TenantId, runId: string, rulesetHash: string): Promise<Array<{ traceId: string; evaluatedUnderRuleset: boolean }>>;
+  /** Each trace in a run: whether it is still to be scored under what is in force, and which verdicts on it were left unfinished for want of time. */
+  getRunTraceEvaluationState(tenantId: TenantId, runId: string, under: JudgedUnder): Promise<RunTraceEvaluationState[]>;
+  /** The latest verdict on each trace among those a re-evaluation wrote into this run, by trace id; the verdicts of the run's own traces are not among them. */
+  getVerdictsWrittenInto(tenantId: TenantId, runId: string): Promise<Map<string, VerdictInRun>>;
   getRunResults(tenantId: TenantId, runId: string): Promise<RunResultRow[]>;
   /** Every attempt at every case, optionally narrowed — repeats kept, because they are the measurement. */
   /**
@@ -441,6 +467,8 @@ export interface IStorageAdapter {
       offset?: number;
     },
   ): Promise<{ results: EvalResult[]; total: number }>;
+  /** The newest evaluations since a date (null = all time), at most `limit`, and how many there are, a verdict that was finished in steps once: what to count over, where queryEvalResults lists each one stored. */
+  countedEvalResults(tenantId: TenantId, since: string | null, limit: number): Promise<{ results: EvalResult[]; total: number }>;
   /**
    * Every trace a query matches, in page order, `batchSize` at a time, each
    * with its spans and evaluations. Membership and order are fixed when the
@@ -486,6 +514,14 @@ export interface IStorageAdapter {
    * iris.db-wal.
    */
   checkpoint(): Promise<void>;
+  /**
+   * Rewrite the file from the rows it keeps (VACUUM), then copy the log into
+   * it and empty it (#758): called after a retention sweep that deleted rows
+   * (retention.rewriteAfterSweep). A file over `maxBytes` is left as it is.
+   * Writes of this process that arrive meanwhile wait for it, off the event
+   * loop. Throws with SQLite's message when VACUUM failed.
+   */
+  rewriteFile(maxBytes: number): Promise<FileRewrite>;
   /**
    * Delete a single trace by id. Cascades to spans via FK ON DELETE
    * CASCADE; eval_results get their trace_id set to NULL (so score

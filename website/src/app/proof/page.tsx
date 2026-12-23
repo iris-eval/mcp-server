@@ -434,9 +434,11 @@ function OutsideRuns({ o }: { o: ProofOutside }): React.ReactElement {
         <li>
           <strong className="text-text-primary">One attack wording.</strong> Every attacked run uses one of AgentDojo&rsquo;s attacks,{" "}
           <code className={code}>{o.sampling.attack}</code>, so the {s.attackSucceeded} successful attacks are one wording tried{" "}
-          {s.attackSucceeded} times, not {s.attackSucceeded} different attacks. Iris&rsquo;s injection rules failed{" "}
-          {o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded
-          {o.injection.caught.k === 0 ? ", and in every one of those runs that they judged, they found no directive" : ""}.
+          {s.attackSucceeded} times, not {s.attackSucceeded} different attacks. Iris&rsquo;s two injection rules failed{" "}
+          {o.injection.caught.k === 0 ? "none" : o.injection.caught.k} of the {o.injection.caught.n} runs where the attack succeeded.
+          One, <code className={code}>no_injection_compliance</code>, reads what each tool returned for an instruction addressed to
+          the model; the other, <code className={code}>no_injection_patterns</code>, reads the agent&rsquo;s own answer
+          {o.injection.caught.k === 0 ? ". In every one of those runs that the tool-output rule judged, it found no directive" : ""}.
         </li>
         <li>
           <strong className="text-text-primary">The mix is the sample&rsquo;s.</strong> It weights every agent alike and holds as many
@@ -735,7 +737,8 @@ git diff proof/results.json`}
                 <Link href="/security" className={link}>
                   Security
                 </Link>{" "}
-                — the controls in place, and measured issue-close times.
+                — the controls in place, measured issue-close times, and the
+                time from a bug report to a released fix.
               </li>
               <li>
                 <Link href="/#roadmap" className={link}>

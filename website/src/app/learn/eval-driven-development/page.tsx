@@ -95,7 +95,7 @@ export default function LearnEDD(): React.ReactElement {
             <tbody>
               <tr className="border-b border-border-subtle"><td className="px-6 py-3 font-semibold text-text-primary">Assertion type</td><td className="px-6 py-3 text-text-secondary">Exact match</td><td className="px-6 py-3 text-text-secondary">Score threshold</td></tr>
               <tr className="border-b border-border-subtle"><td className="px-6 py-3 font-semibold text-text-primary">Output model</td><td className="px-6 py-3 text-text-secondary">Deterministic</td><td className="px-6 py-3 text-text-secondary">Non-deterministic</td></tr>
-              <tr className="border-b border-border-subtle"><td className="px-6 py-3 font-semibold text-text-primary">Runs in prod?</td><td className="px-6 py-3 text-text-secondary">No (CI only)</td><td className="px-6 py-3 text-text-secondary">Yes (every output)</td></tr>
+              <tr className="border-b border-border-subtle"><td className="px-6 py-3 font-semibold text-text-primary">Runs in prod?</td><td className="px-6 py-3 text-text-secondary">No (CI only)</td><td className="px-6 py-3 text-text-secondary">Yes (every run you send)</td></tr>
               <tr><td className="px-6 py-3 font-semibold text-text-primary">What you define first</td><td className="px-6 py-3 text-text-secondary">Test cases</td><td className="px-6 py-3 text-text-secondary">Eval rules</td></tr>
             </tbody>
           </table>
@@ -103,13 +103,13 @@ export default function LearnEDD(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris makes EDD practical. Define your eval rules, add Iris to your MCP config, and the agent scores its outputs against those rules by calling Iris — or your code sends them to <code>POST /api/v1/traces</code> when the call must not depend on the model. The same rules that guide development continue running in production — no separate test harness needed.
+          Iris makes EDD practical. Define your eval rules, add Iris to your MCP config, and the agent scores its outputs against those rules by calling Iris — or your code sends them to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> when the call must not depend on the model. The same rules that guide development continue running in production — no separate test harness needed.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/eval-driven-development" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Eval-Driven Development &rarr;</Link></p>
 
         <SectionHeading id="related-concepts" level={2}>Related Concepts</SectionHeading>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <VocabularyCard term="Eval Coverage" definition="EDD naturally produces 100% coverage — rules run on every output." href="/learn/eval-coverage" />
+          <VocabularyCard term="Eval Coverage" definition="EDD aims for 100% coverage: the rules that guide development keep judging runs in production." href="/learn/eval-coverage" />
           <VocabularyCard term="The Eval Loop" definition="EDD is the starting point. The eval loop is what happens next — continuous iteration." href="/learn/eval-loop" />
           <VocabularyCard term="The Eval Gap" definition="EDD closes the gap by ensuring production uses the same rules as development." href="/learn/eval-gap" />
           <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />

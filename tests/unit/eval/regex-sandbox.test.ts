@@ -73,7 +73,7 @@ describe('regex sandbox', () => {
   });
 
   it('reports error for a pattern that fails to compile in the worker', () => {
-    expect(sandboxedRegexTest('[unclosed', '', 'anything')).toEqual({ kind: 'error' });
+    expect(sandboxedRegexTest('[unclosed', '', 'anything')).toEqual({ kind: 'error', ranMs: expect.any(Number) });
   });
 
   it('handles large inputs within the default budget for linear patterns', () => {

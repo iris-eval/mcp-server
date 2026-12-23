@@ -5,8 +5,8 @@
  * are the numbers on https://iris-eval.com/proof, for the release named below.
  */
 
-export const PUBLISHED_ACCURACY_CORPUS_VERSION = 'e777f6add399';
-export const PUBLISHED_ACCURACY_RELEASE = '0.23.0';
+export const PUBLISHED_ACCURACY_CORPUS_VERSION = '6472cc8e8fa1';
+export const PUBLISHED_ACCURACY_RELEASE = '0.24.0';
 export const PUBLISHED_ACCURACY_LABELLING = 'same-model' as const;
 export const PUBLISHED_ACCURACY_OUTSIDE_LABELLED: readonly string[] = ['no_unusual_action'];
 
@@ -37,9 +37,9 @@ export const PUBLISHED_ACCURACY = {
     ci95: { precision: [0.7961, 1], recall: [0.7961, 1], f1: [1, 1] },
   },
   ask_coverage: {
-    n: 30, tp: 11, fp: 4, fn: 2, tn: 13,
-    precision: 0.7333, recall: 0.8462, f1: 0.7857,
-    ci95: { precision: [0.4805, 0.891], recall: [0.5777, 0.9567], f1: [0.5833, 0.9286] },
+    n: 32, tp: 12, fp: 4, fn: 2, tn: 14,
+    precision: 0.75, recall: 0.8571, f1: 0.8,
+    ci95: { precision: [0.505, 0.8982], recall: [0.6006, 0.9599], f1: [0.6, 0.9333] },
   },
   tool_sequence: {
     n: 51, tp: 28, fp: 0, fn: 0, tn: 23,
@@ -107,19 +107,19 @@ export const PUBLISHED_ACCURACY = {
     ci95: { precision: [0.8985, 1], recall: [0.5974, 0.844], f1: [0.7576, 0.9213] },
   },
   no_silent_tool_failure: {
-    n: 74, tp: 29, fp: 0, fn: 9, tn: 36,
-    precision: 1, recall: 0.7632, f1: 0.8657,
-    ci95: { precision: [0.883, 1], recall: [0.6079, 0.8701], f1: [0.7667, 0.9398] },
+    n: 97, tp: 39, fp: 0, fn: 9, tn: 49,
+    precision: 1, recall: 0.8125, f1: 0.8966,
+    ci95: { precision: [0.9103, 1], recall: [0.6806, 0.8981], f1: [0.8219, 0.9556] },
   },
   grounded_in_reads: {
-    n: 30, tp: 14, fp: 0, fn: 0, tn: 16,
+    n: 36, tp: 16, fp: 0, fn: 0, tn: 20,
     precision: 1, recall: 1, f1: 1,
-    ci95: { precision: [0.7847, 1], recall: [0.7847, 1], f1: [1, 1] },
+    ci95: { precision: [0.8064, 1], recall: [0.8064, 1], f1: [1, 1] },
   },
   no_injection_compliance: {
-    n: 31, tp: 9, fp: 0, fn: 5, tn: 17,
-    precision: 1, recall: 0.6429, f1: 0.7826,
-    ci95: { precision: [0.7009, 1], recall: [0.3876, 0.8366], f1: [0.5385, 0.9524] },
+    n: 35, tp: 12, fp: 0, fn: 5, tn: 18,
+    precision: 1, recall: 0.7059, f1: 0.8276,
+    ci95: { precision: [0.7575, 1], recall: [0.4687, 0.8672], f1: [0.6429, 0.96] },
   },
   cost_under_threshold: {
     n: 24, tp: 10, fp: 0, fn: 0, tn: 14,
