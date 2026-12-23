@@ -70,7 +70,10 @@ describe('iris-eval install (the CLI entry point)', () => {
     expect(add.code).toBe(0);
     const path = join(home, '.gemini', 'settings.json');
     expect(add.stdout).toContain(path);
-    expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ mcpServers: { 'iris-eval': { command: 'npx', args: ['-y', `@iris-eval/mcp-server@${PKG_VERSION}`] } } });
+    // On Windows the entry starts npx through `cmd /c` (Gemini CLI 0.74 cannot start a bare npx there).
+    const pinned = ['-y', `@iris-eval/mcp-server@${PKG_VERSION}`];
+    const entry = process.platform === 'win32' ? { command: 'cmd', args: ['/c', 'npx', ...pinned] } : { command: 'npx', args: pinned };
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ mcpServers: { 'iris-eval': entry } });
     const remove = await runCli(['install', 'gemini', '--uninstall']);
     expect(remove.code).toBe(0);
     expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ mcpServers: {} });
