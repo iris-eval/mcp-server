@@ -132,7 +132,7 @@ describe('the gate: which jobs a pull request runs', () => {
   it('CI itself, what every job installs, and a file npm runs at install time run every job, every leg', () => {
     for (const f of ['.github/workflows/ci.yml', 'scripts/ci/change-gate.mjs', 'scripts/ci/macos-gate.mjs', 'package.json', 'package-lock.json', '.npmrc', '.nvmrc', '.gitattributes']) {
       const p = pr(['docs/x.md', f]);
-      expect(p.everything, f).toMatch(new RegExp(`^${f.replace(/\./g, '\\.')}:`));
+      expect(p.everything?.startsWith(`${f}:`), `${f}: ${p.everything}`).toBe(true);
       expect(running(p), f).toEqual(ALL_JOBS);
       for (const id of ALL_JOBS) expect(p.jobs[id].legs, `${f} ${id}`).toBeNull();
     }
