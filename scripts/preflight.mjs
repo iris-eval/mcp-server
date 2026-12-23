@@ -115,7 +115,7 @@ export const STEPS = [
   { name: 'stall guard (native driver)', ci: ['ci.yml#stall-guard'], run: 'npx vitest run --config tests/stall/vitest.config.ts' },
   {
     name: 'every test, with the coverage floors',
-    ci: ['ci.yml#test', 'ci.yml#integration', 'ci.yml#search-index'],
+    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#integration', 'ci.yml#search-index'],
     run: `npx vitest run --coverage --reporter=dot --reporter=json --outputFile.json="${ROOT_REPORT}"`,
   },
   { name: 'truthbase regenerated matches the committed one', fast: true, ci: ['claims-alignment.yml#check-truthbase-regen'], run: 'node scripts/claims/generate.mjs --check' },
@@ -138,6 +138,8 @@ export const CI_ONLY = {
   'ci.yml#real-clients-pack': 'packs a throwaway version for the real-client jobs',
   'ci.yml#no-native-sqlite': 'installs the packed server into an empty project without better-sqlite3',
   'ci.yml#real-clients': 'installs Claude Code, Gemini CLI and the other MCP clients and drives them',
+  'ci.yml#real-clients-macos': 'the real-clients job on a macOS runner',
+  'ci.yml#macos-gate': "reads the pull request's file list from GitHub's API to decide whether the two macOS checks run",
   'ci.yml#mcpb-pack': 'packs the MCPB bundle for the bundle jobs',
   'ci.yml#mcpb': 'unpacks and validates the MCPB bundle on each OS',
   'ci.yml#mcpb-electron': "runs the bundle inside Electron's Node",
