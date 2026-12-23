@@ -595,6 +595,13 @@
               "type": "string"
             }
           },
+          "found": {
+            "description": "on a fire of a rule that looks for more than one failure class: the classes its evidence found (no_pii: pii_leak for personal data, credential_leak for a secret). The risk layer names these; classes lists every class the rule looks for",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "ruleVersion": {
             "type": "integer",
             "minimum": -9007199254740991,

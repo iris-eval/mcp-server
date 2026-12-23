@@ -32,6 +32,10 @@ describe('verdictText', () => {
   it('a missing input is named in words, once, without doubled brackets, whenever the row was stored', () => {
     const noCalls = 'context.toolCalls not provided — no trajectory to judge (pass tool_calls, or a trace_id whose trace has them)';
     expect(coverageWhy(`partial: 1 of 4 rules skipped (${noCalls})`)).toBe('1 skipped: the tool calls were not supplied');
+    // The server's sentence now puts the reasons after a colon, so one that ends in its own bracket is closed once; a row's text from before keeps its brackets and reads the same.
+    expect(coverageWhy(`partial: 1 of 4 rules skipped: ${noCalls}`)).toBe('1 skipped: the tool calls were not supplied');
+    expect(coverageWhy('partial: 2 of 5 rules skipped: context.expectedTrajectory.step_budget (or tool_calls) not provided — pass expected_trajectory; insufficient_history: 0 earlier runs of this case, 3 needed')).toBe('2 skipped: an expected trajectory was not supplied; 0 earlier runs of this case, 3 needed');
+    expect(coverageWhy('partial: 1 of 2 rules skipped: the rule threw on this input')).toBe('1 skipped: the rule threw on this input');
     expect(coverageWhy(`not supplied: context.costUsd not provided; context.tokenUsage not provided; ${noCalls}`)).toBe('the cost was not supplied; the token counts were not supplied; the tool calls were not supplied');
     expect(coverageWhy('partial: 1 of 2 rules skipped (the rule threw on this input)')).toBe('1 skipped: the rule threw on this input');
     expect(coverageWhy('no tool was called: otel-agent records every tool call and recorded none')).toBe('no tool was called: otel-agent records every tool call and recorded none');
@@ -41,7 +45,7 @@ describe('verdictText', () => {
     expect(plainInputs('context.somethingNew not provided')).toBe('context.somethingNew not provided');
   });
 
-  it('the risk estimate is named by the kinds of failure it covers, which are not findings; every other layer by its rules', () => {
+  it('the risk estimate is named by the kinds of failure the fires found; every other layer by its rules', () => {
     expect(layerBy('risk_over_loss', ['pii_leak', 'credential_leak'])).toBe('risk of pii_leak, credential_leak');
     expect(layerBy('detector_veto', ['no_pii'])).toBe('by no_pii');
   });

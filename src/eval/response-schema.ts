@@ -132,6 +132,7 @@ export const evalRuleResultSchema = z.looseObject({
     role: roleSchema.optional(),
     question: questionIdSchema.optional(),
     classes: z.array(z.string()).optional(),
+    found: z.array(z.string()).optional().describe('on a fire of a rule that looks for more than one failure class: the classes its evidence found (no_pii: pii_leak for personal data, credential_leak for a secret). The risk layer names these; classes lists every class the rule looks for'),
     ruleVersion: z.number().int().optional(),
     saw: z.array(needSchema).optional(),
     read: z.enum(['values', 'labelled']).optional().describe('when the output was a JSON object or array: which reading of it this rule judged, its values or its values with their field names. Evidence offsets still point into the output as sent'),

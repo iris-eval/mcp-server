@@ -81,7 +81,8 @@ export function deriveCoverage(ruleResults: readonly EvalRuleResult[], present?:
         status: 'judged',
         evaluated,
         of: rows.length,
-        ...(evaluated < rows.length ? { why: `partial: ${rows.length - evaluated} of ${rows.length} rules skipped (${lacking.join('; ')})` } : {}),
+        // The reasons follow a colon, as they do after `not supplied`: wrapped in brackets, a reason that ends in its own bracket closed twice.
+        ...(evaluated < rows.length ? { why: `partial: ${rows.length - evaluated} of ${rows.length} rules skipped: ${lacking.join('; ')}` } : {}),
       });
       continue;
     }

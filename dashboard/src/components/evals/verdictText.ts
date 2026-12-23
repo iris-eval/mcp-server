@@ -66,11 +66,11 @@ export function layerBy(basis: VerdictBasis, by: readonly string[]): string {
 }
 
 /**
- * The kinds are what the rules that fired look for, taken from the rule and
- * not from the output: one rule looks for personal data and for credentials,
- * so a card number names both.
+ * The kinds are what the rules that fired found. One rule looks for personal
+ * data and for credentials, and its fire says which it found; an evaluation
+ * stored before it said so names both for a card number.
  */
-export const RISK_KINDS_TEXT = 'The kinds of failure the rules that fired look for. One rule can look for several, so this does not say which was found: the rule’s own row does.';
+export const RISK_KINDS_TEXT = 'The kinds of failure the rules that fired found. One rule can look for several; an evaluation stored by an earlier version names every kind it looks for, and the rule’s own row says which was found.';
 
 /** The inputs a rule can read, as a person says they were missing. */
 const INPUT_MISSING: Record<string, string> = {
@@ -100,11 +100,12 @@ export function plainInputs(text: string): string {
  * Why a question was judged in part or not at all, short enough to sit on
  * its row: each missing input once, without the advice on how to send it.
  * The server's whole sentence is the tooltip. A stored row keeps the words it
- * was written with, so this reads the sentence rather than changing it.
+ * was written with, so this reads the sentence rather than changing it: the
+ * reasons after a colon, or, as a server before that wrote them, in brackets.
  */
 export function coverageWhy(why: string): string {
-  const partial = /^partial: (\d+) of \d+ rules? skipped \((.*)\)$/s.exec(why);
-  const body = partial ? partial[2]! : why;
+  const partial = /^partial: (\d+) of \d+ rules? skipped(?:: (.*)| \((.*)\))$/s.exec(why);
+  const body = partial ? (partial[2] ?? partial[3])! : why;
   if (!partial && !why.startsWith('not supplied: ')) return plainInputs(why);
   const clauses = body
     .replace(/^not supplied: /, '')
