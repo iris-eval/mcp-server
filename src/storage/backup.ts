@@ -47,7 +47,7 @@
  * about 0.6 s on 87 MB, where the backup API in steps restarted at each
  * write and finished only once the writer stopped.
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statfsSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { openDriver, type Driver, type OpenOptions } from './driver.js';
@@ -486,10 +486,9 @@ export async function writeBackup(dbPath: string, target: string | undefined, op
   const db = openDriver(dbPath, { fileMustExist: true, timeout: 5000, ...options.open });
   const partial = `${path}.partial-${randomBytes(6).toString('hex')}`;
   let summary!: DatabaseSummary;
-  let bytes: number;
   try {
     assertIrisDatabase(db, dbPath);
-    bytes = await copyDatabase(db, partial, { freeBytes: options.freeBytes, ...(options.exec ? { exec: options.exec } : {}) });
+    await copyDatabase(db, partial, { freeBytes: options.freeBytes, ...(options.exec ? { exec: options.exec } : {}) });
   } catch (err) {
     throw err instanceof Error && err.name !== 'NotAnIrisDatabaseError' ? new BackupRefusedError(`${err.message}.`) : err;
   } finally {
@@ -518,5 +517,6 @@ export async function writeBackup(dbPath: string, target: string | undefined, op
     removeQuietly(partial);
     throw err;
   }
-  return { path, bytes, summary };
+  // The size of the file written, not the estimate the room check used.
+  return { path, bytes: statSync(path).size, summary };
 }

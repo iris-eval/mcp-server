@@ -471,10 +471,10 @@ Two commitments hold: **nothing that is free today will move behind a paywall**,
 | `--demo` | `false` | Seed a demo database (separate from your real traces) and serve the dashboard against it |
 | `--demo-clear` | `false` | Delete the demo database and exit |
 | `--self-test` | `false` | Run the offline install diagnostic in an isolated temp home, then exit (0 = healthy, 1 = a check failed). It also reads the configured database, read-only, and fails when this version or a pinned MCP client cannot open it |
-| `--purge` | `false` | Delete **every** stored trace, span and evaluation from the configured database, compact the file and truncate the write-ahead log so the deleted text does not linger on disk, then exit. Deployed rules, the audit log and preferences are kept. Not reversible. Stop any running Iris server first — the file is compacted in place. Refuses to combine with `--demo`, `--demo-clear` or `--self-test` |
+| `--purge` | `false` | Delete **every** stored trace, span and evaluation from the configured database, compact the file and truncate the write-ahead log so the deleted text does not linger on disk, then exit. Deployed rules, the audit log and preferences are kept; the copies of the database Iris took before an upgrade or a restore, and the backups in `backups/` under your Iris home, are deleted too, each backup named ([docs/your-data.md](https://github.com/iris-eval/mcp-server/blob/main/docs/your-data.md)). Not reversible. Stop any running Iris server before you run it: the file is compacted in place. Refuses to combine with `--demo`, `--demo-clear` or `--self-test` |
 | `--version` | — | Print the bare version (e.g. `1.2.3`) to stdout and exit 0. Reads nothing under your Iris home |
 
-Three commands take their own arguments and exit: `iris-eval ingest` loads traces from a file or stdin ([A CI gate, no server needed](#a-ci-gate-no-server-needed)), `iris-eval export traces|evaluations --format csv|jsonl` writes what is stored, filtered like the dashboard's lists, to stdout or `--out` ([docs/api-reference.md](https://github.com/iris-eval/mcp-server/blob/main/docs/api-reference.md#exporting-without-the-dashboard)), and `iris-eval install <client>` writes Iris into an MCP client's config — `--uninstall` takes it out, `--list` shows the clients found on this machine and the Iris each runs, `--upgrade` moves every client that runs Iris to this version ([Hook up your own agent](#hook-up-your-own-agent), [Updating](#updating)). None starts a server.
+Five commands take their own arguments and exit: `iris-eval ingest` loads traces from a file or stdin ([A CI gate, no server needed](#a-ci-gate-no-server-needed)), `iris-eval export traces|evaluations --format csv|jsonl` writes what is stored, filtered like the dashboard's lists, to stdout or `--out` ([docs/api-reference.md](https://github.com/iris-eval/mcp-server/blob/main/docs/api-reference.md#exporting-without-the-dashboard)), `iris-eval backup [<file>]` writes a checked copy of the database while servers keep running, and `iris-eval restore <file>` puts one back after keeping a copy of the database it replaces ([Backup and restore](#backup-and-restore)), and `iris-eval install <client>` writes Iris into an MCP client's config: `--uninstall` takes it out, `--list` shows the clients found on this machine and the Iris each runs, `--upgrade` moves every client that runs Iris to this version ([Hook up your own agent](#hook-up-your-own-agent), [Updating](#updating)). None starts a server.
 
 **`config.json` is validated when Iris starts.** A key Iris does not read — a typo such as `eval.critcalRules`, a key from another tool — or a value of the wrong type refuses startup with one sentence naming the full key, the key it most likely meant, or the type it wanted. Nothing in the file is silently ignored.
 
@@ -577,6 +577,21 @@ Iris does not encrypt its data at rest. `iris.db` and its write-ahead-log files 
 
 An export — the **Export** button on the dashboard's Traces and Evaluations pages, `GET /api/v1/traces/export` and `/api/v1/evaluations/export`, or `iris-eval export` — carries this stored text as it is, the same as the dashboard shows it: trace input and output verbatim, evaluation output with `storage.redact` applied. Treat an exported file like the database it came from.
 
+### Backup and restore
+
+```bash
+npx -y @iris-eval/mcp-server backup                 # to ~/.iris/backups/iris-backup-<time>.db
+npx -y @iris-eval/mcp-server backup /mnt/external/iris.db
+npx -y @iris-eval/mcp-server restore --list         # your backups, and the copies Iris took
+npx -y @iris-eval/mcp-server restore <file>
+```
+
+`backup` copies the database, every trace, evaluation, label, run and dataset case in it, while your MCP clients keep running Iris: one SQLite `VACUUM INTO`, a consistent snapshot that writers carry on beside. The copy is checked with SQLite's `integrity_check` before it gets its name, is created owner-only, and goes to `backups/` in your Iris home unless you name a file (`--force` replaces one that exists). It is on the same disk as the database, and the command says so: a copy on another disk or machine is what protects against losing this one. `config.json`, `custom-rules.json`, `audit.log` and `preferences.json` are not in a backup; copy them yourself to move a whole install.
+
+`restore` refuses while any process has the database open, so close your MCP clients and stop other Iris processes before it. It checks the backup (a SQLite file, an Iris database, a schema this release can read), keeps the database it replaces as `iris.db.<release>-before-restore.<time>.bak`, and writes the backup in with SQLite's online backup API, one transaction: stopped or killed during the write, the database reads back as it was or as the backup, not a mix. Restoring the copy it kept undoes it. A backup an older release wrote is restored as it is and migrated at the next start; one a newer release migrated past this one is refused, naming the release that can restore it. When the backup holds traces older than `retention.days`, restore says how many the next start deletes.
+
+The retention sweep leaves your backups alone, and deletes the copies Iris took that are older than `retention.days`. `--purge` deletes the backups in `backups/` too, naming each, so no stored text is left in your Iris home; a backup you wrote to a file of your own naming is yours to delete. What each file holds, who can read it on each platform, and how to move to another machine: [docs/your-data.md](https://github.com/iris-eval/mcp-server/blob/main/docs/your-data.md).
+
 </details>
 
 <details>
@@ -646,14 +661,13 @@ For a global install, `npm update -g @iris-eval/mcp-server`, then `iris-eval ins
 
 ### Downgrading
 
-A release that upgraded the database copies it first, next to it: `iris.db.<from>-to-<to>.<time>.bak` in your Iris home (`<from>` is the release that last changed the file's schema, `<to>` the one that upgraded it; the startup line printed the exact path). To go back:
+A release that upgraded the database copies it beforehand, next to it: `iris.db.<from>-to-<to>.<time>.bak` in your Iris home (`<from>` is the release that last changed the file's schema, `<to>` the one that upgraded it; the startup line printed the exact path, and `npx -y @iris-eval/mcp-server@latest restore --list` lists each). To go back:
 
 1. Stop every MCP client and any other Iris process that uses the database.
-2. Keep the upgraded file, in case you come back: rename `iris.db` to `iris.db.upgraded`, and delete `iris.db-wal` and `iris.db-shm` if they are there.
-3. Copy the backup to `iris.db`: `cp ~/.iris/iris.db.0.19.0-to-0.20.0.<time>.bak ~/.iris/iris.db`.
-4. Pin every client back to the older release: `npx -y @iris-eval/mcp-server@0.19.0 install <client>` for each one (`install --upgrade` never moves a client back).
+2. Restore the copy: `npx -y @iris-eval/mcp-server@latest restore ~/.iris/iris.db.0.19.0-to-0.20.0.<time>.bak`. Restore keeps the upgraded database beside it (`iris.db.<release>-before-restore.<time>.bak`), in case you come back.
+3. Pin every client back to the older release: `npx -y @iris-eval/mcp-server@0.19.0 install <client>` for each one (`install --upgrade` does not move a client back).
 
-Traces stored after the upgrade are in `iris.db.upgraded`, not in the backup. If no copy was taken (the startup line says why, for example a full disk), the older release cannot open the upgraded file, and the way forward is `install --upgrade`.
+Traces stored after the upgrade are in the copy restore kept, not in the one you restored. Before 0.26.0 there is no `restore`: with an older release, rename `iris.db` to keep it, delete `iris.db-wal` and `iris.db-shm` if they are there, and copy the `.bak` file to `iris.db`. If no copy was taken (the startup line says why, for example a full disk), the older release cannot open the upgraded file, and the way forward is `install --upgrade`.
 
 ### The storage driver
 
