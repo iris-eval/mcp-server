@@ -18,6 +18,7 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { appendAuditEntry } from '../custom-rule-store.js';
+import { traceIsStored } from './trace-link.js';
 
 const inputSchema = {
   trace_id: z
@@ -73,7 +74,7 @@ export function registerDeleteTraceTool(
        * the evidence against an agent cannot be removed without a line
        * saying it was. The entry used to be written afterwards, best effort.
        */
-      if ((await storage.getTrace(LOCAL_TENANT, args.trace_id)) === null) {
+      if (!(await traceIsStored(storage, LOCAL_TENANT, args.trace_id))) {
         return respond(deleteTraceOutputSchema, { deleted: false, trace_id: args.trace_id });
       }
       appendAuditEntry(

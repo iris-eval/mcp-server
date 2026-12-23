@@ -194,6 +194,14 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
+  // A stored trace holds a value nested deeper than the store reads back (storage/stored-depth.ts): written before the doors refused such a value. Every other trace is read as before, so the recovery is about this one.
+  if (name === 'StoredValueTooDeepError') {
+    return irisError('IRIS_INVALID_ARGUMENT', message, {
+      field: 'trace_id',
+      recovery: ['This trace cannot be read back. Delete it with delete_trace, and log it again with the nested value flatter, or as text.'],
+    });
+  }
+
   // A deploy refused only because the request's time was spent before its checks were made (custom-rule-store.ts), by the calls sent with it in one POST or by a wait for the sandbox to start a match: nothing in the rule is at fault, so the recovery must not be to change it.
   if (name === 'RequestTimeSpentError') {
     return irisError('IRIS_REQUEST_TIME_SPENT', message, {

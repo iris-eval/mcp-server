@@ -20,6 +20,7 @@ import { recordOfTrace } from '../eval/evidence.js';
 import { unfinishedOf } from '../eval/unfinished.js';
 import { judgedAlike, minorOf } from '../eval/verdict.js';
 import { InputTooDeepError } from '../utils/element-count.js';
+import { StoredValueTooDeepError } from '../storage/stored-depth.js';
 import { RUN_CHECKING_BUDGET_MS, schemaTimeForRequest } from '../eval/schema-validator.js';
 import { START_WAIT_MS } from '../eval/start-waits.js';
 import { REGEX_MATCH_BUDGET_MS } from '../eval/rules/regex-sandbox.js';
@@ -263,8 +264,21 @@ export function registerEvaluateRunsTool(
       /** The date of the last verdict this call wrote. */
       let writtenAt = 0;
 
+      /** A read of one of the run's traces; a trace that holds a value nested too deep to read back (storage/stored-depth.ts) is named among those that could not be scored, and the rest of the run goes on. */
+      const readBack = async <T>(traceId: string, read: () => Promise<T>): Promise<{ value: T } | null> => {
+        try {
+          return { value: await read() };
+        } catch (err) {
+          if (!(err instanceof StoredValueTooDeepError)) throw err;
+          failed.push({ trace_id: traceId, reason: `the trace holds a value nested more than ${err.limit} levels deep, too deep to read back, so no rule read it` });
+          return null;
+        }
+      };
+
       for (const { traceId, whole, after, unfinished } of todo) {
-        const trace = await storage.getTrace(LOCAL_TENANT, traceId);
+        const read = await readBack(traceId, () => storage.getTrace(LOCAL_TENANT, traceId));
+        if (read === null) continue;
+        const trace = read.value;
         if (trace === null) {
           failed.push({ trace_id: traceId, reason: 'the trace was deleted between listing and reading' });
           continue;
@@ -281,10 +295,9 @@ export function registerEvaluateRunsTool(
          * evaluate_output: the step layer's precedence is whole-source, so a
          * stored tool_calls wins outright and the query would be wasted.
          */
-        const spans =
-          trace.tool_calls === undefined || trace.tool_calls.length === 0
-            ? await storage.getSpansByTraceId(LOCAL_TENANT, traceId)
-            : undefined;
+        const readSpans = trace.tool_calls === undefined || trace.tool_calls.length === 0 ? await readBack(traceId, () => storage.getSpansByTraceId(LOCAL_TENANT, traceId)) : { value: undefined };
+        if (readSpans === null) continue;
+        const spans = readSpans.value;
 
         const context: EvalContext = {
           output: trace.output,

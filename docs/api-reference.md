@@ -568,6 +568,8 @@ The index lives in the same SQLite file and is kept in step on every insert, upd
 }
 ```
 
+A trace nested too deeply to read back is left out of `traces` and named in `held_back`, with the reason, and every other trace is returned ([a stored trace nested deeper than 1,024 levels](#dashboard-api-routes)).
+
 ---
 
 ### list_rules
@@ -1145,6 +1147,13 @@ A body holding more array elements and object keys than `security.maxInputElemen
 
 A body nested more than `security.maxInputDepth` levels deep (`IRIS_MAX_INPUT_DEPTH`, a whole number from 1 to 512, default 256), the same limit a tool call's arguments have, is answered `413` with `{ "error", "limit" }` in the same way, before anything reads it. An array or an object is one level more than the deepest thing it holds, and the body is measured whole. `POST /v1/traces` measures a protobuf body once it is decoded, as the JSON object it stands for, and stops decoding at a message nested deeper than the limit. Several rules write an input out level by level, and past a couple of thousand levels a rule gives no answer; no input a door lets in is that deep. A string is no level: where a string that holds JSON is read as the value it encodes (a span's call arguments, the tools offered to a model), a text nested deeper than 256 levels stays text, and a custom `json_schema` rule answers that the shape of an output nested deeper than that was not judged. And a trace stored before this limit existed is refused when it is evaluated if it nests deeper than 512 levels (`IRIS_INVALID_ARGUMENT`), not judged by the rules that can still read it.
 
+A trace stored before these limits existed, or by an embedder's own `insertTrace`, can hold a value nested deeper than the server can write out. The store reads a trace back when every value in it nests at most 1,024 levels deep, twice the most `security.maxInputDepth` can be set to, so every trace a door lets in is read back. It holds back a trace nested deeper:
+
+- A list (`get_traces`, `GET /api/v1/traces`, with or without `q`) returns every other trace on the page and names each one held back in `held_back`, as `{ "trace_id", "agent_name", "timestamp", "reason" }`; `total` counts it.
+- An export writes a note in its place and goes on to the end ([`GET /api/v1/traces/export`](#get-apiv1tracesexport)).
+- A read of that trace answers the reason: `iris://traces/{trace_id}` with JSON-RPC error `-32602` and `data: { "uri", "limit" }`, `GET /api/v1/traces/:id` with `422`, and `evaluate_output` with its `trace_id` with `IRIS_INVALID_ARGUMENT` on the field `trace_id`. `evaluate_runs` names it among the traces it could not score, and `delete_trace` removes it.
+- An embedder's `insertTrace` refuses a trace with a value nested deeper than 1,024 levels, with `StoredValueTooDeepError`, and stores nothing of it.
+
 A 400 for invalid input is `{ "error", "details", "issueCount", "detailsNote"? }`. `details` lists at most 20 of the Zod issues, in Zod's order; `issueCount` is how many there were in all; `detailsNote` is present only when issues were left out, and says how many are listed of how many. Within a listed issue, an unknown-key issue names at most 20 keys (with `keyCount` when it had more), and a message is cut at 1,000 characters. Twenty covers the largest body the API takes, a trace, with every one of its 18 top-level fields wrong; a request wrong in more places is wrong in one way many times, and fixing the first twenty and sending again shows what is left. The same bound applies to a 400 from the MCP HTTP transport and to the `partialSuccess.errorMessage` of `POST /v1/traces`, which gives at most three issues for each of at most five dropped spans. Over MCP, the message for unknown arguments names at most 20 of them, then how many more, and `IRIS_INVALID_RULE_CONFIG` names at most 20 of a definition's issues the same way.
 
 #### Authentication
@@ -1299,7 +1308,7 @@ Streamed with `Content-Disposition: attachment; filename="iris-traces-<UTC time>
 
 A failure before the first row is an ordinary JSON error with its status. A failure after the download has started breaks the connection instead of ending it, so the browser marks the download failed and `curl` reports a partial transfer; a cut-off file never arrives looking complete.
 
-- **`format=jsonl`** (`application/x-ndjson`): one trace per line, exactly what [`GET /api/v1/traces/:id`](#get-apiv1tracesid) answers for it: `{ "trace": {...}, "spans": [...], "evals": [...] }`, evaluations newest first. The spans and evaluations travel inside their trace, so nothing has to be joined back together.
+- **`format=jsonl`** (`application/x-ndjson`): one trace per line, exactly what [`GET /api/v1/traces/:id`](#get-apiv1tracesid) answers for it: `{ "trace": {...}, "spans": [...], "evals": [...] }`, evaluations newest first. The spans and evaluations travel inside their trace, so nothing has to be joined back together. In the place of a trace nested too deeply to read back ([held back](#dashboard-api-routes)) the line is `{ "held_back": { "trace_id", "agent_name", "timestamp", "reason" } }`, and in the CSV export its row holds its `trace_id`, `timestamp` and `agent_name`, with the reason under `metadata`.
 - **`format=csv`** (`text/csv`): one row per trace, with the columns below, in this order. UTF-8 with a byte-order mark, because Excel reads a CSV without one in the machine's legacy code page and garbles every non-ASCII character. Records end in CRLF; a field holding a comma, a quote or a line break is quoted, quotes doubled, line breaks kept. A text cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows a stored `=HYPERLINK(...)` as text instead of running it. Number columns are written as numbers and never prefixed. Nothing is shortened; Excel itself displays at most 32,767 characters of a cell, so use JSON Lines for full-length text in a program.
 
 | Column | Value |

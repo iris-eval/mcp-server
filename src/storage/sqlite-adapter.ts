@@ -37,7 +37,8 @@ import type {
   TraceQueryResult,
   TraceSearchInfo,
   TraceExportOptions,
-  TraceRecord,
+  TraceExportRow,
+  HeldBackTrace,
   EvalResultFilter,
   SearchWorkerStatus,
   EvalStatsPeriod,
@@ -73,6 +74,7 @@ import { assumeFts5, fts5Available, reconcileSearchIndex, indexNextBatch, nextBu
 import { parseSearch, searchRefusal, describeTerm, mayHoldCjk, type ParsedSearch, type TraceMatch } from './search.js';
 import { installSearchFunctions, matchSearch, type MatchRequest, type MatchResult, type SearchPlan } from './search-match.js';
 import { SearchWorkerClient, SearchWorkerUnavailable, warnSearchWorkerUnavailable } from './search-worker-client.js';
+import { heldBack, readStoredJson, StoredValueTooDeepError, writeStoredJson } from './stored-depth.js';
 import { SqliteJudgeSpendLedger } from './judge-spend.js';
 import { resolveTraceCost } from '../cost/trace-cost.js';
 
@@ -1679,8 +1681,10 @@ export class SqliteAdapter implements IStorageAdapter {
        */
       const t = resolveTraceCost(raw);
       const caseKey = resolveCaseKey(t.case_key, t.input);
-      const toolCalls = t.tool_calls ? JSON.stringify(t.tool_calls) : null;
-      const metadata = t.metadata ? JSON.stringify(t.metadata) : null;
+      // Every value stored as JSON text through the writer, which refuses one nested deeper than the store reads back (stored-depth.ts).
+      const json = (value: unknown): string | null => (value ? writeStoredJson(value, t.trace_id) : null);
+      const toolCalls = json(t.tool_calls);
+      const metadata = json(t.metadata);
       let cjk = mayHoldCjk(t.input) || mayHoldCjk(t.output) || mayHoldCjk(toolCalls) || mayHoldCjk(metadata);
       insertTraceStmt.run(
         tenantId,
@@ -1691,11 +1695,11 @@ export class SqliteAdapter implements IStorageAdapter {
         t.output ?? null,
         toolCalls,
         t.latency_ms ?? null,
-        t.token_usage ? JSON.stringify(t.token_usage) : null,
+        json(t.token_usage),
         t.cost_usd ?? null,
         metadata,
         t.timestamp,
-        t.tools ? JSON.stringify(t.tools) : null,
+        json(t.tools),
         // Derived on write so "same toolset?" is an indexed question rather
         // than a parse of every stored blob. Hashes only what a rule reads.
         toolsHash(t.tools) ?? null,
@@ -1710,15 +1714,15 @@ export class SqliteAdapter implements IStorageAdapter {
         t.source ?? null,
         t.session_id ?? null,
         t.cost_source ?? null,
-        t.cost_estimate ? JSON.stringify(t.cost_estimate) : null,
+        json(t.cost_estimate),
         // Never on a trace the agent logged itself: a record cannot vouch for itself (src/eval/evidence.ts).
-        t.capture && t.source !== 'tool' ? JSON.stringify(t.capture) : null,
+        t.source !== 'tool' ? json(t.capture) : null,
       );
 
       if (t.spans && insertSpanStmt) {
         for (const span of t.spans) {
-          const attributes = span.attributes ? JSON.stringify(span.attributes) : null;
-          const events = span.events ? JSON.stringify(span.events) : null;
+          const attributes = json(span.attributes);
+          const events = json(span.events);
           cjk ||= mayHoldCjk(attributes) || mayHoldCjk(events);
           insertSpanStmt.run(
             tenantId,
@@ -1798,8 +1802,9 @@ export class SqliteAdapter implements IStorageAdapter {
     const write = this.db.transaction((): boolean => {
       const row = this.db.prepare('SELECT metadata FROM traces WHERE tenant_id = ? AND trace_id = ?').get(tenantId, traceId) as { metadata?: string | null } | undefined;
       if (!row) return false;
-      const current = row.metadata ? (JSON.parse(row.metadata) as Record<string, unknown>) : {};
-      this.db.prepare('UPDATE traces SET metadata = ? WHERE tenant_id = ? AND trace_id = ?').run(JSON.stringify({ ...current, ...patch }), tenantId, traceId);
+      // Read and written through the store's reader and writer (stored-depth.ts): metadata nested too deep to read back is refused by name, and nothing is written.
+      const current = row.metadata ? (readStoredJson(row.metadata, traceId) as Record<string, unknown>) : {};
+      this.db.prepare('UPDATE traces SET metadata = ? WHERE tenant_id = ? AND trace_id = ?').run(writeStoredJson({ ...current, ...patch }, traceId), tenantId, traceId);
       this.streamCjkQueued(traceId);
       return true;
     });
@@ -1823,11 +1828,13 @@ export class SqliteAdapter implements IStorageAdapter {
       .prepare(`SELECT * FROM traces ${this.pinned(pageIndex)} ${whereClause} ORDER BY ${sortBy} ${sortOrder} LIMIT ? OFFSET ?`)
       .all(...params, limit, offset) as Array<Record<string, unknown>>;
 
+    const page = this.readTraceRows(rows);
     return {
-      traces: rows.map((row) => this.rowToTrace(row)),
+      traces: rows.flatMap((row) => page.traces.get(row.trace_id as string) ?? []),
       total: countRow.count,
       limit,
       offset,
+      ...(page.heldBack.length > 0 ? { held_back: page.heldBack } : {}),
     };
   }
 
@@ -1859,7 +1866,7 @@ export class SqliteAdapter implements IStorageAdapter {
    * stored after that is not included (the keyset read is bounded by the
    * largest rowid at the start), and one deleted part-way is skipped.
    */
-  async *exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize = EXPORT_BATCH): AsyncGenerator<TraceRecord[]> {
+  async *exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize = EXPORT_BATCH): AsyncGenerator<TraceExportRow[]> {
     assertTenant(tenantId);
     if (byScore(options.filter)) await this.finished.look();
     const plan = this.planTraceQuery(tenantId, { ...options, limit: Infinity, offset: 0 });
@@ -1900,21 +1907,38 @@ export class SqliteAdapter implements IStorageAdapter {
       const rows = this.db
         .prepare(`SELECT * FROM traces INDEXED BY sqlite_autoindex_traces_1 WHERE tenant_id = ? AND trace_id IN (${marks})`)
         .all(tenantId, ...chunk) as Array<Record<string, unknown>>;
-      const traces = new Map(rows.map((row) => [row.trace_id as string, this.rowToTrace(row)]));
+      const { traces, heldBack: held } = this.readTraceRows(rows);
+      const heldBy = new Map(held.map((h) => [h.trace_id, h]));
       const spans = new Map<string, Span[]>();
       const spanRows = this.db
         .prepare(`SELECT * FROM spans INDEXED BY idx_spans_tenant_trace WHERE tenant_id = ? AND trace_id IN (${marks}) ORDER BY trace_id, start_time`)
         .all(tenantId, ...chunk) as Array<Record<string, unknown>>;
       for (const row of spanRows) {
-        const span = this.rowToSpan(row);
-        const list = spans.get(span.trace_id);
+        const traceId = row.trace_id as string;
+        const trace = traces.get(traceId);
+        if (!trace) continue;
+        let span: Span;
+        try {
+          span = this.rowToSpan(row);
+        } catch (err) {
+          // A span nested too deep to read back holds its trace back, as the trace's own columns would.
+          if (!(err instanceof StoredValueTooDeepError)) throw err;
+          traces.delete(traceId);
+          spans.delete(traceId);
+          heldBy.set(traceId, heldBack({ trace_id: traceId, agent_name: trace.agent_name, timestamp: trace.timestamp }, err));
+          continue;
+        }
+        const list = spans.get(traceId);
         if (list) list.push(span);
-        else spans.set(span.trace_id, [span]);
+        else spans.set(traceId, [span]);
       }
       const evals = await this.getEvalsByTraceIds(tenantId, chunk);
-      const batch = chunk.flatMap((id) => {
+      // Each trace in its place, and in the place of one held back, the note that names it (format.ts writes it).
+      const batch = chunk.flatMap((id): TraceExportRow[] => {
         const trace = traces.get(id);
-        return trace ? [{ trace, spans: spans.get(id) ?? [], evals: evals.get(id) ?? [] }] : [];
+        if (trace) return [{ trace, spans: spans.get(id) ?? [], evals: evals.get(id) ?? [] }];
+        const note = heldBy.get(id);
+        return note ? [{ held_back: note }] : [];
       });
       if (batch.length > 0) yield batch;
     }
@@ -2098,20 +2122,22 @@ export class SqliteAdapter implements IStorageAdapter {
     if (!drained) complete = false;
 
     // The snippets came with the page (search-match.ts builds them where it chose it); only the rows are read here.
-    const byId = new Map<string, Trace>();
-    if (pageIds.length > 0) {
-      const rows = this.db
-        .prepare(`SELECT * FROM traces WHERE tenant_id = ? AND trace_id IN (${pageIds.map(() => '?').join(', ')})`)
-        .all(tenantId, ...pageIds) as Array<Record<string, unknown>>;
-      for (const row of rows) byId.set(row.trace_id as string, this.rowToTrace(row));
-    }
+    const rows =
+      pageIds.length > 0
+        ? (this.db
+            .prepare(`SELECT * FROM traces WHERE tenant_id = ? AND trace_id IN (${pageIds.map(() => '?').join(', ')})`)
+            .all(tenantId, ...pageIds) as Array<Record<string, unknown>>)
+        : [];
+    const page = this.readTraceRows(rows);
     const traces = pageIds.flatMap((id, i) => {
-      const trace = byId.get(id);
+      const trace = page.traces.get(id);
       if (!trace) return [];
       const match = matches[i];
       return [match ? { ...trace, match } : trace];
     });
-    return { traces, total, limit: q.limit, offset: q.offset, search: info() };
+    // In page order, as the traces are.
+    const held = pageIds.flatMap((id) => page.heldBack.filter((h) => h.trace_id === id));
+    return { traces, total, limit: q.limit, offset: q.offset, search: info(), ...(held.length > 0 ? { held_back: held } : {}) };
   }
 
   async insertSpan(tenantId: TenantId, span: Span): Promise<void> {
@@ -2136,8 +2162,8 @@ export class SqliteAdapter implements IStorageAdapter {
         span.status_message ?? null,
         span.start_time,
         span.end_time ?? null,
-        span.attributes ? JSON.stringify(span.attributes) : null,
-        span.events ? JSON.stringify(span.events) : null,
+        span.attributes ? writeStoredJson(span.attributes, span.trace_id) : null,
+        span.events ? writeStoredJson(span.events, span.trace_id) : null,
       );
       this.streamCjkQueued(span.trace_id);
     })();
@@ -4181,21 +4207,42 @@ export class SqliteAdapter implements IStorageAdapter {
     return rows.map((row) => row.value);
   }
 
+  /**
+   * Rows read back as traces, by id, and a note for each row that holds a
+   * value nested too deep to read back (stored-depth.ts): a list leaves
+   * such a trace out and says so, and answers every other one.
+   */
+  private readTraceRows(rows: ReadonlyArray<Record<string, unknown>>): { traces: Map<string, Trace>; heldBack: HeldBackTrace[] } {
+    const traces = new Map<string, Trace>();
+    const held: HeldBackTrace[] = [];
+    for (const row of rows) {
+      try {
+        traces.set(row.trace_id as string, this.rowToTrace(row));
+      } catch (err) {
+        if (!(err instanceof StoredValueTooDeepError)) throw err;
+        held.push(heldBack(row, err));
+      }
+    }
+    return { traces, heldBack: held };
+  }
+
+  /** A stored row as a trace. Its JSON columns are read through the store's reader, which refuses a value nested deeper than the store reads back (StoredValueTooDeepError, stored-depth.ts). */
   private rowToTrace(row: Record<string, unknown>): Trace {
+    const json = (column: unknown): unknown => (column ? readStoredJson(column as string, row.trace_id as string) : undefined);
     return {
       trace_id: row.trace_id as string,
       agent_name: row.agent_name as string,
       framework: row.framework as string | undefined,
       input: row.input as string | undefined,
       output: row.output as string | undefined,
-      tool_calls: row.tool_calls ? JSON.parse(row.tool_calls as string) : undefined,
+      tool_calls: json(row.tool_calls) as Trace['tool_calls'],
       latency_ms: row.latency_ms as number | undefined,
-      token_usage: row.token_usage ? JSON.parse(row.token_usage as string) : undefined,
+      token_usage: json(row.token_usage) as Trace['token_usage'],
       cost_usd: row.cost_usd as number | undefined,
-      metadata: row.metadata ? JSON.parse(row.metadata as string) : undefined,
+      metadata: json(row.metadata) as Trace['metadata'],
       timestamp: row.timestamp as string,
       created_at: row.created_at as string,
-      tools: row.tools ? JSON.parse(row.tools as string) : undefined,
+      tools: json(row.tools) as Trace['tools'],
       run_id: (row.run_id as string | null) ?? undefined,
       case_key: (row.case_key as string | null) ?? undefined,
       ...(row.session_id != null ? { session_id: row.session_id as string } : {}),
@@ -4206,12 +4253,14 @@ export class SqliteAdapter implements IStorageAdapter {
        * rather than rewritten at upgrade (016 says why).
        */
       ...(row.cost_source != null ? { cost_source: row.cost_source as Trace['cost_source'] } : row.cost_usd != null ? { cost_source: 'reported' as const } : {}),
-      ...(row.cost_estimate != null ? { cost_estimate: JSON.parse(row.cost_estimate as string) as Trace['cost_estimate'] } : {}),
-      ...(row.capture != null ? { capture: JSON.parse(row.capture as string) as TraceCapture } : {}),
+      ...(row.cost_estimate != null ? { cost_estimate: readStoredJson(row.cost_estimate as string, row.trace_id as string) as Trace['cost_estimate'] } : {}),
+      ...(row.capture != null ? { capture: readStoredJson(row.capture as string, row.trace_id as string) as TraceCapture } : {}),
     };
   }
 
+  /** A stored span row as a span, its JSON columns read as rowToTrace reads a trace's. */
   private rowToSpan(row: Record<string, unknown>): Span {
+    const json = (column: unknown): unknown => (column ? readStoredJson(column as string, row.trace_id as string) : undefined);
     return {
       span_id: row.span_id as string,
       trace_id: row.trace_id as string,
@@ -4222,8 +4271,8 @@ export class SqliteAdapter implements IStorageAdapter {
       status_message: row.status_message as string | undefined,
       start_time: row.start_time as string,
       end_time: row.end_time as string | undefined,
-      attributes: row.attributes ? JSON.parse(row.attributes as string) : undefined,
-      events: row.events ? JSON.parse(row.events as string) : undefined,
+      attributes: json(row.attributes) as Span['attributes'],
+      events: json(row.events) as Span['events'],
     };
   }
 

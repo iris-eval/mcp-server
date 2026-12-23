@@ -28,9 +28,16 @@
  * the export, and the spans and evaluations travel with their trace
  * instead of in files that must be joined back. An evaluation record is
  * exactly an item of GET /api/v1/evaluations.
+ *
+ * A trace that holds a value nested too deep to read back
+ * (src/storage/stored-depth.ts) is not written; in its place the JSON Lines
+ * export has one line, `{"held_back": {trace_id, agent_name, timestamp,
+ * reason}}`, and the CSV a row with its trace_id, timestamp and agent_name
+ * and the reason in the metadata column. Every other trace is written as
+ * usual, and the export goes on.
  */
 import type { EvalResult } from '../types/eval.js';
-import type { TraceRecord } from '../types/query.js';
+import type { HeldBackTrace, TraceExportRow, TraceRecord } from '../types/query.js';
 import { eachOnce, verdictOfRecord } from '../eval/of-record.js';
 
 export const EXPORT_FORMATS = ['csv', 'jsonl'] as const;
@@ -157,13 +164,26 @@ function csvEncoder<T>(columns: ReadonlyArray<Column<T>>): ExportEncoder<T> {
   };
 }
 
+/** The cells of the CSV row in the place of a trace held back: which trace, and why, under metadata. */
+const HELD_BACK_CELLS: Readonly<Partial<Record<string, (h: HeldBackTrace) => Cell>>> = {
+  trace_id: (h) => h.trace_id,
+  timestamp: (h) => h.timestamp,
+  agent_name: (h) => h.agent_name,
+  metadata: (h) => h.reason,
+};
+
 function jsonlEncoder<T>(): ExportEncoder<T> {
   // JSON.stringify escapes every control character, LF and CR included, so a record is always one line.
   return { header: '', batch: (rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join('') };
 }
 
-export function traceEncoder(format: ExportFormat): ExportEncoder<TraceRecord> {
-  return format === 'csv' ? csvEncoder(TRACE_COLUMNS) : jsonlEncoder();
+export function traceEncoder(format: ExportFormat): ExportEncoder<TraceExportRow> {
+  if (format !== 'csv') return jsonlEncoder();
+  const csv = csvEncoder(TRACE_COLUMNS);
+  return {
+    header: csv.header,
+    batch: (rows) => rows.map((row) => ('held_back' in row ? csvRow(TRACE_COLUMNS.map((c) => HELD_BACK_CELLS[c.name]?.(row.held_back))) : csv.batch([row]))).join(''),
+  };
 }
 
 export function evalEncoder(format: ExportFormat): ExportEncoder<EvalResult> {

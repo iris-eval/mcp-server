@@ -134,7 +134,7 @@ describe.each(DRIVERS)('the search index queue on %s', (driver) => {
     await s.insertTraces(LOCAL_TENANT, [trace('x1', 'exported refund', 1), trace('x2', 'another refund', 2)]);
     expect(state(s).queued).toEqual(['x1', 'x2']);
     const exported: string[] = [];
-    for await (const batch of s.exportTraces(LOCAL_TENANT, { search: 'refund', sort_by: 'timestamp', sort_order: 'asc' })) exported.push(...batch.map((r) => r.trace.trace_id));
+    for await (const batch of s.exportTraces(LOCAL_TENANT, { search: 'refund', sort_by: 'timestamp', sort_order: 'asc' })) exported.push(...batch.map((r) => ('trace' in r ? r.trace.trace_id : r.held_back.trace_id)));
     expect(exported).toEqual(['x1', 'x2']);
     integrity(s);
   });

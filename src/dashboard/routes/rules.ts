@@ -19,6 +19,8 @@ import { costContextOf } from '../../eval/cost-basis.js';
 import { withoutNulls } from '../../eval/without-nulls.js';
 import { validationErrorBody } from '../../utils/validation-errors.js';
 import { nestsDeeperThanEvaluated } from '../../utils/element-count.js';
+import { StoredValueTooDeepError } from '../../storage/stored-depth.js';
+import type { Span } from '../../types/trace.js';
 
 const SeveritySchema = z.enum(['low', 'medium', 'high', 'critical']);
 const EvalTypeSchema = z.enum(['completeness', 'relevance', 'safety', 'cost', 'custom']);
@@ -404,6 +406,15 @@ async function previewRule(
   const regexBudget = { breaches: 0 };
   const readsCalls = (rule.needs ?? []).includes('tool_calls');
 
+  /*
+   * A trace that holds a value nested too deep for the store to read back
+   * is left out of the page and named in held_back (storage/stored-depth.ts):
+   * it is counted as one the rule would not judge, as one nested deeper than
+   * an evaluation reads is below.
+   */
+  const heldBack = traceResult.held_back?.length ?? 0;
+  wouldSkip += heldBack;
+
   for (const trace of traceResult.traces) {
     // The store reads an output a trace was logged without back as null (without-nulls.ts).
     if (trace.output === undefined || trace.output === null) {
@@ -411,7 +422,15 @@ async function previewRule(
       continue;
     }
     // A trace that arrived over OTLP stores its calls as TOOL spans and no tool_calls, and a page of traces does not carry spans: one indexed read for such a trace, and only for a rule that reads the calls.
-    const spans = readsCalls && (trace.tool_calls === undefined || trace.tool_calls.length === 0) ? (trace.spans ?? (await storage.getSpansByTraceId(tenantId, trace.trace_id))) : trace.spans;
+    let spans: Span[] | undefined;
+    try {
+      spans = readsCalls && (trace.tool_calls === undefined || trace.tool_calls.length === 0) ? (trace.spans ?? (await storage.getSpansByTraceId(tenantId, trace.trace_id))) : trace.spans;
+    } catch (err) {
+      // Its spans nested too deep to read back: not judged, as above.
+      if (!(err instanceof StoredValueTooDeepError)) throw err;
+      wouldSkip++;
+      continue;
+    }
     // Read as the engine reads a call: a field the trace was logged without, which the store gives back as null, is not sent.
     const context = withoutNulls({
       output: trace.output,
@@ -462,7 +481,7 @@ async function previewRule(
   }
 
   return {
-    tracesEvaluated: traceResult.traces.length,
+    tracesEvaluated: traceResult.traces.length + heldBack,
     tracesInWindow: traceResult.total,
     wouldFail,
     wouldPass,

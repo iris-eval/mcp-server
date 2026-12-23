@@ -24,6 +24,7 @@ import { searchOf } from '../tools/get-traces.js';
 import { evalEncoder, traceEncoder } from '../export/format.js';
 import { writeExport } from '../export/stream.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
+import type { TraceExportRow } from '../types/query.js';
 import { COMMAND } from '../identity.js';
 
 /** The filter flags of each kind: the export endpoint's query parameters, hyphenated. */
@@ -117,6 +118,14 @@ export async function runExport(argv: string[], io: ExportCliIo): Promise<number
   });
 
   let written = 0;
+  // A trace nested too deeply to read back is written as a note in its place (format.ts), and counted apart from the traces written.
+  let heldBack = 0;
+  const countingHeldBack = async function* (batches: AsyncIterable<TraceExportRow[]>): AsyncGenerator<TraceExportRow[]> {
+    for await (const batch of batches) {
+      heldBack += batch.filter((row) => 'held_back' in row).length;
+      yield batch;
+    }
+  };
   let failure: unknown;
   try {
     if (kind === 'traces') {
@@ -128,7 +137,7 @@ export async function runExport(argv: string[], io: ExportCliIo): Promise<number
         ...(q.sort_by !== undefined ? { sort_by: q.sort_by } : {}),
         sort_order: q.sort_order,
       });
-      written = await writeExport(out, traceEncoder(q.format), batches, () => closed);
+      written = await writeExport(out, traceEncoder(q.format), countingHeldBack(batches), () => closed);
     } else {
       const q = checked.data as z.infer<typeof evalExportQuerySchema>;
       const batches = storage.exportEvalResults(LOCAL_TENANT, { eval_type: q.eval_type, passed: q.passed, since: q.since, until: q.until });
@@ -140,18 +149,20 @@ export async function runExport(argv: string[], io: ExportCliIo): Promise<number
     await storage.close();
   }
 
+  const count = written - heldBack;
   if (typeof values.out === 'string') {
     await new Promise<void>((resolve) => out.end(resolve));
     if (failure !== undefined || closed) {
       rmSync(values.out, { force: true });
-      io.stderr.write(`${COMMAND} export: failed after ${written} ${kind}; ${values.out} was deleted. ${failure instanceof Error ? failure.message : ''}\n`);
+      io.stderr.write(`${COMMAND} export: failed after ${count} ${kind}; ${values.out} was deleted. ${failure instanceof Error ? failure.message : ''}\n`);
       return 1;
     }
-    io.stderr.write(`${COMMAND} export: ${written} ${kind} written to ${values.out}\n`);
+    const held = heldBack > 0 ? `, and a note in the place of ${heldBack} held back, nested too deeply to read back` : '';
+    io.stderr.write(`${COMMAND} export: ${count} ${kind} written to ${values.out}${held}\n`);
     return 0;
   }
   if (failure !== undefined) {
-    io.stderr.write(`${COMMAND} export: failed after ${written} ${kind}: ${failure instanceof Error ? failure.message : String(failure)}\n`);
+    io.stderr.write(`${COMMAND} export: failed after ${count} ${kind}: ${failure instanceof Error ? failure.message : String(failure)}\n`);
     return 1;
   }
   return 0;

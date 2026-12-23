@@ -122,7 +122,7 @@ describe('the upgrade after the start', () => {
       gate.wait(),
       // An export is a stream: it waits before its first batch, and is still a stream.
       (async () => {
-        for await (const batch of gate.storage.exportTraces(LOCAL_TENANT, {})) exported.push(...batch.map((r) => r.trace.trace_id));
+        for await (const batch of gate.storage.exportTraces(LOCAL_TENANT, {})) exported.push(...batch.map((r) => ('trace' in r ? r.trace.trace_id : r.held_back.trace_id)));
       })(),
     ]);
     expect(trace?.output).toBe('walrus tusks');
