@@ -103,7 +103,8 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
 // clock until it moves three times, or for 250 ms, and the smallest move.
 // A worker started after one that measured it is given it. In the ready
 // cell: slot 1 the step in microseconds, slot 2 how long the spin took in
-// microseconds, slot 3 how many moves it saw (0: the clock did not move).
+// microseconds, slot 3 how many moves it saw (0: the clock did not move),
+// and from slot 4 each move in microseconds.
 const ready = new Int32Array(workerData.ready);
 if (workerData.stepUs > 0) {
   Atomics.store(ready, 1, workerData.stepUs);
@@ -116,6 +117,7 @@ if (workerData.stepUs > 0) {
     const now = cpuUs();
     if (now !== last) {
       if (moves === 0 || now - last < smallest) smallest = now - last;
+      Atomics.store(ready, 4 + moves, now - last);
       moves += 1;
       last = now;
     }
@@ -173,7 +175,7 @@ let heldMs = 0;
  * 1 ms. Undefined until a worker has measured it, and where the clock did
  * not move in the spin, so the next worker measures it again.
  */
-let measured: { stepMs: number; tookMs: number; moves: number } | undefined;
+let measured: { stepMs: number; tookMs: number; movesMs: number[] } | undefined;
 
 /** Test hook: the clock a match's CPU time is read on (__setSandboxCpuClockForTests); a step of undefined is the one measured. */
 let clock: { stepMs: number | undefined; chargedMs: number | (() => number) } = { stepMs: undefined, chargedMs: 0 };
@@ -189,7 +191,7 @@ function getWorker(waits: StartWaits): Worker | undefined {
      * call paid spawn again — every ordinary pattern got rejected in a
      * spawn-kill loop. Boot happens once, outside any match budget.
      */
-    const ready = new SharedArrayBuffer(16);
+    const ready = new SharedArrayBuffer(32);
     const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000) } });
     // A crashed worker must not poison every later call: drop the handle so
     // the next call respawns. 'exit' also fires after our own terminate().
@@ -210,7 +212,7 @@ function getWorker(waits: StartWaits): Worker | undefined {
     }
     const cell = new Int32Array(ready);
     const moves = Atomics.load(cell, 3);
-    if (measured === undefined && moves > 0) measured = { stepMs: Atomics.load(cell, 1) / 1000, tookMs: Atomics.load(cell, 2) / 1000, moves };
+    if (measured === undefined && moves > 0) measured = { stepMs: Atomics.load(cell, 1) / 1000, tookMs: Atomics.load(cell, 2) / 1000, movesMs: Array.from({ length: moves }, (_, i) => Atomics.load(cell, 4 + i) / 1000) };
     worker = spawned;
   }
   return worker;
@@ -333,8 +335,8 @@ export function cpuClockStepMs(): number {
   return clock.stepMs ?? measured?.stepMs ?? 0;
 }
 
-/** The step of this process's CPU clock as the sandbox's first worker measured it, how long that took, and how many moves it saw; undefined until then. */
-export function cpuClockStep(): { stepMs: number; tookMs: number; moves: number } | undefined {
+/** The step of this process's CPU clock as the sandbox's first worker measured it, how long that took, and the moves it saw; undefined until then. */
+export function cpuClockStep(): { stepMs: number; tookMs: number; movesMs: number[] } | undefined {
   return measured;
 }
 
