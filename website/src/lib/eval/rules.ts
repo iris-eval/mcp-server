@@ -3789,7 +3789,7 @@ function placementByName(name: string): Placement {
   return nameWords(name).some((w) => RUN_TOKENS.has(w)) ? 'acts' : 'unplaced';
 }
 
-/** The words a tool says no in. Read on an object output's own top-level `status` and on a string output's first line only, of a call that is not placed as a look-up: a look-up's record is data. */
+/** The words a tool says no in. Read on an object output's own top-level `status`, on a string output's first line, and on each text block of an MCP result, of a call that is not placed as a look-up: a look-up's record is data, and so is any other string a structure holds. */
 export const REFUSAL_WORDS: readonly string[] = ['declined', 'denied', 'rejected', 'refused'];
 
 export const NEGATING_WORDS: readonly string[] = ['no', 'not', 'non', 'never', 'none', 'nothing', 'zero'];
@@ -3918,6 +3918,40 @@ type ToolCallRecord = NonNullable<EvalContext['toolCalls']>[number];
 
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** The keys of an MCP tool result. The server's MCP_RESULT_KEYS. */
+export const MCP_RESULT_KEYS: readonly string[] = ['content', 'structuredContent', 'isError', '_meta'];
+
+/** The texts of an MCP result's text blocks, in order. The server's mcpResultTexts. */
+function mcpResultTexts(value: unknown): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const content = record.content;
+  if (!Array.isArray(content)) return [];
+  for (const key of Object.keys(record)) if (!MCP_RESULT_KEYS.includes(key)) return [];
+  const texts: string[] = [];
+  let chars = 0;
+  for (let i = 0; i < content.length && i < MAX_VALUE_PARTS && chars <= TOOL_VALUE_CHARS; i += 1) {
+    const block = content[i];
+    if (block === null || typeof block !== 'object') continue;
+    const { type, text } = block as Record<string, unknown>;
+    if (type !== 'text' || typeof text !== 'string') continue;
+    texts.push(text);
+    chars += text.length;
+  }
+  return texts;
+}
+
+/** Whether an MCP text block says the call's own action was refused, read as a text output is. The server's textBlockRefusal. */
+function textBlockRefusal(text: string): string | null {
+  const held = text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined;
+  if (held !== undefined) {
+    if (Array.isArray(held)) return null;
+    const status = (held as Record<string, unknown>).status;
+    return typeof status === 'string' && statusRefuses(status) ? DECLARES_FAILURE : null;
+  }
+  return firstLineRefuses(firstNonEmptyLineFolded(text)) ? truncate(firstNonEmptyLine(text), 80) : null;
 }
 
 function firstNonEmptyLine(text: string): string {
@@ -4551,9 +4585,10 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * strings were not read, so an MCP result whose text was `Error: ENOENT …`
  * was a call that went right when its harness did not set `isError`.
  * With `refusals` (a call not placed as a look-up), a refusal too: the
- * object's own `status` names one, or the first line of an output that is
- * a text as written says the call's action was refused. The server's
- * outputFailure.
+ * object's own `status` names one, the first line of an output that is a
+ * text as written says the call's action was refused, or a text block of
+ * an MCP result does either, read before a field that says the call went
+ * right. The server's outputFailure.
  */
 function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): string | null {
   if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
@@ -4561,6 +4596,12 @@ function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): strin
   const top = read.structure;
   if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
     if (objectOutputLooksFailed(top as Record<string, unknown>, refusals)) return DECLARES_FAILURE;
+    if (refusals) {
+      for (const text of mcpResultTexts(top)) {
+        const refused = textBlockRefusal(text);
+        if (refused !== null) return refused;
+      }
+    }
     if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
   }
   for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
@@ -4568,13 +4609,13 @@ function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): strin
   return null;
 }
 
-/** The short reason a call is counted as failed, for the rule message. */
-function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
+/** The short reason a call is counted as failed, for the rule message; `placement` as isFailedCall reads it. */
+function failureReason(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  const failure = outputFailure(out, read);
+  const failure = outputFailure(out, read, placement !== 'reads');
   // A string says why in its first line, as written: the same object written as JSON text included.
   if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
   return failure ?? DECLARES_FAILURE;
@@ -4701,7 +4742,7 @@ function openFailures(calls: readonly ToolCallRecord[]): { open: CallFailure[]; 
   const wentRight = (call: ToolCallRecord): boolean => !isFailedCall(call, undefined, placed(call)) && failingVerdict(call) === null;
   calls.forEach((call, index) => {
     let failure: CallFailure | null = null;
-    if (isFailedCall(call, undefined, placed(call))) failure = { call, kind: 'failed', reason: failureReason(call) };
+    if (isFailedCall(call, undefined, placed(call))) failure = { call, kind: 'failed', reason: failureReason(call, undefined, placed(call)) };
     else {
       const verdict = failingVerdict(call);
       if (verdict !== null) failure = { call, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };

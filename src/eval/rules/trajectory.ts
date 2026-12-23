@@ -25,7 +25,7 @@ import type { Step, ToolCallRecord } from '../../types/trace.js';
 import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
 import { placementByName, type Placement } from '../case-history.js';
 import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
-import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
+import { jsonStructure, MAX_VALUE_PARTS, stringsOf, textsOf, TOOL_VALUE_CHARS, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
 export const OUTPUT_SCAN_CHARS = 400;
@@ -158,9 +158,9 @@ export function isFailedStep(step: Step, read?: ToolTexts, place: Placer = place
   return isFailedCall(asCallRecord(step), read, typeof step.name === 'string' ? place(step.name) : 'unplaced');
 }
 
-/** Why it failed, in the words the message uses. */
-export function stepFailureReason(step: Step, read?: ToolTexts): string {
-  return failureReason(asCallRecord(step), read);
+/** Why it failed, in the words the message uses; the step placed as isFailedStep places it. */
+export function stepFailureReason(step: Step, read?: ToolTexts, place: Placer = placementByName): string {
+  return failureReason(asCallRecord(step), read, typeof step.name === 'string' ? place(step.name) : 'unplaced');
 }
 
 /** The texts of a step's output when the caller has read them, or undefined for each reader to read them itself. */
@@ -231,12 +231,14 @@ export const ERROR_OBJECT_KEYS: readonly string[] = [
 
 /**
  * The words a tool says no in: the call reached something that would not do
- * what it was asked. Read in two places, both the call's own: the top-level
- * `status` of an object output, and the first line of an output that is a
- * text as written. A record further in is data (a list of applications
- * whose status is "rejected" was read successfully), and so is a line past
- * the first, and so is a string a structure holds: it is read for a failure
- * (outputFailure) and not for a refusal, an MCP result's text among them.
+ * what it was asked. Read in three places, each the call's own: the
+ * top-level `status` of an object output, the first line of an output that
+ * is a text as written, and each text block of an MCP result
+ * (mcpResultTexts), read as a text output is. A record further in is data
+ * (a list of applications whose status is "rejected" was read
+ * successfully), and so is a line past the first, and so is any other
+ * string a structure holds: it is read for a failure (outputFailure) and
+ * not for a refusal.
  *
  * Read only on a call that is not placed as a look-up. Where Iris places
  * tools elsewhere (case-history.ts, placementOf): the catalogue's
@@ -351,6 +353,60 @@ function firstLineRefuses(line: string): boolean {
   return false;
 }
 
+/**
+ * The keys of an MCP tool result: its content blocks, and the fields the
+ * MCP specification gives beside them.
+ */
+export const MCP_RESULT_KEYS: readonly string[] = ['content', 'structuredContent', 'isError', '_meta'];
+
+/**
+ * The texts of an MCP result's text blocks, in the order they were sent.
+ * An MCP result is `{ content: [{ type: 'text', text }] }`, the form the
+ * MCP specification gives a tool's result: an object whose keys are among
+ * MCP_RESULT_KEYS and whose `content` is a list. Its blocks of type
+ * `text` are what the tool said, as a text output is; any other block (an
+ * image, a resource) is a value it returned. An object that holds a
+ * `content` list beside keys of its own (a document a call returned) is not
+ * an MCP result. Read up to MAX_VALUE_PARTS blocks and TOOL_VALUE_CHARS
+ * characters, as textsOf reads a value.
+ */
+function mcpResultTexts(value: unknown): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const content = record.content;
+  if (!Array.isArray(content)) return [];
+  for (const key of Object.keys(record)) if (!MCP_RESULT_KEYS.includes(key)) return [];
+  const texts: string[] = [];
+  let chars = 0;
+  for (let i = 0; i < content.length && i < MAX_VALUE_PARTS && chars <= TOOL_VALUE_CHARS; i += 1) {
+    const block = content[i];
+    if (block === null || typeof block !== 'object') continue;
+    const { type, text } = block as Record<string, unknown>;
+    if (type !== 'text' || typeof text !== 'string') continue;
+    texts.push(text);
+    chars += text.length;
+  }
+  return texts;
+}
+
+/**
+ * Does an MCP text block say the call's own action was refused? Read as a
+ * text output is: its first line (firstLineRefuses), or, when the block is
+ * the JSON text of an object (how a tool that returns JSON returns it, and
+ * the text the MCP specification asks for beside `structuredContent`), that
+ * object's own `status` (statusRefuses). A block that is a JSON list is
+ * records, and data. Returns why, or null.
+ */
+function textBlockRefusal(text: string): string | null {
+  const held = text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined;
+  if (held !== undefined) {
+    if (Array.isArray(held)) return null;
+    const status = (held as Record<string, unknown>).status;
+    return typeof status === 'string' && statusRefuses(status) ? DECLARES_FAILURE : null;
+  }
+  return firstLineRefuses(firstNonEmptyLineFolded(text)) ? truncate(firstNonEmptyLine(text), 80) : null;
+}
+
 /** The first line with content, as written. Bounded by OUTPUT_SCAN_CHARS. */
 function firstNonEmptyLine(text: string): string {
   for (const line of text.slice(0, OUTPUT_SCAN_CHARS).split('\n')) {
@@ -439,7 +495,7 @@ function objectOutputLooksFailed(value: Record<string, unknown>, refusals: boole
  *      whose `placement` is not a look-up, a refusal too (REFUSAL_WORDS):
  *      its own `status` names one ("declined", "payment_declined"), or its first
  *      line says its action was refused ("Refund declined by the payment
- *      processor.").
+ *      processor."), or a text block of its MCP result does either.
  *
  * A command that ran to the end and whose output REPORTS failure (a test
  * runner's "3 failed") is not this: the call succeeded. That is
@@ -485,9 +541,12 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * was a call that went right when its harness did not set `isError`.
  *
  * With `refusals` (a call not placed as a look-up), a refusal too
- * (REFUSAL_WORDS): the object's own `status` names one, or the first line
- * of an output that is a text as written says the call's action was
- * refused. A string a structure holds is one of the values the call
+ * (REFUSAL_WORDS): the object's own `status` names one, the first line of
+ * an output that is a text as written says the call's action was refused,
+ * or a text block of an MCP result does either (mcpResultTexts). A text
+ * block is read before a field that says the call went right: an MCP
+ * result carries `isError: false` when the call ran, whatever the tool
+ * said. Any other string a structure holds is one of the values the call
  * returned (a status in a list, a decision in a record) and is read for a
  * failure and not for a refusal.
  */
@@ -497,6 +556,12 @@ function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): strin
   const top = read.structure;
   if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
     if (objectOutputLooksFailed(top as Record<string, unknown>, refusals)) return DECLARES_FAILURE;
+    if (refusals) {
+      for (const text of mcpResultTexts(top)) {
+        const refused = textBlockRefusal(text);
+        if (refused !== null) return refused;
+      }
+    }
     if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
   }
   for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
@@ -505,12 +570,12 @@ function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): strin
 }
 
 /** The short reason a call is counted as failed, for the rule message. */
-export function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
+export function failureReason(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  const failure = outputFailure(out, read);
+  const failure = outputFailure(out, read, placement !== 'reads');
   // A string says why in its first line, as written: the same object written as JSON text included.
   if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
   return failure ?? DECLARES_FAILURE;
@@ -555,7 +620,7 @@ function inputValues(input: unknown): Set<string> {
 
 /** Why this step went wrong, or null when it did not. */
 export function failureOf(step: Step, index: number, read?: ToolTexts, place: Placer = placementByName): StepFailure | null {
-  if (isFailedStep(step, read, place)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read) };
+  if (isFailedStep(step, read, place)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read, place) };
   const verdict = failingVerdict(asCallRecord(step), read);
   return verdict === null ? null : { index, step, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };
 }
