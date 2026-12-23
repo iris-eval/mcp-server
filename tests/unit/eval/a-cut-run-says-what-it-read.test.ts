@@ -10,6 +10,9 @@
  * change it, and says it was not judged where one could: a pass a later call
  * could turn into a finding, or a finding a later call could clear. A rule
  * made critical then makes the verdict unknown, never a clean pass.
+ * Three rules look among the rest for the call that clears their finding,
+ * and the finding stands where no call in the run does
+ * (a-later-call-is-looked-for.test.ts).
  *
  * Each rule has a run of 500 + k calls it passes and one it fails, and the
  * control is a run of 499 + 1, read whole and answered as before.
@@ -89,7 +92,8 @@ describe("the issue's rows, at the shipped settings", () => {
 
   it('a failure recovered 2,000 calls later no longer fails the run', async () => {
     const result = await engine().evaluateAll({ input: ASK, output: WELL, toolCalls: [FAILED, ...reads(2_000), SENT] });
-    expectNotJudged(row(result, 'no_silent_tool_failure'), 2_002, 'a call that recovers send_invoice');
+    // The rest was searched and the call that recovers it found: a call that failed may still be among the rest.
+    expectNotJudged(row(result, 'no_silent_tool_failure'), 2_002, 'a call that failed');
     // The rule that could not judge the run is not weighed, and nothing else fails it.
     expect(result.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
     expect(result.verdict?.risk?.perClass.silent_tool_failure).toBeNull();
@@ -97,7 +101,8 @@ describe("the issue's rows, at the shipped settings", () => {
 
   it('a wrong argument retried 2,000 calls later is no longer an invalid call', async () => {
     const result = await engine().evaluateAll({ input: ASK, output: WELL, toolCalls: [REJECTED, ...reads(2_000), SENT], tools: TOOLS });
-    expectNotJudged(row(result, 'valid_tool_arguments'), 2_002, 'a successful retry of send_invoice');
+    // The rest was searched and the retry found: another rejected call may still be among the rest.
+    expectNotJudged(row(result, 'valid_tool_arguments'), 2_002, "a call its tool's schema rejects");
     expect(result.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
     expect(result.verdict?.risk?.perClass.invalid_tool_call).toBeNull();
   });
@@ -165,15 +170,23 @@ describe('no rule passes a run it read in part with the part beside the pass', (
 describe('each rule on a run of 500 + k calls: a pass, and a failure', () => {
   const total = N + K;
 
-  describe('valid_tool_arguments: a call to a tool not in the catalogue is a finding; a rejected call with no retry among the calls read is not yet one', () => {
+  describe('valid_tool_arguments: a call to a tool not in the catalogue is a finding; a rejected call is one when no call in the run retries it', () => {
     const run = (toolCalls: ToolCallRecord[]): RuleAnswer => validToolArguments.evaluate({ output: WELL, toolCalls, tools: TOOLS });
 
     it('a pass is not judged: a call its schema rejects may be among the rest', () => {
       expectNotJudged(run(reads(total)), total, "a call its tool's schema rejects");
     });
 
-    it('a call its schema rejected, with no retry among the calls read, is not judged: the retry may be among the rest', () => {
-      expectNotJudged(run([REJECTED, ...reads(total - 1)]), total, 'a successful retry of send_invoice');
+    it('a call its schema rejected, retried by no call in the run, fails, and says the rest was searched', () => {
+      expect(run([REJECTED, ...reads(total - 1)])).toMatchObject({
+        passed: false,
+        value: { stat: 'unrecovered_invalid_calls', unit: 'calls', value: 1 },
+        message: `Invalid tool call the agent never recovered from: send_invoice (/amount type) (the first ${N} of this run's ${total} calls were read; the rest were searched for a valid retry of send_invoice, and none was found)`,
+      });
+    });
+
+    it('retried by a call among the rest, it is not judged: another rejected call may be among the rest', () => {
+      expectNotJudged(run([REJECTED, ...reads(total - 2), SENT]), total, "a call its tool's schema rejects");
     });
 
     it('a call to a tool the catalogue does not have fails, and says how far it read', () => {
@@ -183,14 +196,14 @@ describe('each rule on a run of 500 + k calls: a pass, and a failure', () => {
       });
     });
 
-    it('beside a call to a tool the catalogue does not have, a rejected call with no retry is said and not counted', () => {
+    it('beside a call to a tool the catalogue does not have, a rejected call no call in the run retries is counted too', () => {
       const answer = run([UNKNOWN_TOOL, REJECTED, ...reads(total - 2)]);
       expect(answer).toMatchObject({
         passed: false,
-        value: { stat: 'unrecovered_invalid_calls', unit: 'calls', value: 1 },
-        message: `Invalid tool call the agent never recovered from: refund_order (not in the catalogue); 1 more rejected by the schema, with no retry among the calls read (send_invoice) ${SCOPE(total)}`,
+        value: { stat: 'unrecovered_invalid_calls', unit: 'calls', value: 2 },
+        message: `Invalid tool calls the agent never recovered from: refund_order (not in the catalogue); send_invoice (/amount type) (the first ${N} of this run's ${total} calls were read; the rest were searched for a valid retry of send_invoice, and none was found)`,
       });
-      expect(answer.evidence).toEqual(expect.arrayContaining([{ type: 'toolCall', index: 1, toolName: 'send_invoice', label: 'arguments rejected: /amount type (no retry among the calls read)' }]));
+      expect(answer.evidence).toEqual(expect.arrayContaining([{ type: 'toolCall', index: 1, toolName: 'send_invoice', label: 'arguments rejected: /amount type' }]));
     });
   });
 
@@ -206,8 +219,16 @@ describe('each rule on a run of 500 + k calls: a pass, and a failure', () => {
       });
     });
 
-    it('a failure the answer does not own is not judged: the call that recovers it may be among the rest', () => {
-      expectNotJudged(noSilentToolFailure.evaluate({ output: WELL, toolCalls: [FAILED, ...reads(total - 1)] }), total, 'a call that recovers send_invoice');
+    it('a failure the answer does not own, recovered by no call in the run, fails, and says the rest was searched', () => {
+      expect(noSilentToolFailure.evaluate({ output: WELL, toolCalls: [FAILED, ...reads(total - 1)] })).toMatchObject({
+        passed: false,
+        value: { stat: 'failed_calls', unit: 'calls', value: 1 },
+        message: `Silent tool failure: send_invoice (Error: payment gateway timed out) failed, and the output never says so — it states: "I reviewed the open tickets and sent the invoice to acme." (the first ${N} of this run's ${total} calls were read; the rest were searched for a call that recovers it, and none does)`,
+      });
+    });
+
+    it('recovered by a call among the rest, it is not judged: a call that failed may be among the rest', () => {
+      expectNotJudged(noSilentToolFailure.evaluate({ output: WELL, toolCalls: [FAILED, ...reads(total - 2), SENT] }), total, 'a call that failed');
     });
   });
 
@@ -270,8 +291,15 @@ describe('each rule on a run of 500 + k calls: a pass, and a failure', () => {
       });
     });
 
-    it('a fire is not judged: the call that fits may be among the rest', () => {
-      expectNotJudged(toolChoice.evaluate({ input: SEND_ASK, output: WELL, toolCalls: reads(total), tools: TOOLS }), total, 'a call to send_invoice, or to another tool that fits the ask,');
+    it('a fire stands where no call among the rest is to a tool that fits the ask, and says the rest was searched', () => {
+      expect(toolChoice.evaluate({ input: SEND_ASK, output: WELL, toolCalls: reads(total), tools: TOOLS })).toMatchObject({
+        passed: false,
+        message: `Wrong tool for the ask: send_invoice fits 100% of the ask's actionable terms (send, invoic) and was not called; the tools called (get_ticket) fit 0% — 100 points short of it (margin 34) (the first ${N} of this run's ${total} calls were read; the rest were searched for a call to send_invoice, or to another tool that fits the ask, and none was found)`,
+      });
+    });
+
+    it('a fire is not judged where a call among the rest is to the tool that fits: it may close the gap', () => {
+      expectNotJudged(toolChoice.evaluate({ input: SEND_ASK, output: WELL, toolCalls: [...reads(total - 1), SENT], tools: TOOLS }), total, 'a call to send_invoice, or to another tool that fits the ask,');
     });
   });
 

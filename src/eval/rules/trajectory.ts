@@ -22,9 +22,9 @@
 
 import type { EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
-import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
+import { searchPastTheRead, stepStatsOf, stepsOf, trajectoryAbsence, type SearchEnd } from '../steps.js';
 import { placementByName, type Placement } from '../case-history.js';
-import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
+import { exitCodeStated, failingVerdict, passingVerdict, ranACommand } from './command-output.js';
 import { jsonStructure, MAX_VALUE_PARTS, stringsOf, textsOf, TOOL_VALUE_CHARS, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
@@ -825,6 +825,94 @@ export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = re
     (went ? recovered : open).push(failure);
   }
   return { open, recovered };
+}
+
+/**
+ * The failures still open among the calls read, looked for among the calls
+ * past them (#1013).
+ *
+ * On a run longer than the calls read, a failure open among them may be
+ * recovered by a call among the rest. This asks the rest that one question,
+ * by recoveredBy's definition: a later call that went right, to the same
+ * tool on the same target, or carrying everything the failed call was given,
+ * or, for a command's failing verdict, a later command that went right and
+ * reports a passing one. So a call is made into a step only when it carries
+ * the name of a tool with a failure still open, or when a command's failing
+ * verdict is open; and its output is read, to tell whether it went right,
+ * only when it is about what a failure of its tool was about, or runs a
+ * command while a command's failing verdict is open (a passing verdict is
+ * read from a command alone, command-output.ts).
+ *
+ * `end`: 'found' when every failure was recovered; 'ended' when the record
+ * ended, and no call in the run recovers the failures left in `open`;
+ * 'bound' when the search stopped at its bound (steps.ts,
+ * searchPastTheRead), and the calls it did not reach may recover those.
+ */
+export function recoveredPastTheRead(
+  context: Pick<EvalContext, 'toolCalls' | 'spans'>,
+  failures: readonly StepFailure[],
+  place: Placer = placementByName,
+): { end: SearchEnd; open: StepFailure[]; recovered: StepFailure[] } {
+  type Wanted = { failure: StepFailure; target: string | null; given: string[] };
+  /** By tool, its failures still open, each with what a later call has to be about: its target, or, with none, what it was given. */
+  const byName = new Map<string, Wanted[]>();
+  /** The open failures that are a command's failing verdict. */
+  let reported = 0;
+  const recovered = new Set<StepFailure>();
+  for (const failure of failures) {
+    const target = targetKey(failure.step);
+    const wanted = { failure, target, given: target === null ? [...inputValues(failure.step.input)] : [] };
+    const named = byName.get(failure.step.name);
+    if (named === undefined) byName.set(failure.step.name, [wanted]);
+    else named.push(wanted);
+    if (failure.kind === 'reported') reported += 1;
+  }
+  /** Takes the failures `recovers` holds out of the ones still open. */
+  const recover = (recovers: (wanted: Wanted) => boolean): void => {
+    for (const [name, named] of byName) {
+      const left = named.filter((wanted) => {
+        if (!recovers(wanted)) return true;
+        recovered.add(wanted.failure);
+        if (wanted.failure.kind === 'reported') reported -= 1;
+        return false;
+      });
+      if (left.length === 0) byName.delete(name);
+      else if (left.length < named.length) byName.set(name, left);
+    }
+  };
+  const end: SearchEnd =
+    byName.size === 0
+      ? 'found'
+      : searchPastTheRead(context, (call, read) => {
+          if (reported === 0 && !byName.has(call.name)) return false;
+          const step = call.step();
+          const record = asCallRecord(step);
+          // The failures of its tool this call is about: the same target, or everything a failure with none was given.
+          const about = new Set<Wanted>();
+          const named = byName.get(call.name);
+          if (named !== undefined) {
+            const target = targetKey(step);
+            let has: Set<string> | undefined;
+            for (const wanted of named) {
+              read.spend(wanted.target === null ? Math.max(1, wanted.given.length) : 1);
+              if (wanted.target !== null) {
+                if (target === wanted.target) about.add(wanted);
+                continue;
+              }
+              has ??= inputValues(step.input);
+              const carried = has;
+              if (wanted.given.every((value) => carried.has(value))) about.add(wanted);
+            }
+          }
+          const mayPass = reported > 0 && ranACommand(record);
+          if (about.size === 0 && !mayPass) return false;
+          const texts = read.output(step) ?? undefined;
+          if (isFailedStep(step, texts, place) || failingVerdict(record, texts) !== null) return false;
+          const passes = mayPass && passingVerdict(record, texts) !== null;
+          if (about.size > 0 || passes) recover((wanted) => about.has(wanted) || (passes && wanted.failure.kind === 'reported'));
+          return byName.size === 0;
+        });
+  return { end, open: failures.filter((failure) => !recovered.has(failure)), recovered: failures.filter((failure) => recovered.has(failure)) };
 }
 
 /** The position in an ascending list of the first entry greater than `value`. */

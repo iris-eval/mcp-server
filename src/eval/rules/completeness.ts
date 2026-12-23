@@ -5,12 +5,12 @@ import { countSentences } from '../text/sentences.js';
 import { withoutValueBreaks } from '../text/structured.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
-import { catalogueIndex, catalogueMatch } from '../catalogue.js';
+import { catalogueIndex, catalogueMatch, type CatalogueMatch } from '../catalogue.js';
 import { TimeAllowance } from '../deadline.js';
-import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck } from '../schema-validator.js';
+import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck, type CompiledSchema } from '../schema-validator.js';
 import { listNames } from '../case-history.js';
-import { stepReadsOf, stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
-import { notJudgedPastTheRead, skipWithoutTrajectory } from './trajectory.js';
+import { searchPastTheRead, stepReadsOf, stepScopeNote, stepStatsOf, stepsOf, type SearchEnd } from '../steps.js';
+import { notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory } from './trajectory.js';
 import { toolSequence } from './expected-trajectory.js';
 import { caseHistoryRules } from './case-history.js';
 import { saysSomething } from './says-something.js';
@@ -180,6 +180,90 @@ export const expectedCoverage: EvalRule = {
  */
 const NO_SCHEMA_DECLARED = 'no inputSchema in the catalogue';
 
+/** Calls past the read checked together: a retry early among them is found without writing out the arguments of every later call. */
+const RETRIES_CHECKED_TOGETHER = 64;
+
+/** A call among the calls read that its schema rejected, with no retry among them. */
+interface AwaitedRetry {
+  at: number;
+  name: string;
+  /** The catalogue's entry it was checked against, and whether the tool's own name led to it. */
+  entry: string;
+  byOwnName: boolean;
+  compiled: CompiledSchema;
+}
+
+/**
+ * The rejected calls among the calls read that a call past them settles
+ * (#1013). One is retried by a later call to the same tool whose arguments
+ * its schema accepts, as a retry among the calls read is. One reached by the
+ * tool's own name is left to be checked by nobody when a later call under
+ * another name leads to the same entry: on the run read whole, more than one
+ * called name would lead there, and none of their calls is checked.
+ *
+ * `end`: 'found' when every call was settled; 'ended' when the record ended,
+ * and no call in the run retries the calls not settled; 'bound' when the
+ * search stopped at its bound (steps.ts, searchPastTheRead) or the time for
+ * checking ran out, and a call not reached may retry those.
+ */
+function retriesPastTheRead(
+  context: EvalContext,
+  catalogue: ReadonlyMap<string, ToolDescriptor>,
+  awaited: readonly AwaitedRetry[],
+  time: TimeAllowance,
+): { end: SearchEnd; retried: Set<number>; shared: Set<number> } {
+  const retried = new Set<number>();
+  const shared = new Set<number>();
+  /** By name, the calls not settled yet. */
+  const byName = new Map<string, AwaitedRetry[]>();
+  for (const call of awaited) {
+    const named = byName.get(call.name);
+    if (named === undefined) byName.set(call.name, [call]);
+    else named.push(call);
+  }
+  /** The entry each name not settled leads to by the tool's own name: among the calls read it is the one name leading there, or its calls would not have been checked. */
+  const byOwnEntry = new Map(awaited.filter((call) => call.byOwnName).map((call) => [call.entry, call.name] as const));
+  const settle = (name: string, into: Set<number>): void => {
+    for (const call of byName.get(name) ?? []) into.add(call.at);
+    byName.delete(name);
+  };
+  const matchOf = new Map<string, CatalogueMatch | undefined>();
+  let waiting: Array<{ name: string; compiled: CompiledSchema; input: unknown }> = [];
+  let outOfTime = false;
+  const check = (): void => {
+    const batch = waiting.filter((call) => byName.has(call.name));
+    waiting = [];
+    if (batch.length === 0) return;
+    for (const [n, answer] of checkCalls(batch, time).entries()) {
+      if (answer.state === 'valid') settle(batch[n].name, retried);
+      else if (answer.state === 'unchecked' && answer.outOfTime === true) outOfTime = true;
+    }
+  };
+  let end: SearchEnd =
+    byName.size === 0
+      ? 'found'
+      : searchPastTheRead(context, (call, read) => {
+          if (!matchOf.has(call.name)) matchOf.set(call.name, catalogueMatch(catalogue, call.name));
+          const match = matchOf.get(call.name);
+          if (match === undefined) return false;
+          const ownName = byOwnEntry.get(match.tool.name);
+          if (ownName !== undefined && ownName !== call.name && byName.has(ownName)) settle(ownName, shared);
+          const named = byName.get(call.name);
+          if (named !== undefined) {
+            // The same name leads to the same entry (catalogueMatch reads the name alone), so a retry is checked against the schema the call was. Its arguments are read, to count toward the bound what checking them reads.
+            const step = call.step();
+            read.input(step);
+            waiting.push({ name: call.name, compiled: named[0].compiled, input: step.input });
+            if (waiting.length >= RETRIES_CHECKED_TOGETHER) check();
+          }
+          return outOfTime || byName.size === 0;
+        });
+  if (!outOfTime) check();
+  if (outOfTime) end = 'bound';
+  else if (byName.size === 0) end = 'found';
+  return { end, retried, shared };
+}
+
 export const validToolArguments: EvalRule = {
   name: 'valid_tool_arguments',
   description:
@@ -192,6 +276,7 @@ export const validToolArguments: EvalRule = {
   question: 'tool_use_correct',
   classes: ['invalid_tool_call'],
   // 2: a call named mcp__<server>__<tool> is matched to the catalogue by the tool's own name too (catalogue.ts, catalogueMatch).
+  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a pass is not judged, and a rejected call with no retry among them is looked for among the rest: a finding where no call in the run retries it, and not judged where one does or the search stops at its bound (#1013).
   version: 3,
   /*
    * Not critical. Recovery detection is a heuristic over tool NAMES — an
@@ -377,9 +462,31 @@ export const validToolArguments: EvalRule = {
     const run = stepStatsOf(context);
     const readInPart = run.kept < run.available;
     const mayBeRetried = (i: number): boolean => readInPart && checks[i].keyword !== 'not_in_catalogue';
-    const unrecovered = invalidIndexes.filter((i) => !recoveredLater(i) && !mayBeRetried(i));
-    const awaitingRetry = invalidIndexes.filter((i) => !recoveredLater(i) && mayBeRetried(i));
-    const recovered = invalidIndexes.filter((i) => recoveredLater(i));
+    let unrecovered = invalidIndexes.filter((i) => !recoveredLater(i) && !mayBeRetried(i));
+    let awaitingRetry = invalidIndexes.filter((i) => !recoveredLater(i) && mayBeRetried(i));
+    let recovered = invalidIndexes.filter((i) => recoveredLater(i));
+    /*
+     * The rest is searched for their retries. A call no call in the run
+     * retries is a finding, as it was in 0.24.0. One whose entry a later call
+     * under another name leads to is not one this rule would check on the run
+     * read whole, and one the search did not settle before its bound may be
+     * retried among the calls it did not reach: both are still said beside
+     * the answer.
+     */
+    let searchedFor: number[] = [];
+    if (awaitingRetry.length > 0) {
+      const compiledAt = new Map(compiledCalls.map(({ at, compiled }) => [at, compiled] as const));
+      const awaited = awaitingRetry.map((i) => ({ at: i, name: steps[i].name, entry: matches[i]!.tool.name, byOwnName: matches[i]!.by === 'own', compiled: compiledAt.get(i)! }));
+      const past = retriesPastTheRead(context, catalogue, awaited, time);
+      recovered = [...recovered, ...awaitingRetry.filter((i) => past.retried.has(i))].sort((a, b) => a - b);
+      const left = awaitingRetry.filter((i) => !past.retried.has(i));
+      if (past.end === 'bound') awaitingRetry = left;
+      else {
+        searchedFor = left.filter((i) => !past.shared.has(i));
+        unrecovered = [...unrecovered, ...searchedFor].sort((a, b) => a - b);
+        awaitingRetry = left.filter((i) => past.shared.has(i));
+      }
+    }
 
     const evidence: Evidence[] = [
       { type: 'count', stat: 'unrecovered_invalid_calls', unit: 'calls', value: unrecovered.length, threshold: 0, thresholdSource: 'rule' },
@@ -441,13 +548,15 @@ export const validToolArguments: EvalRule = {
       .join('; ');
     const awaitingNote =
       awaitingRetry.length > 0 ? `; ${awaitingRetry.length} more rejected by the schema, with no retry among the calls read (${awaitingNames()})` : '';
+    const searchedNote =
+      searchedFor.length > 0 ? readInPartNote(context, `the rest were searched for a valid retry of ${listNames([...new Set(searchedFor.map((i) => steps[i].name))])}, and none was found`) : '';
     return {
       ruleName: 'valid_tool_arguments',
       passed: false,
       score: Math.max(0, 1 - unrecovered.length / Math.max(1, steps.length)),
       value,
       evidence,
-      message: `Invalid tool call${unrecovered.length === 1 ? '' : 's'} the agent never recovered from: ${named}${awaitingNote}${uncheckedNote}${sharedNote}${scope}`,
+      message: `Invalid tool call${unrecovered.length === 1 ? '' : 's'} the agent never recovered from: ${named}${awaitingNote}${uncheckedNote}${sharedNote}${searchedNote || scope}`,
     };
   },
 };
