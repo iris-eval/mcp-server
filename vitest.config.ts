@@ -9,7 +9,7 @@ export default defineConfig({
     // upgrade tests the previous release from npm; only their CI jobs run them,
     // through each folder's own vitest.config.ts.
     //
-    // tests/integration stays in, here and in every CI cell but one: CI's
+    // tests/integration stays in, here and in every CI test cell but one: CI's
     // integration job runs it on ubuntu, Node 22 and the native driver, which
     // is the test job's Node 22 cell, so that cell sets
     // INTEGRATION_IN_ITS_OWN_JOB and leaves it out rather than run it twice.

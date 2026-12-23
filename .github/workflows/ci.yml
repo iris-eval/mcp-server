@@ -252,7 +252,8 @@ jobs:
       # The integration job runs tests/integration on ubuntu, Node 22 and the
       # native driver, which is this job's Node 22 cell, so that cell leaves
       # the folder to it (vitest.config.ts). Every other cell runs it: they
-      # are the only runs of it on Node 24, on node:sqlite and on macOS.
+      # are the only jobs that run the whole folder on Node 24, on node:sqlite
+      # and on macOS (native-from-source runs two of its files).
       INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

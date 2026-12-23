@@ -5,9 +5,8 @@
  * A pull request runs every job its change can affect. It skips a job only
  * when that job is not a required check and no file the pull request changed
  * is one the job reads. Every other run (each push to main, the daily run, a
- * run by hand) runs every job on every commit, so a wrong skip turns main red
- * once and never reaches a release (scripts/ci/require-checks-passed.mjs
- * refuses a commit without a successful run of every required check).
+ * run by hand) runs every job on every commit, so a wrong skip shows as a red
+ * job in main's run after the merge.
  *
  * The two required macOS checks keep their own rule, unchanged: decide() in
  * ./macos-gate.mjs answers `macos`. Every other required check runs on every

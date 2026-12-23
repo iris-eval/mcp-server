@@ -419,8 +419,8 @@ const ENTRIES: Record<string, string[]> = {
   'sdk-js': [...under('packages/sdk/src/'), ...under('packages/sdk/test/')],
   'sdk-js-exit': ['packages/sdk/test/exit-delivery.test.ts'],
   'langchain-js': [...under('packages/langchain/src/'), ...under('packages/langchain/test/')],
-  // The recipes' test puts packages/python/tests on its import path (tests/otel-recipes/test_recipes_e2e.py).
-  'otel-recipes': [...under('tests/otel-recipes/', /\.py$/), ...under('examples/otel-recipes/'), ...under('packages/python/tests/', /\.py$/)],
+  // The recipes' test puts packages/python/tests on its import path and imports live.py from it (tests/otel-recipes/test_recipes_e2e.py).
+  'otel-recipes': [...under('tests/otel-recipes/', /\.py$/), ...under('examples/otel-recipes/'), 'packages/python/tests/live.py'],
 };
 
 /*
