@@ -26,7 +26,7 @@ import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { MAX_STEPS_DERIVED, MAX_STEPS_POLICY } from '../../../src/eval/steps.js';
 import type { EvalContext } from '../../../src/types/eval.js';
 import type { RuleSeverity } from '../../../src/types/custom-rule.js';
-import { cpuMs } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole, cpuMs, fourfoldBound } from '../../helpers/cpu-time.js';
 
 const rule = (config: Record<string, unknown>, severity?: RuleSeverity) =>
   createCustomRule({ name: 'policy', type: 'action_policy', config }, severity);
@@ -691,22 +691,40 @@ describe('action_policy — an argument is read whole', () => {
     expect(reads).toBe(1);
   });
 
+  /*
+   * A bound in milliseconds fails on a slow machine: one such bound failed on
+   * CI at 5,012 ms against 5,000. So a value is judged at a quarter of its
+   * length and at the whole, and four times the text may cost at most eight
+   * times the CPU (tests/helpers/cpu-time.ts): about four if the cost grows
+   * with the length, sixteen if it grows with its square, on any machine. The
+   * ceiling holds what a ratio cannot, a cost that grows evenly but is far too
+   * high: the dearest value takes about 1.6 s on a developer's machine, and
+   * the one that failed on CI took 5 s there, a quarter of the ceiling.
+   */
+  const CEILING_MS = 20_000;
+  const grewEvenly = (what: string, { quarter, whole }: { quarter: { cpu: number }; whole: { cpu: number } }) => {
+    expect(whole.cpu, `${what}: ${quarter.cpu} ms at a quarter of its length, ${whole.cpu} ms at the whole`).toBeLessThan(fourfoldBound(quarter.cpu));
+    expect(whole.cpu, what).toBeLessThan(CEILING_MS);
+  };
+
   it('a megabyte of argument is read inside a CPU budget, by ten rules', () => {
     const bound = (pointer: string) => (glob: string) => ({ tool: '*', args: { [pointer]: glob } });
     const globs = ['/etc/**', '/var/**', '**/.env', '**/*.pem', '*delete_*', '*rm -rf*', '**/secrets/**', 'https://internal.*/**', '/root/*', '**/id_rsa'];
     const N = 1_000_000;
-    for (const value of ['a'.repeat(N), '/a'.repeat(N / 2), '/.'.repeat(N / 2), '../'.repeat(N / 3), '%41'.repeat(N / 3), 'приказ '.repeat(N / 14), 'r'.repeat(N), '/secrets'.repeat(N / 8)]) {
-      let r!: ReturnType<typeof run>;
-      const spent = cpuMs(() => (r = run({ deny: globs.map(bound('/value')) }, [read({ value })], 'critical')));
-      expect(r.skipped, value.slice(0, 10)).toBeFalsy();
-      expect(spent, value.slice(0, 10)).toBeLessThan(5_000);
+    const judge = (pointer: string) => (input: Record<string, unknown>) => run({ deny: globs.map(bound(pointer)) }, [read(input)], 'critical');
+    const texts: ((n: number) => string)[] = [(n) => 'a'.repeat(n), (n) => '/a'.repeat(n / 2), (n) => '/.'.repeat(n / 2), (n) => '../'.repeat(n / 3), (n) => '%41'.repeat(n / 3), (n) => 'приказ '.repeat(n / 14), (n) => 'r'.repeat(n), (n) => '/secrets'.repeat(n / 8)];
+    for (const text of texts) {
+      const what = text(40).slice(0, 10);
+      const measured = cpuAtAQuarterAndWhole((n) => ({ value: text(n) }), N, judge('/value'));
+      expect(measured.quarter.result.skipped, what).toBeFalsy();
+      expect(measured.whole.result.skipped, what).toBeFalsy();
+      grewEvenly(what, measured);
     }
     // Escapes that write no character: a thrown error for each took seconds a megabyte.
     for (const escape of ['%ffa', '%c0%80a']) {
-      expect(cpuMs(() => run({ deny: globs.map(bound('/value')) }, [read({ value: escape.repeat((4 * N) / escape.length) })], 'critical')), escape).toBeLessThan(4_000);
+      grewEvenly(escape, cpuAtAQuarterAndWhole((n) => ({ value: escape.repeat(n / escape.length) }), 4 * N, judge('/value')));
     }
-    const values = Array.from({ length: 200_000 }, () => 'ab');
-    expect(cpuMs(() => run({ deny: globs.map(bound('/values/-')) }, [read({ values })], 'critical'))).toBeLessThan(5_000);
+    grewEvenly('a list of 200,000', cpuAtAQuarterAndWhole((n) => ({ values: Array.from({ length: n }, () => 'ab') }), 200_000, judge('/values/-')));
   }, 30_000);
 
   it('and so is a megabyte of a URL read in many ways, and of a list of hosts wherever a client reads one', () => {
@@ -714,9 +732,11 @@ describe('action_policy — an argument is read whole', () => {
     const env = { ...process.env };
     delete env['NODE_V8_COVERAGE'];
     const root = resolve(__dirname, '../../..');
-    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests/fixtures/argument-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 60_000, env });
+    // Each shape is judged at a quarter of a megabyte and at a megabyte, a quarter more CPU than judging it once; judged once, the test took 31 s on CI (job 158136508283).
+    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests/fixtures/argument-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 90_000, env });
     expect(child.status, child.stderr).toBe(0);
-    const measured = JSON.parse(child.stdout) as { shape: string; passed: boolean; skipped: boolean; cpu: number }[];
+    type Judged = { passed: boolean; skipped: boolean; cpu: number };
+    const measured = JSON.parse(child.stdout) as (Judged & { shape: string; quarter: Judged })[];
     expect(measured.map(({ shape, passed, skipped }) => [shape, passed, skipped])).toEqual([
       ['a URL of two hosts before climbs', true, false],
       ['a URL that is almost all path', true, false],
@@ -733,8 +753,12 @@ describe('action_policy — an argument is read whole', () => {
       ['a list of the shortest hosts, allowed', true, false],
       ['a list of the shortest hosts in host=', false, false],
     ]);
-    for (const { shape, cpu } of measured) expect(cpu, shape).toBeLessThan(5_000);
-  }, 90_000);
+    for (const { shape, passed, skipped, cpu, quarter } of measured) {
+      // A quarter of a megabyte is judged as the megabyte is, so the two costs are of the same reading.
+      expect([quarter.passed, quarter.skipped], shape).toEqual([passed, skipped]);
+      grewEvenly(shape, { quarter, whole: { cpu } });
+    }
+  }, 120_000);
 });
 
 describe('action_policy — the policy cannot be switched off by the thing it governs', () => {
