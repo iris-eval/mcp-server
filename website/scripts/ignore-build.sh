@@ -12,6 +12,8 @@
 #     that only moves .claims.json values does not change how the site is
 #     built; CI's website job runs the production build against the branch's
 #     .claims.json on every pull request, and production rebuilds on merge.
+#     vercel.json turns branch deployments off (git.deploymentEnabled), so
+#     this case runs for a branch only when a rule there turns it back on.
 #
 # What it compares with:
 #   - the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA),

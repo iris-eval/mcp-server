@@ -50,11 +50,16 @@ describe('the website build scope', () => {
     expect(script.trimEnd().endsWith('exit 0')).toBe(true);
   });
 
-  it('never creates a deployment for a dependency-bot branch', () => {
-    // A skipped build still counts toward the host's daily deployment limit, so bursts of
-    // bot branches are kept from creating deployments at all. CI still builds and checks
-    // the website on those pull requests; the live site deploys on merge.
-    expect(config.git?.deploymentEnabled?.['dependabot/**']).toBe(false);
+  it('creates a deployment for main and for no other branch', () => {
+    // A skipped build still counts toward the host's daily deployment limit (100 a day,
+    // shared by every project on the account), and every push to a branch created one.
+    // On 2026-12-23 pushes to pull-request branches used the day up, and the deployment
+    // of a merge to main was refused for 24 hours. So branches create no deployment:
+    // CI's website job builds the site on every pull request (lint, typecheck and the
+    // production build), and the live site deploys when the change merges.
+    // The host deploys a branch when any rule that matches it is true, so main stays on
+    // beside "**" off. Dependency-bot branches are covered by "**".
+    expect(config.git?.deploymentEnabled).toEqual({ main: true, '**': false });
   });
 
   it('no website build source reads anything outside website/ but docs/blog and .claims.json', () => {
