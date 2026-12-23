@@ -1,11 +1,12 @@
 /*
  * The linearity tripwires measure CPU time (tests/helpers/cpu-time.ts), so
  * a busy machine cannot fail them. This holds the two properties they rely
- * on: waiting is not counted, and work is.
+ * on: waiting is not counted, and work is. And, for the tripwires that hold
+ * how the cost grows with the length, what is timed and what the bound is.
  */
 import { Worker } from 'node:worker_threads';
 import { describe, it, expect } from 'vitest';
-import { cpuMs, cpuMsAsync } from '../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole, cpuMs, cpuMsAsync, fourfoldBound } from '../helpers/cpu-time.js';
 
 describe('cpuMs', () => {
   it('does not count time spent waiting', () => {
@@ -57,5 +58,49 @@ describe('cpuMs', () => {
   it('cpuMsAsync does not count an await on a timer', async () => {
     const cpu = await cpuMsAsync(() => new Promise((resolve) => setTimeout(resolve, 300)));
     expect(cpu).toBeLessThan(150);
+  });
+});
+
+/** Spins until the process has spent `ms` more of user CPU. */
+function spin(ms: number): void {
+  const end = process.cpuUsage().user + ms * 1000;
+  while (process.cpuUsage().user < end) {
+    // spin
+  }
+}
+
+describe('cpuAtAQuarterAndWhole', () => {
+  it('times a quarter of the length and then the whole, and not the making of either', () => {
+    const lengths: number[] = [];
+    const { quarter, whole } = cpuAtAQuarterAndWhole(
+      (n) => {
+        spin(100);
+        return n;
+      },
+      400,
+      (n) => {
+        lengths.push(n);
+        return n * 2;
+      },
+    );
+    expect(lengths).toEqual([100, 400]);
+    expect([quarter.result, whole.result]).toEqual([200, 800]);
+    expect(quarter.cpu).toBeLessThan(50);
+    expect(whole.cpu).toBeLessThan(50);
+  });
+
+  it('measures a whole at or over the bound once more, and keeps the lesser', () => {
+    // The quarter takes nothing, so the bound is 400 ms; the whole takes 500 ms, then nothing.
+    const spent = [0, 500, 0];
+    const { quarter, whole } = cpuAtAQuarterAndWhole((n) => n, 4, () => spin(spent.shift()!));
+    expect(spent).toEqual([]);
+    expect(quarter.cpu).toBeLessThan(50);
+    expect(whole.cpu).toBeLessThan(100);
+  });
+});
+
+describe('fourfoldBound', () => {
+  it('is eight times the quarter, and counts a quarter under 50 ms as 50', () => {
+    expect([0, 16, 50, 300].map(fourfoldBound)).toEqual([400, 400, 400, 2_400]);
   });
 });
