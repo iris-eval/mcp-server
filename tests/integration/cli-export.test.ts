@@ -79,6 +79,26 @@ describe('iris-eval export', () => {
     expect(rows.map((r) => r[header.indexOf('output')]).sort()).toEqual(["'=1+1 your refund for order 5521 is approved", 'refund declined']);
   }, 60_000);
 
+  it('writes a note in the place of a trace nested too deeply to read back, and counts it apart', async () => {
+    expect((await run(['ingest'], TRACES)).code).toBe(0);
+    // Put in as text, as a version before the depth limits could leave it: 30,000 levels.
+    const storage = new SqliteAdapter(join(home, 'iris.db'));
+    await storage.initialize();
+    try {
+      const db = (storage as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
+      db.prepare("UPDATE traces SET metadata = ? WHERE output = 'shipping takes two days'").run(`${'{"a":'.repeat(30_000)}1${'}'.repeat(30_000)}`);
+    } finally {
+      await storage.close();
+    }
+    const out = join(home, 'all.jsonl');
+    const { code, stderr } = await run(['export', 'traces', '--format', 'jsonl', '--sort-order', 'asc', '--out', out]);
+    expect(code, stderr).toBe(0);
+    expect(stderr).toContain(`2 traces written to ${out}, and a note in the place of 1 held back, nested too deeply to read back`);
+    const lines = readFileSync(out, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, any>);
+    expect(lines.map((l) => l.trace?.output ?? 'held back')).toEqual(['=1+1 your refund for order 5521 is approved', 'held back', 'refund declined']);
+    expect(lines[1].held_back).toMatchObject({ agent_name: 'support-bot', timestamp: '2026-09-02T10:00:00.000Z', reason: expect.stringContaining('nested more than 1024 levels deep') });
+  }, 60_000);
+
   it('exports evaluations with their filters', async () => {
     expect((await run(['ingest', '--evaluate', '--eval-type', 'safety'], TRACES)).code).toBe(0);
     const { code, stdout, stderr } = await run(['export', 'evaluations', '--format', 'jsonl', '--eval-type', 'safety']);

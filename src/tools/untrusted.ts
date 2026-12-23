@@ -62,14 +62,56 @@ export function fenceText(f: Fence, label: string, text: string, path?: string, 
   return wrapUntrusted(label, body, f.id);
 }
 
-/** Every string leaf of a value through fenceText; keys, numbers, booleans and nulls as they are. */
+/** An array or an object fenceValue has opened: its entries, the next one to read, and what each read so far became. */
+interface OpenValue {
+  readonly length: number | undefined;
+  readonly entries: ReadonlyArray<readonly [string, unknown]>;
+  readonly path: string;
+  readonly out: Array<[string, unknown]>;
+  next: number;
+}
+
+/**
+ * Every string leaf of a value through fenceText; keys, numbers, booleans
+ * and nulls as they are. The leaves are read depth first, in order, and the
+ * walk keeps a list of its own rather than calling itself for each level,
+ * so a stored value is fenced however deep it nests: a function that calls
+ * itself per level used several stack frames a level, and ran out of stack
+ * on a value a third as deep as JSON.stringify writes out on the same thread.
+ */
 export function fenceValue(f: Fence, label: string, value: unknown, path = label, cut?: Record<string, number>): unknown {
-  if (typeof value === 'string') return fenceText(f, label, value, path, cut);
-  if (Array.isArray(value)) return value.map((v, i) => fenceValue(f, label, v, `${path}[${i}]`, cut));
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fenceValue(f, label, v, `${path}.${k}`, cut)]));
+  const leaf = (v: unknown, at: string): unknown => (typeof v === 'string' ? fenceText(f, label, v, at, cut) : v);
+  // An array's entries skip its holes, as map does, and the array built from them keeps each hole where it was.
+  const open = (v: object, at: string): OpenValue =>
+    Array.isArray(v)
+      ? { length: v.length, entries: v.flatMap((child: unknown, i): Array<readonly [string, unknown]> => [[String(i), child]]), path: at, out: [], next: 0 }
+      : { length: undefined, entries: Object.entries(v), path: at, out: [], next: 0 };
+  if (value === null || typeof value !== 'object') return leaf(value, path);
+  const opened: OpenValue[] = [open(value, path)];
+  for (;;) {
+    const top = opened[opened.length - 1];
+    if (top.next < top.entries.length) {
+      const [key, child] = top.entries[top.next];
+      top.next += 1;
+      const at = top.length !== undefined ? `${top.path}[${key}]` : `${top.path}.${key}`;
+      if (child !== null && typeof child === 'object') opened.push(open(child, at));
+      else top.out.push([key, leaf(child, at)]);
+      continue;
+    }
+    opened.pop();
+    let built: unknown;
+    if (top.length !== undefined) {
+      // At the indices it was read from, so an array keeps its length and any hole it had.
+      const list: unknown[] = new Array<unknown>(top.length);
+      for (const [key, v] of top.out) list[Number(key)] = v;
+      built = list;
+    } else {
+      built = Object.fromEntries(top.out);
+    }
+    const parent = opened[opened.length - 1];
+    if (parent === undefined) return built;
+    parent.out.push([parent.entries[parent.next - 1][0], built]);
   }
-  return value;
 }
 
 /**
@@ -89,6 +131,9 @@ const NONE: ReadonlySet<string> = new Set();
 
 /** The fields of a stored trace that Iris wrote, never a caller: the cost it priced and where that cost came from. */
 export const TRACE_OWN_FIELDS: ReadonlySet<string> = new Set(['cost_source', 'cost_estimate']);
+
+/** The field of a list's note on a trace it held back (types/query.ts, HeldBackTrace) that Iris wrote: the reason. */
+export const HELD_BACK_OWN_FIELDS: ReadonlySet<string> = new Set(['reason']);
 
 /** What a response carries first when anything in it was fenced. */
 export function untrustedHeader(f: Fence): { untrusted?: { id: string; notice: string } } {

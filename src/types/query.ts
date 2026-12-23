@@ -36,13 +36,34 @@ export interface TraceQueryOptions {
 }
 
 /** What an export reads: a trace query without the page. */
-export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'>;
+export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'> & {
+  /**
+   * Called for each trace the export leaves out because it holds a value
+   * nested too deep to read back (src/storage/stored-depth.ts), at its place
+   * in the order: after the batches with the traces before it are yielded,
+   * before the ones with the traces after it. Without it such a trace is
+   * left out of the batches and nothing is said.
+   */
+  onHeldBack?: (held: HeldBackTrace) => void;
+};
 
 /** One trace as an export writes it: the trace, its spans and its evaluations newest first — the shape GET /api/v1/traces/:id answers. */
 export interface TraceRecord {
   trace: Trace;
   spans: Span[];
   evals: EvalResult[];
+}
+
+/**
+ * A trace a list or an export left out because it holds a value nested
+ * deeper than the store reads back (src/storage/stored-depth.ts): which
+ * trace, its agent and time, and a sentence saying why and what to do.
+ */
+export interface HeldBackTrace {
+  trace_id: string;
+  agent_name: string;
+  timestamp: string;
+  reason: string;
 }
 
 /** The evaluation list's filters, shared by the page and the export. */
@@ -63,6 +84,8 @@ export interface TraceQueryResult {
   offset: number;
   /** Present when the query searched: the terms as parsed, and which path answered. */
   search?: TraceSearchInfo;
+  /** Present when a trace on this page holds a value nested too deep to read back: each such trace, left out of `traces`. `total` counts it. */
+  held_back?: HeldBackTrace[];
 }
 
 /**
@@ -473,7 +496,9 @@ export interface IStorageAdapter {
    * Every trace a query matches, in page order, `batchSize` at a time, each
    * with its spans and evaluations. Membership and order are fixed when the
    * export starts; memory is bounded by the batch, not by the store; the
-   * generator yields to the event loop between batches.
+   * generator yields to the event loop between batches. A trace that holds
+   * a value nested too deep to read back is left out of the batches and
+   * reported to `options.onHeldBack`.
    */
   exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize?: number): AsyncGenerator<TraceRecord[]>;
   /** Every evaluation a filter matches, newest first, `batchSize` at a time — as exportTraces. */
