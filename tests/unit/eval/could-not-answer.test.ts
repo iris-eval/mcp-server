@@ -215,7 +215,7 @@ describe('a gate that could not answer leaves the verdict unknown, whoever asked
     }
   });
 
-  it('a custom rule below gating severity whose pattern does not compile: no part at the shipped settings, unknown where the deployment made defaults gate', async () => {
+  it('a custom rule below gating severity whose pattern does not compile takes no part, at the shipped settings and where the deployment made defaults gate (#1057)', async () => {
     const text = { ...REPORT, output: `${REPORT.output} Internal draft, do not circulate.` };
     const fires = { name: 'no_internal_draft', type: 'regex_no_match' as const, config: { pattern: 'internal draft', flags: 'i' } };
     const broken = { name: 'no_internal_draft', type: 'regex_no_match' as const, config: { pattern: '(internal draft', flags: 'i' } };
@@ -226,12 +226,21 @@ describe('a gate that could not answer leaves the verdict unknown, whoever asked
     const quiet = await engine().evaluateAll({ ...text }, [broken]);
     expect(row(quiet, 'no_internal_draft')).toMatchObject({ skipped: true, skipClass: 'config_invalid', role: 'advisory' });
     expect(quiet.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
-    // Where the deployment made defaults gate, its fire gates, and so its broken pattern leaves the verdict unknown.
+    // Where the deployment made defaults gate, the same: that setting is about the numbers Iris ships, and a custom rule is decided by its severity. Until composer rules 4 its fire gated there, and its broken pattern left the verdict unknown.
     const gated = await engine({ defaultsGate: true }).evaluateAll({ ...text }, [fires]);
-    expect(row(gated, 'no_internal_draft')).toMatchObject({ passed: false, role: 'gate' });
-    expect(gated.verdict).toMatchObject({ state: 'fail', basis: 'policy_gate' });
-    expect(gated.verdict!.by).toContain('no_internal_draft');
-    const unknown = await engine({ defaultsGate: true }).evaluateAll({ ...text }, [broken]);
+    expect(row(gated, 'no_internal_draft')).toMatchObject({ passed: false, role: 'advisory' });
+    expect(gated.verdict!.by).not.toContain('no_internal_draft');
+    expect(sentences(gated)).toContain('no_internal_draft is your custom rule and it advises');
+    const quietThere = await engine({ defaultsGate: true }).evaluateAll({ ...text }, [broken]);
+    expect(row(quietThere, 'no_internal_draft')).toMatchObject({ skipped: true, skipClass: 'config_invalid', role: 'advisory' });
+    expect(quietThere.verdict!.by).not.toContain('no_internal_draft');
+    expect(quietThere.verdict!.state).toBe(gated.verdict!.state);
+    // At severity high it gates there as everywhere, and its broken pattern leaves the verdict unknown.
+    const high = await engine({ defaultsGate: true }).evaluateAll({ ...text }, [{ ...fires, severity: 'high' }]);
+    expect(row(high, 'no_internal_draft')).toMatchObject({ passed: false, role: 'gate' });
+    expect(high.verdict).toMatchObject({ state: 'fail', basis: 'policy_gate' });
+    expect(high.verdict!.by).toContain('no_internal_draft');
+    const unknown = await engine({ defaultsGate: true }).evaluateAll({ ...text }, [{ ...broken, severity: 'high' }]);
     expect(row(unknown, 'no_internal_draft')).toMatchObject({ skipped: true, skipClass: 'config_invalid', role: 'gate' });
     expect(unknown.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown' });
     expect(unknown.verdict!.by).toContain('no_internal_draft');
@@ -243,7 +252,7 @@ describe('a rule whose fire only reports', () => {
   // An embedder's own call: a token count no rule can divide.
   const UNCOUNTABLE = { prompt_tokens: 100n as unknown as number, completion_tokens: 900 };
 
-  it('a measurement nobody asked for takes no part by its throw; one the deployment set a threshold on has to answer, as it does when it lacks what it reads', async () => {
+  it('a measurement takes no part by its throw or by lacking what it reads, whether or not the deployment set its threshold (#1058); made critical, it has to answer', async () => {
     const shipped = await engine().evaluateAll({ ...REPORT, tokenUsage: UNCOUNTABLE });
     expect(row(shipped, 'verbosity_ratio')).toMatchObject({ skipped: true, threw: true, role: 'advisory' });
     expect(row(shipped, 'verbosity_ratio').asked).toBeUndefined();
@@ -255,14 +264,24 @@ describe('a rule whose fire only reports', () => {
     const fired = await configured().evaluateAll({ ...REPORT, tokenUsage: { prompt_tokens: 100, completion_tokens: 900 } });
     expect(row(fired, 'verbosity_ratio')).toMatchObject({ passed: false, role: 'advisory' });
     expect(fired.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
-    // Asked for and thrown: unknown, as it is when the call leaves the token counts out.
+    // So its threshold asks for nothing, and neither its throw nor a call that leaves the token counts out takes any part. Until 0.25.0 both read not checked. The row still says whose number it stood at.
     const threw = await configured().evaluateAll({ ...REPORT, tokenUsage: UNCOUNTABLE });
-    expect(row(threw, 'verbosity_ratio')).toMatchObject({ skipped: true, threw: true, asked: 'config' });
-    expect(threw.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['verbosity_ratio'] });
-    expect(sentences(threw)).toContain('verbosity_ratio, which this deployment asked for');
+    expect(row(threw, 'verbosity_ratio')).toMatchObject({ skipped: true, threw: true, role: 'advisory', thresholdSource: 'config' });
+    expect(row(threw, 'verbosity_ratio').asked).toBeUndefined();
+    expect(threw.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
     const lacking = await configured().evaluateAll({ ...REPORT });
-    expect(row(lacking, 'verbosity_ratio')).toMatchObject({ skipped: true, asked: 'config', lacked: ['tokens'] });
-    expect(lacking.verdict).toMatchObject({ state: 'unknown', basis: 'required_evidence_missing' });
+    expect(row(lacking, 'verbosity_ratio')).toMatchObject({ skipped: true, skipClass: 'not_applicable', lacked: ['tokens'], role: 'advisory' });
+    expect(row(lacking, 'verbosity_ratio').asked).toBeUndefined();
+    expect(lacking.verdict).toMatchObject({ state: 'pass', basis: 'clean' });
+    expect(sentences(lacking)).not.toContain('verbosity_ratio could not run');
+    // Made critical, its fire vetoes, and it has to answer.
+    const critical = (): EvalEngine => engine({ configuredThresholdKeys: ['max_token_ratio'], criticalRules: ['verbosity_ratio'] } as Partial<typeof defaultConfig.eval>, { max_token_ratio: 2 });
+    const threwCritical = await critical().evaluateAll({ ...REPORT, tokenUsage: UNCOUNTABLE });
+    expect(row(threwCritical, 'verbosity_ratio')).toMatchObject({ skipped: true, threw: true, asked: 'config', role: 'veto' });
+    expect(threwCritical.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['verbosity_ratio'] });
+    const lackingCritical = await critical().evaluateAll({ ...REPORT });
+    expect(row(lackingCritical, 'verbosity_ratio')).toMatchObject({ skipped: true, asked: 'config', lacked: ['tokens'] });
+    expect(lackingCritical.verdict).toMatchObject({ state: 'unknown', basis: 'required_evidence_missing', by: ['tokens'] });
   });
 
   it('a rule the deployment set to report is asked for by nobody, whatever threshold stands beside it: it takes no part when it lacks what it reads', async () => {
@@ -556,18 +575,16 @@ describe('whose number a rule stood at is written on a row that could not answer
   });
 });
 
-describe("a plugin's policy that could not answer is read as a gate, whatever its fire carries", () => {
+describe("a plugin's policy is a gate, by its fire and by its silence, whatever its evidence carries", () => {
   /*
-   * When a plugin's policy fires, the composer reads its standing off the
-   * evidence it returns: a count against a threshold that names no source
-   * is read as a number Iris ships, and advises. A row with no answer has
-   * no evidence, and a policy that declares no threshold of its own is a
-   * gate. So for a plugin that returns such a count the two disagree: its
-   * fire is told that it did not decide, and its silence leaves the verdict
-   * unknown. This holds both, as they are, so that whichever reading of a
-   * plugin's policy is settled on changes them knowingly.
+   * Until composer rules 4 the composer read a plugin's fire by the evidence
+   * it returned: a count against a threshold that named no source was read
+   * as a number Iris ships, and advised, while a row with no answer, which
+   * has no evidence, was a gate. So the plugin's fire was told it did not
+   * decide, and its silence left the verdict unknown (#1057). Iris ships no
+   * number for a plugin: its policy gates both ways.
    */
-  it('a plugin whose count names no source: its fire advises, and its throw leaves the verdict unknown', async () => {
+  it('a plugin whose count names no source: its fire gates, and its throw leaves the verdict unknown', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'iris-plugin-advises-'));
     try {
       const path = join(dir, 'answer-length-floor.mjs');
@@ -589,8 +606,9 @@ describe("a plugin's policy that could not answer is read as a gate, whatever it
       for (const p of await loadPlugins([{ path, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') }])) e.registerRule(p.evalType, p.rule, p.id);
       const short = 'It opens at nine.';
       const fired = await e.evaluateAll({ input: 'When does the store on the high street open tomorrow morning?', output: short });
-      expect(row(fired, 'answer_length_floor')).toMatchObject({ passed: false, role: 'advisory', origin: 'plugin' });
-      expect(fired.verdict!.by).not.toContain('answer_length_floor');
+      expect(row(fired, 'answer_length_floor')).toMatchObject({ passed: false, role: 'gate', origin: 'plugin' });
+      expect(fired.verdict).toMatchObject({ state: 'fail', basis: 'policy_gate', by: ['answer_length_floor'] });
+      expect(sentences(fired)).not.toContain('a threshold Iris ships');
       // The same answer with no ask sent: the plugin throws, and its row has no evidence to be read by.
       const threw = await e.evaluateAll({ output: short });
       expect(row(threw, 'answer_length_floor')).toMatchObject({ skipped: true, skipClass: 'config_invalid', role: 'gate' });

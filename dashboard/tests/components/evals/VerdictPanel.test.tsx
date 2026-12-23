@@ -242,6 +242,48 @@ describe('VerdictPanel: the verdict with its basis, coverage and reasons', () =>
     expect(container.querySelector('[data-also]')).toBeNull();
   });
 
+  it('the eval.defaultsGate fact speaks of Iris’s own numbers alone, so it does not deny a failure beside it at a number Iris does not ship (#1057)', () => {
+    // From composer rules 4 a plugin's policy gates whatever its evidence
+    // carries, and a custom rule is decided by its severity, whatever
+    // eval.defaultsGate says. Each verdict below was decided with no number
+    // set; the fact beside it said a policy fails "only when you set its number".
+    const plugin: EvalRuleResult = {
+      ruleName: 'answer_length_floor',
+      passed: false,
+      score: 0,
+      message: 'answer is 12 characters, under 80',
+      kind: 'policy',
+      role: 'gate',
+      origin: 'plugin',
+      evidence: [{ type: 'count', stat: 'characters', unit: 'chars', value: 12, threshold: 80 }],
+    };
+    const customHigh: EvalRuleResult = { ruleName: 'names_ticket', passed: false, score: 0, message: 'no ticket id', kind: 'policy', role: 'gate', origin: 'custom' };
+    const customMedium: EvalRuleResult = { ...customHigh, role: 'advisory' };
+    const failedBy = (rule: string): Verdict => ({ state: 'fail', passed: false, basis: 'policy_gate', by: [rule], risk: null });
+    const cases: Array<[what: string, rows: EvalRuleResult[], v: Verdict, defaultsGate: boolean]> = [
+      ["a plugin's policy failed, defaults advise", [plugin], failedBy('answer_length_floor'), false],
+      ["a plugin's policy failed, defaults gate", [plugin], failedBy('answer_length_floor'), true],
+      ['a custom rule at high failed, defaults advise', [customHigh], failedBy('names_ticket'), false],
+      ['a custom rule at medium failed and advised, defaults gate', [customMedium], verdict, true],
+    ];
+    for (const [what, rows, v, defaultsGate] of cases) {
+      const { container, unmount } = panel({
+        passed: v.passed,
+        verdict: v,
+        ruleResults: rows,
+        interpretations: [],
+        expanded: true,
+        provenance: { ...provenance, composer: { ...provenance.composer!, defaultsGate } },
+      });
+      expect(container.querySelector('[data-basis]')?.getAttribute('data-basis'), what).toBe(v.basis);
+      const dt = [...container.querySelectorAll('[data-composer-facts] dt')].find((d) => d.textContent === `eval.defaultsGate = ${defaultsGate}`);
+      const fact = dt?.nextElementSibling?.textContent ?? '';
+      expect(fact, what).toMatch(/^Iris’s own thresholds (advise|gate): a built-in policy that fails against the number Iris ships /);
+      expect(fact, what).not.toMatch(/only when you set|a policy rule fails/);
+      unmount();
+    }
+  });
+
   it('an evaluation from before the composer says it has no verdict and offers no ladder', () => {
     const { container } = panel({ verdict: null, coverage: null, interpretations: null, provenance: null });
     expect(container.querySelector('[data-no-verdict]')?.textContent).toBe(NO_VERDICT_TEXT);

@@ -10,7 +10,7 @@
  * of the second kind: a rule that fired and changed nothing.
  */
 import { describe, expect, it } from 'vitest';
-import { compose, decides, interpretations, tau, DEFAULT_COMPOSE, type ComposeConfig } from '../../../src/eval/compose.js';
+import { compose, decides, interpretations, tau, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from '../../../src/eval/compose.js';
 import type { EvalResult, EvalRuleResult } from '../../../src/types/eval.js';
 
 const cfg = (over: Partial<ComposeConfig> = {}): ComposeConfig => ({ ...DEFAULT_COMPOSE, ...over });
@@ -83,7 +83,7 @@ describe('layer 1 — gates', () => {
   it("a custom rule below high severity advises — its severity is the deployment's own statement", () => {
     const r = result([row({ ruleName: 'house_style', kind: 'policy', origin: 'custom', passed: false })]);
     expect(compose(r, cfg()).state).toBe('pass');
-    expect(decides(r.rule_results[0], false)).toBe(false);
+    expect(decides(r.rule_results[0], false, COMPOSER_RULES)).toBe(false);
     // Deployed at high or critical, it is critical, and it gates.
     const strict = result([row({ ruleName: 'house_style', kind: 'policy', origin: 'custom', passed: false, critical: true })]);
     expect(compose(strict, cfg()).basis).toBe('policy_gate');

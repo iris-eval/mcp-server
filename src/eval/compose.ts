@@ -115,13 +115,25 @@ export interface ComposeConfig {
  *      that threw (no release stored one, and a build since #1012 did), a
  *      gate that could not answer and was not critical, a risk failure in
  *      which no class is more likely than not. Each reads back as given.
+ *   4  from 0.25.0: a custom rule is decided by its severity whatever
+ *      `eval.defaultsGate` says, and a plugin's policy gates whatever its
+ *      evidence carries (gate.ts, decides; #1057). A row stored under 3 or
+ *      earlier holds results that compose otherwise under 4: where defaults
+ *      gate, a custom rule below gating severity that fired (a failure as
+ *      given) or could not answer (not checked as given), each a pass
+ *      under 4; and a plugin's policy that fired with a count against a
+ *      threshold that names no source, or names `default` (a pass as
+ *      given, a failure under 4). Each reads back as given: without the
+ *      number, one such evaluation read `pass` on a read of it while
+ *      `compare_runs` and the failures list, which read the stored state,
+ *      held it `fail`.
  *
  * Moved only when the same stored rule results would compose to a different
  * verdict: another state, another basis, or other names in it. A new rule,
  * a new stamp or a new layer input does not move it: an old row does not
  * carry them and reads as it did.
  */
-export const COMPOSER_RULES = 3;
+export const COMPOSER_RULES = 4;
 
 export const DEFAULT_COMPOSE: ComposeConfig = {
   composer: 'risk',
@@ -165,7 +177,7 @@ export function roleOf(r: EvalRuleResult, cfg: ComposeConfig): Role {
   // The result reports only: the deployment named the rule in eval.advisoryRules, or the rule gave its own reason (advisoryWhy). It is in no layer below.
   if (r.advisory === true) return 'advisory';
   if (r.kind === 'judgment') return 'gate';
-  if (r.kind === 'policy') return decides(r, cfg.defaultsGate) ? 'gate' : 'advisory';
+  if (r.kind === 'policy') return decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES) ? 'gate' : 'advisory';
   if (isCritical(r)) return 'veto';
   // A detection or an inference is weighed by its published accuracy. One with none (a plugin's) is read by no layer: it reports.
   if (r.kind === 'detection' || r.kind === 'inference') return publishedAccuracyFor(r.ruleName) !== null ? 'risk' : 'advisory';
@@ -340,7 +352,7 @@ function walk(
    * measured run exists for its template and model, so the risk layer would
    * drop it silently and a paid-for "fail" would read as clean.
    */
-  const gates = rows.filter((r) => fired(r) && ((r.kind === 'policy' && decides(r, cfg.defaultsGate)) || r.kind === 'judgment'));
+  const gates = rows.filter((r) => fired(r) && ((r.kind === 'policy' && decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) || r.kind === 'judgment'));
   path.push({ node: 'gate', by: gates.map((r) => r.ruleName), decided: gates.length > 0 });
   if (stopAtDecision && gates.length > 0) return path;
 
@@ -841,7 +853,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.ruleName === 'answers_the_ask' && r.kind === 'policy' && r.judge === undefined && !decides(r, cfg.defaultsGate)) {
+    if (r.ruleName === 'answers_the_ask' && r.kind === 'policy' && r.judge === undefined && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       /*
        * Without a judge the rule advises, and says why (#649): the generic
        * sentence below names only the thresholds, and the setting that turns
@@ -856,9 +868,11 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.kind === 'policy' && r.origin === 'custom' && !decides(r, cfg.defaultsGate)) {
+    if (r.kind === 'policy' && r.origin === 'custom' && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       // The deployment's own rule: nothing Iris ships was involved, so the
       // threshold note below would blame the wrong party (2026-09-23 review).
+      // From composer rules 4 it is said under eval.defaultsGate too, where
+      // the rule now advises by its severity as it does everywhere else.
       out.push({
         severity: 'warn',
         addressee: 'operator',
@@ -868,7 +882,14 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       });
       continue;
     }
-    if (r.kind === 'policy' && !decides(r, cfg.defaultsGate)) {
+    /*
+     * A policy at a number Iris ships. From composer rules 4 a plugin's
+     * policy never comes here: it gates, and Iris ships no number for a
+     * plugin. A row stored under an earlier number, whose plugin returned a
+     * count against a threshold that named no source, reads back with the
+     * sentence its caller was given.
+     */
+    if (r.kind === 'policy' && !decides(r, cfg.defaultsGate, cfg.rules ?? COMPOSER_RULES)) {
       out.push({
         severity: 'warn',
         addressee: 'operator',

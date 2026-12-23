@@ -19,6 +19,7 @@ import { compose, COMPOSER_RULES, DEFAULT_COMPOSE } from '../../../src/eval/comp
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import type { EvalResult } from '../../../src/types/eval.js';
+import type { Trace } from '../../../src/types/trace.js';
 
 const stores: SqliteAdapter[] = [];
 afterEach(async () => {
@@ -44,8 +45,8 @@ const context = {
 describe('the composer rules a row was judged under', () => {
   it('this build stamps its rules, and judges a failure over a layer that could not check', async () => {
     const r = await engine.evaluateAll(context);
-    expect(COMPOSER_RULES).toBe(3);
-    expect(r.provenance!.composer!.rules).toBe(3);
+    expect(COMPOSER_RULES).toBe(4);
+    expect(r.provenance!.composer!.rules).toBe(4);
     expect(r.verdict).toMatchObject({ state: 'fail', basis: 'risk_over_loss' });
     expect(r.verdict!.also).toContainEqual({ basis: 'required_evidence_missing', state: 'unknown', by: ['cost'] });
   });
@@ -271,5 +272,126 @@ describe('a row an earlier version judged and stored reads back as that version 
     expect(read.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['cost_under_threshold'] });
     expect(JSON.stringify(read.interpretations)).toContain(CRITICAL);
     expect(JSON.stringify(read.interpretations)).not.toContain('which gates here');
+  });
+});
+
+/*
+ * Rows main judged and stored under composer rules 3, with what it read back
+ * for each: tests/fixtures/readback/rows-stored-at-rules-3.json, made by the
+ * script beside it from main at the commit the file names.
+ *
+ * Rules 4 decide a custom rule by its severity whatever eval.defaultsGate
+ * says, and gate a plugin's policy whatever its evidence carries (#1057). The
+ * first five rows hold results rules 4 compose otherwise. A read composes a
+ * stored row again; `compare_runs`, the not-checked counts and the failures
+ * list read the state stored with it. So a row read under the wrong rules is
+ * one evaluation with two verdicts, by the surface that shows it. The last
+ * two rows are of #1058, which is decided where a row is stamped: a stored
+ * row keeps the `asked` it was given.
+ */
+const storedAt3 = JSON.parse(readFileSync(resolve(__dirname, '../../fixtures/readback/rows-stored-at-rules-3.json'), 'utf8')) as StoredByMain;
+
+describe('a row stored under composer rules 3 reads back as that version gave it, on every surface', () => {
+  const readBack = async (stored: EvalResult) => {
+    const s = await store();
+    await s.insertEvalResult(LOCAL_TENANT, stored);
+    const read = (await s.getEvalById(LOCAL_TENANT, stored.id))!;
+    return { verdict: read.verdict, passed: read.passed, interpretations: read.interpretations ?? [], critical_skipped: read.critical_skipped ?? [] };
+  };
+  const stored = (id: string) => storedAt3.rows.find((row) => row.id === id)!;
+  const given = (id: string) => stored(id).read.verdict;
+  const told = (id: string): string => JSON.stringify(stored(id).read.interpretations);
+  const rowOf = (id: string, name: string) => stored(id).stored.rule_results.find((r) => r.ruleName === name)!;
+
+  it('the rows are of rules 3, and each is the kind of row its name says, as main gave it', () => {
+    expect(storedAt3.madeFrom).toBe('50e84350');
+    expect(storedAt3.rows.map((row) => row.id)).toEqual([
+      'custom-medium-fired-where-defaults-gate',
+      'custom-inline-fired-where-defaults-gate',
+      'custom-broken-where-defaults-gate',
+      'plugin-policy-count-names-no-source',
+      'plugin-policy-count-names-default',
+      'measurement-threshold-set-lacking-tokens',
+      'measurement-threshold-set-threw',
+    ]);
+    for (const row of storedAt3.rows) expect(row.stored.provenance?.composer?.rules, row.id).toBe(3);
+    // A custom rule below gating severity, where the deployment made defaults gate: a failure by its fire, not checked by its broken pattern.
+    for (const id of ['custom-medium-fired-where-defaults-gate', 'custom-inline-fired-where-defaults-gate']) {
+      expect(rowOf(id, 'no_internal_draft'), id).toMatchObject({ origin: 'custom', critical: false, passed: false, role: 'gate' });
+      expect(given(id), id).toMatchObject({ state: 'fail', basis: 'policy_gate', by: ['no_internal_draft'] });
+    }
+    expect(stored('custom-medium-fired-where-defaults-gate').stored.provenance?.composer?.defaultsGate).toBe(true);
+    expect(rowOf('custom-broken-where-defaults-gate', 'no_internal_draft')).toMatchObject({ origin: 'custom', critical: false, skipped: true, skipClass: 'config_invalid', role: 'gate' });
+    expect(given('custom-broken-where-defaults-gate')).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['no_internal_draft'] });
+    // A plugin's policy that fired with a count whose threshold names no source, or names default: a clean pass, told that Iris ships the number.
+    for (const [id, name] of [
+      ['plugin-policy-count-names-no-source', 'answer_length_floor'],
+      ['plugin-policy-count-names-default', 'answer_length_floor_default'],
+    ] as const) {
+      expect(rowOf(id, name), id).toMatchObject({ origin: 'plugin', kind: 'policy', passed: false, role: 'advisory' });
+      expect(given(id), id).toMatchObject({ state: 'pass', basis: 'clean' });
+      expect(told(id), id).toContain(`${name} failed against a threshold Iris ships, not one you set`);
+    }
+    // A measurement whose threshold the deployment set: asked for, and not checked.
+    expect(rowOf('measurement-threshold-set-lacking-tokens', 'verbosity_ratio')).toMatchObject({ kind: 'measurement', skipped: true, asked: 'config', lacked: ['tokens'] });
+    expect(given('measurement-threshold-set-lacking-tokens')).toMatchObject({ state: 'unknown', basis: 'required_evidence_missing', by: ['tokens'] });
+    expect(rowOf('measurement-threshold-set-threw', 'verbosity_ratio')).toMatchObject({ kind: 'measurement', skipped: true, threw: true, asked: 'config' });
+    expect(given('measurement-threshold-set-threw')).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['verbosity_ratio'] });
+  });
+
+  for (const row of storedAt3.rows) {
+    it(`${row.id}: ${row.what}`, async () => {
+      expect(await readBack(row.stored)).toEqual(row.read);
+    });
+  }
+
+  it('a read of the row, the state compare_runs reads and the failures list agree on each row', async () => {
+    const s = await store();
+    const now = new Date().toISOString();
+    for (const row of storedAt3.rows) {
+      // Each evaluation of a trace of its own, in one run, as evaluate_runs stores them.
+      await s.insertTrace(LOCAL_TENANT, { trace_id: `trace-${row.id}`, agent_name: 'support-bot', input: 'The ask.', output: 'The answer.', timestamp: now, run_id: 'run-stored-at-rules-3' } as Trace);
+      await s.insertEvalResult(LOCAL_TENANT, { ...structuredClone(row.stored), trace_id: `trace-${row.id}`, run_id: 'run-stored-at-rules-3', created_at: now } as EvalResult);
+    }
+    const inRun = await s.getRunResults(LOCAL_TENANT, 'run-stored-at-rules-3');
+    const failed = new Set((await s.getEvalStatsFailures(LOCAL_TENANT, 'all', 100)).map((f) => f.traceId));
+    expect(inRun).toHaveLength(storedAt3.rows.length);
+    for (const row of storedAt3.rows) {
+      const read = (await s.getEvalById(LOCAL_TENANT, row.stored.id))!;
+      const ran = inRun.find((r) => r.evalId === row.stored.id)!;
+      expect(read.verdict!.state, row.id).toBe(row.read.passed ? 'pass' : (row.read.verdict as { state: string }).state);
+      expect(ran.state, row.id).toBe(read.verdict!.state);
+      expect(ran.passed, row.id).toBe(read.passed);
+      expect(read.verdict!.passed, row.id).toBe(read.passed);
+      expect(failed.has(`trace-${row.id}`), row.id).toBe(read.verdict!.state === 'fail');
+    }
+  });
+
+  it('the same rule results stamped with rules 4 compose otherwise: what the rules number holds apart', async () => {
+    // The probe can fail: stamped 4, the five rows of #1057 read as another verdict than the earlier version gave, and it is by the stamp that they do not.
+    const restamped = async (id: string) => {
+      const under4 = structuredClone(stored(id).stored);
+      under4.id = `${under4.id}-under-rules-4`;
+      under4.provenance!.composer!.rules = 4;
+      return readBack(under4);
+    };
+    for (const id of ['custom-medium-fired-where-defaults-gate', 'custom-inline-fired-where-defaults-gate', 'custom-broken-where-defaults-gate']) {
+      const read = await restamped(id);
+      expect(read.verdict, id).toMatchObject({ state: 'pass', basis: 'clean' });
+      // A fire is told why it took no part; a broken pattern that took none is not a fire.
+      if (id !== 'custom-broken-where-defaults-gate') expect(JSON.stringify(read.interpretations), id).toContain('no_internal_draft is your custom rule and it advises');
+    }
+    for (const [id, name] of [
+      ['plugin-policy-count-names-no-source', 'answer_length_floor'],
+      ['plugin-policy-count-names-default', 'answer_length_floor_default'],
+    ] as const) {
+      const read = await restamped(id);
+      expect(read.verdict, id).toMatchObject({ state: 'fail', basis: 'policy_gate', by: [name] });
+      expect(JSON.stringify(read.interpretations), id).not.toContain('a threshold Iris ships');
+    }
+    // #1058 is decided where a row is stamped: a stored row that was asked for reads the same under either number.
+    for (const id of ['measurement-threshold-set-lacking-tokens', 'measurement-threshold-set-threw']) {
+      expect((await restamped(id)).verdict, id).toEqual(given(id));
+    }
   });
 });

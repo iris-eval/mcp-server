@@ -230,9 +230,13 @@ export function composerFacts(composer: NonNullable<Provenance['composer']>): Co
     {
       key: 'eval.defaultsGate',
       value: String(composer.defaultsGate),
+      // About Iris's own numbers alone, as the setting is: a custom rule is
+      // decided by its severity, and a plugin's policy gates, whatever it
+      // says (composer rules 4, #1057). Said of every policy, the sentence
+      // sat beside a plugin's or a custom rule's failure that it denied.
       sentence: composer.defaultsGate
-        ? 'Shipped thresholds gate: a policy rule fails the verdict even when the number is Iris’s default.'
-        : 'Shipped thresholds advise: a policy rule fails the verdict only when you set its number.',
+        ? 'Iris’s own thresholds gate: a built-in policy that fails against the number Iris ships fails the verdict, as one at a number you set does.'
+        : 'Iris’s own thresholds advise: a built-in policy that fails against the number Iris ships does not fail the verdict, and one at a number you set does.',
     },
     {
       key: 'eval.onCriticalSkipped',
