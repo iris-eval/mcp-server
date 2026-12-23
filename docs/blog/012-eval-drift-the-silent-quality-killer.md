@@ -36,7 +36,7 @@ In December 2023, an OpenAI account on X put it this way: "training chat models 
 
 > **Correction (2026-12-22):** This section first gave the study's results as code generation accuracy falling from 52% to 10% in three months, prime-number accuracy falling from 97.6% to 2.4%, and code answers shrinking from about 821 characters to under 4, and it said none of this came with a changelog or an API version bump. The figures above are from the paper's revised version (v3), worded as it reports them; the length figure belongs to the prime-number task, and where the post said nothing was announced, the paper says when and how the models are updated is opaque. The quotation was first given as OpenAI's response to an April 2025 update to GPT-4o; it was posted on December 9, 2023.
 
-Your agent's quality is a function of a dependency you do not control, and a version you pin lasts as long as the provider keeps it. This is one of the key mechanisms behind [the eval tax](/blog/the-ai-eval-tax) — the compounding cost of unscored outputs.
+Your agent's quality is a function of a dependency you do not control, and a version you pin lasts as long as the provider keeps it. This is one of the key mechanisms behind [the eval tax](/blog/the-ai-eval-tax): the compounding cost of unscored outputs.
 
 ## The Scale of the Problem
 
