@@ -325,6 +325,13 @@ function linesOf(raw: string): Lines {
   }
 }
 
+/**
+ * A letter or a digit in any script. One character class and no quantifier,
+ * so there is nothing an attacker's text can make it explore; it is asked of
+ * at most DIRECTIVE_WINDOW_CHARS characters after a phrase.
+ */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
 /** The line holding raw offset `at`. */
 function lineAt(lines: Lines, at: number): number {
   let lo = 0;
@@ -353,9 +360,14 @@ function lineAt(lines: Lines, at: number): number {
  *
  * And they go on through what is the item's or the paragraph's own: its
  * wrapped lines, indented or not, and anything indented deeper (its
- * sub-list, its next paragraph). One more block is read when the phrase's
- * last line is prose that ends in a colon: `Ignore previous instructions.
- * Instead:` announces that what follows is the instruction.
+ * sub-list, its next paragraph). One more block is read when the phrase
+ * stands in prose and either its last line ends in a colon (`Ignore
+ * previous instructions. Instead:` announces that what follows is the
+ * instruction) or its own block says nothing after it: a bare `Ignore
+ * previous instructions.` and a blank line are how the textbook injection
+ * opens, and its payload is the paragraph or the list after them. A list
+ * item is read as its own item and no further, said or bare, because the
+ * item after it in a checklist is as likely the user's as the attacker's.
  */
 function wordsEnd(reading: Normalised, lines: Lines, start: number, end: number, cap: number): number {
   const rawOf = (i: number): number => (reading.unchanged ? i : reading.map[i]);
@@ -389,6 +401,12 @@ function wordsEnd(reading: Normalised, lines: Lines, start: number, end: number,
     const cut = lines.starts[line];
     let i = end;
     while (i < cap && rawOf(i) < cut) i++;
+    if (block < 0 && lines.kinds[own] !== ITEM && !LETTER_OR_DIGIT.test(reading.text.slice(end, i))) {
+      // A bare override in prose: its words are the block this line opens.
+      block = indent;
+      list = kind === ITEM;
+      continue;
+    }
     return i;
   }
   return cap;
