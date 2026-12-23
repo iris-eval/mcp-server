@@ -32,6 +32,7 @@ import {
   fmtQ,
   fmtRate,
   fmtSmallestDetectable,
+  noCounterpart,
   type ComparisonVerdict,
 } from './compareText';
 
@@ -225,7 +226,7 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
         )}
         {result.paired && (
           <Tooltip
-            content={`McNemar exact on the ${result.paired.b + result.paired.c} cases that disagreed (${result.paired.b} passed then did not${(result.paired.fell_not_checked ?? 0) > 0 ? `, ${result.paired.fell_not_checked} of them not checked rather than failed` : ''}; ${result.paired.c} the other way) of ${result.paired.pairs} pairs; ${result.paired.concordant} agreed. The interval is the exact 90% one on the share that fell: above one half is a regression, and it excludes one half exactly when the one-sided test finds a change.`}
+            content={`McNemar exact on the ${result.paired.b + result.paired.c} cases that disagreed (${result.paired.b} passed then did not${(result.paired.fell_not_checked ?? 0) > 0 ? `, ${result.paired.fell_not_checked} of them not checked rather than failed` : ''}; ${result.paired.c} the other way) of ${result.paired.pairs} pairs; ${result.paired.concordant} agreed.${noCounterpart(result.paired)} The interval is the exact 90% one on the share that fell: above one half is a regression, and it excludes one half exactly when the one-sided test finds a change.`}
           >
             <span style={{ ...styles.muted, ...styles.mono }} tabIndex={0} data-paired-p={result.paired.p_value.toFixed(4)} data-paired-fell={result.paired.fell ? result.paired.fell.share.toFixed(3) : 'none'}>
               {result.paired.fell !== undefined ? fmtFell(result.paired) : fmtP(result.paired.p_value)}
@@ -242,7 +243,7 @@ export function ComparisonView({ result }: { result: CompareRunsResult }) {
         )}
         {result.equivalent_within && (
           <Tooltip
-            content={`${EQUIVALENCE_TEXT[equivalenceFinding(result.equivalent_within)]} The 90% interval is [${(result.equivalent_within.interval.lo * 100).toFixed(1)}, ${(result.equivalent_within.interval.hi * 100).toFixed(1)}] points.`}
+            content={`${EQUIVALENCE_TEXT[equivalenceFinding(result.equivalent_within)]} The 90% interval is [${(result.equivalent_within.interval.lo * 100).toFixed(1)}, ${(result.equivalent_within.interval.hi * 100).toFixed(1)}] points.${result.equivalent_within.with_no_counterpart ? ` With the cases that have no counterpart counted as pairs, it reaches [${(result.equivalent_within.with_no_counterpart.lo * 100).toFixed(1)}, ${(result.equivalent_within.with_no_counterpart.hi * 100).toFixed(1)}].` : ''}`}
           >
             <span
               style={{ ...styles.muted, ...styles.mono, ...(result.equivalent_within.holds ? { color: 'var(--eval-pass)' } : {}) }}
