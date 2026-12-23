@@ -294,6 +294,13 @@ describe('the gate: which jobs a pull request runs', () => {
     expect(describePlan(pr(['docs/x.md'])).filter((l) => l.startsWith('macOS runner'))).toEqual([]);
   });
 
+  it('a pull request that changes only the real clients\' manifest or lockfile, as a Dependabot bump does, runs them on Apple Silicon', () => {
+    for (const f of ['tests/real-clients/clients/package-lock.json', 'tests/real-clients/clients/package.json']) {
+      const p = pr([f]);
+      expect([p.macos, p.macosLabel, p.macosLabelWhy], f).toEqual([true, MACOS.appleSilicon, `${f}: what npm builds for each architecture`]);
+    }
+  });
+
   it('every event but a pull request, and a pull request whose list it cannot read whole, runs them on Apple Silicon', () => {
     for (const event of ['push', 'schedule', 'workflow_dispatch', 'merge_group', '', undefined]) {
       expect(plan({ event, files: [changed('docs/x.md')] }).macosLabel, String(event)).toBe(MACOS.appleSilicon);
