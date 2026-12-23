@@ -284,21 +284,20 @@ describe("a process's first match, after its worker has spent the whole of its s
    * A worker measures its clock's step before it says it is ready, so the
    * spin is part of its start, which a caller waits for within its start
    * waits; a match's deadline and its CPU reading start with the match.
-   * Here the clock reads still for all the 250 ms the spin may take, and the
-   * first match is held 25 ms: were the spin the match's, the match would be
-   * stopped at its 100 ms, or read the spin's 250 ms of CPU and be refused.
-   * The spin's 250 ms shows that whatever the hold, so the hold is kept well
-   * inside the 100 ms: the deadline also counts the time a busy host takes to
-   * wake the thread from its hold. On CI's macOS runner a hold of 75 ms was
-   * stopped at the 100 ms (run 51335190473); on Windows a hold of 80 ms ran
-   * 81 to 90 ms, and one of 90 ran 92 to 104, past the 100 ms by itself.
+   * Here the clock reads still for all the 250 ms the spin may take: were
+   * the spin the match's, the first match would be stopped at its 100 ms, or
+   * read the spin's 250 ms of CPU and be refused.
+   * The first match is not held. A hold is a timed wait, and the deadline
+   * counts the time a busy host takes to wake the thread from it: on CI's
+   * macOS runner a hold of 25 ms ran 26 to 173 ms, with the spin and without
+   * it, while a match not held ran from its start to its answer in 0.1 ms
+   * (run 51383965998). A held match was stopped there at its 100 ms or not,
+   * as the worker's wait or the caller's woke first (run 51374782630).
    * A clock that reads still through the whole spin is one the host did not
    * run the thread on, so the step kept is Windows' tick, the coarsest
    * measured, not the spin's length.
    */
   const SPIN_MS = 250;
-  /** The first match's hold. */
-  const FIRST_MATCH_MS = 25;
   /** Each match of a probe is held this long, well inside the second a probe's match is given. */
   const PROBE_MATCH_MS = 75;
 
@@ -310,15 +309,14 @@ describe("a process's first match, after its worker has spent the whole of its s
     __setSandboxClockSpinForTests(0);
   });
 
-  it("a rule's match held 25 ms is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
+  it("a rule's first match is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
     const asked = performance.now();
-    const first = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), FIRST_MATCH_MS);
+    const first = sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS);
     const tookMs = performance.now() - asked;
     expect(first).toMatchObject({ kind: 'match', matched: true });
-    expect((first as { ranMs: number }).ranMs).toBeGreaterThanOrEqual(FIRST_MATCH_MS - 1);
     expect((first as { cpuMs: number }).cpuMs).toBeLessThan(50);
     // The spin ran in the call, before the match, and the clock read still through it.
-    expect(tookMs).toBeGreaterThanOrEqual(SPIN_MS + FIRST_MATCH_MS - 1);
+    expect(tookMs).toBeGreaterThanOrEqual(SPIN_MS - 1);
     expect(cpuClockStep()).toMatchObject({ movesMs: [] });
     expect(cpuClockStepMs()).toBe(15.625);
   }, 30_000);
