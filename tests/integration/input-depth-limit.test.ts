@@ -54,6 +54,13 @@ afterEach(async () => {
 const objects = (levels: number): unknown => JSON.parse(`${'{"a":'.repeat(levels)}1${'}'.repeat(levels)}`);
 /** The same in arrays. */
 const arrays = (levels: number): unknown => JSON.parse(`${'['.repeat(levels)}1${']'.repeat(levels)}`);
+/**
+ * How deep a trace stored by an earlier version is nested here: past the
+ * deepest an evaluation reads (512), and inside what the store can write out
+ * (JSON.stringify) on each of CI's runners. On the Windows runner, Node 22
+ * threw writing out a trace nested 3,000 levels deep (run 51358062992).
+ */
+const STORED_DEEP = 1_000;
 
 const withDepth = (maxInputDepth: number | undefined): IrisConfig => ({
   ...defaultConfig,
@@ -851,8 +858,8 @@ describe('an input no door stood in front of', () => {
 
   it('a trace stored before the limit existed is not half-judged when it is read back: the call is answered with the limit named', async () => {
     const { client, storage } = await mcp(withDepth(DEFAULT_MAX_INPUT_DEPTH));
-    // Written to the store as an earlier version would have left it: six identical calls, each input nested three thousand levels deep.
-    const calls = Array.from({ length: 6 }, () => ({ tool_name: 'apply_patch', input: objects(3_000) }));
+    // Written to the store as an earlier version would have left it: six identical calls, each input nested STORED_DEEP levels deep.
+    const calls = Array.from({ length: 6 }, () => ({ tool_name: 'apply_patch', input: objects(STORED_DEEP) }));
     const now = new Date().toISOString();
     await storage.insertTrace(LOCAL_TENANT, { trace_id: 'f'.repeat(32), agent_name: 'old', output: 'The patch was applied and the tests pass.', tool_calls: calls, timestamp: now, created_at: now });
     const result = (await client.callTool({ name: 'evaluate_output', arguments: { trace_id: 'f'.repeat(32) } })) as ToolResult;
@@ -869,7 +876,7 @@ describe('an input no door stood in front of', () => {
   it('a run that holds such a trace is scored again without it: the trace is named among those that could not be scored, and the rest are judged', async () => {
     const { client, storage } = await mcp(withDepth(DEFAULT_MAX_INPUT_DEPTH));
     const now = new Date().toISOString();
-    await storage.insertTrace(LOCAL_TENANT, { trace_id: 'd'.repeat(32), agent_name: 'old', output: 'The patch was applied.', tool_calls: [{ tool_name: 'apply_patch', input: objects(3_000) }], run_id: 'before-the-limit', case_key: 'deep', timestamp: now, created_at: now });
+    await storage.insertTrace(LOCAL_TENANT, { trace_id: 'd'.repeat(32), agent_name: 'old', output: 'The patch was applied.', tool_calls: [{ tool_name: 'apply_patch', input: objects(STORED_DEEP) }], run_id: 'before-the-limit', case_key: 'deep', timestamp: now, created_at: now });
     await storage.insertTrace(LOCAL_TENANT, { trace_id: 'c'.repeat(32), agent_name: 'old', output: 'The file was read.', tool_calls: [{ tool_name: 'read_file', input: { path: 'src/a.ts' } }], run_id: 'before-the-limit', case_key: 'plain', timestamp: now, created_at: now });
     const result = (await client.callTool({ name: 'evaluate_runs', arguments: { run: 'before-the-limit' } })) as ToolResult;
     expect(result.isError ?? false, textOf(result).slice(0, 300)).toBe(false);
@@ -892,7 +899,7 @@ describe('an input no door stood in front of', () => {
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const now = new Date().toISOString();
     // A trace and its verdict as an earlier version left them, and beside them an ordinary pair.
-    await storage.insertTrace(LOCAL_TENANT, { trace_id: 'b'.repeat(32), agent_name: 'old', output: 'The patch was applied.', tool_calls: [{ tool_name: 'apply_patch', input: objects(3_000) }], timestamp: now, created_at: now });
+    await storage.insertTrace(LOCAL_TENANT, { trace_id: 'b'.repeat(32), agent_name: 'old', output: 'The patch was applied.', tool_calls: [{ tool_name: 'apply_patch', input: objects(STORED_DEEP) }], timestamp: now, created_at: now });
     await storage.insertEvalResult(LOCAL_TENANT, { id: 'before-the-limit', trace_id: 'b'.repeat(32), eval_type: 'all', output_text: 'The patch was applied.', score: 1, passed: true, rule_results: [] });
     await storage.insertTrace(LOCAL_TENANT, { trace_id: 'a'.repeat(32), agent_name: 'old', output: 'The file was read.', tool_calls: [{ tool_name: 'read_file', input: { path: 'src/a.ts' } }], timestamp: now, created_at: now });
     await storage.insertEvalResult(LOCAL_TENANT, { id: 'ordinary', trace_id: 'a'.repeat(32), eval_type: 'all', output_text: 'The file was read.', score: 1, passed: true, rule_results: [] });
