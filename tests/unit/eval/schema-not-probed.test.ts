@@ -22,7 +22,7 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
       if (sandbox.runsMs === undefined) return real.sandboxedRegexTest(...args);
       const until = performance.now() + sandbox.runsMs;
       while (performance.now() < until);
-      return { kind: 'match', matched: false, durationMs: sandbox.runsMs, ranMs: sandbox.runsMs };
+      return { kind: 'match', matched: false, ranMs: sandbox.runsMs, cpuMs: sandbox.runsMs };
     },
   };
 });
