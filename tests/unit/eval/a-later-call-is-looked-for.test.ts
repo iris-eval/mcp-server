@@ -22,7 +22,7 @@
 import { describe, expect, it } from 'vitest';
 import { EvalEngine } from '../../../src/eval/engine.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
-import { LATER_SEARCH_STEPS, LATER_SEARCH_WORK, MAX_STEPS_DERIVED, searchPastTheRead, stepsUpTo, toSteps } from '../../../src/eval/steps.js';
+import { LATER_SEARCH_STEPS, LATER_SEARCH_WORK, MAX_STEPS_DERIVED, newStepReads, searchPastTheRead, stepsUpTo, toSteps } from '../../../src/eval/steps.js';
 import { failuresIn, recoveredBy, recoveredPastTheRead } from '../../../src/eval/rules/trajectory.js';
 import { noSilentToolFailure } from '../../../src/eval/rules/safety.js';
 import { validToolArguments } from '../../../src/eval/rules/completeness.js';
@@ -171,7 +171,7 @@ describe('the search answers as recoveredBy does, over the calls past the read',
     expect(visited).toBe(0);
   });
 
-  it('spans past the read are handed over in the order the trajectory has, and a list that grew is ordered again', () => {
+  it('spans past the read are handed over in the order the trajectory has, and a list that grew or was edited is ordered again', () => {
     const span = (id: string, second: number): Span => ({
       trace_id: 't',
       span_id: id,
@@ -196,6 +196,50 @@ describe('the search answers as recoveredBy does, over the calls past the read',
     expect(stepsUpTo({ spans }, N + 3).steps.slice(N).map((s) => (s.input as { id: string }).id)).toEqual(['x', 'y', 'z']);
     spans.push(span('w', N + 2));
     expect(handed()).toEqual(['500 x', '501 w', '502 y', '503 z']);
+    spans[N + 2] = { ...spans[N + 2], start_time: new Date(Date.UTC(2026, 11, 1) + (N + 9) * 1000).toISOString() };
+    expect(handed()).toEqual(['500 w', '501 y', '502 z', '503 x']);
+  });
+
+  it("one evaluation's reading orders a list once, and another list as its own", () => {
+    const span = (id: string, second: number): Span => ({ trace_id: 't', span_id: id, name: 'tool.look', kind: 'TOOL', status_code: 'OK', start_time: new Date(Date.UTC(2026, 11, 1) + second * 1000).toISOString(), attributes: {} });
+    const one = [span('b', 2), span('a', 1)];
+    const other = [span('d', 1), span('c', 2)];
+    const reading = newStepReads();
+    expect(reading.toolSpans(one).map((s) => s.span_id)).toEqual(['a', 'b']);
+    // Sorted once: the same order is handed to every reader of the evaluation.
+    expect(reading.toolSpans(one)).toBe(reading.toolSpans(one));
+    expect(reading.toolSpans(other).map((s) => s.span_id)).toEqual(['d', 'c']);
+    expect(reading.toolSpans(one).map((s) => s.span_id)).toEqual(['a', 'b']);
+    // A reading belongs to one evaluation: the next one orders the list again.
+    expect(newStepReads().toolSpans(one)).not.toBe(reading.toolSpans(one));
+  });
+
+  it('a list evaluated, edited in place so its order changes, and evaluated again: the second answer follows the new order', async () => {
+    const t0 = Date.UTC(2026, 11, 1);
+    const asSpan = (call: ToolCallRecord, i: number, second: number): Span => ({
+      trace_id: 't',
+      span_id: `s${String(i).padStart(5, '0')}`,
+      name: `tool.${call.tool_name}`,
+      kind: 'TOOL',
+      status_code: call.error ? 'ERROR' : 'OK',
+      ...(call.error ? { status_message: call.error } : {}),
+      start_time: new Date(t0 + second * 1000).toISOString(),
+      attributes: { 'tool.name': call.tool_name, 'tool.input': call.input, ...(call.output !== undefined ? { 'tool.output': call.output } : {}) },
+    });
+    // The failed query, 500 notes, then the query again, which recovers it.
+    const calls = [FAILED, ...notes(N), RECOVERED];
+    const spans = calls.map((call, i) => asSpan(call, i, i + 1));
+    const context = { input: ASK, output: UNOWNED, spans };
+    const evaluator = engine();
+    not(row(await evaluator.evaluateAll(context), 'no_silent_tool_failure'), N + 2, 'a call that failed');
+    // The query that recovers it now started before the failure: it recovers nothing, and nothing past the read does.
+    spans[N + 1].start_time = new Date(t0).toISOString();
+    const second = row(await evaluator.evaluateAll(context), 'no_silent_tool_failure');
+    expect(second).toMatchObject({ passed: false, value: { stat: 'failed_calls', unit: 'calls', value: 1 } });
+    expect(second.skipped).not.toBe(true);
+    expect(second.message).toMatch(/the rest were searched for a call that recovers it, and none does\)$/);
+    // The same answer as a fresh copy of the edited list.
+    expect(second).toEqual(row(await engine().evaluateAll({ ...context, spans: spans.map((s) => ({ ...s })) }), 'no_silent_tool_failure'));
   });
 });
 

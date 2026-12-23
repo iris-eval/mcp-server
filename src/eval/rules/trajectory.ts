@@ -849,7 +849,7 @@ export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = re
  * searchPastTheRead), and the calls it did not reach may recover those.
  */
 export function recoveredPastTheRead(
-  context: Pick<EvalContext, 'toolCalls' | 'spans'>,
+  context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>,
   failures: readonly StepFailure[],
   place: Placer = placementByName,
 ): { end: SearchEnd; open: StepFailure[]; recovered: StepFailure[] } {

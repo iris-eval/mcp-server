@@ -118,7 +118,7 @@ describe('a step output read once in one evaluation', () => {
       toolCalls: [{ tool_name: 'bash', input: { command: 'npm test' }, output: { stdout: ' Test Files  1 failed | 3 passed (4)' } }],
     } as EvalContext;
     const told = textsOf({ stdout: ' Test Files  4 passed (4)' });
-    const handed = { ...ctx, stepReads: { output: () => told, input: () => null } } as EvalContext;
+    const handed = { ...ctx, stepReads: { output: () => told, input: () => null, toolSpans: () => [] } } as EvalContext;
     const r = await engine.evaluateAll(handed);
     expect(r.rule_results.find((x) => x.ruleName === 'no_silent_tool_failure')?.passed).toBe(false);
     expect(r.verdict).toEqual((await engine.evaluateAll(ctx)).verdict);

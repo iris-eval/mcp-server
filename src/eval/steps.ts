@@ -221,19 +221,9 @@ function stepFromSpan(span: Span, index: number): Step {
   return step;
 }
 
-/**
- * Each list's TOOL spans in order, with the length the list had. The
- * trajectory is derived in this order, and a search past the calls read
- * (searchPastTheRead) reads the rest in it: sorted once, 100,000 spans take
- * about half a second, and sorted twice, twice that.
- */
-const inOrderOf = new WeakMap<readonly Span[], { length: number; tool: readonly Span[] }>();
-
 /** TOOL spans in a TOTAL order: by start time, ties broken by span id. */
-function toolSpansInOrder(spans: readonly Span[]): readonly Span[] {
-  const kept = inOrderOf.get(spans);
-  if (kept !== undefined && kept.length === spans.length) return kept.tool;
-  const tool = spans
+function toolSpansInOrder(spans: readonly Span[]): Span[] {
+  return spans
     .filter((span) => span.kind === 'TOOL')
     .slice()
     .sort((a, b) => {
@@ -243,8 +233,6 @@ function toolSpansInOrder(spans: readonly Span[]): readonly Span[] {
       if (a.start_time !== b.start_time) return a.start_time < b.start_time ? -1 : 1;
       return a.span_id < b.span_id ? -1 : a.span_id > b.span_id ? 1 : 0;
     });
-  inOrderOf.set(spans, { length: spans.length, tool });
-  return tool;
 }
 
 /**
@@ -262,7 +250,7 @@ function toolSpansInOrder(spans: readonly Span[]): readonly Span[] {
  * is visible rather than silent — `stepStatsOf` reports the source and both
  * counts, and `stepScopeNote` puts it in a rule's own message.
  */
-export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans'>): Step[] {
+export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>): Step[] {
   return stepsUpTo(context, MAX_STEPS_DERIVED).steps;
 }
 
@@ -270,15 +258,17 @@ export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans'>): Step
  * The first `max` steps of the trajectory, by the same precedence, and how
  * many the record holds. For a reader with a ceiling of its own: a policy
  * reads to MAX_STEPS_POLICY, and needs the count to say what it did not read.
+ * TOOL spans are taken in the order this evaluation's reading keeps
+ * (StepReads.toolSpans), or sorted here when there is none.
  */
-export function stepsUpTo(context: Pick<EvalContext, 'toolCalls' | 'spans'>, max: number): { steps: Step[]; available: number } {
+export function stepsUpTo(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>, max: number): { steps: Step[]; available: number } {
   const calls = context.toolCalls;
   if (Array.isArray(calls) && calls.length > 0) {
     return { steps: calls.slice(0, max).map((call, i) => stepFromCall(call, i)), available: calls.length };
   }
   const spans = context.spans;
   if (Array.isArray(spans) && spans.length > 0) {
-    const tool = toolSpansInOrder(spans);
+    const tool = context.stepReads?.toolSpans(spans) ?? toolSpansInOrder(spans);
     return { steps: tool.slice(0, max).map((span, i) => stepFromSpan(span, i)), available: tool.length };
   }
   return { steps: [], available: 0 };
@@ -359,12 +349,23 @@ export interface StepReads {
   output(step: Step): ToolTexts | null;
   /** What the step was given, as its texts; null when it was given nothing (undefined or null). */
   input(step: Step): ToolTexts | null;
+  /**
+   * The record's TOOL spans in the trajectory's order (by start time, ties
+   * broken by span id), sorted at most once in the evaluation: its steps are
+   * derived in this order, and a search past the calls read
+   * (searchPastTheRead) reads the rest in it. 100,000 spans take about half
+   * a second to sort. The order is kept here and on nothing the caller
+   * holds, so a list edited in place between two evaluations is ordered
+   * again. Asked about another list, it orders that one.
+   */
+  toolSpans(spans: readonly Span[]): readonly Span[];
 }
 
 /** A StepReads for one evaluation. */
 export function newStepReads(): StepReads {
   const outputs = new Map<Step, ToolTexts | null>();
   const inputs = new Map<Step, ToolTexts | null>();
+  let order: { spans: readonly Span[]; tool: readonly Span[] } | undefined;
   const readOnce = (kept: Map<Step, ToolTexts | null>, step: Step, value: unknown): ToolTexts | null => {
     const known = kept.get(step);
     if (known !== undefined) return known;
@@ -375,6 +376,10 @@ export function newStepReads(): StepReads {
   return Object.freeze({
     output: (step: Step) => readOnce(outputs, step, step.output),
     input: (step: Step) => readOnce(inputs, step, step.input),
+    toolSpans: (spans: readonly Span[]) => {
+      if (order === undefined || order.spans !== spans) order = { spans, tool: toolSpansInOrder(spans) };
+      return order.tool;
+    },
   });
 }
 
@@ -487,7 +492,7 @@ export interface CallPastTheRead {
 }
 
 /** How a rule reads a call past the read: what it reads and what it compares count toward the search's bound. */
-export interface PastTheReadReader extends StepReads {
+export interface PastTheReadReader extends Pick<StepReads, 'output' | 'input'> {
   /** Counts `units` values compared. */
   spend(units: number): void;
 }
@@ -504,7 +509,8 @@ export type SearchEnd = 'found' | 'ended' | 'bound';
  * a later call retries) asks the rest of the record that one question: is
  * such a call there? It reads the record itself, in the order the
  * trajectory has: `tool_calls` from the 501st, or the TOOL spans past the
- * 500th by start time. Each call is handed to `visit` by its name, and made
+ * 500th by start time, in the order this evaluation's reading keeps
+ * (StepReads.toolSpans). Each call is handed to `visit` by its name, and made
  * into a step only when `visit` asks for it; nothing is kept for the rules'
  * other readings. `visit` answers true when the search found what it looked
  * for.
@@ -515,7 +521,7 @@ export type SearchEnd = 'found' | 'ended' | 'bound';
  * the call it looked for, and the rule answers as it does without a search.
  * On a run read whole there is nothing past the read, and it ends at once.
  */
-export function searchPastTheRead(context: Pick<EvalContext, 'toolCalls' | 'spans'>, visit: (call: CallPastTheRead, read: PastTheReadReader) => boolean): SearchEnd {
+export function searchPastTheRead(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>, visit: (call: CallPastTheRead, read: PastTheReadReader) => boolean): SearchEnd {
   let made = 0;
   let work = 0;
   const textsCounted = (value: unknown): ToolTexts | null => {
@@ -556,7 +562,7 @@ export function searchPastTheRead(context: Pick<EvalContext, 'toolCalls' | 'span
   }
   const spans = context.spans;
   if (!Array.isArray(spans) || spans.length === 0) return 'ended';
-  const tool = toolSpansInOrder(spans);
+  const tool = context.stepReads?.toolSpans(spans) ?? toolSpansInOrder(spans);
   return through(
     tool.length,
     (index) => spanToolName(tool[index]),
