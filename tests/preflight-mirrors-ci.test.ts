@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CI_ONLY, NEXT_TYPES, REACHED_CAP, readersOf, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
+import { bumpedRules, CI_ONLY, namersOf, NEXT_TYPES, REACHED_CAP, readersOf, ruleVersionsIn, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
 
 /*
  * `npm run preflight` is only worth running if it says what CI will say.
@@ -174,6 +174,66 @@ describe('the fast run picks the tests a change reaches, within a cap', () => {
     const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts']);
     expect(r.files).toEqual(['tests/mine.test.ts', 'tests/t3.test.ts']);
     expect(r.why).toMatch(/and 1 more that read a changed file; CI runs the rest/);
+  });
+});
+
+describe('a test that holds the version of a rule the change bumped runs, past the cap', () => {
+  const rule = (exported: string, name: string, version: number): string =>
+    `export const ${exported}: EvalRule = {\n  name: '${name}',\n  description: 'x',\n  version: ${version},\n  evaluate(context) {\n    return { ruleName: '${name}', passed: true, score: 1, message: 'ok' };\n  },\n};\n`;
+
+  it('reads each rule object a file exports, with its name, the name it is exported under and its version', () => {
+    expect(ruleVersionsIn(`${rule('askCoverage', 'ask_coverage', 3)}\nconst helper = { name: 'not_a_rule', version: 9 };\n${rule('toolChoice', 'tool_choice', 2)}`)).toEqual([
+      { name: 'ask_coverage', exported: 'askCoverage', version: 3 },
+      { name: 'tool_choice', exported: 'toolChoice', version: 2 },
+    ]);
+  });
+
+  it('reads a file checked out with CRLF line ends as one with LF', () => {
+    expect(ruleVersionsIn(rule('askCoverage', 'ask_coverage', 3).replaceAll('\n', '\r\n'))).toEqual([{ name: 'ask_coverage', exported: 'askCoverage', version: 3 }]);
+  });
+
+  it('names the rules whose version moved, by both names, and not one whose version held, moved file, or is new', () => {
+    const before = [rule('askCoverage', 'ask_coverage', 3) + rule('toolChoice', 'tool_choice', 2), rule('maxSteps', 'max_steps', 1)];
+    const after = [rule('askCoverage', 'ask_coverage', 4), rule('maxSteps', 'max_steps', 1) + rule('toolChoice', 'tool_choice', 2) + rule('newRule', 'new_rule', 1)];
+    expect(bumpedRules(before, after)).toEqual(['ask_coverage', 'askCoverage']);
+  });
+
+  it('a rule the change deletes, or a file it adds, bumps nothing', () => {
+    expect(bumpedRules([rule('askCoverage', 'ask_coverage', 3)], [''])).toEqual([]);
+    expect(bumpedRules([''], [rule('askCoverage', 'ask_coverage', 1)])).toEqual([]);
+  });
+
+  it('finds the tests that name a bumped rule as a whole word, by its name or the name it is exported under', () => {
+    const texts: Record<string, string> = {
+      'tests/a.test.ts': "expect(rule(r, 'tool_sequence')).toMatchObject({ ruleVersion: 3 });",
+      'tests/b.test.ts': 'expect(askCoverage.version).toBe(3);',
+      'tests/c.test.ts': "expect(rule(r, 'tool_sequence_extra')).toBeDefined(); const myaskCoverage = 1;",
+      'tests/d.test.ts': 'nothing about rules here',
+    };
+    expect(namersOf(['tool_sequence', 'toolSequence', 'ask_coverage', 'askCoverage'], Object.keys(texts), (t: string) => texts[t])).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
+    expect(namersOf([], Object.keys(texts), (t: string) => texts[t])).toEqual([]);
+  });
+
+  it('above the cap, runs them beside the branch\'s own and the ones that read a changed file, and says so', () => {
+    const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
+    const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts'], ['tests/t3.test.ts', 'tests/pins.test.ts', 'tests/mine.test.ts', 'tests/stall/x.test.ts']);
+    expect(r.files).toEqual(['tests/mine.test.ts', 'tests/pins.test.ts', 'tests/t3.test.ts']);
+    expect(r.why).toMatch(/running the branch's own 1, and 1 more that read a changed file, and 1 more that name a rule whose version changed; CI runs the rest$/);
+  });
+
+  it('below the cap, adds the ones the import graph did not reach', () => {
+    const r = testsToRun(['tests/a.test.ts'], [], [], ['tests/a.test.ts', 'tests/pins.test.ts']);
+    expect(r.files).toEqual(['tests/a.test.ts', 'tests/pins.test.ts']);
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that name a rule whose version changed');
+  });
+
+  it('on this repository, every built-in rule is read with its version, as the truthbase lists it', () => {
+    const root = resolve(__dirname, '..');
+    const claims = JSON.parse(readFileSync(join(root, '.claims.json'), 'utf8')) as { evalRules: { roster: Array<{ name: string; version: number }> } };
+    const rulesDir = join(root, 'src', 'eval', 'rules');
+    const read = readdirSync(rulesDir).filter((f) => f.endsWith('.ts')).flatMap((f) => ruleVersionsIn(readFileSync(join(rulesDir, f), 'utf8')));
+    const byName = Object.fromEntries(read.map((r) => [r.name, r.version]));
+    for (const r of claims.evalRules.roster) expect(byName[r.name], r.name).toBe(r.version);
   });
 });
 
