@@ -44,6 +44,19 @@ export const REGEX_MATCH_BUDGET_MS = 100;
  */
 const STOP_READ_PAST_MS = REGEX_MATCH_BUDGET_MS;
 
+/**
+ * The step kept where a worker's clock did not move in the whole of its
+ * spin: Windows' tick of 15.625 ms, the coarsest step measured (CI's Linux
+ * runners read moves of about 1 ms). A thread's CPU clock stands still while
+ * the host does not run the thread, so a spin that read no move in 250 ms
+ * says the host gave the worker under a tick of CPU then, not that its clock
+ * moves in steps of 250 ms. Allowed for as a step of the spin's length, a
+ * probe would accept matches reading about 114 ms each, 2.3 s in all, and
+ * pass a*a*a*a*b; with this, a probe there allows what it does on a clock
+ * measured to move in Windows' ticks.
+ */
+const STILL_CLOCK_STEP_MS = 15.625;
+
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
 // The CPU time this thread has run, in microseconds: on its own clock where
@@ -122,7 +135,7 @@ if (workerData.stepUs > 0) {
   while (moves < 3) {
     const spun = performance.now() - t;
     if (spun >= 250) break;
-    // Test hook only: stillMs reads the clock as still for that long, as a clock whose step is that long reads.
+    // Test hook only: stillMs reads the clock as still for that long, as a thread the host does not run reads it.
     const now = spun < workerData.stillMs ? last : cpuUs();
     if (now !== last) {
       Atomics.store(ready, 4 + moves, now - last);
@@ -131,9 +144,9 @@ if (workerData.stepUs > 0) {
     }
   }
   const spunUs = Math.ceil((performance.now() - t) * 1000);
-  // A clock that did not move in the whole spin moves in steps at least that
-  // long, and a reading of it can be that far from what a match ran.
-  Atomics.store(ready, 1, moves > 0 ? Math.round((last - from) / moves) : Math.max(spunUs, 1000));
+  // A clock that did not move in the whole spin: the host did not give this
+  // thread a tick of CPU in that time (STILL_CLOCK_STEP_MS).
+  Atomics.store(ready, 1, moves > 0 ? Math.round((last - from) / moves) : ${Math.round(STILL_CLOCK_STEP_MS * 1000)});
   Atomics.store(ready, 2, spunUs);
   Atomics.store(ready, 3, moves);
 }
@@ -186,9 +199,9 @@ let spinStillMs = 0;
  * (Node 24), and a match of a few microseconds can read a step: under 18
  * busy processes on 20 cores, 173 of 20,000 probe matches of ^[a-z]+$ held
  * 5 ms did, up to 3 in one probe. CI's Linux runners read moves of about
- * 1 ms. Where the clock did not move in the whole spin, the step is at least
- * the spin's length, and that is kept. Undefined until a worker has
- * measured it.
+ * 1 ms. Where the clock did not move in the whole spin, the host did not run
+ * the worker, and the step kept is STILL_CLOCK_STEP_MS. Undefined until a
+ * worker has measured it.
  */
 let measured: { stepMs: number; tookMs: number; movesMs: number[] } | undefined;
 
@@ -371,11 +384,11 @@ export function __setSandboxCpuClockForTests(stepMs?: number, chargedMs: number 
 
 /**
  * Test hook: makes the next worker that measures its CPU clock's step read
- * the clock as still for its first `stillMs` of the spin, as a clock whose
- * step is that long would read, and forgets the step measured so far, as a
- * process that has not measured it. At 250 ms or more the spin runs its
- * whole time, sees no move, and keeps a step of its length. 0 reads the
- * clock as it moves.
+ * the clock as still for its first `stillMs` of the spin, as a thread the
+ * host does not run for that long would read it, and forgets the step
+ * measured so far, as a process that has not measured it. At 250 ms or more
+ * the spin runs its whole time, sees no move, and keeps STILL_CLOCK_STEP_MS.
+ * 0 reads the clock as it moves.
  */
 export function __setSandboxClockSpinForTests(stillMs: number): void {
   spinStillMs = stillMs;

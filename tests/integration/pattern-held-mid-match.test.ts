@@ -289,6 +289,9 @@ describe("a process's first match, after its worker has spent the whole of its s
    * stopped at its 100 ms, or read the spin's 250 ms of CPU and be refused.
    * Not 90: on Windows a hold of 90 ms, a wait on its timer, ran 92 to 104 ms
    * whatever the spin, past the 100 ms by itself; one of 80 ran 81 to 90.
+   * A clock that reads still through the whole spin is one the host did not
+   * run the thread on, so the step kept is Windows' tick, the coarsest
+   * measured, not the spin's length.
    */
   const SPIN_MS = 250;
   const FIRST_MATCH_MS = 75;
@@ -308,15 +311,23 @@ describe("a process's first match, after its worker has spent the whole of its s
     expect(first).toMatchObject({ kind: 'match', matched: true });
     expect((first as { ranMs: number }).ranMs).toBeGreaterThanOrEqual(FIRST_MATCH_MS - 1);
     expect((first as { cpuMs: number }).cpuMs).toBeLessThan(50);
-    // The spin ran in the call, before the match. The clock read still through it, so its step is at least the spin's length.
+    // The spin ran in the call, before the match, and the clock read still through it.
     expect(tookMs).toBeGreaterThanOrEqual(SPIN_MS + FIRST_MATCH_MS - 1);
     expect(cpuClockStep()).toMatchObject({ movesMs: [] });
-    expect(cpuClockStepMs()).toBeGreaterThanOrEqual(SPIN_MS);
+    expect(cpuClockStepMs()).toBe(15.625);
   }, 30_000);
 
   it('a probe whose matches are held 75 ms each is not refused', () => {
     expect(held(() => regexBacktrackingBudgetExceeded(honest), FIRST_MATCH_MS)).toBeNull();
-    expect(cpuClockStepMs()).toBeGreaterThanOrEqual(SPIN_MS);
+    expect(cpuClockStepMs()).toBe(15.625);
+  }, 30_000);
+
+  it("a probe whose matches each read 20 ms of CPU is refused, as on Windows' clock", () => {
+    // Allowed for as a step of 15.625 ms, twenty readings of 20 ms are refused by the seventh. As a step of the
+    // spin's 250 ms they would all pass, and so would readings of up to about 114 ms each.
+    __setSandboxCpuClockForTests(undefined, 20);
+    expect(regexBacktrackingBudgetExceeded(honest)).toMatch(/superlinear backtracking/);
+    expect(cpuClockStepMs()).toBe(15.625);
   }, 30_000);
 });
 
