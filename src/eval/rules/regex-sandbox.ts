@@ -104,7 +104,10 @@ parentPort.on('message', ({ flag, pattern, flags, input, startDelayMs, heldMs, c
 // A worker started after one that measured it is given it. In the ready
 // cell: slot 1 the step in microseconds, slot 2 how long the spin took in
 // microseconds, slot 3 how many moves it saw (0: the clock did not move),
-// and from slot 4 each move in microseconds.
+// and from slot 4 each move in microseconds. It runs before the ready
+// handshake, so it is part of the worker's start: a caller waits for it
+// within its start waits (getWorker), and a match's deadline and its CPU
+// reading both start when the match does, after it.
 const ready = new Int32Array(workerData.ready);
 if (workerData.stepUs > 0) {
   Atomics.store(ready, 1, workerData.stepUs);
@@ -113,8 +116,11 @@ if (workerData.stepUs > 0) {
   let last = cpuUs();
   let moves = 0;
   let smallest = 0;
-  while (moves < 3 && performance.now() - t < 250) {
-    const now = cpuUs();
+  while (moves < 3) {
+    const spun = performance.now() - t;
+    if (spun >= 250) break;
+    // Test hook only: stillMs reads the clock as still for that long, as a clock whose step is that long reads.
+    const now = spun < workerData.stillMs ? last : cpuUs();
     if (now !== last) {
       if (moves === 0 || now - last < smallest) smallest = now - last;
       Atomics.store(ready, 4 + moves, now - last);
@@ -122,8 +128,11 @@ if (workerData.stepUs > 0) {
       last = now;
     }
   }
-  Atomics.store(ready, 1, smallest);
-  Atomics.store(ready, 2, Math.ceil((performance.now() - t) * 1000));
+  const spunUs = Math.ceil((performance.now() - t) * 1000);
+  // A clock that did not move in the whole spin moves in steps at least that
+  // long, and a reading of it can be that far from what a match ran.
+  Atomics.store(ready, 1, moves > 0 ? smallest : Math.max(spunUs, 1000));
+  Atomics.store(ready, 2, spunUs);
   Atomics.store(ready, 3, moves);
 }
 // Ready handshake LAST: by the time the spawner unblocks, the message
@@ -163,6 +172,9 @@ let startDelayMs = 0;
 /** Test hook: how long the worker is held, doing nothing, once each match has started. */
 let heldMs = 0;
 
+/** Test hook: how long a worker measuring its clock's step reads the clock as still (__setSandboxClockSpinForTests). */
+let spinStillMs = 0;
+
 /**
  * The step this process's CPU clock moves in, as the sandbox's first worker
  * measured it when it started: the smallest of the first three moves of a
@@ -172,8 +184,9 @@ let heldMs = 0;
  * (Node 24), and a match of a few microseconds can read a step: under 18
  * busy processes on 20 cores, 173 of 20,000 probe matches of ^[a-z]+$ held
  * 5 ms did, up to 3 in one probe. CI's Linux runners read moves of about
- * 1 ms. Undefined until a worker has measured it, and where the clock did
- * not move in the spin, so the next worker measures it again.
+ * 1 ms. Where the clock did not move in the whole spin, the step is at least
+ * the spin's length, and that is kept. Undefined until a worker has
+ * measured it.
  */
 let measured: { stepMs: number; tookMs: number; movesMs: number[] } | undefined;
 
@@ -189,10 +202,12 @@ function getWorker(waits: StartWaits): Worker | undefined {
      * budget: the deploy probe's 50ms allowance expired during boot, the
      * still-booting worker was terminated as "backtracking", and the next
      * call paid spawn again — every ordinary pattern got rejected in a
-     * spawn-kill loop. Boot happens once, outside any match budget.
+     * spawn-kill loop. Boot happens once, outside any match budget, and so
+     * does the first worker's measurement of its CPU clock's step: up to
+     * 250 ms, out of the start waits, never a match's deadline or reading.
      */
     const ready = new SharedArrayBuffer(32);
-    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000) } });
+    const spawned = new Worker(WORKER_SOURCE, { eval: true, workerData: { ready, stepUs: measured === undefined ? 0 : Math.round(measured.stepMs * 1000), stillMs: spinStillMs } });
     // A crashed worker must not poison every later call: drop the handle so
     // the next call respawns. 'exit' also fires after our own terminate().
     spawned.on('error', () => {
@@ -212,7 +227,7 @@ function getWorker(waits: StartWaits): Worker | undefined {
     }
     const cell = new Int32Array(ready);
     const moves = Atomics.load(cell, 3);
-    if (measured === undefined && moves > 0) measured = { stepMs: Atomics.load(cell, 1) / 1000, tookMs: Atomics.load(cell, 2) / 1000, movesMs: Array.from({ length: moves }, (_, i) => Atomics.load(cell, 4 + i) / 1000) };
+    if (measured === undefined) measured = { stepMs: Atomics.load(cell, 1) / 1000, tookMs: Atomics.load(cell, 2) / 1000, movesMs: Array.from({ length: moves }, (_, i) => Atomics.load(cell, 4 + i) / 1000) };
     worker = spawned;
   }
   return worker;
@@ -350,6 +365,19 @@ export function cpuClockStep(): { stepMs: number; tookMs: number; movesMs: numbe
  */
 export function __setSandboxCpuClockForTests(stepMs?: number, chargedMs: number | (() => number) = 0): void {
   clock = { stepMs, chargedMs };
+}
+
+/**
+ * Test hook: makes the next worker that measures its CPU clock's step read
+ * the clock as still for its first `stillMs` of the spin, as a clock whose
+ * step is that long would read, and forgets the step measured so far, as a
+ * process that has not measured it. At 250 ms or more the spin runs its
+ * whole time, sees no move, and keeps a step of its length. 0 reads the
+ * clock as it moves.
+ */
+export function __setSandboxClockSpinForTests(stillMs: number): void {
+  spinStillMs = stillMs;
+  measured = undefined;
 }
 
 /** Test hook: kills the singleton so suites can assert respawn behavior and

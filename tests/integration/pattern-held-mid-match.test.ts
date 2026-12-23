@@ -27,7 +27,7 @@ import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../src/eval/rules/completeness.js';
 import { allowedClockStepMs, PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
-import { __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, cpuClockStep, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { __setSandboxClockSpinForTests, __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, cpuClockStep, cpuClockStepMs, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { StartWaits } from '../../src/eval/start-waits.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
@@ -198,9 +198,10 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
     expect(sandboxedRegexTest(honest, '', 'abc', 1_000)).toMatchObject({ kind: 'match' });
     const measured = cpuClockStep();
     expect(measured).toBeDefined();
-    // The step is the smallest of the moves the sandbox's worker saw: on Windows, of 15 and 16 ms, 15.
+    // The step is the smallest of the moves the sandbox's worker saw: on Windows, of 15 and 16 ms, 15. It is the one a probe reads.
     expect(measured?.movesMs.length).toBeGreaterThan(0);
     expect(measured?.stepMs).toBe(Math.min(...(measured?.movesMs ?? [])));
+    expect(cpuClockStepMs()).toBe(measured?.stepMs);
     const steps = await new Promise<number[]>((resolve, reject) => {
       const reader = new Worker(
         `const { parentPort } = require('node:worker_threads');
@@ -274,6 +275,47 @@ describe("the sandbox's account of a match the host holds up past its deadline",
     const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), 1_000);
     expect(stopped).toMatchObject({ kind: 'timeout' });
     expect((stopped as { cpuMs: number }).cpuMs).toBeGreaterThanOrEqual(REGEX_MATCH_BUDGET_MS - 5);
+  }, 30_000);
+});
+
+describe("a process's first match, after its worker has spent the whole of its start measuring the CPU clock's step", () => {
+  /*
+   * A worker measures its clock's step before it says it is ready, so the
+   * spin is part of its start, which a caller waits for within its start
+   * waits; a match's deadline and its CPU reading start with the match.
+   * Here the clock reads still for all the 250 ms the spin may take, and the
+   * first match is held 75 ms: were the spin the match's, the match would be
+   * stopped at its 100 ms, or read the spin's 250 ms of CPU and be refused.
+   * Not 90: on Windows a hold of 90 ms, a wait on its timer, ran 92 to 104 ms
+   * whatever the spin, past the 100 ms by itself; one of 80 ran 81 to 90.
+   */
+  const SPIN_MS = 250;
+  const FIRST_MATCH_MS = 75;
+
+  beforeEach(() => {
+    __setSandboxClockSpinForTests(SPIN_MS);
+  });
+
+  afterEach(() => {
+    __setSandboxClockSpinForTests(0);
+  });
+
+  it("a rule's match of 75 ms is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
+    const asked = performance.now();
+    const first = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), FIRST_MATCH_MS);
+    const tookMs = performance.now() - asked;
+    expect(first).toMatchObject({ kind: 'match', matched: true });
+    expect((first as { ranMs: number }).ranMs).toBeGreaterThanOrEqual(FIRST_MATCH_MS - 1);
+    expect((first as { cpuMs: number }).cpuMs).toBeLessThan(50);
+    // The spin ran in the call, before the match. The clock read still through it, so its step is at least the spin's length.
+    expect(tookMs).toBeGreaterThanOrEqual(SPIN_MS + FIRST_MATCH_MS - 1);
+    expect(cpuClockStep()).toMatchObject({ movesMs: [] });
+    expect(cpuClockStepMs()).toBeGreaterThanOrEqual(SPIN_MS);
+  }, 30_000);
+
+  it('a probe whose matches are held 75 ms each is not refused', () => {
+    expect(held(() => regexBacktrackingBudgetExceeded(honest), FIRST_MATCH_MS)).toBeNull();
+    expect(cpuClockStepMs()).toBeGreaterThanOrEqual(SPIN_MS);
   }, 30_000);
 });
 
