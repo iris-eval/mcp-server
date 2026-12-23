@@ -227,6 +227,7 @@ export const RELEASE = [
   'scripts/claims/packages.mjs',
   'scripts/check-pack.mjs',
   'scripts/mcpb/',
+  'scripts/release/',
   'tests/mcpb/',
   'mcpb/',
   'server.json',

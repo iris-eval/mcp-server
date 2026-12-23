@@ -115,6 +115,8 @@ jobs:
     permissions:
       contents: read
       checks: read           # the tagged commit's check runs on main
+    outputs:
+      newest: ${{ steps.newest.outputs.newest }}
     env:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
@@ -179,6 +181,14 @@ jobs:
       - name: Verify the release page's notes fit
         if: ${{ !contains(needs.identity.outputs.tag, '-') }}
         run: node scripts/changelog-section.mjs "${RELEASE_REF_NAME#v}" --fit 90000 > /dev/null
+      # GHCR's :latest and the GitHub release marked latest are what a reader
+      # takes to be the current release, so they move only for the newest
+      # production tag by version, read from every v* tag (fetch-depth: 0
+      # above). A patch to an older line, tagged after a newer release, then
+      # leaves them on the newer one.
+      - name: Whether this tag is the newest production release
+        id: newest
+        run: node scripts/release/newest.mjs "$RELEASE_REF_NAME" >> "$GITHUB_OUTPUT"
 
   # The build runs every dependency's code (npm ci twice, tsc, Vite and its
   # plugins, better-sqlite3's and esbuild's install scripts): about 860
@@ -329,7 +339,7 @@ jobs:
           retention-days: 90
 
   publish-npm:
-    needs: [build-npm, identity]
+    needs: [build-npm, validate, identity]
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -364,15 +374,22 @@ jobs:
           name: npm-sbom
 
       # Determine the npm dist-tag based on the git tag.
-      # - vX.Y.Z        → latest  (production release)
+      # - vX.Y.Z, the newest production release → latest  (validate's newest)
+      # - vX.Y.Z below a newer production release → backport (a patch to an
+      #   older line; `latest` stays on the newer release)
       # - vX.Y.Z-rc.N   → next    (release candidate; NOT the default install)
       # - anything else → next    (fail-safe; never overwrite latest accidentally)
       - name: Determine npm dist-tag
         id: npm-tag
+        env:
+          NEWEST: ${{ needs.validate.outputs.newest }}
         run: |
-          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$NEWEST" = "true" ]; then
             echo "tag=latest" >> "$GITHUB_OUTPUT"
-            echo "Publishing as 'latest' (production release)"
+            echo "Publishing as 'latest' (the newest production release)"
+          elif [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag=backport" >> "$GITHUB_OUTPUT"
+            echo "Publishing as 'backport' (a newer production release holds 'latest')"
           else
             echo "tag=next" >> "$GITHUB_OUTPUT"
             echo "Publishing as 'next' (pre-release: ${RELEASE_REF_NAME})"
@@ -497,18 +514,22 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       # Left out, "docker/login-action": it needs a secret, the token GHCR takes for the push.
 
-      # Determine Docker tag strategy: pre-releases don't get :latest
-      # so `docker pull ghcr.io/...:latest` keeps returning the previous
-      # production release, not an RC. Exactly mirrors the npm dist-tag
-      # decision above.
+      # Determine Docker tag strategy: :latest goes to the newest production
+      # release alone (validate's newest), so `docker pull ghcr.io/...:latest`
+      # returns neither a release candidate nor a patch to an older line.
+      # Mirrors the npm dist-tag decision above.
       - name: Determine Docker tags
         id: docker-tags
+        env:
+          NEWEST: ${{ needs.validate.outputs.newest }}
         run: |
           TAGS="ghcr.io/${{ github.repository }}:${RELEASE_REF_NAME}"
-          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$NEWEST" = "true" ]; then
             TAGS="${TAGS}
           ghcr.io/${{ github.repository }}:latest"
-            echo "Tagging as :${RELEASE_REF_NAME} + :latest (production)"
+            echo "Tagging as :${RELEASE_REF_NAME} + :latest (the newest production release)"
+          elif [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tagging as :${RELEASE_REF_NAME} only (a newer production release holds :latest)"
           else
             echo "Tagging as :${RELEASE_REF_NAME} only (pre-release — :latest untouched)"
           fi
@@ -579,7 +600,7 @@ jobs:
           retention-days: 90
 
   github-release:
-    needs: [publish-npm, publish-docker, build-mcpb, identity]
+    needs: [validate, publish-npm, publish-docker, build-mcpb, identity]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -885,7 +906,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read         # checkout (server.json) + gh release view
-      attestations: read     # gh attestation verify on the MCPB bundle
+      attestations: read     # gh attestation verify: the statements the release signed
     env:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.last }}
       RELEASE_REF: ${{ needs.identity.outputs.last-ref }}
@@ -898,6 +919,11 @@ jobs:
         with:
           ref: ${{ needs.identity.outputs.last }}
           persist-credentials: false
+      - name: "Rehearsal: this change's scripts/release, over the last release's checkout"
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout FETCH_HEAD -- scripts/release
+          git ls-files -s -- scripts/release
 
       - name: Determine release type
         id: rt
@@ -1059,17 +1085,45 @@ jobs:
             --certificate-identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${RELEASE_REF}" \
             --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
             iris-eval.mcpb || { echo "✗ iris-eval.mcpb: the signature does not verify" && exit 1; }
-          gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+          readback() { node "$GITHUB_WORKSPACE/scripts/release/readback.mjs" --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_REF" "$@"; }
+          readback --predicate slsa --subject iris-eval.mcpb \
             || { echo "✗ iris-eval.mcpb: the build-provenance attestation does not verify" && exit 1; }
           # The same statement, read from the release asset instead of the attestation store.
-          gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY" \
-            --bundle iris-eval.intoto.jsonl \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+          readback --predicate slsa --subject iris-eval.mcpb --bundle iris-eval.intoto.jsonl \
             || { echo "✗ iris-eval.intoto.jsonl: the attached provenance does not verify iris-eval.mcpb" && exit 1; }
           curl -fsSL -o package.tgz "$(curl -fsSL "https://registry.npmjs.org/@iris-eval%2Fmcp-server/${VERSION}" | jq -r '.dist.tarball')"
           node ../scripts/mcpb/verify.mjs --bundle iris-eval.mcpb --tarball package.tgz
           echo "✓ iris-eval.mcpb: signed and attested by this workflow; sha256 $(sha256sum iris-eval.mcpb | cut -d' ' -f1)"
+
+      # Every statement the release signed, read back and held to it by
+      # scripts/release/readback.mjs: signed by this workflow, built from this
+      # tag, of its own kind, about the bytes published. The workflow alone
+      # is not enough: it is the same file for every release, so with the tag
+      # left open an older release's image passes as this one's.
+      - name: GHCR — the image's signature and build provenance name this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}@${{ needs.identity.outputs.last-digest }}
+        run: |
+          readback() { node scripts/release/readback.mjs --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_REF" "$@"; }
+          # The signature `cosign sign` stored beside the image, read as gh reads a Sigstore bundle.
+          readback --predicate cosign-sign --from-oci --subject "oci://${IMAGE}"
+          readback --predicate slsa --subject "oci://${IMAGE}"
+
+      # The tarball npm serves for this version (downloaded above) against
+      # npm's own provenance for it, and the npm SBOM against the statement
+      # publish-npm made for it alone (the release's statement names it too).
+      - name: npm — the server's provenance and the SBOM's attestation name this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.rt.outputs.version }}
+        run: |
+          readback() { node scripts/release/readback.mjs --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_REF" "$@"; }
+          mkdir -p verify-npm
+          curl -fsSL -o verify-npm/attestations.json "https://registry.npmjs.org/-/npm/v1/attestations/@iris-eval%2Fmcp-server@${VERSION}"
+          jq -c '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle' verify-npm/attestations.json > verify-npm/provenance.jsonl
+          readback --predicate slsa --digest-alg sha512 --bundle verify-npm/provenance.jsonl --subject verify-mcpb/package.tgz
+          readback --predicate slsa --alone --subject verify-assets/iris-npm-sbom.spdx.json
 
       - name: MCP Registry — latest is this version
         if: steps.rt.outputs.prerelease == 'false'
