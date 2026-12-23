@@ -29,8 +29,6 @@ import { validToolArguments } from '../../src/eval/rules/completeness.js';
 import { allowedClockStepMs, PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
 import { __setSandboxClockSpinForTests, __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, cpuClockStep, cpuClockStepMs, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { StartWaits } from '../../src/eval/start-waits.js';
-import { __setSandboxTimelineForTests } from '../../src/eval/rules/regex-sandbox.js';
-import { timelineLine } from '../helpers/sandbox-timeline.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
 /**
@@ -313,12 +311,9 @@ describe("a process's first match, after its worker has spent the whole of its s
   });
 
   it("a rule's match held 25 ms is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
-    __setSandboxTimelineForTests(true);
     const asked = performance.now();
     const first = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), FIRST_MATCH_MS);
     const tookMs = performance.now() - asked;
-    process.stdout.write(timelineLine('the test itself', first, tookMs));
-    __setSandboxTimelineForTests(false);
     expect(first).toMatchObject({ kind: 'match', matched: true });
     expect((first as { ranMs: number }).ranMs).toBeGreaterThanOrEqual(FIRST_MATCH_MS - 1);
     expect((first as { cpuMs: number }).cpuMs).toBeLessThan(50);
