@@ -279,8 +279,8 @@ describe('the gate: which jobs a pull request runs', () => {
       expect([p.macosLabel, p.macosLabelWhy], f).toEqual([MACOS.intel, 'no changed file changes what npm builds for each architecture']);
     }
     expect(pr(['src/storage/driver.ts']).macos).toBe(true);
-    // What npm builds for each architecture: Apple Silicon, with the file named. A path under tests/ is one the
-    // repository holds, so a misspelt one cannot go unmatched; a root file (.npmrc) counts when it is added.
+    // What npm builds for each architecture: Apple Silicon, with the file named. A path under tests/ must exist,
+    // so a misspelt one fails here; a root file (.npmrc) counts once it is added.
     for (const f of BUILT_PER_ARCHITECTURE) {
       if (f.startsWith('tests/')) expect(isFile(f), `${f} exists`).toBe(true);
       const p = pr(['docs/x.md', f]);
