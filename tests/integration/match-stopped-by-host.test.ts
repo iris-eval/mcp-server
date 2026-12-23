@@ -31,13 +31,13 @@ vi.mock('../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
     sandboxedRegexTest: (pattern: string, flags: string, text: string, ms?: number, waits?: StartWaits) => {
       if (text.includes('launch')) host.asked.push(text);
       const does = host.answers.get(text)?.shift();
-      if (does === 'stops it') return { kind: 'timeout' as const };
+      if (does === 'stops it') return { kind: 'timeout' as const, cpuMs: ms ?? actual.REGEX_MATCH_BUDGET_MS };
       if (does !== undefined && 'waited' in does) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, does.waited);
         waits?.gaveUp();
         return { kind: 'not_started' as const };
       }
-      if (does !== undefined) return { kind: 'match' as const, matched: true, durationMs: does.ran, ranMs: does.ran };
+      if (does !== undefined) return { kind: 'match' as const, matched: true, ranMs: does.ran, cpuMs: does.ran };
       return actual.sandboxedRegexTest(pattern, flags, text, ms, waits);
     },
   };

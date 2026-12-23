@@ -101,11 +101,12 @@ export function busyMatcher(actual: RegexSandbox): RegexSandbox {
         waits.gaveUp();
         return { kind: 'not_started' };
       }
-      if (does === 'stopped') return { kind: 'timeout' };
+      // Stopped at its deadline, having run on a CPU all the time it was given.
+      if (does === 'stopped') return { kind: 'timeout', cpuMs: budgetMs ?? actual.REGEX_MATCH_BUDGET_MS };
       if (typeof does === 'object') waits.waited(does.startsAfterMs, true);
       const budget = host.timeToSpare === undefined ? budgetMs : (budgetMs ?? actual.REGEX_MATCH_BUDGET_MS) * host.timeToSpare;
       const result = actual.sandboxedRegexTest(pattern, flags, input, budget, typeof does === 'object' ? new StartWaits() : waits);
-      return does === undefined || typeof does === 'object' || result.kind !== 'match' ? result : { ...result, durationMs: does, ranMs: does };
+      return does === undefined || typeof does === 'object' || result.kind !== 'match' ? result : { ...result, ranMs: does, cpuMs: does };
     },
   };
 }

@@ -34,12 +34,6 @@
 import { StartWaits } from '../start-waits.js';
 import { sandboxedRegexTest } from './regex-sandbox.js';
 
-/** Total match-execution time a candidate pattern may spend across all
- * probes, as measured INSIDE the sandbox worker. Metering on worker-measured
- * time (not wall-clock) matters: wall-clock includes OS scheduling, and on a
- * busy host a 1ms match can take 60ms of wall time — the original wall-clock
- * budget rejected perfectly ordinary patterns whenever the machine was loaded
- * (every parallel test run reproduced it). */
 /**
  * The longest pattern any caller may supply — a custom rule's `pattern`, or
  * a `pattern` inside a tool's JSON Schema. Lives here rather than with the
@@ -48,13 +42,32 @@ import { sandboxedRegexTest } from './regex-sandbox.js';
  */
 export const MAX_PATTERN_LENGTH = 1000;
 
+/**
+ * The CPU time a candidate pattern's matches may run across all probes, as
+ * the sandbox worker reads it (regex-sandbox.ts), unrounded. Not wall-clock,
+ * which counts OS scheduling: on a busy host a 1ms match can take 60ms of
+ * wall time, and the original wall-clock budget rejected perfectly ordinary
+ * patterns whenever the machine was loaded (every parallel test run
+ * reproduced it). Nor the wall time inside the worker, which counts a host
+ * taking the CPU from the worker in the middle of a match; nor each match
+ * rounded up to a millisecond, which made twenty matches of a few
+ * microseconds 20ms of the 50. Together the two refused `^[a-z]+$` on CI's
+ * macOS runner, and told the author to fix it.
+ */
 const BUDGET_MS = 50;
 /** Wall-clock ceiling per single probe call — the hang-killer, not the
  * meter. Generous so scheduling noise can never trip it; a genuinely
  * superlinear pattern burns through BUDGET_MS of measured time long before
  * this fires. */
 const PROBE_WALL_DEADLINE_MS = 1000;
-/** A match over one of these sizes that runs this long is superlinear and not a busy machine: ten times the whole budget. */
+/**
+ * A match stopped at a deadline shorter than this says nothing of the
+ * pattern: its caller had too little time left to give it. At this or
+ * longer, ten times the whole budget, a stop is the pattern's when the CPU
+ * the process ran while the match was stopped (no less than the match ran)
+ * takes the probe past its budget; short of that, the host did not run the
+ * worker for it, and the pattern is not probed.
+ */
 const PROBE_SURE_MS = 500;
 const PROBE_SIZES = [16, 32, 64, 128];
 /** Appended to every probe payload to force a failed match (backtracking
@@ -98,7 +111,8 @@ export const NO_TIME_TO_PROBE = Symbol('no time to probe');
 /**
  * No answer about the pattern, and none about the time its caller gave the
  * probe: the sandbox did not run one of its matches, its worker not started
- * on it in what was left of the waits (start-waits.ts), or the match threw.
+ * on it in what was left of the waits (start-waits.ts), or stopped at its
+ * deadline having run less than the budget; or the match threw.
  */
 export const PROBE_NOT_RUN = Symbol('probe not run');
 
@@ -129,13 +143,15 @@ export function inOneWait<T>(work: () => T): T {
 /**
  * The same probe inside what is left of a caller's own time. A caller that
  * meters the probe passes `charge`, and is charged for each match what it
- * ran in the worker, or all it was given when the deadline stopped it: never
- * the wait for the worker to be scheduled or started, which on a busy host
- * is most of a match's wall time, unless the worker never started the match
- * and the sandbox gave up on it. A rule's match at evaluation is charged the
- * same way (custom.ts, runSandboxed). `waits` is what the caller's matches
- * may wait for the worker in all; inside inOneWait, that work's waits stand
- * in its place. A match the sandbox did not run ends the probe with
+ * ran in the worker, or all it was given when the deadline stopped it, or,
+ * stopped while the host held the worker up (PROBE_SURE_MS), what it can
+ * have run: never the wait for the worker to be scheduled or started, which
+ * on a busy host is most of a match's wall time, unless the worker never
+ * started the match and the sandbox gave up on it. A rule's match at
+ * evaluation is charged what it ran or all it was given (custom.ts,
+ * runSandboxed). `waits` is what the caller's matches may wait for the
+ * worker in all; inside inOneWait, that work's waits stand in its place. A
+ * match the sandbox did not run, or the host held up, ends the probe with
  * PROBE_NOT_RUN: what the matches before it found is not enough to pass the
  * pattern.
  */
@@ -158,18 +174,34 @@ export function probePattern(
     for (const alphabet of probeAlphabets(source)) {
       const payload = alphabet.repeat(Math.ceil(size / alphabet.length)).slice(0, size) + TERMINATOR;
       // The wall deadline is only the hang-killer; the budget meters on the
-      // worker-measured match duration, immune to scheduling noise.
+      // CPU time the match ran, which neither a host slow to start the
+      // worker nor one that takes the CPU from it mid-match adds to.
       const wallMs = Math.min(PROBE_WALL_DEADLINE_MS, leftMs());
       if (wallMs < 1) return NO_TIME_TO_PROBE;
       const asked = performance.now();
-      const outcome = sandboxedRegexTest(source, flags, payload, wallMs, oneWait ?? waits);
+      const probeWaits = oneWait ?? waits;
+      const outcome = sandboxedRegexTest(source, flags, payload, wallMs, probeWaits);
+      /*
+       * Stopped at a deadline it was given in full, and the most it can have
+       * run leaves the probe inside its budget: the host held the worker up,
+       * and nothing is known of the pattern. It is charged what it can have
+       * run, the rest being the host's, as a wait for the worker to start a
+       * match is. As for a match the worker did not start, no other match of
+       * this read, deploy or request waits on the host (start-waits.ts), and
+       * what it was for says the host was too busy.
+       */
+      const heldUp = outcome.kind === 'timeout' && wallMs >= PROBE_SURE_MS && Math.round(spentMs + outcome.cpuMs) <= BUDGET_MS;
       // A match the sandbox gave up on, its worker not started on it in the time it might wait, is charged that wait: no match ran.
-      charge?.(outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+      charge?.(heldUp ? outcome.cpuMs : outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+      if (heldUp) {
+        probeWaits.gaveUp();
+        return PROBE_NOT_RUN;
+      }
       if (outcome.kind === 'not_started' || outcome.kind === 'error') return PROBE_NOT_RUN;
       if (outcome.kind === 'timeout' && wallMs < PROBE_SURE_MS) return NO_TIME_TO_PROBE;
-      if (outcome.kind === 'match') spentMs += outcome.durationMs;
+      spentMs += outcome.cpuMs;
       const elapsed = Math.round(spentMs);
-      if (outcome.kind === 'timeout' || elapsed > BUDGET_MS) {
+      if (elapsed > BUDGET_MS) {
         return (
           `Regex pattern rejected: superlinear backtracking (still running after ${elapsed}ms ` +
           `on a ${size}-character input). safe-regex2 only catches exponential blowup, so ` +

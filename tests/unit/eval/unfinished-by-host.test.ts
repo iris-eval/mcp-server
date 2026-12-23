@@ -26,8 +26,8 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
     sandboxedRegexTest: (pattern: string, flags: string, text: string, ms?: number, waits?: StartWaits) => {
       const does = sandbox.does.get(pattern) as Does | undefined;
       if (does === undefined) return actual.sandboxedRegexTest(pattern, flags, text, ms, waits);
-      const match = (ran: number) => ({ kind: 'match' as const, matched: true, durationMs: Math.ceil(ran), ranMs: ran });
-      if (does === 'stopped') return { kind: 'timeout' as const };
+      const match = (ran: number) => ({ kind: 'match' as const, matched: true, ranMs: ran, cpuMs: ran });
+      if (does === 'stopped') return { kind: 'timeout' as const, cpuMs: ms ?? actual.REGEX_MATCH_BUDGET_MS };
       if ('ran' in does) return match(does.ran);
       if (waits!.spent) return { kind: 'not_started' as const };
       clock.now += does.waited;

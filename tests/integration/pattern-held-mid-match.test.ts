@@ -1,0 +1,166 @@
+/**
+ * A pattern's probe on a host that takes the CPU from the sandbox's worker in
+ * the middle of a match. The wall clock inside the worker runs on while the
+ * match does no work. So a pattern is judged by what its matches ran on a
+ * CPU, and a match stopped at its deadline is the pattern's only when the
+ * process ran past the probe's budget while it was stopped. Otherwise the
+ * host held the worker up: the pattern is not probed, and the deploy is
+ * refused as one to send again, with nothing found at fault.
+ *
+ * On CI's macOS runner, with every match also started late, a deploy of a
+ * json_schema rule whose pattern is ^[a-z]+$ was refused as superlinear and
+ * marked not retryable (PR #1240, run 51196076076). The sandbox's test hooks
+ * hold its worker, doing nothing, once each match has started, and make it
+ * wait before it starts each one.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
+import { createIrisServer } from '../../src/server.js';
+import { defaultConfig } from '../../src/config/defaults.js';
+import { createCustomRuleStore } from '../../src/custom-rule-store.js';
+import { resetSchemaCache } from '../../src/eval/schema-validator.js';
+import { validToolArguments } from '../../src/eval/rules/completeness.js';
+import { PROBE_NOT_RUN, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
+import { __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { LOCAL_TENANT } from '../../src/types/tenant.js';
+
+/**
+ * Each match is held this long once it has started: a probe's twenty come to
+ * at least 100 ms inside the worker, twice the 50 ms the probe gives a
+ * pattern's matches in all, while they run for well under a millisecond.
+ */
+const HELD_MS = 5;
+/** Each match starts this long after it was posted, as in slow-host-schema.test.ts. */
+const LATE_START_MS = 110;
+/** Held past the one second a probe's match is given (regex-budget.ts), by a second: the match is stopped. */
+const PAST_DEADLINE_MS = 2_000;
+
+const honest = '^[a-z]+$';
+const superlinear = 'a*a*a*a*a*b';
+const schemaOf = (pattern: string) => ({ type: 'object', properties: { name: { type: 'string', pattern } } });
+const definitions = {
+  'a regex_match rule': (pattern: string) => ({ type: 'regex_match', config: { pattern } }),
+  'a json_schema rule': (pattern: string) => ({ type: 'json_schema', config: { schema: schemaOf(pattern) } }),
+} as const;
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'iris-held-mid-match-'));
+  resetSchemaCache();
+});
+
+afterEach(() => {
+  __setSandboxHeldMidMatchForTests(0);
+  __setSandboxStartDelayForTests(0);
+  shutdownRegexSandbox();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+function held<T>(work: () => T, heldMs: number, startMs = 0): T {
+  __setSandboxHeldMidMatchForTests(heldMs);
+  __setSandboxStartDelayForTests(startMs);
+  try {
+    return work();
+  } finally {
+    __setSandboxHeldMidMatchForTests(0);
+    __setSandboxStartDelayForTests(0);
+  }
+}
+
+interface Answer {
+  isError?: boolean;
+  content: Array<{ type: string; text?: string }>;
+}
+
+/** Deploys `definition` as rule `shape` over deploy_rule, on a server of its own, with the sandbox held as given; what it answered, and what the store holds after. */
+async function deployOverMcp(definition: Record<string, unknown>, heldMs: number, startMs: number): Promise<{ answer: Answer; error?: { code: string; retryable: boolean; message: string; recovery: string[] }; stored: string[] }> {
+  const storage = new SqliteAdapter(':memory:');
+  await storage.initialize();
+  const store = createCustomRuleStore({ pathFor: () => join(dir, 'custom-rules.json'), auditPath: join(dir, 'audit.log') });
+  const { mcpServer } = createIrisServer(defaultConfig, storage, store);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcpServer.connect(serverTransport);
+  const client = new Client({ name: 'held-mid-match', version: '0.1.0' });
+  await client.connect(clientTransport);
+  try {
+    __setSandboxHeldMidMatchForTests(heldMs);
+    __setSandboxStartDelayForTests(startMs);
+    const answer = (await client.callTool({ name: 'deploy_rule', arguments: { name: 'shape', eval_type: 'custom', severity: 'high', definition } }, undefined, { timeout: 60_000 })) as Answer;
+    __setSandboxHeldMidMatchForTests(0);
+    __setSandboxStartDelayForTests(0);
+    const text = answer.content[0]?.text ?? '';
+    const error = answer.isError ? (JSON.parse(text) as { error: { code: string; retryable: boolean; message: string; recovery: string[] } }).error : undefined;
+    return { answer, error, stored: store.list(LOCAL_TENANT).map((rule) => rule.name) };
+  } finally {
+    await client.close();
+    await storage.close();
+  }
+}
+
+describe('a probe on a host that holds the worker up in the middle of each match', () => {
+  it('passes an honest pattern: what its twenty matches ran, not how long they were held', () => {
+    expect(held(() => regexBacktrackingBudgetExceeded(honest), HELD_MS)).toBeNull();
+  }, 60_000);
+
+  it.each(Object.entries(definitions))('deploys %s with an honest pattern over deploy_rule, its matches also started late (the CI failure)', async (_, definition) => {
+    const { answer, stored } = await deployOverMcp(definition(honest), HELD_MS, LATE_START_MS);
+    expect(answer.isError, answer.content[0]?.text).toBeFalsy();
+    expect(stored).toEqual(['shape']);
+  }, 60_000);
+
+  it.each(Object.entries(definitions))('still refuses %s with a superlinear pattern, as not retryable, under the same holds and late starts', async (_, definition) => {
+    const { error, stored } = await deployOverMcp(definition(superlinear), HELD_MS, LATE_START_MS);
+    expect(error).toMatchObject({ code: 'IRIS_INVALID_RULE_CONFIG', retryable: false });
+    expect(error?.message).toMatch(/superlinear backtracking/);
+    expect(stored).toEqual([]);
+  }, 60_000);
+});
+
+describe('a probe whose match the host holds up past its deadline', () => {
+  it('does not call the pattern superlinear: it says the pattern was not probed', () => {
+    expect(held(() => regexBacktrackingBudgetExceeded(honest), PAST_DEADLINE_MS)).toBe(PROBE_NOT_RUN);
+  }, 60_000);
+
+  it.each(Object.entries(definitions))('refuses %s as one to deploy again, nothing in it at fault, and the same deploy on a quiet host is deployed', async (_, definition) => {
+    const { error, stored } = await deployOverMcp(definition(honest), PAST_DEADLINE_MS, 0);
+    expect(error).toMatchObject({ code: 'IRIS_REQUEST_TIME_SPENT', retryable: true, recovery: ['The host was too busy to start the pattern matcher. Deploy it again.', 'Nothing in the rule was found at fault, and nothing was deployed.'] });
+    expect(error?.message).not.toMatch(/superlinear/);
+    expect(stored).toEqual([]);
+
+    const quiet = await deployOverMcp(definition(honest), 0, 0);
+    expect(quiet.answer.isError, quiet.answer.content[0]?.text).toBeFalsy();
+    expect(quiet.stored).toEqual(['shape']);
+  }, 60_000);
+
+  it('leaves a stored rule read there enforced and out of quarantine, and the next read judges it', () => {
+    const at = new Date().toISOString();
+    const rule = (name: string, pattern: string) => ({ id: `rule-${name}`, name, description: '', evalType: 'custom', severity: 'high', definition: { name, ...definitions['a json_schema rule'](pattern) }, enabled: true, createdAt: at, updatedAt: at, version: 1 });
+    writeFileSync(join(dir, 'custom-rules.json'), JSON.stringify({ version: 1, rules: [rule('shape', honest), rule('slow', superlinear)] }));
+    const store = createCustomRuleStore({ pathFor: () => join(dir, 'custom-rules.json'), auditPath: join(dir, 'audit.log') });
+    expect(held(() => store.list(LOCAL_TENANT).map((stored) => stored.name), PAST_DEADLINE_MS)).toEqual(['shape', 'slow']);
+    expect(store.quarantined(LOCAL_TENANT)).toEqual([]);
+
+    store.setEnabled(LOCAL_TENANT, 'rule-shape', false);
+    expect(store.list(LOCAL_TENANT).map((stored) => stored.name)).toEqual(['shape']);
+    expect((store.quarantined(LOCAL_TENANT) as Array<{ name: string }>).map((entry) => entry.name)).toEqual(['slow']);
+  }, 60_000);
+
+  it("leaves valid_tool_arguments saying the host was too busy, not that the schema is at fault, and the next evaluation checks the calls", () => {
+    const run = () => validToolArguments.evaluate({ output: 'done', tools: [{ name: 'find', inputSchema: schemaOf(honest) }], toolCalls: [{ tool_name: 'find', input: { name: 'Ada 1' }, output: 'ok' }] } as never);
+    expect(held(run, PAST_DEADLINE_MS)).toMatchObject({ skipped: true, skipReason: 'no call could be checked: find (a pattern in the inputSchema was not probed: the host was too busy to start a match)', configInvalid: false });
+    expect(run()).toMatchObject({ passed: false });
+  }, 60_000);
+});
+
+describe('a probe whose match the pattern itself keeps running to its deadline, on a host that runs it', () => {
+  it('still refuses it as superlinear', () => {
+    // Exponential: a few milliseconds on 16 characters, and still running at the deadline on 32.
+    expect(regexBacktrackingBudgetExceeded('^(a|a)*$')).toMatch(/superlinear backtracking/); // lgtm[js/redos] — intentionally hostile test input
+  }, 60_000);
+});
