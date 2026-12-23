@@ -144,7 +144,9 @@ describe('real clients connect to the server install wrote', () => {
       const add = iris(['install', 'gemini']);
       expect(add.status, add.out).toBe(0);
       const list = run('gemini', ['mcp', 'list']);
-      expect(list.out).toMatch(new RegExp(`iris-eval: npx -y @iris-eval/mcp-server@${escapeRe(version())} \\(stdio\\) - Connected`));
+      // On Windows install writes `cmd /c npx` for Gemini CLI (src/cli/install/clients.ts says why).
+      const launch = process.platform === 'win32' ? 'cmd /c npx' : 'npx';
+      expect(list.out).toMatch(new RegExp(`iris-eval: ${escapeRe(launch)} -y @iris-eval/mcp-server@${escapeRe(version())} \\(stdio\\) - Connected`));
       const remove = iris(['install', 'gemini', '--uninstall']);
       expect(remove.status, remove.out).toBe(0);
       expect(run('gemini', ['mcp', 'list']).out).not.toContain('iris-eval');

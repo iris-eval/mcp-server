@@ -11,6 +11,9 @@ import { CLIENT_DOCS_URL, runInstall } from '../../../src/cli/install/command.js
 import { SUPPORTED_CLIENTS, configPathFor, type Environment } from '../../../src/cli/install/clients.js';
 import { PKG_VERSION } from '../../../src/config/defaults.js';
 
+/** The `cmd /c` the installer puts before npx: for Gemini CLI on native Windows (src/cli/install/clients.ts says why). */
+const cmdC = (client: string): string[] => (process.platform === 'win32' && client === 'gemini' ? ['/c', 'npx'] : []);
+
 let home: string;
 let e: Environment;
 
@@ -100,7 +103,7 @@ describe('install — arguments and output', () => {
 
   it('pins this package’s own version by default', async () => {
     await run(['gemini']);
-    expect((entry('gemini') as { args: string[] }).args).toEqual(['-y', `@iris-eval/mcp-server@${PKG_VERSION}`]);
+    expect((entry('gemini') as { args: string[] }).args).toEqual([...cmdC('gemini'), '-y', `@iris-eval/mcp-server@${PKG_VERSION}`]);
   });
 });
 
@@ -116,8 +119,8 @@ describe.each([...SUPPORTED_CLIENTS])('install %s — end to end in a scratch ho
     } else {
       expect(entry(client)).toEqual({
         ...(client === 'cursor' ? { type: 'stdio' } : {}),
-        command: 'npx',
-        args: ['-y', '@iris-eval/mcp-server@1.2.3'],
+        command: cmdC(client).length ? 'cmd' : 'npx',
+        args: [...cmdC(client), '-y', '@iris-eval/mcp-server@1.2.3'],
         ...(client === 'zed' ? { env: {} } : {}),
       });
     }
