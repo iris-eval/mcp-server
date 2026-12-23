@@ -12,6 +12,8 @@ on:
   # (storage, platform and worker-thread code, startup, the CLI, the dashboard
   # server, dependencies, CI or the test harness; the changes job decides),
   # and reports them skipped, which GitHub counts as passed, when it does not.
+  # The root suite's two Windows jobs run on the same pull requests, and on
+  # those whose source reaches Windows in its own way; they gate no merge.
   # The same job skips, on a pull request, each job that is not a required
   # check and that no changed file reaches; every other run runs every job.
   schedule:
@@ -185,6 +187,7 @@ jobs:
       pull-requests: read   # the pull request's file list
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
+      windows: ${{ steps.decide.outputs.windows }}
       zizmor: ${{ steps.decide.outputs.zizmor }}
       test-node: ${{ steps.decide.outputs.test-node }}
       search-index: ${{ steps.decide.outputs.search-index }}
@@ -253,7 +256,8 @@ jobs:
       # native driver, which is this job's Node 22 cell, so that cell leaves
       # the folder to it (vitest.config.ts). Every other cell runs it: they
       # are the only jobs that run the whole folder on Node 24, on node:sqlite
-      # and on macOS (native-from-source runs two of its files).
+      # and on macOS (native-from-source runs two of its files); the two
+      # Windows jobs run it on Windows.
       INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -312,6 +316,81 @@ jobs:
       # (a plain `npm test` run would leave the thresholds unenforced).
       - run: npm run test:coverage
 
+  # The root suite on Windows: Node 22, the native driver, in two halves
+  # (vitest --shard) that between them run every file test (22, macOS) runs,
+  # tests/integration included. A test has passed on Linux and macOS and failed
+  # on Windows alone: the install test expected a bare `npx` entry where
+  # install writes `cmd /c npx` on Windows (#1263, #1268).
+  #
+  # Not a required check. On a pull request it runs when the changes job does
+  # not answer `false` for Windows: wherever macOS runs, and where a changed
+  # source file reaches Windows in its own way (file paths, child processes,
+  # the OS module, line endings, .cmd shims, the profile folders). Every other
+  # run runs it. Two jobs with literal names, not a matrix: a skipped matrix
+  # job reports its name unexpanded, which no required check could name. Their
+  # steps are the same, line for line, and SHARD is the one difference
+  # (tests/change-gate.test.ts holds both).
+  #
+  # A test is given 30 s here, as in the search index job, which names the
+  # runs where a test that opens a store went past 5 s on a Windows runner and
+  # passed on Linux. No coverage: the Linux jobs hold the floors, and half the
+  # suite cannot meet floors set for the whole.
+  test-windows-1:
+    name: test (22, windows, 1/2)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.windows != 'false' }}
+    runs-on: windows-latest
+    # About 10 to 12 minutes a half: the suite's time on a Windows desktop, scaled by the search index job's runner time.
+    timeout-minutes: 30
+    env:
+      IRIS_SQLITE_DRIVER: native
+      NODE_LINE: 22
+      SHARD: 1/2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      - run: npx vitest run --shard="$SHARD" --testTimeout=30000
+
+  test-windows-2:
+    name: test (22, windows, 2/2)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.windows != 'false' }}
+    runs-on: windows-latest
+    # About 10 to 12 minutes a half: the suite's time on a Windows desktop, scaled by the search index job's runner time.
+    timeout-minutes: 30
+    env:
+      IRIS_SQLITE_DRIVER: native
+      NODE_LINE: 22
+      SHARD: 2/2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      - run: npx vitest run --shard="$SHARD" --testTimeout=30000
+
   # The storage driver seam: the whole suite once more on Node's built-in
   # SQLite, on both supported lines. Not a required check, so a job of its
   # own, gated: test (22) and test (24) run the suite on every pull request,
@@ -350,7 +429,7 @@ jobs:
   # Full-text trace search (#7) uses FTS5 with secure-delete (SQLite 3.42+)
   # from whichever driver holds the file: better-sqlite3's bundled SQLite, or
   # Node's built-in node:sqlite. The test matrix above covers Linux on both
-  # and macOS on native only, and no job runs the store on Windows. This one
+  # and macOS on native only, and the Windows jobs above Windows on native only. This one
   # runs the search suites on every OS with both drivers, the built-in at 24
   # and at the oldest Node the package accepts, 22.13.0, whose SQLite has no
   # FTS5 (the built-in gains it at 22.16.0). Each cell asserts that promise

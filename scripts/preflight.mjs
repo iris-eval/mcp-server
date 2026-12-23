@@ -120,7 +120,7 @@ export const STEPS = [
   { name: 'stall guard (native driver)', ci: ['ci.yml#stall-guard'], run: 'npx vitest run --config tests/stall/vitest.config.ts' },
   {
     name: 'every test, with the coverage floors',
-    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#test-node', 'ci.yml#integration', 'ci.yml#search-index'],
+    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#test-windows-1', 'ci.yml#test-windows-2', 'ci.yml#test-node', 'ci.yml#integration', 'ci.yml#search-index'],
     run: `npx vitest run --coverage --reporter=dot --reporter=json --outputFile.json="${ROOT_REPORT}"`,
   },
   { name: 'truthbase regenerated matches the committed one', fast: true, ci: ['claims-alignment.yml#check-truthbase-regen'], run: 'node scripts/claims/generate.mjs --check' },

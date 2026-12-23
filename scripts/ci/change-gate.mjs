@@ -12,6 +12,11 @@
  * ./macos-gate.mjs answers `macos`. Every other required check runs on every
  * pull request, with no `needs:` on this job.
  *
+ * The root suite on Windows answers `windows`: it runs where macOS runs, and
+ * where a changed source file holds or takes out code Windows answers in its
+ * own way (WINDOWS_CODE). Its two jobs, test (22, windows, 1/2) and (2/2),
+ * are not required checks.
+ *
  * ci.yml's `changes` job runs this script. It writes one output per gated job,
  * `true` or `false`, and for a matrix that runs some of its legs, the matrix
  * key's narrowed list. It also writes `release`, the answer the release
@@ -242,7 +247,7 @@ export const RELEASE = [
 ];
 
 /** Every output the gate writes for ci.yml, in the order ci.yml's `changes` job lists them. `release` follows them. */
-export const OUTPUTS = ['macos', ...Object.keys(GATED).flatMap((job) => [job, ...(GATED[job].key ? [`${job}-${GATED[job].key}`] : [])])];
+export const OUTPUTS = ['macos', 'windows', ...Object.keys(GATED).flatMap((job) => [job, ...(GATED[job].key ? [`${job}-${GATED[job].key}`] : [])])];
 
 /** Whether a file is one some row of this file names. */
 export function known(path, installFiles = []) {
@@ -259,20 +264,40 @@ function windowsReason(file, textAt) {
 }
 
 /**
- * Which gated jobs a run runs, which legs, and why. The input is decide()'s:
- * the event, the pull request's file list as the API gives it, an error, the
- * text of a file in the commit under test, and package.json's install-time
- * files. `jobs[id].legs` is null for every leg, or the matrix key's narrowed list.
- * `release` is the release rehearsal's answer.
+ * A file's text, read once for one plan. decide() reads each changed source
+ * and test file, and the Windows rule reads a changed source file again; in
+ * CI each read is a file on disk. Each plan makes its own, so the next plan,
+ * in this process or another, reads the commit's files afresh.
+ * @param {(path: string) => string | null} textAt
+ * @returns {(path: string) => string | null}
+ */
+function readOnce(textAt) {
+  const read = new Map();
+  return (path) => {
+    if (!read.has(path)) read.set(path, textAt(path));
+    return read.get(path);
+  };
+}
+
+/**
+ * Which gated jobs a run runs, which legs, and why, and whether the root suite
+ * runs on Windows. The input is decide()'s: the event, the pull request's file
+ * list as the API gives it, an error, the text of a file in the commit under
+ * test, and package.json's install-time files. `jobs[id].legs` is null for
+ * every leg, or the matrix key's narrowed list. `release` is the release
+ * rehearsal's answer.
  * @param {{ event?: string, files?: unknown, error?: string, textAt?: (path: string) => string | null, installFiles?: string[] | null }} input
- * @returns {{ macos: boolean, macosWhy: string[], everything: string | null, jobs: Record<string, { runs: boolean, legs: (string | number)[] | null, why: string }>, release: { runs: boolean, why: string } }}
+ * @returns {{ macos: boolean, macosWhy: string[], windows: boolean, windowsWhy: string, everything: string | null, jobs: Record<string, { runs: boolean, legs: (string | number)[] | null, why: string }>, release: { runs: boolean, why: string } }}
  */
 export function plan(input) {
-  const { event, files, error, textAt = () => null, installFiles = [] } = input;
-  const mac = decide(input);
+  const { event, files, error, installFiles = [] } = input;
+  const textAt = readOnce(input.textAt ?? (() => null));
+  const mac = decide({ ...input, textAt });
   const every = (why) => ({
     macos: mac.macos,
     macosWhy: mac.why,
+    windows: true,
+    windowsWhy: why,
     everything: why,
     jobs: Object.fromEntries(Object.keys(GATED).map((id) => [id, { runs: true, legs: null, why }])),
     release: { runs: true, why },
@@ -314,12 +339,12 @@ export function plan(input) {
   }
   const rel = paths.find((p) => named(RELEASE, p));
   const release = rel ? { runs: true, why: `${rel}: a file the release reads` } : { runs: false, why: 'no file the release reads changed' };
-  return { macos: mac.macos, macosWhy: mac.why, everything: null, jobs, release };
+  return { macos: mac.macos, macosWhy: mac.why, windows: windowsWhy !== null, windowsWhy: windowsWhy ?? 'no changed file reaches Windows or macOS in its own way', everything: null, jobs, release };
 }
 
 /** The `name=value` lines for GITHUB_OUTPUT: every job's answer, a list only where it is narrowed, and the release rehearsal's answer. */
 export function outputLines(p) {
-  const lines = [`macos=${p.macos}`];
+  const lines = [`macos=${p.macos}`, `windows=${p.windows}`];
   for (const [id, g] of Object.entries(GATED)) {
     const j = p.jobs[id];
     lines.push(`${id}=${j.runs}`);
@@ -331,7 +356,10 @@ export function outputLines(p) {
 
 /** The plan, as lines a person reads. */
 export function describe(p) {
-  const lines = [p.macos ? `macOS: test (22, macOS) and Real clients (macos-latest) run: ${p.macosWhy[0]}` : `macOS: the two macOS checks are skipped: ${p.macosWhy[0]}`];
+  const lines = [
+    p.macos ? `macOS: test (22, macOS) and Real clients (macos-latest) run: ${p.macosWhy[0]}` : `macOS: the two macOS checks are skipped: ${p.macosWhy[0]}`,
+    p.windows ? `Windows: test (22, windows, 1/2) and (2/2) run: ${p.windowsWhy}` : `Windows: the root suite on Windows is skipped: ${p.windowsWhy}`,
+  ];
   if (p.everything) return [...lines, `every job runs, and the release rehearsal: ${p.everything}`];
   for (const [id, g] of Object.entries(GATED)) {
     const j = p.jobs[id];
