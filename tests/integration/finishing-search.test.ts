@@ -26,10 +26,11 @@
  * FINISHING_SEED for others.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { busyMatcher, busySchemaTime, onBusyHost, type BusyHost } from '../helpers/busy-host.js';
+import { busyMatcher, busySchemaTime, onBusyHost, unhurried, type BusyHost } from '../helpers/busy-host.js';
 
 vi.mock('../../src/eval/schema-validator.js', async (original) => busySchemaTime(await original()));
 vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => busyMatcher(await original()));
+vi.mock('../../src/eval/deadline.js', async (original) => unhurried(await original()));
 
 import { createHash } from 'node:crypto';
 import { SqliteAdapter, type RunResultRow } from '../../src/storage/sqlite-adapter.js';
@@ -94,6 +95,17 @@ const SETTINGS: Array<Partial<IrisConfig['eval']>> = [
 
 /** Each compared with each other one before the call is found right: some milliseconds to check. */
 const SLOW = Array.from({ length: 1_200 }, (_, n) => ({ n }));
+/**
+ * How many times the real time a quiet host's checks have (busy-host.ts,
+ * timeToSpare). With the real time, a run's calls over SLOW are checked in
+ * turns of the 1,500 ms they have, a check stopped at the end of its turn
+ * starts again in the next, and on a machine slow enough the last of them is
+ * not reached: the quiet host's verdict is then left with a check undone, and
+ * is no longer the verdict with all its checks that the others are held to.
+ * Ten times is room for a machine ten times slower than one where the real
+ * time runs out.
+ */
+const SPARE = 10;
 const LOOKUP = { name: 'lookup', inputSchema: { type: 'object', properties: { q: { type: 'string', maxLength: 2_000, pattern: '^(?!no )[a-z ]*$' }, slow: { type: 'array', uniqueItems: true } }, required: ['q'] } };
 const REFUND = { name: 'refund', inputSchema: { type: 'object', properties: { order: { type: 'string', pattern: '^[0-9]{4}$' } }, required: ['order'] } };
 const CALLS = [
@@ -226,8 +238,8 @@ describe('finishing verdicts left at random', () => {
     const settings = oneOf(random, SETTINGS);
     const withJudge = chance(random, 0.3);
     const stops = chance(random, 0.2) ? oneOf(random, [...PATTERNS]) : undefined;
-    /** A quiet host stops only the pattern that backtracks. */
-    const quietly = <T>(work: () => Promise<T>): Promise<T> => onBusyHost({ match: (pattern) => (pattern === stops ? 'stopped' : undefined) }, work);
+    /** A quiet host has time to spare, and stops only the pattern that backtracks. */
+    const quietly = <T>(work: () => Promise<T>): Promise<T> => onBusyHost({ timeToSpare: SPARE, match: (pattern) => (pattern === stops ? 'stopped' : undefined) }, work);
     const storages = [new SqliteAdapter(':memory:'), new SqliteAdapter(':memory:')] as const;
     for (const storage of storages) await storage.initialize();
     const [server, quietServer] = await Promise.all(storages.map((storage) => irisInProcess(storage, rules, settings)));
