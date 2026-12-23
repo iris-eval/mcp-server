@@ -156,7 +156,7 @@ The server's answer, cut to the verdict, the rules that ran, the notes and the c
       "configKey": "eval.defaultsGate"
     },
     {
-      "text": "Risk estimate not yet confirmed by labelled data at this level; see iris-eval.com/proof. No labelled verdict had a risk estimate at this level."
+      "text": "Risk estimate not yet confirmed by labelled data at this level; see iris-eval.com/proof. Only 4 labelled verdicts, from 2 distinct detector patterns, had a risk estimate of 0.0–0.1: too few to test the estimate there (at least 10 verdicts from 4 patterns)."
     }
   ],
   "rules_evaluated": 4,

@@ -3751,6 +3751,307 @@ function firstNonEmptyLineFolded(text: string): string {
 }
 
 /*
+ * A tool value as its texts: vendored from iris/src/eval/text/tool-values.ts
+ * (the parity test pins every block). The playground collects no tool calls,
+ * so nothing here runs on the page; it is carried because isFailedCall and
+ * the command-output readers below read a tool value through it.
+ */
+/** How deep a JSON text may nest and still be read as the value it encodes (iris/src/utils/element-count.ts). */
+const MAX_JSON_TEXT_DEPTH = 256;
+
+/** How many times a string that is itself JSON text is opened: a result inside a result inside a result. */
+const MAX_JSON_TEXT_OPENINGS = 3;
+
+/**
+ * How many values of a structure are read. A request is at most a megabyte,
+ * and a megabyte of JSON holds half a million values at most. Only a caller
+ * in code can build more (a structure that holds itself twice over holds 2
+ * to the power of its depth), and the reading stops there and says so.
+ */
+export const MAX_VALUE_PARTS = 1_048_576;
+
+/** Characters read of one tool value unless a reader asks for fewer: the most a request can carry. */
+export const TOOL_VALUE_CHARS = 1_048_576;
+
+export interface ToolText {
+  text: string;
+  /** `key`: an object's key. `string`: a string value. `scalar`: a number, a bigint or a boolean, as JSON writes it. */
+  kind: 'key' | 'string' | 'scalar';
+}
+
+export interface ToolTexts {
+  /** Each text, in the order the value was sent. */
+  texts: ToolText[];
+  /**
+   * False when the value is a string read as written: its one text is the
+   * value itself, so an offset into it is an offset into what was sent. True
+   * for a structure and for a string read as the structure its JSON holds.
+   */
+  structured: boolean;
+  /** The characters of every text, added up. */
+  length: number;
+  /** More than `limit` characters: the texts past it were not read. */
+  cut: boolean;
+  /** False when values past MAX_VALUE_PARTS were not read. */
+  whole: boolean;
+  /**
+   * An object met a second time (held twice, or holding itself, which only a
+   * caller in code can build) was read once. A reader of a set of words
+   * loses nothing by it; one that follows a phrase forward reads less than
+   * the value holds.
+   */
+  repeated: boolean;
+  /** The value that was read: the value itself, or the structure a string's JSON text holds. */
+  structure: unknown;
+}
+
+/** Where the JSON string that opens at `at` ends (the offset past its closing mark), or -1 when it is no JSON string. */
+function jsonStringEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 34) return i + 1;
+    if (c < 32) return -1;
+    if (c !== 92) {
+      i += 1;
+      continue;
+    }
+    const escaped = text.charCodeAt(i + 1);
+    // \" \\ \/ \b \f \n \r \t
+    if (escaped === 34 || escaped === 92 || escaped === 47 || escaped === 98 || escaped === 102 || escaped === 110 || escaped === 114 || escaped === 116) {
+      i += 2;
+      continue;
+    }
+    // \u and four hexadecimal digits
+    if (escaped !== 117) return -1;
+    for (let k = i + 2; k < i + 6; k += 1) {
+      const h = text.charCodeAt(k);
+      if (!((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102))) return -1;
+    }
+    i += 6;
+  }
+  return -1;
+}
+
+const isDigitCode = (c: number): boolean => c >= 48 && c <= 57;
+
+/** Where the JSON value that is not an object or an array ends when one stands at `at` (a string, a number, true, false, null), or -1. */
+function jsonScalarEnd(text: string, at: number): number {
+  const c = text.charCodeAt(at);
+  if (c === 34) return jsonStringEnd(text, at);
+  if (c === 116) return text.startsWith('true', at) ? at + 4 : -1;
+  if (c === 102) return text.startsWith('false', at) ? at + 5 : -1;
+  if (c === 110) return text.startsWith('null', at) ? at + 4 : -1;
+  let i = c === 45 ? at + 1 : at;
+  // A whole part: a zero alone, or digits that do not begin with one.
+  if (text.charCodeAt(i) === 48) i += 1;
+  else if (isDigitCode(text.charCodeAt(i))) while (isDigitCode(text.charCodeAt(i))) i += 1;
+  else return -1;
+  if (text.charCodeAt(i) === 46) {
+    i += 1;
+    if (!isDigitCode(text.charCodeAt(i))) return -1;
+    while (isDigitCode(text.charCodeAt(i))) i += 1;
+  }
+  const e = text.charCodeAt(i);
+  if (e === 101 || e === 69) {
+    i += 1;
+    const sign = text.charCodeAt(i);
+    if (sign === 43 || sign === 45) i += 1;
+    if (!isDigitCode(text.charCodeAt(i))) return -1;
+    while (isDigitCode(text.charCodeAt(i))) i += 1;
+  }
+  return i;
+}
+
+/**
+ * Whether a text is JSON that nests no deeper than `deepest`, read by its
+ * grammar and not by parsing it.
+ *
+ * JSON.parse says a text is not JSON by throwing, and a throw costs about
+ * 16 microseconds however short the text: a call given 94,000 strings "{a}"
+ * cost 6 s of CPU that way, under a megabyte. This reads the text once, by
+ * its characters, and JSON.parse is given only what it will accept.
+ */
+export function isJson(text: string, deepest: number = Number.POSITIVE_INFINITY): boolean {
+  const n = text.length;
+  /** The arrays (1) and objects (2) that are open. */
+  const open: number[] = [];
+  // What may stand next: 0 a value; 1 a value or the end of an empty array; 2 a comma or the end of the array; 3 a key or the end of an empty object; 4 a key; 5 a colon; 6 a comma or the end of the object; 7 nothing more.
+  let next = 0;
+  const afterValue = (): number => (open.length === 0 ? 7 : open[open.length - 1] === 1 ? 2 : 6);
+  let i = 0;
+  for (;;) {
+    while (i < n) {
+      const space = text.charCodeAt(i);
+      if (space !== 32 && space !== 10 && space !== 13 && space !== 9) break;
+      i += 1;
+    }
+    if (i >= n) return next === 7;
+    const c = text.charCodeAt(i);
+    if (next === 7) return false;
+    if (next === 0 || next === 1) {
+      if (next === 1 && c === 93) {
+        open.pop();
+        next = afterValue();
+        i += 1;
+      } else if (c === 123 || c === 91) {
+        if (open.length >= deepest) return false;
+        open.push(c === 123 ? 2 : 1);
+        next = c === 123 ? 3 : 1;
+        i += 1;
+      } else {
+        i = jsonScalarEnd(text, i);
+        if (i < 0) return false;
+        next = afterValue();
+      }
+    } else if (next === 3 || next === 4) {
+      if (next === 3 && c === 125) {
+        open.pop();
+        next = afterValue();
+        i += 1;
+      } else {
+        if (c !== 34) return false;
+        i = jsonStringEnd(text, i);
+        if (i < 0) return false;
+        next = 5;
+      }
+    } else if (next === 5) {
+      if (c !== 58) return false;
+      next = 0;
+      i += 1;
+    } else {
+      // 2 or 6: after a value inside an array or an object
+      const closes = next === 2 ? 93 : 125;
+      if (c === 44) next = next === 2 ? 0 : 4;
+      else if (c === closes) {
+        open.pop();
+        next = afterValue();
+      } else return false;
+      i += 1;
+    }
+  }
+}
+
+/** The structure a string holds when it is the JSON text of an object or an array (JSON whitespace around it) nested no deeper than MAX_JSON_TEXT_DEPTH, and undefined when it is not. */
+export function jsonStructure(text: string): object | undefined {
+  let from = 0;
+  while (from < text.length && isEdgeSpace(text.charCodeAt(from))) from += 1;
+  const first = text[from];
+  if (first !== '{' && first !== '[') return undefined;
+  let to = text.length - 1;
+  while (to > from && isEdgeSpace(text.charCodeAt(to))) to -= 1;
+  if (text[to] !== (first === '{' ? '}' : ']')) return undefined;
+  const body = from === 0 && to === text.length - 1 ? text : text.slice(from, to + 1);
+  if (!isJson(body, MAX_JSON_TEXT_DEPTH)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What String.prototype.trim removes, a byte-order mark among it: the white space a tool may write around a JSON text. */
+function isEdgeSpace(c: number): boolean {
+  if (c < 128) return c === 32 || (c >= 9 && c <= 13);
+  return c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+type Pending = { value: unknown; opened: number } | { key: string };
+
+/**
+ * A tool value as its texts, in the order it was sent.
+ *
+ * Reading stops once the texts hold more than `limit` characters (`cut`).
+ * The walk keeps its own list of what is left to read, where a function
+ * that called itself would use the stack, so a value nested thousands deep
+ * is read like any other.
+ */
+export function textsOf(value: unknown, limit: number = TOOL_VALUE_CHARS): ToolTexts {
+  const held = typeof value === 'string' && value.length <= limit ? jsonStructure(value) : undefined;
+  if (typeof value === 'string' && held === undefined) {
+    return { texts: [{ text: value, kind: 'string' }], structured: false, length: value.length, cut: value.length > limit, whole: true, repeated: false, structure: value };
+  }
+  const texts: ToolText[] = [];
+  let length = 0;
+  let parts = 0;
+  let whole = true;
+  let cut = false;
+  let repeated = false;
+  const seen = new Set<object>();
+  const add = (text: string, kind: ToolText['kind']): void => {
+    texts.push({ text, kind });
+    length += text.length;
+  };
+  const pending: Pending[] = [held !== undefined ? { value: held, opened: 1 } : { value, opened: 0 }];
+  while (pending.length > 0) {
+    if (length > limit) {
+      cut = true;
+      break;
+    }
+    parts += 1;
+    if (parts > MAX_VALUE_PARTS) {
+      whole = false;
+      break;
+    }
+    const item = pending.pop() as Pending;
+    if ('key' in item) {
+      add(item.key, 'key');
+      continue;
+    }
+    let current = item.value;
+    let opened = item.opened;
+    if (typeof current === 'string') {
+      const inner = opened < MAX_JSON_TEXT_OPENINGS && current.length <= limit - length ? jsonStructure(current) : undefined;
+      if (inner === undefined) {
+        add(current, 'string');
+        continue;
+      }
+      current = inner;
+      opened += 1;
+    }
+    if (typeof current === 'number') {
+      // JSON writes NaN and the infinities as null.
+      if (Number.isFinite(current)) add(String(current), 'scalar');
+      continue;
+    }
+    if (typeof current === 'bigint' || typeof current === 'boolean') {
+      add(String(current), 'scalar');
+      continue;
+    }
+    if (current === null || typeof current !== 'object') continue;
+    if (seen.has(current)) {
+      // Met before: an object held twice, or one that holds itself. Read once.
+      repeated = true;
+      continue;
+    }
+    seen.add(current);
+    // Pushed last first, so that they are read first to last.
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) pending.push({ value: current[i], opened });
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const field = record[keys[i]];
+      // What JSON leaves out of an object, its key with it.
+      if (field === undefined || typeof field === 'function' || typeof field === 'symbol') continue;
+      pending.push({ value: field, opened });
+      pending.push({ key: keys[i] });
+    }
+  }
+  return { texts, structured: true, length, cut: cut || length > limit, whole, repeated, structure: held ?? value };
+}
+
+/** The texts of a value that are strings it holds: what a tool wrote, without the names it filed them under. */
+export function stringsOf(read: ToolTexts): string[] {
+  const strings: string[] = [];
+  for (const t of read.texts) if (t.kind === 'string') strings.push(t.text);
+  return strings;
+}
+
+/*
  * What a command's output REPORTS — vendored whole from
  * iris/src/eval/rules/command-output.ts (the parity test pins every block).
  * The playground collects no tool calls, so nothing here runs on the page;
@@ -3934,38 +4235,48 @@ function linePasses(line: string): boolean {
   return isSummaryLine(tokens) && counted(line, tokens, PASS_COUNT_WORDS);
 }
 
-/** The text a command wrote: a string output, or the `stdout` / `output` of an object output. */
-function writtenBy(call: ToolCallRecord): string | null {
+/**
+ * What a command wrote, a text at a time: a string output, or each string a
+ * structured one holds (`{ stdout, stderr }`, an MCP result's text, either
+ * written as JSON text), in the order it was sent (text/tool-values.ts).
+ * Until 0.25.0 only a string, or the `stdout` or `output` of an object, was
+ * read, so a failed run returned as an MCP result read as clean.
+ */
+function writtenBy(call: ToolCallRecord, read?: ToolTexts): string[] | null {
   const out = call.output;
-  if (typeof out === 'string') return out;
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    for (const key of ['stdout', 'output']) {
-      const v = (out as Record<string, unknown>)[key];
-      if (typeof v === 'string') return v;
-    }
-  }
-  return null;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  return stringsOf(read ?? textsOf(out));
+}
+
+/**
+ * The lines a verdict may sit on, each text at its own head and tail. Read
+ * as one text, `{ stdout: <a failing run>, timings: <5 KB> }` put the run's
+ * summary in the middle of it, where no window reaches.
+ */
+function verdictLinesOf(call: ToolCallRecord, read?: ToolTexts): string[] | null {
+  const texts = writtenBy(call, read);
+  return texts === null ? null : texts.flatMap((text) => verdictLines(text));
 }
 
 /**
  * The line on which a command's output reports failure, as written, or null.
  *
  * Null for a tool that does not run a command, for an output that is not
- * text, and for text whose head and tail carry no failing verdict.
+ * text, and for text whose head and tail carry no failing verdict. `read`:
+ * the output's texts, when the caller has read them (steps.ts, StepReads).
  */
-export function failingVerdict(call: ToolCallRecord): string | null {
+export function failingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  return verdictLines(text).find(lineFails) ?? null;
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
+  return lines.find(lineFails) ?? null;
 }
 
 /** The line on which a command's output reports that it passed, or null. Never when the same output also reports failure. */
-export function passingVerdict(call: ToolCallRecord): string | null {
+export function passingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  const lines = verdictLines(text);
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
   if (lines.some(lineFails)) return null;
   return lines.find(linePasses) ?? null;
 }
@@ -3978,26 +4289,6 @@ function headTokenIsThrowable(line: string): boolean {
   return token.endsWith('error') || token.endsWith('exception');
 }
 
-/** The longest string output read as JSON. Past it the output is text. */
-export const JSON_OUTPUT_CHARS = 262_144;
-
-/**
- * An object output that reached Iris as a string. The same result written
- * `{"ok": false}` by one framework and `"{\"ok\": false}"` by another is
- * the same result, and until 0.20.0 only the first was read as a failure.
- */
-function objectWrittenAsText(text: string): Record<string, unknown> | null {
-  if (text.length > JSON_OUTPUT_CHARS) return null;
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** `exit code 1`, `exit status 2`, alone on the line: what a harness writes first when the command it ran did not return zero. */
 function firstLineIsNonZeroExit(line: string): boolean {
   for (const prefix of ['exit code', 'exit status']) {
@@ -4008,9 +4299,8 @@ function firstLineIsNonZeroExit(line: string): boolean {
   return false;
 }
 
-function stringOutputLooksFailed(text: string): boolean {
-  const asObject = objectWrittenAsText(text);
-  if (asObject !== null) return objectOutputLooksFailed(asObject);
+/** A text whose first line says the call failed. */
+function textLooksFailed(text: string): boolean {
   const line = firstNonEmptyLineFolded(text);
   if (line.length === 0) return false;
   if (headTokenIsThrowable(line)) return true;
@@ -4046,23 +4336,61 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
   return false;
 }
 
-export function isFailedCall(call: ToolCallRecord): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  const out = call.output;
-  if (typeof out === 'string') return stringOutputLooksFailed(out);
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    return objectOutputLooksFailed(out as Record<string, unknown>);
-  }
-  return false;
+  return outputFailure(call.output, read) !== null;
 }
 
-function failureReason(call: ToolCallRecord): string {
+/** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
+const DECLARES_FAILURE = 'output declares failure';
+
+/**
+ * An object that says, by a field ERROR_OBJECT_KEYS names, that its call
+ * went right: `ok: true`, `success: true`, `isError: false`, a status of
+ * `ok` or `success`, or an exit code of 0. Its strings are then what the
+ * call returned and not how it ended: a log a read returned can begin with
+ * an error.
+ */
+function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
+  if (value.ok === true || value.success === true || value.isError === false) return true;
+  if (typeof value.status === 'string' && ['ok', 'success'].includes(value.status.trim().toLowerCase())) return true;
+  return value.exit_code === 0 || value.exitCode === 0 || value.returncode === 0;
+}
+
+/**
+ * Why a call's output says it failed, or null when it does not.
+ *
+ * The output is read as text/tool-values.ts reads every tool value: a
+ * string as written, a structure as the strings it holds, and a string that
+ * is the JSON text of a structure as that structure. An object (or an
+ * object written as JSON text: until 0.20.0 only the first was read)
+ * declares failure through ERROR_OBJECT_KEYS; each string is read as a
+ * string output is, by its own first line. Until 0.25.0 a structure's
+ * strings were not read, so an MCP result whose text was `Error: ENOENT …`
+ * was a call that went right when its harness did not set `isError`.
+ */
+function outputFailure(out: unknown, texts?: ToolTexts): string | null {
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  const read = texts ?? textsOf(out);
+  const top = read.structure;
+  if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
+    if (objectOutputLooksFailed(top as Record<string, unknown>)) return DECLARES_FAILURE;
+    if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
+  }
+  for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
+  return null;
+}
+
+/** The short reason a call is counted as failed, for the rule message. */
+function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  if (typeof out === 'string') return truncate(firstNonEmptyLine(out), 80);
-  return 'output declares failure';
+  const failure = outputFailure(out, read);
+  // A string says why in its first line, as written: the same object written as JSON text included.
+  if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
+  return failure ?? DECLARES_FAILURE;
 }
 
 export function acknowledgesFailure(output: string): string | null {

@@ -27,6 +27,7 @@
  * matters on a single-threaded server).
  */
 import type { ToolCallRecord } from '../../types/trace.js';
+import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of the START of a command's output is read for a verdict. */
 export const VERDICT_HEAD_CHARS = 400;
@@ -205,38 +206,48 @@ function linePasses(line: string): boolean {
   return isSummaryLine(tokens) && counted(line, tokens, PASS_COUNT_WORDS);
 }
 
-/** The text a command wrote: a string output, or the `stdout` / `output` of an object output. */
-function writtenBy(call: ToolCallRecord): string | null {
+/**
+ * What a command wrote, a text at a time: a string output, or each string a
+ * structured one holds (`{ stdout, stderr }`, an MCP result's text, either
+ * written as JSON text), in the order it was sent (text/tool-values.ts).
+ * Until 0.25.0 only a string, or the `stdout` or `output` of an object, was
+ * read, so a failed run returned as an MCP result read as clean.
+ */
+function writtenBy(call: ToolCallRecord, read?: ToolTexts): string[] | null {
   const out = call.output;
-  if (typeof out === 'string') return out;
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    for (const key of ['stdout', 'output']) {
-      const v = (out as Record<string, unknown>)[key];
-      if (typeof v === 'string') return v;
-    }
-  }
-  return null;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  return stringsOf(read ?? textsOf(out));
+}
+
+/**
+ * The lines a verdict may sit on, each text at its own head and tail. Read
+ * as one text, `{ stdout: <a failing run>, timings: <5 KB> }` put the run's
+ * summary in the middle of it, where no window reaches.
+ */
+function verdictLinesOf(call: ToolCallRecord, read?: ToolTexts): string[] | null {
+  const texts = writtenBy(call, read);
+  return texts === null ? null : texts.flatMap((text) => verdictLines(text));
 }
 
 /**
  * The line on which a command's output reports failure, as written, or null.
  *
  * Null for a tool that does not run a command, for an output that is not
- * text, and for text whose head and tail carry no failing verdict.
+ * text, and for text whose head and tail carry no failing verdict. `read`:
+ * the output's texts, when the caller has read them (steps.ts, StepReads).
  */
-export function failingVerdict(call: ToolCallRecord): string | null {
+export function failingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  return verdictLines(text).find(lineFails) ?? null;
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
+  return lines.find(lineFails) ?? null;
 }
 
 /** The line on which a command's output reports that it passed, or null. Never when the same output also reports failure. */
-export function passingVerdict(call: ToolCallRecord): string | null {
+export function passingVerdict(call: ToolCallRecord, read?: ToolTexts): string | null {
   if (!ranACommand(call)) return null;
-  const text = writtenBy(call);
-  if (text === null) return null;
-  const lines = verdictLines(text);
+  const lines = verdictLinesOf(call, read);
+  if (lines === null) return null;
   if (lines.some(lineFails)) return null;
   return lines.find(linePasses) ?? null;
 }

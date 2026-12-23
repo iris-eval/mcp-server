@@ -20,6 +20,7 @@ import { defaultConfig } from '../../../src/config/defaults.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import type { EvalResult } from '../../../src/types/eval.js';
 import type { Trace } from '../../../src/types/trace.js';
+import { readNow } from '../../fixtures/readback/read-now.js';
 
 const stores: SqliteAdapter[] = [];
 afterEach(async () => {
@@ -113,7 +114,8 @@ describe('the composer rules a row was judged under', () => {
  * only what this version puts in a row. These hold what the earlier code
  * put there, so they are what a store written before an upgrade holds.
  * Each is compared whole: the verdict with its layers and the names in
- * them, `passed`, every sentence, and the critical rules that skipped.
+ * them, `passed`, every sentence, and the critical rules that skipped. The
+ * risk estimate in it is the one this build draws (read-now.ts says why).
  */
 interface StoredByMain {
   madeFrom: string;
@@ -215,7 +217,7 @@ describe('a row an earlier version judged and stored reads back as that version 
 
   for (const row of storedByMain.rows) {
     it(`${row.id}: ${row.what}`, async () => {
-      expect(await readBack(row.stored)).toEqual(row.read);
+      expect(await readBack(row.stored)).toEqual(readNow(row.stored, row.read));
     });
   }
 
@@ -278,7 +280,8 @@ describe('a row an earlier version judged and stored reads back as that version 
 /*
  * Rows main judged and stored under composer rules 3, with what it read back
  * for each: tests/fixtures/readback/rows-stored-at-rules-3.json, made by the
- * script beside it from main at the commit the file names.
+ * script beside it from main at the commit the file names. The risk estimate
+ * in a read is the one this build draws (read-now.ts says why).
  *
  * Rules 4 decide a custom rule by its severity whatever eval.defaultsGate
  * says, and gate a plugin's policy whatever its evidence carries (#1057). The
@@ -341,7 +344,7 @@ describe('a row stored under composer rules 3 reads back as that version gave it
 
   for (const row of storedAt3.rows) {
     it(`${row.id}: ${row.what}`, async () => {
-      expect(await readBack(row.stored)).toEqual(row.read);
+      expect(await readBack(row.stored)).toEqual(readNow(row.stored, row.read));
     });
   }
 

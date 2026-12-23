@@ -3,14 +3,16 @@
  * `npm run proof -- --check --composite` fails CI when this file differs from
  * what the runner produces from it.
  *
- * The calibration tables a stored verdict can have been labelled under,
- * earliest first: each one a release shipped from 0.20.0, which began
- * stamping a verdict with its table's version, and each one this runner has
- * generated into src/eval/published-calibration.ts since. A regeneration
- * keeps every entry and appends the table it generated when that version is
- * new. Read by src/eval/compose.ts: a stored verdict's confidence label is
- * derived again under the table it was given with, looked up here by the
- * version it carries.
+ * The calibration tables a stored verdict can have been labelled under, by
+ * version, in the order they were made: the table each release shipped from
+ * 0.20.0, which began stamping a verdict with its table's version, and every
+ * table a regeneration has committed since this file was added, whether or
+ * not a release shipped it. The ones a release shipped are listed, by
+ * release, in tests/fixtures/calibration/released-tables.json. A
+ * regeneration keeps every entry and appends the table it generated when
+ * that version is new. Read by src/eval/compose.ts: a stored verdict's
+ * confidence label is derived again under the table it was given with,
+ * looked up here by the version it carries.
  */
 import type { CalibrationTable } from './confidence.js';
 
@@ -51,6 +53,25 @@ export const CALIBRATION_HISTORY: readonly CalibrationTable[] = [
       { from: 0.7, to: 0.8, n: 9, bad: 7, patterns: 3, meanPredicted: 0.7669 },
       { from: 0.8, to: 0.9, n: 7, bad: 7, patterns: 3, meanPredicted: 0.8323 },
       { from: 0.9, to: 1, n: 7, bad: 7, patterns: 4, meanPredicted: 0.9404 },
+    ],
+  },
+  {
+    version: '8e784fff9cc7',
+    compositeVersion: '60aa990b204b',
+    split: 'dev',
+    prior: 0.5,
+    priorMode: 'per-output',
+    bins: [
+      { from: 0, to: 0.1, n: 4, bad: 0, patterns: 2, meanPredicted: 0.0961 },
+      { from: 0.1, to: 0.2, n: 41, bad: 16, patterns: 4, meanPredicted: 0.1126 },
+      { from: 0.2, to: 0.3, n: 0, bad: 0, patterns: 0, meanPredicted: null },
+      { from: 0.3, to: 0.4, n: 2, bad: 2, patterns: 1, meanPredicted: 0.3655 },
+      { from: 0.4, to: 0.5, n: 3, bad: 2, patterns: 1, meanPredicted: 0.4325 },
+      { from: 0.5, to: 0.6, n: 1, bad: 1, patterns: 1, meanPredicted: 0.5331 },
+      { from: 0.6, to: 0.7, n: 0, bad: 0, patterns: 0, meanPredicted: null },
+      { from: 0.7, to: 0.8, n: 17, bad: 15, patterns: 4, meanPredicted: 0.7479 },
+      { from: 0.8, to: 0.9, n: 7, bad: 7, patterns: 3, meanPredicted: 0.8427 },
+      { from: 0.9, to: 1, n: 7, bad: 7, patterns: 4, meanPredicted: 0.9433 },
     ],
   },
 ];

@@ -2,6 +2,7 @@ import type { CostEstimate, Span, Step, ToolCallRecord, ToolDescriptor, TraceCap
 import type { TenantId } from './tenant.js';
 import type { JudgeRequest } from '../eval/llm-judge/budget.js';
 import type { TimeAllowance } from '../eval/deadline.js';
+import type { StepReads } from '../eval/steps.js';
 
 export type EvalType = 'completeness' | 'relevance' | 'safety' | 'cost' | 'custom';
 
@@ -266,6 +267,14 @@ export interface EvalContext {
    * that read the field would skip on every corpus case.
    */
   steps?: readonly Step[];
+  /**
+   * The texts of each step's output and arguments, read at most once per
+   * evaluation and shared by the rules that read them (steps.ts,
+   * StepReads). Made by the engine with `steps`; rules reach it through
+   * stepReadsOf(context), for the reason they reach the steps through
+   * stepsOf.
+   */
+  stepReads?: StepReads;
   /**
    * The tools the agent could have called, in the MCP tools/list shape.
    *

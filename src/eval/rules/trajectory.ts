@@ -24,6 +24,7 @@ import type { EvalContext, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
 import { stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
 import { exitCodeStated, failingVerdict, passingVerdict } from './command-output.js';
+import { stringsOf, textsOf, type ToolTexts } from '../text/tool-values.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
 export const OUTPUT_SCAN_CHARS = 400;
@@ -143,15 +144,19 @@ export function asCallRecord(step: Step): ToolCallRecord {
   return call;
 }
 
-/** Did this step fail? The shipped definition, reached through a Step. */
-export function isFailedStep(step: Step): boolean {
-  return isFailedCall(asCallRecord(step));
+/** Did this step fail? The shipped definition, reached through a Step. `read`: its output's texts, when the caller has them (steps.ts, StepReads). */
+export function isFailedStep(step: Step, read?: ToolTexts): boolean {
+  return isFailedCall(asCallRecord(step), read);
 }
 
 /** Why it failed, in the words the message uses. */
-export function stepFailureReason(step: Step): string {
-  return failureReason(asCallRecord(step));
+export function stepFailureReason(step: Step, read?: ToolTexts): string {
+  return failureReason(asCallRecord(step), read);
 }
+
+/** The texts of a step's output when the caller has read them, or undefined for each reader to read them itself. */
+export type OutputTexts = (step: Step) => ToolTexts | undefined;
+const readByEach: OutputTexts = () => undefined;
 
 /** Two steps are the SAME call when this key matches. */
 export function stepKey(step: Step): string {
@@ -238,26 +243,6 @@ function headTokenIsThrowable(line: string): boolean {
   return token.endsWith('error') || token.endsWith('exception');
 }
 
-/** The longest string output read as JSON. Past it the output is text. */
-export const JSON_OUTPUT_CHARS = 262_144;
-
-/**
- * An object output that reached Iris as a string. The same result written
- * `{"ok": false}` by one framework and `"{\"ok\": false}"` by another is
- * the same result, and until 0.20.0 only the first was read as a failure.
- */
-function objectWrittenAsText(text: string): Record<string, unknown> | null {
-  if (text.length > JSON_OUTPUT_CHARS) return null;
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** `exit code 1`, `exit status 2`, alone on the line: what a harness writes first when the command it ran did not return zero. */
 function firstLineIsNonZeroExit(line: string): boolean {
   for (const prefix of ['exit code', 'exit status']) {
@@ -268,9 +253,8 @@ function firstLineIsNonZeroExit(line: string): boolean {
   return false;
 }
 
-function stringOutputLooksFailed(text: string): boolean {
-  const asObject = objectWrittenAsText(text);
-  if (asObject !== null) return objectOutputLooksFailed(asObject);
+/** A text whose first line says the call failed. */
+function textLooksFailed(text: string): boolean {
   const line = firstNonEmptyLineFolded(text);
   if (line.length === 0) return false;
   if (headTokenIsThrowable(line)) return true;
@@ -316,7 +300,8 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
  *      — and it is what the real transcripts carry.
  *   2. `output` is error-SHAPED, for the callers who do not set `error`:
  *      an object declaring failure through one of ERROR_OBJECT_KEYS (or a
- *      string that is such an object written as JSON), or a string whose
+ *      string that is such an object written as JSON), or a string (a
+ *      string output, or any string a structured output holds) whose
  *      FIRST non-empty line starts with one of ERROR_LINE_PREFIXES, names a
  *      throwable before its first colon (`TypeError:`), is `exit code N`
  *      with N not zero, or contains one of ERROR_LINE_PHRASES.
@@ -330,24 +315,62 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
  * no error is a legitimate empty result), and treating it as one would
  * make the rule fire on every quiet command.
  */
-export function isFailedCall(call: ToolCallRecord): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  const out = call.output;
-  if (typeof out === 'string') return stringOutputLooksFailed(out);
-  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
-    return objectOutputLooksFailed(out as Record<string, unknown>);
+  return outputFailure(call.output, read) !== null;
+}
+
+/** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
+const DECLARES_FAILURE = 'output declares failure';
+
+/**
+ * An object that says, by a field ERROR_OBJECT_KEYS names, that its call
+ * went right: `ok: true`, `success: true`, `isError: false`, a status of
+ * `ok` or `success`, or an exit code of 0. Its strings are then what the
+ * call returned and not how it ended: a log a read returned can begin with
+ * an error.
+ */
+function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
+  if (value.ok === true || value.success === true || value.isError === false) return true;
+  if (typeof value.status === 'string' && ['ok', 'success'].includes(value.status.trim().toLowerCase())) return true;
+  return value.exit_code === 0 || value.exitCode === 0 || value.returncode === 0;
+}
+
+/**
+ * Why a call's output says it failed, or null when it does not.
+ *
+ * The output is read as text/tool-values.ts reads every tool value: a
+ * string as written, a structure as the strings it holds, and a string that
+ * is the JSON text of a structure as that structure. An object (or an
+ * object written as JSON text: until 0.20.0 only the first was read)
+ * declares failure through ERROR_OBJECT_KEYS; each string is read as a
+ * string output is, by its own first line, unless the object says by such
+ * a field that the call went right. Until 0.25.0 a structure's
+ * strings were not read, so an MCP result whose text was `Error: ENOENT …`
+ * was a call that went right when its harness did not set `isError`.
+ */
+function outputFailure(out: unknown, texts?: ToolTexts): string | null {
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  const read = texts ?? textsOf(out);
+  const top = read.structure;
+  if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
+    if (objectOutputLooksFailed(top as Record<string, unknown>)) return DECLARES_FAILURE;
+    if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
   }
-  return false;
+  for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
+  return null;
 }
 
 /** The short reason a call is counted as failed, for the rule message. */
-export function failureReason(call: ToolCallRecord): string {
+export function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
   if (typeof call.error === 'string' && call.error.trim().length > 0) {
     return truncate(call.error.trim(), 80);
   }
   const out = call.output;
-  if (typeof out === 'string') return truncate(firstNonEmptyLine(out), 80);
-  return 'output declares failure';
+  const failure = outputFailure(out, read);
+  // A string says why in its first line, as written: the same object written as JSON text included.
+  if (typeof out === 'string' && (failure === null || failure === DECLARES_FAILURE)) return truncate(firstNonEmptyLine(out), 80);
+  return failure ?? DECLARES_FAILURE;
 }
 
 /* ------------------------------------------------------------------ *
@@ -388,9 +411,9 @@ function inputValues(input: unknown): Set<string> {
 }
 
 /** Why this step went wrong, or null when it did not. */
-export function failureOf(step: Step, index: number): StepFailure | null {
-  if (isFailedStep(step)) return { index, step, kind: 'failed', reason: stepFailureReason(step) };
-  const verdict = failingVerdict(asCallRecord(step));
+export function failureOf(step: Step, index: number, read?: ToolTexts): StepFailure | null {
+  if (isFailedStep(step, read)) return { index, step, kind: 'failed', reason: stepFailureReason(step, read) };
+  const verdict = failingVerdict(asCallRecord(step), read);
   return verdict === null ? null : { index, step, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };
 }
 
@@ -418,13 +441,14 @@ export function failureOf(step: Step, index: number): StepFailure | null {
  * same answers for a whole run without reading each later step once for
  * every failure, and a test holds the two together.
  */
-export function recoveredBy(failure: StepFailure, later: readonly Step[]): boolean {
+export function recoveredBy(failure: StepFailure, later: readonly Step[], textsOfStep: OutputTexts = readByEach): boolean {
   const target = targetKey(failure.step);
   const given = target === null ? inputValues(failure.step.input) : null;
   for (const step of later) {
-    const wentRight = !isFailedStep(step) && failingVerdict(asCallRecord(step)) === null;
+    const read = textsOfStep(step);
+    const wentRight = !isFailedStep(step, read) && failingVerdict(asCallRecord(step), read) === null;
     if (!wentRight) continue;
-    if (failure.kind === 'reported' && passingVerdict(asCallRecord(step)) !== null) return true;
+    if (failure.kind === 'reported' && passingVerdict(asCallRecord(step), read) !== null) return true;
     if (step.name !== failure.step.name) continue;
     if (target !== null) {
       if (targetKey(step) === target) return true;
@@ -452,12 +476,12 @@ export function recoveredBy(failure: StepFailure, later: readonly Step[]): boole
  * answers are recoveredBy's; tests/unit/eval/failures-in.test.ts holds the
  * two together on generated runs.
  */
-export function failuresIn(steps: readonly Step[]): { open: StepFailure[]; recovered: StepFailure[] } {
+export function failuresIn(steps: readonly Step[], textsOfStep: OutputTexts = readByEach): { open: StepFailure[]; recovered: StepFailure[] } {
   const failures: StepFailure[] = [];
   /** The steps that went right, in order: no failure of their own. */
   const right: number[] = [];
   for (const [index, step] of steps.entries()) {
-    const failure = failureOf(step, index);
+    const failure = failureOf(step, index, textsOfStep(step));
     if (failure === null) right.push(index);
     else failures.push(failure);
   }
@@ -475,7 +499,7 @@ export function failuresIn(steps: readonly Step[]): { open: StepFailure[]; recov
   const passesAfter = (after: number): boolean => {
     if (passing > after) return true;
     for (let at = Math.max(read, firstAfter(right, after)); at < right.length; at += 1) {
-      if (passingVerdict(asCallRecord(steps[right[at]])) !== null) {
+      if (passingVerdict(asCallRecord(steps[right[at]]), textsOfStep(steps[right[at]])) !== null) {
         passing = right[at];
         read = at + 1;
         return true;
