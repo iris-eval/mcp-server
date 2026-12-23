@@ -287,6 +287,8 @@ args = ["-y", "@iris-eval/mcp-server"]
 
 Add the `mcpServers` JSON config above to `~/.gemini/settings.json`. Gemini CLI connects to MCP servers only in folders it trusts: if `gemini mcp list` shows `iris-eval` as Disabled, run `/permissions` in that folder.
 
+On native Windows, start it through `cmd /c`: `"command": "cmd", "args": ["/c", "npx", "-y", "@iris-eval/mcp-server"]`. Gemini CLI 0.74 shows a plain `npx` entry as Disconnected there, and `npx -y @iris-eval/mcp-server install gemini` writes the `cmd /c` form for you.
+
 #### Anything else that speaks MCP
 
 Iris is a standard stdio MCP server — one `npx @iris-eval/mcp-server` command, no SDK, no code changes. If your client supports MCP, it supports Iris. Client config formats change; when in doubt, check your client's MCP docs and point it at that command.

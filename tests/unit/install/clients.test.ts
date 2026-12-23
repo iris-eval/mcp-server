@@ -136,4 +136,12 @@ describe('launchCommand', () => {
     expect(launchCommand({ ...p, windowsLaunch: 'cmd-c' }, '1.2.3', 'win32')).toEqual({ command: 'cmd', args: ['/c', 'npx', '-y', '@iris-eval/mcp-server@1.2.3'] });
     expect(launchCommand({ ...p, windowsLaunch: 'cmd-c' }, '1.2.3', 'darwin')).toEqual({ command: 'npx', args: ['-y', '@iris-eval/mcp-server@1.2.3'] });
   });
+
+  it('writes cmd /c npx for Gemini CLI on Windows only, and npx for it on macOS and Linux', () => {
+    // Gemini CLI 0.74.0 and 0.74.1 show a bare `npx` entry as Disconnected on Windows; `cmd /c npx` connects.
+    expect(launchCommand(profileFor('gemini', win), '1.2.3', 'win32')).toEqual({ command: 'cmd', args: ['/c', 'npx', '-y', '@iris-eval/mcp-server@1.2.3'] });
+    expect(launchCommand(profileFor('gemini', linux), '1.2.3', 'linux')).toEqual({ command: 'npx', args: ['-y', '@iris-eval/mcp-server@1.2.3'] });
+    expect(launchCommand(profileFor('gemini', linux), '1.2.3', 'darwin')).toEqual({ command: 'npx', args: ['-y', '@iris-eval/mcp-server@1.2.3'] });
+    expect(SUPPORTED_CLIENTS.filter((id) => profileFor(id, win).windowsLaunch === 'cmd-c')).toEqual(['gemini']);
+  });
 });

@@ -47,8 +47,8 @@ export type ConfigMode =
 /**
  * How a client starts `npx` on native Windows. `npx` is a batch file there
  * (npx.cmd), which a plain process spawn cannot run; a client either resolves
- * it itself (every client below does, per its docs or source) or documents a
- * `cmd /c` wrapper, which `cmd-c` writes.
+ * it itself (per its docs or source) or needs a `cmd /c` wrapper, which
+ * `cmd-c` writes: Gemini CLI, whose release resolves it into the wrong folder.
  */
 export type WindowsLaunch = 'npx' | 'cmd-c';
 
@@ -247,7 +247,11 @@ const DEFINITIONS: Record<SupportedClient, Definition> = {
     displayName: 'Gemini CLI',
     configMode: 'dedicated-mcp-json',
     docsUrl: 'https://geminicli.com/docs/tools/mcp-server/',
-    windowsLaunch: 'npx',
+    // Gemini CLI 0.74 starts a stdio server through cross-spawn 7.1.0, which runs a batch file
+    // found in PATH with the current folder as its own folder (%~dp0), so npx.cmd cannot find
+    // npm and a bare `npx` entry shows Disconnected (cross-spawn 7.1.2 fixes it; Gemini CLI
+    // 0.74.0 and 0.74.1 ship 7.1.0). A `cmd /c npx` entry connects on 0.73.0, 0.74.0 and 0.74.1.
+    windowsLaunch: 'cmd-c',
     configPath: (e) => join(dirFromEnv(e.env.GEMINI_CLI_HOME) ?? e.home, '.gemini', 'settings.json'),
     // Seen with Gemini CLI 0.61: in a folder it does not trust, `gemini mcp list` shows the server as Disabled.
     note: 'Gemini CLI connects to MCP servers only in folders it trusts: if `gemini mcp list` shows iris-eval as Disabled, run /permissions in that folder (https://geminicli.com/docs/cli/trusted-folders/).',

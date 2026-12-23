@@ -112,6 +112,20 @@ describe('installIris — mcpServers files', () => {
     expect(installIris(profile, V1).action).toBe('no-change');
   });
 
+  it('moves a bare npx entry to cmd /c npx on re-install, keeping what the user added (Gemini CLI on Windows)', () => {
+    const profile = makeProfile();
+    const custom = { command: 'npx', args: ['-y', '@iris-eval/mcp-server@0.18.0', '--dashboard'], env: { IRIS_LOG_LEVEL: 'debug' }, trust: true };
+    writeFileSync(profile.configPath, JSON.stringify({ mcpServers: { 'iris-eval': custom } }), 'utf-8');
+    const wrapped: LaunchCommand = { command: 'cmd', args: ['/c', 'npx', '-y', '@iris-eval/mcp-server@0.19.0'] };
+    expect(installIris(profile, wrapped).action).toBe('updated');
+    expect(readJson(profile.configPath).mcpServers['iris-eval']).toEqual({
+      ...custom,
+      command: 'cmd',
+      args: ['/c', 'npx', '-y', '@iris-eval/mcp-server@0.19.0', '--dashboard'],
+    });
+    expect(installIris(profile, wrapped).action).toBe('no-change');
+  });
+
   it('writes `type` for a client whose docs require it, adds it to an older entry, and keeps a type the user set', () => {
     const profile = { ...makeProfile(), entryType: 'stdio' as const };
     installIris(profile, V1);
