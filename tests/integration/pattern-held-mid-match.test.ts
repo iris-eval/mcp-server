@@ -285,16 +285,22 @@ describe("a process's first match, after its worker has spent the whole of its s
    * spin is part of its start, which a caller waits for within its start
    * waits; a match's deadline and its CPU reading start with the match.
    * Here the clock reads still for all the 250 ms the spin may take, and the
-   * first match is held 75 ms: were the spin the match's, the match would be
+   * first match is held 25 ms: were the spin the match's, the match would be
    * stopped at its 100 ms, or read the spin's 250 ms of CPU and be refused.
-   * Not 90: on Windows a hold of 90 ms, a wait on its timer, ran 92 to 104 ms
-   * whatever the spin, past the 100 ms by itself; one of 80 ran 81 to 90.
+   * The spin's 250 ms shows that whatever the hold, so the hold is kept well
+   * inside the 100 ms: the deadline also counts the time a busy host takes to
+   * wake the thread from its hold. On CI's macOS runner a hold of 75 ms was
+   * stopped at the 100 ms (run 51335190473); on Windows a hold of 80 ms ran
+   * 81 to 90 ms, and one of 90 ran 92 to 104, past the 100 ms by itself.
    * A clock that reads still through the whole spin is one the host did not
    * run the thread on, so the step kept is Windows' tick, the coarsest
    * measured, not the spin's length.
    */
   const SPIN_MS = 250;
-  const FIRST_MATCH_MS = 75;
+  /** The first match's hold. */
+  const FIRST_MATCH_MS = 25;
+  /** Each match of a probe is held this long, well inside the second a probe's match is given. */
+  const PROBE_MATCH_MS = 75;
 
   beforeEach(() => {
     __setSandboxClockSpinForTests(SPIN_MS);
@@ -304,7 +310,7 @@ describe("a process's first match, after its worker has spent the whole of its s
     __setSandboxClockSpinForTests(0);
   });
 
-  it("a rule's match of 75 ms is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
+  it("a rule's match held 25 ms is not stopped at its 100 ms, and reads none of the spin's CPU", () => {
     const asked = performance.now();
     const first = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), FIRST_MATCH_MS);
     const tookMs = performance.now() - asked;
@@ -318,7 +324,7 @@ describe("a process's first match, after its worker has spent the whole of its s
   }, 30_000);
 
   it('a probe whose matches are held 75 ms each is not refused', () => {
-    expect(held(() => regexBacktrackingBudgetExceeded(honest), FIRST_MATCH_MS)).toBeNull();
+    expect(held(() => regexBacktrackingBudgetExceeded(honest), PROBE_MATCH_MS)).toBeNull();
     expect(cpuClockStepMs()).toBe(15.625);
   }, 30_000);
 
