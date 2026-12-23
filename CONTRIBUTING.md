@@ -82,14 +82,14 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
   | `typecheck-tests` | `tsc` over `tests/` and the Playwright specs |
   | `test (22)` | Unit suite on Node 22 |
   | `test (24)` | Unit suite on Node 24 |
-  | `test (22, macOS)` | Unit suite on Node 22 on macOS |
+  | `test (22, macOS)` | Unit suite on Node 22 on macOS. On a PR, it runs when the PR changes code macOS can break in its own way (below) |
   | `integration` | `tests/integration/` |
   | `e2e` | Playwright end-to-end |
   | `build` | The dashboard and the server build, and the pack carries both |
   | `docker-build` | The published image builds |
   | `native addon built from source (ubuntu-latest, Node 24)` | The SQLite addon compiled from source on Node 24: Iris predicts where that binary is unsafe, never loads it there, and still ends every session cleanly |
   | `Real clients (ubuntu-latest)` | Claude Code and Gemini CLI connect to this commit through the config `iris-eval install` writes |
-  | `Real clients (macos-latest)` | The same, on macOS |
+  | `Real clients (macos-latest)` | The same, on macOS. On a PR, it runs as `test (22, macOS)` does |
   | `Real clients (windows-latest)` | The same, on Windows |
   | `security-exposure` | On a pull request: no dependency it adds carries an advisory of moderate or above, unless `SECURITY-EXPOSURE.md` already triages it. On main: every open advisory has an assessed row there |
   | `website-lint-and-typecheck` | Lint, typecheck and production build of `website/` |
@@ -100,7 +100,21 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
   | `analyze (javascript-typescript)` | CodeQL static analysis |
   | `CodeQL` | GitHub's code-scanning result for that analysis: no new alert of the severity it blocks on |
 
-  Other workflows (Lighthouse, the Vercel preview, the upgrade and bundle jobs) run on PRs and are worth reading, but they do **not** block merge. Their macOS cells, and the WebKit end-to-end run, run once a day on `main`'s head: macOS runners are scarce, and the two macOS checks above are the ones a PR and each push to `main` need. One of them is `Workflows security (zizmor)`: if your change touches `.github/`, fix what it reports (a step that interpolates `${{ }}` into a script, a checkout without `persist-credentials: false`, and so on) or, when a finding is intended, say why in `.github/zizmor.yml` or with a `# zizmor: ignore[...]` comment on the step. `npm run preflight -- --full` runs it too.
+  **The two macOS checks** run on every push to `main`. macOS runners are scarce, so a PR runs them when it changes one of these:
+
+  | What macOS can break | The change |
+  |---|---|
+  | Storage: the SQLite drivers, their worker threads and the store | Anything under `src/storage/` |
+  | Code that reaches the operating system, where macOS answers differently | A source file under `src/`, or a test file under `tests/`, that holds or removes `process.platform`, `darwin`, `worker_threads`, `new Worker`, `homedir(`, `better-sqlite3`, `node:sqlite`, `os.tmpdir`, `fsync`, `EBUSY` or `EPERM`; a source file deleted or renamed |
+  | Startup | `src/index.ts`, `src/self-test.ts`, `src/runtime-guard.ts`, `src/config/`, `src/utils/iris-home.ts` |
+  | The installer, which writes each client's config at that client's path on the OS (what `Real clients` tests) | `src/cli/` |
+  | The dashboard server | `src/dashboard/` |
+  | What npm installs | The root `package.json` and `package-lock.json`, `.npmrc`, `.nvmrc`, and any file the root `package.json` runs at install time |
+  | CI and the test harness | `.github/`, `scripts/ci/`, `tests/real-clients/`, `tests/setup/`, `tests/helpers/`, `vitest.config.ts` |
+
+  On any other PR (docs, the website, the dashboard's UI, a rule or a test with none of that code in it) the two report as skipped, which GitHub counts as passed, and they run on `main` once the PR merges. The list is [`scripts/ci/macos-gate.mjs`](scripts/ci/macos-gate.mjs); if the job that reads it fails, both run. The macOS cells that block no merge, and the WebKit end-to-end run, run once a day on `main`'s head.
+
+  Other workflows (Lighthouse, the Vercel preview, the upgrade and bundle jobs) run on PRs and are worth reading, but they do **not** block merge. One of them is `Workflows security (zizmor)`: if your change touches `.github/`, fix what it reports (a step that interpolates `${{ }}` into a script, a checkout without `persist-credentials: false`, and so on) or, when a finding is intended, say why in `.github/zizmor.yml` or with a `# zizmor: ignore[...]` comment on the step. `npm run preflight -- --full` runs it too.
 
 - **The two claims checks are the ones docs contributors hit first.** Every public number in Iris — rule counts, pattern counts, tool counts, the current version — is generated into [`.claims.json`](.claims.json) from source. If you change any of those, or any doc that quotes them, run `npm run claims:generate` and commit the regenerated `.claims.json` in the same PR; use `npm run claims:check-hardcoded` locally to see what the scanner sees before you push.
 - **One CODEOWNER approval** is required (see [.github/CODEOWNERS](.github/CODEOWNERS)). Direct pushes to `main` are forbidden — every change goes through the PR cycle, no exceptions, including hotfixes.

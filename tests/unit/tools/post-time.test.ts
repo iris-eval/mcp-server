@@ -17,6 +17,7 @@ import { newJudgeRequest } from '../../../src/eval/llm-judge/budget.js';
 import { createRelevanceJudge } from '../../../src/eval/llm-judge/relevance-judge.js';
 import { CostCapError } from '../../../src/eval/llm-judge/evaluator.js';
 import { RUN_CHECKING_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest, UNCOUNTED_PER_EVALUATION_MS } from '../../../src/eval/schema-validator.js';
+import { NEVER_STARTED_MS, STARTS_LATE_MS } from '../../helpers/start-delays.js';
 
 /** Spends `ms` of `time` on a clock that does not move between readings. */
 function spend(time: ReturnType<typeof schemaTimeForRequest>, ms: number): void {
@@ -273,7 +274,7 @@ describe('a deploy\'s pattern probe, paid by what its matches run in the worker'
       const store = createCustomRuleStore({ pathFor: () => join(dir, 'custom-rules.json'), auditPath: join(dir, 'audit.log') });
       expect(sandboxedRegexTest('^x$', '', 'x', 100).kind).toBe('match');
       // The worker not starting the match in five seconds: the sandbox gives up on it, the deploy's time is charged the wait, and the probe stops there.
-      __setSandboxStartDelayForTests(5_100);
+      __setSandboxStartDelayForTests(NEVER_STARTED_MS);
       const time = schemaTimeForRequest();
       const started = performance.now();
       const refused = refusalOf(() => store.deploy(LOCAL_TENANT, { ...rule('stalled', '^stalled$'), checkTime: time }));
@@ -293,7 +294,7 @@ describe('a deploy\'s pattern probe, paid by what its matches run in the worker'
       const store = createCustomRuleStore({ pathFor: () => join(dir, 'custom-rules.json'), auditPath: join(dir, 'audit.log') });
       expect(sandboxedRegexTest('^x$', '', 'x', 100).kind).toBe('match');
       // Each match starts, just short of the five seconds one may wait: a probe's twenty would wait a minute and a half.
-      __setSandboxStartDelayForTests(4_900);
+      __setSandboxStartDelayForTests(STARTS_LATE_MS);
       const post = schemaTimeForRequest();
       const started = performance.now();
       const refused = ['late', 'later'].map((name) => refusalOf(() => store.deploy(LOCAL_TENANT, { ...rule(name, `^${name}$`), checkTime: schemaTimeForEvaluation(post) })));

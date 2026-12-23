@@ -28,6 +28,7 @@ import { __setSandboxStartDelayForTests, shutdownRegexSandbox } from '../../src/
 import { errorEnvelopeSchema } from '../../src/tools/respond.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { IrisConfig } from '../../src/types/config.js';
+import { NEVER_STARTED_MS } from '../helpers/start-delays.js';
 
 type Result = { content?: unknown; isError?: boolean };
 const text = (r: Result): string => (r.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')!.text!;
@@ -43,8 +44,6 @@ const REFUSED_ON_SIGHT = { type: 'regex_match', config: { pattern: '(a+)+$' } };
 /** A schema with a pattern: while the sandbox starts no match, its deploy is refused for time. */
 const REFUSED_FOR_TIME = { type: 'json_schema', config: { schema: { type: 'object', properties: { name: { type: 'string', pattern: '^[a-z]+$' } } } } };
 const PASSES = { type: 'regex_match', config: { pattern: '^new$' } };
-/** Past the five seconds the sandbox waits for its worker to start a match. */
-const NOT_STARTED_MS = 5_100;
 
 let dir: string;
 let rulesPath: string;
@@ -78,7 +77,7 @@ function registerStored(engine: EvalEngine): void {
 }
 
 async function whileNotStarted<T>(work: () => Promise<T>): Promise<T> {
-  __setSandboxStartDelayForTests(NOT_STARTED_MS);
+  __setSandboxStartDelayForTests(NEVER_STARTED_MS);
   try {
     return await work();
   } finally {

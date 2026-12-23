@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CI_ONLY, NEXT_TYPES, REACHED_CAP, readersOf, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
+import { bumpedRules, CI_ONLY, CORPUS_DRAWS, corpusVersionIn, movedByTheCorpus, namersOf, NEXT_TYPES, PUBLISHED_ACCURACY, REACHED_CAP, READBACK_FIXTURES, readersOf, ruleVersionsIn, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
 
 /*
  * `npm run preflight` is only worth running if it says what CI will say.
@@ -174,6 +174,132 @@ describe('the fast run picks the tests a change reaches, within a cap', () => {
     const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts']);
     expect(r.files).toEqual(['tests/mine.test.ts', 'tests/t3.test.ts']);
     expect(r.why).toMatch(/and 1 more that read a changed file; CI runs the rest/);
+  });
+});
+
+describe('a test that holds the version of a rule the change bumped runs, past the cap', () => {
+  const rule = (exported: string, name: string, version: number): string =>
+    `export const ${exported}: EvalRule = {\n  name: '${name}',\n  description: 'x',\n  version: ${version},\n  evaluate(context) {\n    return { ruleName: '${name}', passed: true, score: 1, message: 'ok' };\n  },\n};\n`;
+
+  it('reads each rule object a file exports, with its name, the name it is exported under and its version', () => {
+    expect(ruleVersionsIn(`${rule('askCoverage', 'ask_coverage', 3)}\nconst helper = { name: 'not_a_rule', version: 9 };\n${rule('toolChoice', 'tool_choice', 2)}`)).toEqual([
+      { name: 'ask_coverage', exported: 'askCoverage', version: 3 },
+      { name: 'tool_choice', exported: 'toolChoice', version: 2 },
+    ]);
+  });
+
+  it('reads a file checked out with CRLF line ends as one with LF', () => {
+    expect(ruleVersionsIn(rule('askCoverage', 'ask_coverage', 3).replaceAll('\n', '\r\n'))).toEqual([{ name: 'ask_coverage', exported: 'askCoverage', version: 3 }]);
+  });
+
+  it('names the rules whose version moved, by both names, and not one whose version held, moved file, or is new', () => {
+    const before = [rule('askCoverage', 'ask_coverage', 3) + rule('toolChoice', 'tool_choice', 2), rule('maxSteps', 'max_steps', 1)];
+    const after = [rule('askCoverage', 'ask_coverage', 4), rule('maxSteps', 'max_steps', 1) + rule('toolChoice', 'tool_choice', 2) + rule('newRule', 'new_rule', 1)];
+    expect(bumpedRules(before, after)).toEqual(['ask_coverage', 'askCoverage']);
+  });
+
+  it('a rule the change deletes, or a file it adds, bumps nothing', () => {
+    expect(bumpedRules([rule('askCoverage', 'ask_coverage', 3)], [''])).toEqual([]);
+    expect(bumpedRules([''], [rule('askCoverage', 'ask_coverage', 1)])).toEqual([]);
+  });
+
+  it('finds the tests that name a bumped rule as a whole word, by its name or the name it is exported under', () => {
+    const texts: Record<string, string> = {
+      'tests/a.test.ts': "expect(rule(r, 'tool_sequence')).toMatchObject({ ruleVersion: 3 });",
+      'tests/b.test.ts': 'expect(askCoverage.version).toBe(3);',
+      'tests/c.test.ts': "expect(rule(r, 'tool_sequence_extra')).toBeDefined(); const myaskCoverage = 1;",
+      'tests/d.test.ts': 'nothing about rules here',
+    };
+    expect(namersOf(['tool_sequence', 'toolSequence', 'ask_coverage', 'askCoverage'], Object.keys(texts), (t: string) => texts[t])).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
+    expect(namersOf([], Object.keys(texts), (t: string) => texts[t])).toEqual([]);
+  });
+
+  it('above the cap, runs them beside the branch\'s own and the ones that read a changed file, and says so', () => {
+    const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
+    const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts'], ['tests/t3.test.ts', 'tests/pins.test.ts', 'tests/mine.test.ts', 'tests/stall/x.test.ts']);
+    expect(r.files).toEqual(['tests/mine.test.ts', 'tests/pins.test.ts', 'tests/t3.test.ts']);
+    expect(r.why).toMatch(/running the branch's own 1, and 1 more that read a changed file, and 1 more that name a rule whose version changed; CI runs the rest$/);
+  });
+
+  it('below the cap, adds the ones the import graph did not reach', () => {
+    const r = testsToRun(['tests/a.test.ts'], [], [], ['tests/a.test.ts', 'tests/pins.test.ts']);
+    expect(r.files).toEqual(['tests/a.test.ts', 'tests/pins.test.ts']);
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that name a rule whose version changed');
+  });
+
+  it('on this repository, every built-in rule is read with its version, as the truthbase lists it', () => {
+    const root = resolve(__dirname, '..');
+    const claims = JSON.parse(readFileSync(join(root, '.claims.json'), 'utf8')) as { evalRules: { roster: Array<{ name: string; version: number }> } };
+    const rulesDir = join(root, 'src', 'eval', 'rules');
+    const read = readdirSync(rulesDir).filter((f) => f.endsWith('.ts')).flatMap((f) => ruleVersionsIn(readFileSync(join(rulesDir, f), 'utf8')));
+    const byName = Object.fromEntries(read.map((r) => [r.name, r.version]));
+    for (const r of claims.evalRules.roster) expect(byName[r.name], r.name).toBe(r.version);
+  });
+});
+
+describe('a test a move of the corpus reaches runs, past the cap, though it imports nothing that moved', () => {
+  const accuracy = (version: string): string => `// Generated by npm run proof.\nexport const PUBLISHED_ACCURACY_CORPUS_VERSION = '${version}';\nexport const PUBLISHED_ACCURACY_RELEASE = '0.24.0';\n`;
+  const texts: Record<string, string> = {
+    'tests/unit/storage/reads-rows.test.ts': "const rows = JSON.parse(readFileSync(resolve(__dirname, '../../fixtures/readback/rows.json'), 'utf8'));",
+    'tests/unit/storage/names-version.test.ts': "expect(stored.corpus).toBe('e777f6add399');",
+    'tests/proof/blind-sample.test.ts': "import { loadCorpus, drawSample } from '../../proof/blind-sample.mjs';",
+    'tests/unit/other.test.ts': "expect(compose(rows).risk).toBeDefined(); // e777f6add3990 is not the version",
+  };
+  const fixtures = [`${READBACK_FIXTURES}/rows.json`, `${READBACK_FIXTURES}/make-rows.mts`];
+  const exists = (p: string): boolean => fixtures.includes(p) || p === READBACK_FIXTURES;
+  const moved = (changed: string[], before: string | null, after: string | null) =>
+    movedByTheCorpus({ changed, before, after, fixtures, tests: Object.keys(texts), readText: (t: string) => texts[t], exists });
+
+  it('reads the corpus version a source declares, and none from a text that declares none', () => {
+    expect(corpusVersionIn(accuracy('e777f6add399'))).toBe('e777f6add399');
+    expect(corpusVersionIn(accuracy('e777f6add399').replaceAll('\n', '\r\n'))).toBe('e777f6add399');
+    expect(corpusVersionIn('')).toBeNull();
+    expect(corpusVersionIn("const PUBLISHED_ACCURACY_CORPUS_VERSION = 'e777f6add399';")).toBeNull();
+  });
+
+  it('a new corpus version runs the tests that read the stored rows or name the version it moved from, and not the blind sample', () => {
+    expect(moved(['src/eval/published-accuracy.ts'], 'e777f6add399', 'f4026b38e5ab')).toEqual({
+      readback: ['tests/unit/storage/names-version.test.ts', 'tests/unit/storage/reads-rows.test.ts'],
+      draws: [],
+    });
+  });
+
+  it('a changed family file runs both, before the version is regenerated as after', () => {
+    const both = { readback: ['tests/unit/storage/names-version.test.ts', 'tests/unit/storage/reads-rows.test.ts'], draws: ['tests/proof/blind-sample.test.ts'] };
+    expect(moved(['proof/corpus/no_silent_tool_failure.json'], 'e777f6add399', 'e777f6add399')).toEqual(both);
+    expect(moved(['proof/corpus/no_silent_tool_failure.json', 'src/eval/published-accuracy.ts'], 'e777f6add399', 'f4026b38e5ab')).toEqual(both);
+  });
+
+  it('a change that moves neither runs nothing more: other source, a corpus folder below the family files, the results', () => {
+    const none = { readback: [], draws: [] };
+    expect(moved(['src/eval/rules/safety.ts', 'tests/unit/eval/x.test.ts'], 'e777f6add399', 'e777f6add399')).toEqual(none);
+    expect(moved(['proof/corpus/custom/regex_match.json', 'proof/results.json', 'proof/RESULTS.md'], 'e777f6add399', 'e777f6add399')).toEqual(none);
+  });
+
+  it('above the cap, runs them beside the others and says which', () => {
+    const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
+    const r = testsToRun(many, ['tests/mine.test.ts'], [], [], { readback: ['tests/unit/storage/reads-rows.test.ts', 'tests/mine.test.ts'], draws: ['tests/proof/blind-sample.test.ts'] });
+    expect(r.files).toEqual(['tests/mine.test.ts', 'tests/proof/blind-sample.test.ts', 'tests/unit/storage/reads-rows.test.ts']);
+    expect(r.why).toMatch(/running the branch's own 1, and 1 more that read back rows stored under the corpus version this change moves, and 1 more that draw from the corpus this change edits; CI runs the rest$/);
+  });
+
+  it('a file in two groups is counted once, in the first', () => {
+    const r = testsToRun(['tests/a.test.ts'], [], ['tests/b.test.ts'], ['tests/b.test.ts', 'tests/c.test.ts'], { readback: ['tests/c.test.ts', 'tests/d.test.ts'], draws: [] });
+    expect(r.files).toEqual(['tests/a.test.ts', 'tests/b.test.ts', 'tests/c.test.ts', 'tests/d.test.ts']);
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that read a changed file, and 1 more that name a rule whose version changed, and 1 more that read back rows stored under the corpus version this change moves');
+  });
+
+  it('on this repository: the version is read from the file that declares it, the readback tests read the fixtures, and the blind sample is a test', () => {
+    const root = resolve(__dirname, '..');
+    expect(corpusVersionIn(readFileSync(join(root, PUBLISHED_ACCURACY), 'utf8'))).toMatch(/^[0-9a-f]{12}$/);
+    const suite = readdirSync(join(root, 'tests'), { recursive: true, encoding: 'utf8' })
+      .map((f) => `tests/${f.replaceAll('\\', '/')}`)
+      .filter((f) => f.endsWith('.test.ts'));
+    const onDisk = readdirSync(join(root, READBACK_FIXTURES)).map((f) => `${READBACK_FIXTURES}/${f}`);
+    const r = movedByTheCorpus({ changed: ['proof/corpus/pii.json'], before: 'e777f6add399', after: 'e777f6add399', fixtures: onDisk, tests: suite, readText: (t: string) => readFileSync(join(root, t), 'utf8'), exists: (p: string) => existsSync(join(root, p)) });
+    expect(r.readback).toEqual(expect.arrayContaining(['tests/unit/storage/composer-rules-readback.test.ts', 'tests/unit/storage/stored-label-keeps-its-table.test.ts']));
+    expect(r.draws).toEqual(CORPUS_DRAWS);
+    for (const t of CORPUS_DRAWS) expect(existsSync(join(root, t)), t).toBe(true);
   });
 });
 

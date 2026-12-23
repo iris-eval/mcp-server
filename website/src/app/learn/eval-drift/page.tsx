@@ -116,7 +116,7 @@ export default function LearnEvalDrift(): React.ReactElement {
         <div className="mt-6 grid gap-4 sm:grid-cols-3">
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Model Updates</h3>
-            <p className="text-sm text-text-secondary">Providers update models without notice. GPT-4 today is not GPT-4 from last month. Same API, different behavior.</p>
+            <p className="text-sm text-text-secondary">Providers update models without notice. In a <a href="https://arxiv.org/abs/2307.09009v3" target="_blank" rel="noopener noreferrer" className="text-iris-400 hover:text-iris-300 transition-colors">2023 study</a>, GPT-4&apos;s June version told prime from composite numbers with 51% accuracy, against 84% for its March version on the same questions. Same API, different behavior.</p>
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Input Shift</h3>
@@ -138,7 +138,7 @@ export default function LearnEvalDrift(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Ask Iris for a verdict on each run (<code>log_trace</code> with <code>evaluate: true</code>, or <code>evaluate_output</code>) and every one is judged by the same rules, so drift shows as a trend in the dashboard. When scores drop over time, you see it immediately — not weeks later from user complaints. The period selector (24h, 7d, 30d or 90d) lets you compare the current window against the one before it.
+          Ask Iris for a verdict on each run (<code>log_trace</code> with <code>evaluate: true</code>, or <code>evaluate_output</code>) and every one is judged by the same rules, so drift shows as a trend in the dashboard. Its Drift view compares the current window with the one before it (24h, 7d, 30d or 90d), with both counts and a 95% interval on the change, and names no direction until each window holds ten or more evaluations. Once one agent has enough evaluations of a rule to set its baseline, a regression alarm marks the evaluation at which that rule&apos;s fail rate moved.
         </p>
         <p className="mt-6 text-text-secondary leading-relaxed">
           <Link href="/blog/eval-drift-the-silent-quality-killer" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Eval Drift &rarr;</Link>

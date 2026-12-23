@@ -138,7 +138,7 @@
     "body-parser": "^2.4.0",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.6",
-    "helmet": "^8.1.0",
+    "helmet": "^9.0.0",
     "pino": "^10.3.1",
     "safe-regex2": "^5.1.0",
     "zod": "^4.6.7"

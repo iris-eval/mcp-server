@@ -81,7 +81,7 @@ export default function LearnEvalGap(): React.ReactElement {
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Small Sample Size</h3>
-            <p className="text-sm text-text-secondary">10 demo runs look great. 10,000 production runs reveal the long tail of failures that sampling never catches.</p>
+            <p className="text-sm text-text-secondary">10 demo runs look great. 10,000 production runs reveal the long tail of failures that a small sample can miss.</p>
           </div>
           <div className="rounded-lg border border-border-default bg-surface-primary p-5">
             <h3 className="font-semibold text-text-primary mb-2">Implicit Oversight</h3>
@@ -102,7 +102,7 @@ export default function LearnEvalGap(): React.ReactElement {
 
         <SectionHeading id="related-concepts" level={2}>Related Concepts</SectionHeading>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <VocabularyCard term="The Eval Tax" definition="The eval gap is where the eval tax accumulates fastest." href="/learn/eval-tax" />
+          <VocabularyCard term="The Eval Tax" definition="The eval gap is where the eval tax accumulates." href="/learn/eval-tax" />
           <VocabularyCard term="Eval-Driven Development" definition="Define eval rules before prompts — closes the gap by design." href="/learn/eval-driven-development" />
           <VocabularyCard term="Eval Coverage" definition="100% coverage means no output goes unscored — the gap becomes visible." href="/learn/eval-coverage" />
           <VocabularyCard term="Agent Eval" definition="A guide to evaluating what AI agents produce and do." href="/learn/agent-eval" />
