@@ -90,7 +90,7 @@ Each has a check CI runs (`claims:check`, the `:check` twin of each render, `ver
 
 - Branch from `main`. Every change reaches `main` through a pull request; nothing is pushed to it directly.
 - Title in Conventional Commits form: `fix(scope): …`, `feat(scope): …`, `docs(scope): …`, `chore(scope): …`, `test(scope): …`. PRs are squash-merged, so the title is the commit on `main`.
-- The required checks are listed in [.github/required-checks.json](.github/required-checks.json). A ruleset with no bypass list enforces them: nothing merges red or pending, maintainers included.
+- The required checks are listed in [.github/required-checks.json](.github/required-checks.json). A ruleset with no bypass list enforces them: nothing merges red or pending, maintainers included. The two macOS checks run on a pull request that changes code macOS can break in its own way, and report as skipped, which counts as passed, on any other; every push to `main` runs them. [CONTRIBUTING.md](CONTRIBUTING.md#what-to-expect-after-you-open-a-pr) lists the changes that run them.
 - The description says what changed and why, and whether a caller will see a difference.
 - Submitting a pull request accepts the [Contributor License Agreement](.github/CLA.md). Code written with AI assistance is welcome; you are responsible for having reviewed it.
 
