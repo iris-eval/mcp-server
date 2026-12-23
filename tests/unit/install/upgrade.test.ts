@@ -88,6 +88,8 @@ describe('install --upgrade', () => {
     // The legacy `iris` key moves to `iris-eval`, as install does.
     expect(JSON.parse(readFileSync(configPathFor('cline', e), 'utf-8')).mcpServers).toEqual({ 'iris-eval': { command: 'npx', args: ['-y', '@iris-eval/mcp-server@0.20.0'] } });
     expect(pinnedTo('gemini')).toBe('0.20.0');
+    // The unpinned Gemini CLI entry was written without a timeout; the upgrade adds Gemini CLI's own default.
+    expect(JSON.parse(readFileSync(configPathFor('gemini', e), 'utf-8')).mcpServers['iris-eval'].timeout).toBe(600_000);
     expect(pinnedTo('zed')).toBe('0.21.0');
     expect(JSON.parse(readFileSync(configPathFor('claude-desktop', e), 'utf-8')).mcpServers['iris-eval'].command).toBe('iris-mcp');
   });

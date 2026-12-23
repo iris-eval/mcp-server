@@ -80,6 +80,12 @@ export interface ClientProfile {
   note?: string;
   /** A `type` the client's docs mark required on a stdio entry. */
   entryType?: 'stdio';
+  /**
+   * A `timeout`, in milliseconds, the entry carries: for a client whose own
+   * command waits less for a server to connect than a session does, when the
+   * entry sets none.
+   */
+  entryTimeout?: number;
 }
 
 export interface Environment {
@@ -118,6 +124,7 @@ interface Definition {
   detectPaths?: (e: Environment) => string[];
   note?: string;
   entryType?: 'stdio';
+  entryTimeout?: number;
 }
 
 const DEFINITIONS: Record<SupportedClient, Definition> = {
@@ -255,6 +262,15 @@ const DEFINITIONS: Record<SupportedClient, Definition> = {
     configPath: (e) => join(dirFromEnv(e.env.GEMINI_CLI_HOME) ?? e.home, '.gemini', 'settings.json'),
     // Seen with Gemini CLI 0.61: in a folder it does not trust, `gemini mcp list` shows the server as Disabled.
     note: 'Gemini CLI connects to MCP servers only in folders it trusts: if `gemini mcp list` shows iris-eval as Disabled, run /permissions in that folder (https://geminicli.com/docs/cli/trusted-folders/).',
+    // `gemini mcp list` gives a server 5 seconds to connect unless its entry sets `timeout`:
+    // Gemini CLI 0.74.0's packages/cli/src/commands/mcp/list.ts connects with
+    // `config.timeout ?? MCP_LIST_DEFAULT_TIMEOUT_MSEC`, and MCP_LIST_DEFAULT_TIMEOUT_MSEC = 5000.
+    // Starting the server through npx can take longer than that on a slower machine (8.4 s for
+    // the whole list on CI's Intel Mac), and the list then shows iris-eval as Disconnected.
+    // A session waits 10 minutes when the entry sets none (packages/core/src/tools/mcp-client.ts:
+    // MCP_DEFAULT_TIMEOUT_MSEC = 10 * 60 * 1000), so 600,000 is Gemini CLI's own default: the
+    // list waits as long as a session does, and a session and its tool calls wait as they did.
+    entryTimeout: 600_000,
   },
 };
 
@@ -290,6 +306,7 @@ export function profileFor(client: SupportedClient, e: Environment = currentEnvi
     detectPaths: d.detectPaths ? d.detectPaths(e) : [dirname(configPath)],
     ...(d.note ? { note: d.note } : {}),
     ...(d.entryType ? { entryType: d.entryType } : {}),
+    ...(d.entryTimeout ? { entryTimeout: d.entryTimeout } : {}),
   };
 }
 

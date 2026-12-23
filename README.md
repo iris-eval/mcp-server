@@ -285,7 +285,23 @@ args = ["-y", "@iris-eval/mcp-server"]
 
 #### Gemini CLI
 
-Add the `mcpServers` JSON config above to `~/.gemini/settings.json`. Gemini CLI connects to MCP servers only in folders it trusts: if `gemini mcp list` shows `iris-eval` as Disabled, run `/permissions` in that folder.
+Add to `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "iris-eval": {
+      "command": "npx",
+      "args": ["-y", "@iris-eval/mcp-server"],
+      "timeout": 600000
+    }
+  }
+}
+```
+
+`timeout` is the wait in milliseconds a Gemini CLI session gives a server by default. `gemini mcp list` waits 5 seconds for a server whose entry sets none, and on a slower machine it can show `iris-eval` as Disconnected while the server is still starting. `npx -y @iris-eval/mcp-server install gemini` writes the entry with it.
+
+Gemini CLI connects to MCP servers only in folders it trusts: if `gemini mcp list` shows `iris-eval` as Disabled, run `/permissions` in that folder.
 
 On native Windows, start it through `cmd /c`: `"command": "cmd", "args": ["/c", "npx", "-y", "@iris-eval/mcp-server"]`. Gemini CLI 0.74 shows a plain `npx` entry as Disconnected there, and `npx -y @iris-eval/mcp-server install gemini` writes the `cmd /c` form for you.
 

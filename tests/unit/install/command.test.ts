@@ -122,6 +122,7 @@ describe.each([...SUPPORTED_CLIENTS])('install %s — end to end in a scratch ho
         command: cmdC(client).length ? 'cmd' : 'npx',
         args: [...cmdC(client), '-y', '@iris-eval/mcp-server@1.2.3'],
         ...(client === 'zed' ? { env: {} } : {}),
+        ...(client === 'gemini' ? { timeout: 600_000 } : {}),
       });
     }
     expect((await run([client], '1.2.3')).stdout).toMatch(/^No change/);
