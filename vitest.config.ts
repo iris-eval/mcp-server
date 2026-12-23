@@ -8,7 +8,19 @@ export default defineConfig({
     // built bundle, the stall guard measures time and must run alone, and the
     // upgrade tests the previous release from npm; only their CI jobs run them,
     // through each folder's own vitest.config.ts.
-    exclude: ['**/node_modules/**', 'tests/real-clients/**', 'tests/mcpb/**', 'tests/stall/**', 'tests/upgrade/**'],
+    //
+    // tests/integration stays in, here and in every CI cell but one: CI's
+    // integration job runs it on ubuntu, Node 22 and the native driver, which
+    // is the test job's Node 22 cell, so that cell sets
+    // INTEGRATION_IN_ITS_OWN_JOB and leaves it out rather than run it twice.
+    exclude: [
+      '**/node_modules/**',
+      'tests/real-clients/**',
+      'tests/mcpb/**',
+      'tests/stall/**',
+      'tests/upgrade/**',
+      ...(process.env.INTEGRATION_IN_ITS_OWN_JOB === 'true' ? ['tests/integration/**'] : []),
+    ],
     /*
      * Confines every in-process test to a scratch IRIS_HOME. Without it, a
      * test that builds a server from defaultConfig writes to the developer's

@@ -6,7 +6,8 @@
  * GitHub reports a skipped job as a passed check, even a required one. So
  * the gate must fail closed: a pull request skips `test (22, macOS)` and
  * `Real clients (macos-latest)` only when scripts/ci/macos-gate.mjs read the
- * whole file list and answered `false`. A skipped matrix job reports its
+ * whole file list and answered `false` (ci.yml's changes job asks it, through
+ * scripts/ci/change-gate.mjs; tests/change-gate.test.ts holds the other jobs). A skipped matrix job reports its
  * name unexpanded, so the required name does not report and the merge waits;
  * the two are jobs of their own with literal names. This file holds the
  * gate's decision, the workflow's conditions and names, and the copies of
@@ -189,7 +190,7 @@ function stepsOf(body: string): string {
 /** A job-level key's value (four-space indent), or null. */
 const key = (body: string, name: string): string | null => own(body).find((l) => l.startsWith(`    ${name}:`))?.slice(`    ${name}:`.length).trim() ?? null;
 
-/** The job's env block, as `KEY: value` lines. */
+/** The job's env block, as `KEY: value` lines, comments left out. */
 function envOf(body: string): string[] {
   const lines = own(body);
   const at = lines.findIndex((l) => /^ {4}env:\s*$/.test(l));
@@ -197,7 +198,7 @@ function envOf(body: string): string[] {
   const out: string[] = [];
   for (const l of lines.slice(at + 1)) {
     if (!/^ {6}\S/.test(l)) break;
-    out.push(l.trim());
+    if (!l.trim().startsWith('#')) out.push(l.trim());
   }
   return out;
 }
@@ -276,7 +277,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
     expect(body, `ci.yml has a job ${id}`).toBeDefined();
     return body as string;
   };
-  const FAIL_CLOSED = "${{ !cancelled() && needs.macos-gate.outputs.macos != 'false' }}";
+  const FAIL_CLOSED = "${{ !cancelled() && needs.changes.outputs.macos != 'false' }}";
 
   it('a pull request runs every job of the workflow: no paths filter, which would leave a required check pending', () => {
     const on = ci.slice(ci.indexOf('\non:'), ci.indexOf('\npermissions:'));
@@ -285,14 +286,14 @@ describe('ci.yml: the two macOS checks fail closed', () => {
   });
 
   it('the gate reads the file list with a read-only token, through env, on every event, and answers in an output', () => {
-    const gate = job('macos-gate');
+    const gate = job('changes');
     expect(key(gate, 'runs-on')).toBe('ubuntu-latest');
     expect(key(gate, 'if')).toBeNull();
     expect(own(gate).join('\n')).toMatch(/\n {4}permissions:\n {6}contents: read\n {6}pull-requests: read\b/);
     expect(own(gate).join('\n')).toMatch(/\n {4}outputs:\n {6}macos: \$\{\{ steps\.decide\.outputs\.macos \}\}/);
     const steps = stepsOf(gate);
     expect(steps).toMatch(/^ {8}id: decide$/m);
-    expect(steps).toMatch(/^ {8}run: node scripts\/ci\/macos-gate\.mjs$/m);
+    expect(steps).toMatch(/^ {8}run: node scripts\/ci\/change-gate\.mjs$/m);
     for (const v of ['GH_TOKEN: ${{ github.token }}', 'EVENT: ${{ github.event_name }}', 'REPO: ${{ github.repository }}', 'PR: ${{ github.event.pull_request.number }}']) expect(steps).toContain(v);
     // Nothing a pull request controls is written into the script itself.
     for (const l of steps.split('\n').filter((x) => /^\s+run:/.test(x))) expect(l).not.toContain('${{');
@@ -302,7 +303,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
     const mac = job('test-macos');
     expect(key(mac, 'name')).toBe('test (22, macOS)');
     expect(key(mac, 'runs-on')).toBe('macos-latest');
-    expect(key(mac, 'needs')).toBe('[macos-gate]');
+    expect(key(mac, 'needs')).toBe('[changes]');
     expect(key(mac, 'if')).toBe(FAIL_CLOSED);
     expect(key(mac, 'strategy')).toBeNull();
   });
@@ -311,7 +312,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
     const mac = job('real-clients-macos');
     expect(key(mac, 'name')).toBe('Real clients (macos-latest)');
     expect(key(mac, 'runs-on')).toBe('macos-latest');
-    expect(key(mac, 'needs')).toBe('[macos-gate, real-clients-pack]');
+    expect(key(mac, 'needs')).toBe('[changes, real-clients-pack]');
     expect(key(mac, 'if')).toBe(FAIL_CLOSED);
     expect(key(mac, 'strategy')).toBeNull();
     const first = stepsOf(mac).split(/\n(?= {6}- )/)[0];
@@ -328,10 +329,19 @@ describe('ci.yml: the two macOS checks fail closed', () => {
     for (const [id, body] of gated) expect(key(body, 'if'), id).toBe(FAIL_CLOSED);
   });
 
-  it('the matrices keep their cells and names, with no macOS cell in either', () => {
+  it('the matrices keep their cells and names, with no macOS cell in either; the built-in driver\'s cells are a job of their own', () => {
     const test = job('test');
     expect(key(test, 'runs-on')).toBe('ubuntu-latest');
     expect(own(test).filter((l) => !l.trim().startsWith('#')).join('\n')).not.toMatch(/macos/i);
+    expect(cellsOf(test)).toEqual([
+      { 'node-version': '22', driver: 'native' },
+      { 'node-version': '24', driver: 'native' },
+    ]);
+    // test (22) and test (24) are required and wait for nothing; the node cells are not, and wait for the gate.
+    expect(key(test, 'needs')).toBeNull();
+    const node = job('test-node');
+    expect(key(node, 'name')).toBe('test (${{ matrix.node-version }}, node)');
+    expect(cellsOf(node)).toEqual([{ 'node-version': '22' }, { 'node-version': '24' }]);
     const rc = job('real-clients');
     expect(key(rc, 'name')).toBe('Real clients (${{ matrix.os }})');
     expect(cellsOf(rc)).toEqual([{ os: 'ubuntu-latest' }, { os: 'windows-latest' }]);
@@ -343,8 +353,11 @@ describe('ci.yml: the two macOS checks fail closed', () => {
 
   it("each macOS job's steps are its matrix job's, line for line, and its env sets what that job's matrix sets", () => {
     expect(stepsOf(job('test-macos'))).toBe(stepsOf(job('test')));
+    expect(stepsOf(job('test-node'))).toBe(stepsOf(job('test')));
     expect(stepsOf(job('test')).length).toBeGreaterThan(200);
-    expect(envOf(job('test'))).toEqual(['IRIS_SQLITE_DRIVER: ${{ matrix.driver }}', 'NODE_LINE: ${{ matrix.node-version }}']);
+    expect(envOf(job('test'))).toEqual(['IRIS_SQLITE_DRIVER: ${{ matrix.driver }}', 'NODE_LINE: ${{ matrix.node-version }}', 'INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}']);
+    expect(envOf(job('test-node'))).toEqual(['IRIS_SQLITE_DRIVER: node', 'NODE_LINE: ${{ matrix.node-version }}']);
+    // The one difference from the Node 22 cell, on purpose: the integration job runs on ubuntu only, so macOS runs tests/integration here.
     expect(envOf(job('test-macos'))).toEqual(['IRIS_SQLITE_DRIVER: native', 'NODE_LINE: 22']);
     const [, ...rest] = stepsOf(job('real-clients-macos')).split(/\n(?= {6}- )/);
     expect(rest.join('\n')).toBe(stepsOf(job('real-clients')));
