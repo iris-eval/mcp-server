@@ -28,7 +28,7 @@ The adoption curve took about 15 years:
 - **2005-2010:** CI/CD systems made test gates structural
 - **2010+:** Shipping without tests became professionally unacceptable
 
-In [case studies of four teams](https://www.microsoft.com/en-us/research/wp-content/uploads/2009/10/Realizing-Quality-Improvement-Through-Test-Driven-Development-Results-and-Experiences-of-Four-Industrial-Teams-nagappan_tdd.pdf), three at Microsoft and one at IBM, pre-release defect density fell by 40% to 90% against similar projects that did not use TDD. Not because the tests themselves are magic — but because the discipline of defining "done" before you start forces clarity.
+In [case studies of four teams](https://www.microsoft.com/en-us/research/wp-content/uploads/2009/10/Realizing-Quality-Improvement-Through-Test-Driven-Development-Results-and-Experiences-of-Four-Industrial-Teams-nagappan_tdd.pdf), three at Microsoft and one at IBM, pre-release defect density fell by 40% to 90% against similar projects that did not use TDD. Not because the tests themselves are magic, but because the discipline of defining "done" before you start forces clarity.
 
 > **Correction (2026-12-22):** This section first said Kent Beck formalized TDD in 1994, that Extreme Programming codified it in 1999 and that the TDD book appeared in 2003, and it said the study confirmed that TDD reduces post-release defects by 40-90%. The 1994 work was a framework for automated tests; writing the tests before the code is in print by 1999; the book that named TDD was published in November 2002; and the study measured defect density before release, in four teams.
 

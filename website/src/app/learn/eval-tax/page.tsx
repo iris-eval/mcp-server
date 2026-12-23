@@ -124,7 +124,7 @@ export default function LearnEvalTax(): React.ReactElement {
         {/* How it compounds */}
         <SectionHeading id="how-it-compounds" level={2}>How It Compounds</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          The eval tax isn&apos;t a one-time cost — it compounds. Each unscored output that reaches a user without evaluation creates downstream effects: support tickets from hallucinated answers, engineering time spent debugging agent behavior manually, compliance risk from undetected PII in outputs. These costs grow with agent usage.
+          The eval tax isn&apos;t a one-time cost: it compounds. Each unscored output that reaches a user without evaluation creates downstream effects: support tickets from hallucinated answers, engineering time spent debugging agent behavior manually, compliance risk from undetected PII in outputs. These costs grow with agent usage.
         </p>
         <p className="mt-4 text-text-secondary leading-relaxed">
           The insidious part: most teams don&apos;t realize they&apos;re paying it. The costs are distributed across support, engineering, and legal — never attributed back to the missing eval layer. Teams describe symptoms (&quot;we spend too much time reviewing agent outputs&quot;) without connecting them to the root cause.
@@ -150,7 +150,7 @@ export default function LearnEvalTax(): React.ReactElement {
         {/* How Iris helps */}
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris removes the setup cost that keeps teams paying the eval tax: scoring is an MCP tool the agent calls inline, at the protocol layer. No SDK and no pipeline to build. Add one line to your MCP config and the agent can score any output for quality, safety, and cost — and for traffic that must be scored whether or not the model chooses to, your code can send it to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> instead.
+          Iris removes the setup cost that keeps teams paying the eval tax: scoring is an MCP tool the agent calls inline, at the protocol layer. No SDK and no pipeline to build. Add one line to your MCP config and the agent can score any output for quality, safety, and cost. For traffic that must be scored whether or not the model chooses to, your code can send it to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> instead.
         </p>
         <div className="mt-6 rounded-lg border border-border-default bg-[#0d1117] p-5 font-mono text-sm text-text-secondary overflow-x-auto">
           <pre>{`npx @iris-eval/mcp-server

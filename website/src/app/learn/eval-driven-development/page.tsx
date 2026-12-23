@@ -103,7 +103,7 @@ export default function LearnEDD(): React.ReactElement {
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris makes EDD practical. Define your eval rules, add Iris to your MCP config, and the agent scores its outputs against those rules by calling Iris — or your code sends them to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> when the call must not depend on the model. The same rules that guide development continue running in production — no separate test harness needed.
+          Iris makes EDD practical. Define your eval rules, add Iris to your MCP config, and the agent scores its outputs against those rules by calling Iris, or your code sends them to <code>POST /api/v1/traces</code> with <code>evaluate: true</code> when the call must not depend on the model. The same rules that guide development continue running in production, with no separate test harness.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/eval-driven-development" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Eval-Driven Development &rarr;</Link></p>
 

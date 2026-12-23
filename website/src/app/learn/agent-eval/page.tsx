@@ -717,13 +717,13 @@ export default function AgentEvalGuide(): React.ReactElement {
               </SectionHeading>
 
               <ul className="space-y-2 text-[13px] text-text-muted">
-                <li>Stanford AI Index Report 2025 — reported AI-related incidents, 2024 against 2023</li>
-                <li>Chen, L. et al. (2023) &ldquo;How Is ChatGPT&apos;s Behavior Changing over Time?&rdquo; — Stanford/Berkeley GPT-4 drift study (arXiv:2307.09009v3, revised 31 October 2023)</li>
-                <li>Nagappan, N. et al. (2008) &ldquo;Realizing quality improvement through test driven development&rdquo; — Four teams at Microsoft and IBM</li>
-                <li>Vela, D. et al. (2022) &ldquo;Temporal quality degradation in AI models&rdquo; — Scientific Reports</li>
-                <li>Gartner (25 June 2025) — Over 40% of agentic AI projects predicted to be canceled by the end of 2027</li>
-                <li>LangChain, 2027 State of Agent Engineering (surveyed 3 November to 7 December 2026) — How teams evaluate agents in production</li>
-                <li>EU AI Act — Article 14 human oversight requirements for high-risk systems, applying from 2 December 2027 (Annex III) and 2 August 2028 (Annex I)</li>
+                <li>Stanford AI Index Report 2025: reported AI-related incidents, 2024 against 2023</li>
+                <li>Chen, L. et al. (2023) &ldquo;How Is ChatGPT&apos;s Behavior Changing over Time?&rdquo;: Stanford/Berkeley GPT-4 drift study (arXiv:2307.09009v3, revised 31 October 2023)</li>
+                <li>Nagappan, N. et al. (2008) &ldquo;Realizing quality improvement through test driven development&rdquo;: Four teams at Microsoft and IBM</li>
+                <li>Vela, D. et al. (2022) &ldquo;Temporal quality degradation in AI models&rdquo;: Scientific Reports</li>
+                <li>Gartner (25 June 2025): Over 40% of agentic AI projects predicted to be canceled by the end of 2027</li>
+                <li>LangChain, 2027 State of Agent Engineering (surveyed 3 November to 7 December 2026): How teams evaluate agents in production</li>
+                <li>EU AI Act: Article 14 human oversight requirements for high-risk systems, applying from 2 December 2027 (Annex III) and 2 August 2028 (Annex I)</li>
               </ul>
 
               <p className="mt-8 text-[13px] text-text-muted">

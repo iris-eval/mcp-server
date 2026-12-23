@@ -62,7 +62,7 @@ export default function LearnEvalCoverage(): React.ReactElement {
 
         <SectionHeading id="why-100-percent" level={2}>Why 100% Is the Only Target</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          In traditional software testing, an uncovered line can be dead code that does not run. In agent eval, anything less than 100% creates blind spots. The reason: agents fail intermittently and non-deterministically. The failure you care about most — a hallucinated answer, PII in an output, a cost spike — might happen on the one execution you didn&apos;t evaluate.
+          In traditional software testing, an uncovered line can be dead code that does not run. In agent eval, anything less than 100% creates blind spots. The reason: agents fail intermittently and non-deterministically. The failure you care about most (a hallucinated answer, PII in an output, a cost spike) might happen on the one execution you didn&apos;t evaluate.
         </p>
         <CalloutBox variant="stat">
           Test coverage asks &quot;did we test this code path?&quot; Eval coverage asks &quot;did we score this output?&quot; The first is about code. The second is about every individual execution.
@@ -70,12 +70,12 @@ export default function LearnEvalCoverage(): React.ReactElement {
 
         <SectionHeading id="the-sampling-trap" level={2}>The Sampling Trap</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Some teams evaluate a sample of outputs — 1%, 5%, 10%. This feels reasonable but misses the point. Agent failures cluster in the long tail: unusual inputs, edge cases, specific user contexts. A random 5% sample misses each such failure 95% of the time. By definition, the failures that matter most are the ones that happen rarely — and sampling misses rare events.
+          Some teams evaluate a sample of outputs: 1%, 5%, 10%. This feels reasonable but misses the point. Agent failures cluster in the long tail: unusual inputs, edge cases, specific user contexts. A random 5% sample misses each such failure 95% of the time. By definition, the failures that matter most are the ones that happen rarely, and sampling misses rare events.
         </p>
 
         <SectionHeading id="how-iris-helps" level={2}>How Iris Helps</SectionHeading>
         <p className="mt-4 text-text-secondary leading-relaxed">
-          Iris makes full coverage <em>reachable</em> by design. Evaluation is an MCP tool the agent can invoke on any output, so no sampling, pipeline or per-call instrumentation stands between you and scoring every execution — and the rules typically run in under a millisecond, so there is no performance reason to sample. What the protocol cannot do is guarantee the call: under MCP, invoking a tool is the model&apos;s decision. For traffic that must be judged regardless — CI gates, batch jobs, services in other languages — send it to <code>POST /api/v1/traces</code> with <code>evaluate: true</code>, which takes the same contract as <code>log_trace</code> and does not wait on a model to choose.
+          Iris makes full coverage <em>reachable</em> by design. Evaluation is an MCP tool the agent can invoke on any output, so no sampling, pipeline or per-call instrumentation stands between you and scoring every execution, and the rules typically run in under a millisecond, so there is no performance reason to sample. What the protocol cannot do is guarantee the call: under MCP, invoking a tool is the model&apos;s decision. For traffic that must be judged regardless (CI gates, batch jobs, services in other languages), send it to <code>POST /api/v1/traces</code> with <code>evaluate: true</code>, which takes the same contract as <code>log_trace</code> and does not wait on a model to choose.
         </p>
         <p className="mt-6 text-text-secondary"><Link href="/blog/eval-coverage-the-metric-your-agents-are-missing" className="text-iris-400 hover:text-iris-300 transition-colors">Read the deep dive: Eval Coverage &rarr;</Link></p>
 

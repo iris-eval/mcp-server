@@ -61,7 +61,7 @@ In model training, the loss function serves three purposes: it quantifies how wr
 
 Evals serve the same three purposes for agent quality:
 
-- **Quantify the gap.** An [output quality score](/blog/output-quality-score) tells you exactly how far your agent's output is from your quality bar — across completeness, relevance, safety, and cost.
+- **Quantify the gap.** An [output quality score](/blog/output-quality-score) tells you exactly how far your agent's output is from your quality bar, across completeness, relevance, safety, and cost.
 - **Provide a signal.** Granular rule-level results tell you *what* to fix. A completeness rule failing on 30% of outputs points directly at the problem. This is the diagnostic signal that "users are complaining" does not give you.
 - **Run continuously.** The score is only meaningful if it's current. A score from last month is as useful as a loss value from epoch 1 — it tells you where you were, not where you are.
 

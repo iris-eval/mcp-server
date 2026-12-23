@@ -22,7 +22,7 @@ The numbers are stark. From [LangChain's State of Agent Engineering survey](http
 - **37%** run online evals on production data
 - **89%** have some form of observability for their agents, but observability tells you if the call completed, not if the answer was good
 
-Most respondents run no online evals at all, which is effectively **0% eval coverage on live traffic.** They are paying [the eval tax](/blog/the-ai-eval-tax) on every unscored execution. They're shipping code without tests — except the code is non-deterministic, the failures are silent, and the consequences are user-facing.
+Most respondents run no online evals at all, which is effectively **0% eval coverage on live traffic.** They are paying [the eval tax](/blog/the-ai-eval-tax) on every unscored execution. They're shipping code without tests, except the code is non-deterministic, the failures are silent, and the consequences are user-facing.
 
 ## Why Agent Eval Coverage Is Different from Test Coverage
 
@@ -45,7 +45,7 @@ Spot-checking 25% of runs is not "mostly covered." It means 75% of your producti
 | **0%** | No eval, ever | Everything. Flying blind. |
 | **25%** | Spot checks, manual review | 75% of failures invisible |
 | **50%** | Sampling — eval 1-in-2 calls | Half your production failures |
-| **80%** | Most executions evaluated | 20% blind spots — still risky for agents |
+| **80%** | Most executions evaluated | 20% blind spots, still risky for agents |
 | **100%** | Every execution evaluated inline | Full visibility. Drift detectable from day one. |
 
 ## The Test Coverage History Parallel

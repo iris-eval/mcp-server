@@ -65,7 +65,7 @@ Detecting drift requires [high eval coverage](/blog/eval-coverage-the-metric-you
 
 ## What Iris Does About This
 
-Iris persists every eval result with a timestamp to SQLite. The dashboard exposes eval score trends over time — quality scores bucketed by the hour, by six hours or by the day, depending on the period you pick. The rules breakdown surfaces which specific eval rules are failing most often, sorted by pass rate so the worst problems surface first.
+Iris persists every eval result with a timestamp to SQLite. The dashboard exposes eval score trends over time: quality scores bucketed by the hour, by six hours or by the day, depending on the period you pick. The rules breakdown surfaces which specific eval rules are failing most often, sorted by pass rate so the worst problems surface first.
 
 > **Correction (2026-12-22):** This paragraph first said the dashboard buckets scores by hour, day or week. Its buckets are an hour, six hours or a day.
 
