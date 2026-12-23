@@ -20,8 +20,8 @@
  * prevalence.
  *
  * Every number carries its provenance: the corpus version, the release it
- * was generated for, and the labelling ('same-model' until a human
- * blind label lands). A surface that drops the labelling tag is a truth
+ * was generated for, and the labelling ('same-model' while no human
+ * label is scored). A surface that drops the labelling tag is a truth
  * defect, not a formatting choice.
  */
 import { PUBLISHED_ACCURACY, PUBLISHED_ACCURACY_CORPUS_VERSION, PUBLISHED_ACCURACY_LABELLING, PUBLISHED_ACCURACY_OUTSIDE_LABELLED, PUBLISHED_ACCURACY_RELEASE } from './published-accuracy.js';

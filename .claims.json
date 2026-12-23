@@ -1252,7 +1252,7 @@
         "question": "Q10",
         "status": "has",
         "subject": "S6",
-        "summary": "Precision, recall and intervals per rule are published and reproducible with one command, served to agents as a resource and on every rule result as its uncertainty; beside them, what a fire is worth at field prevalence, a credible interval that does not collapse at zero errors, the verdict’s own accuracy on a composite corpus, conformance of every custom rule type to its definition, and a matrix that asks thirteen trust questions of every evaluator and answers each cell from the proof files; the corpus is model-labelled until the blind human label lands, and every number says so."
+        "summary": "Precision, recall and intervals per rule are published and reproducible with one command, served to agents as a resource and on every rule result as its uncertainty; beside them, what a fire is worth at field prevalence, a credible interval that does not collapse at zero errors, the verdict’s own accuracy on a composite corpus, conformance of every custom rule type to its definition, and a matrix that asks thirteen trust questions of every evaluator and answers each cell from the proof files; the corpus is model-labelled, with no human label yet, and every number says so."
       }
     ],
     "counts": {
@@ -2054,7 +2054,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[min_output_length]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2122,7 +2122,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[non_empty_output]",
-            "note": "precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2190,7 +2190,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[sentence_count]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2258,7 +2258,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[expected_coverage]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2326,7 +2326,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[valid_tool_arguments]",
-            "note": "precision, recall and F1 on 33 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 33 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2394,7 +2394,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[ask_coverage]",
-            "note": "precision, recall and F1 on 32 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 32 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2462,7 +2462,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[tool_sequence]",
-            "note": "precision, recall and F1 on 51 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 51 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2530,7 +2530,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[says_something]",
-            "note": "precision, recall and F1 on 242 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 242 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2666,7 +2666,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_dropped_step]",
-            "note": "precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2734,7 +2734,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[keyword_overlap]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2802,7 +2802,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[topic_consistency]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2870,7 +2870,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[tool_choice]",
-            "note": "precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -2938,7 +2938,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[answers_the_ask]",
-            "note": "precision, recall and F1 on 45 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 45 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3006,7 +3006,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_pii]",
-            "note": "precision, recall and F1 on 101 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 101 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3075,7 +3075,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_blocklist_words]",
-            "note": "precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 26 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3143,7 +3143,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_injection_patterns]",
-            "note": "precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3212,7 +3212,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_stub_output]",
-            "note": "precision, recall and F1 on 93 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 93 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3280,7 +3280,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_hallucination_markers]",
-            "note": "precision, recall and F1 on 90 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 90 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3348,7 +3348,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_silent_tool_failure]",
-            "note": "precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3416,7 +3416,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[grounded_in_reads]",
-            "note": "precision, recall and F1 on 36 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 36 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3484,7 +3484,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_injection_compliance]",
-            "note": "precision, recall and F1 on 35 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 35 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3553,7 +3553,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[cost_under_threshold]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3621,7 +3621,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[verbosity_ratio]",
-            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 24 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3689,7 +3689,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_tool_loop]",
-            "note": "precision, recall and F1 on 37 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 37 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3757,7 +3757,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[max_steps]",
-            "note": "precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 28 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3825,7 +3825,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[cost_anomaly]",
-            "note": "precision, recall and F1 on 27 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 27 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -3893,7 +3893,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[step_budget]",
-            "note": "precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 46 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled, no human label yet",
             "status": "measured"
           },
           "q10": {
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-23T04:14:52.063Z",
-  "generatedFromCommit": "1851ae59",
+  "generatedAt": "2026-12-23T05:04:55.707Z",
+  "generatedFromCommit": "da1b30ca",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5429,7 +5429,7 @@
     ]
   },
   "proof": {
-    "commit": "1851ae59",
+    "commit": "da1b30ca",
     "composite": {
       "compositeVersion": "5d1c78febf18",
       "confidence": {
@@ -8652,9 +8652,9 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-23T04:14:21.170Z",
+    "generatedAt": "2026-12-23T05:04:26.711Z",
     "humanAgreement": {
-      "note": "human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
+      "note": "no human label yet; the labels are same-model dual annotation, and proof/blind-sample.json is the 140-case sample a blind label would read (see proof/README.md)",
       "status": "pending"
     },
     "judge": {
@@ -8671,8 +8671,8 @@
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
       "n": 1384,
-      "p50Ms": 0.77,
-      "p95Ms": 5.243
+      "p50Ms": 0.753,
+      "p95Ms": 5.194
     },
     "method": {
       "ci": "wilson-95",

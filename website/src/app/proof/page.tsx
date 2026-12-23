@@ -498,7 +498,7 @@ function Results(): React.ReactElement {
       <p className="mt-6 text-[14px] leading-relaxed text-text-secondary">
         <strong className="text-text-primary">{OUTSIDE.length > 0 ? "Three" : "Two"} kinds of number, never added together.</strong>{" "}
         {DETECTION.length} rules are measured against labels a model gave by reading the failure itself, without
-        running the rule (a synthetic, model-labelled corpus; a human blind label is pending): their precision and recall say how well the rule detects it ({DETECTION.filter((r) => r.f1 === 1).length} of{" "}
+        running the rule (a synthetic, model-labelled corpus, with no human label yet): their precision and recall say how well the rule detects it ({DETECTION.filter((r) => r.f1 === 1).length} of{" "}
         {DETECTION.length} score F1 1.00). {FORMULA.length} rules are checked against their own documented
         definition, applied independently by script or by counting: a score there shows the code implements its
         formula, not that the formula catches what a reader would call the failure ({FORMULA.filter((r) => r.f1 === 1).length} of{" "}
@@ -667,16 +667,13 @@ export default function Proof(): React.ReactElement {
                   : ""}
               </li>
               <li>
-                <strong className="text-text-primary">Human blind label:</strong>{" "}
-                {humanAgreement ? (
+                <strong className="text-text-primary">Human agreement:</strong>{" "}
+                {humanAgreement && humanAgreement.status !== "pending" ? (
                   <>
                     <span className="capitalize">{humanAgreement.status}</span>. {humanAgreement.note}
                   </>
                 ) : (
-                  <>
-                    pending. A stratified sample is to be labelled blind by a human and the
-                    agreement with the corpus labels reported here.
-                  </>
+                  <>{humanAgreement?.note ?? "no human label yet."}</>
                 )}
               </li>
             </ul>
