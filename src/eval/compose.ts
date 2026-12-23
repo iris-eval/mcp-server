@@ -748,12 +748,14 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
    */
   if (verdict.basis === 'no_rules') {
     const skipped = result.rule_results.filter((r) => r.skipped);
+    // One sentence a rule, its reason after a colon: in brackets, a reason that ends in its own bracket closed twice, and one with a semicolon ran into the next.
+    const why = (r: EvalRuleResult): string => `${r.ruleName}: ${(r.skipReason ?? 'missing context').replace(/\.+$/, '')}.`;
     out.push({
       severity: 'block',
       addressee: 'agent',
       text:
         skipped.length > 0
-          ? `Nothing was judged: every rule skipped (${skipped.map((r) => `${r.ruleName} — ${r.skipReason ?? 'missing context'}`).join('; ')}). Supply what each one needs and ask again.`
+          ? `Nothing was judged: every rule skipped. ${skipped.map(why).join(' ')} Supply what each one needs and ask again.`
           : 'Nothing was judged: no rule is configured for this eval type. Deploy a rule for it, or ask for an eval type that has one.',
     });
   }

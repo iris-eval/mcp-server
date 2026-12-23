@@ -237,4 +237,29 @@ describe('nothing to judge', () => {
     const r = result([], { insufficient_data: true, rules_evaluated: 0 });
     expect(compose(r, cfg())).toMatchObject({ state: 'unknown', passed: false, basis: 'no_rules' });
   });
+
+  it('gives each skipped rule its reason in a sentence of its own, each closed once', () => {
+    // Reasons as rules write them: one ends in its own bracket, one holds a semicolon, one ends in a full stop, one has none.
+    const r = result(
+      [
+        row({ ruleName: 'judge', skipped: true, passed: false, skipReason: 'this evaluation may not spend (context.allowPaid is not set)' }),
+        row({ ruleName: 'empty', skipped: true, passed: false, skipReason: 'the output is empty; non_empty_output judges that' }),
+        row({ ruleName: 'cost', skipped: true, passed: false, skipReason: 'context.costUsd not provided.' }),
+        row({ ruleName: 'bare', skipped: true, passed: false }),
+      ],
+      { insufficient_data: true, rules_evaluated: 0 },
+    );
+    const v = compose(r, cfg());
+    expect(v.basis).toBe('no_rules');
+    const block = interpretations(r, v, cfg()).find((n) => n.severity === 'block');
+    expect(block?.text).toBe(
+      'Nothing was judged: every rule skipped. ' +
+        'judge: this evaluation may not spend (context.allowPaid is not set). ' +
+        'empty: the output is empty; non_empty_output judges that. ' +
+        'cost: context.costUsd not provided. ' +
+        'bare: missing context. ' +
+        'Supply what each one needs and ask again.',
+    );
+    expect(block?.text).not.toMatch(/\)\)|\.\./);
+  });
 });
