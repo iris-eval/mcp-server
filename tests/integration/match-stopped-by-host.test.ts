@@ -1,9 +1,12 @@
 /*
  * A busy host can take the sandbox's worker off its core for the whole 100 ms
  * a match may take, and an honest pattern is then stopped as one that
- * backtracks is: the clock cannot tell the two. Running it again does
- * (eval/unfinished.ts), so evaluate_runs scores the trace once more, after
- * the traces that were left for want of the time the request shares.
+ * backtracks is. Where the process ran next to nothing across the stop, the
+ * rule says the host held it up (pattern-held-at-evaluation.test.ts); where
+ * it ran the whole 100 ms, as its other threads can, the clock cannot tell
+ * the two. Running it again does (eval/unfinished.ts), so evaluate_runs
+ * scores the trace once more, after the traces that were left for want of
+ * the time the request shares.
  *
  * And a host that starts a match too late can empty the time a trace has for
  * its checks, or what its other matches left of it. That is not the trace's

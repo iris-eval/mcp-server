@@ -266,16 +266,13 @@ describe('a probe whose match the host holds up past its deadline', () => {
 });
 
 describe("the sandbox's account of a match the host holds up past its deadline", () => {
-  it('given longer than a rule is at evaluation, as a probe is: the most it can have run, which is next to nothing', () => {
-    const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', 300), 1_000);
+  it.each([
+    ['longer than a rule is at evaluation, as a probe is', 300],
+    ['as long as a rule is at evaluation (pattern-held-at-evaluation.test.ts)', REGEX_MATCH_BUDGET_MS],
+  ])('given %s: the most it can have run, which is next to nothing', (_, budget) => {
+    const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', budget), 1_000);
     expect(stopped).toMatchObject({ kind: 'timeout' });
-    expect((stopped as { cpuMs: number }).cpuMs).toBeLessThan(50);
-  }, 30_000);
-
-  it('given no longer than a rule is at evaluation, where nothing reads it: all the time since it was posted', () => {
-    const stopped = held(() => sandboxedRegexTest(honest, '', 'abc', REGEX_MATCH_BUDGET_MS), 1_000);
-    expect(stopped).toMatchObject({ kind: 'timeout' });
-    expect((stopped as { cpuMs: number }).cpuMs).toBeGreaterThanOrEqual(REGEX_MATCH_BUDGET_MS - 5);
+    expect((stopped as { cpuMs: number }).cpuMs).toBeLessThan(REGEX_MATCH_BUDGET_MS / 4);
   }, 30_000);
 });
 
