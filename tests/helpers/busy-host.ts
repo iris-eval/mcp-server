@@ -74,9 +74,9 @@ export function unhurried(actual: Deadline): Deadline {
 export function busySchemaTime(actual: SchemaValidator): SchemaValidator {
   return {
     ...actual,
-    // What an evaluation is judged to have had the whole of (unfinished.ts, hasTheWholeTime): on a host with time to spare, its whole time.
-    get RUN_CHECKING_BUDGET_MS() {
-      return actual.RUN_CHECKING_BUDGET_MS * (host.timeToSpare ?? 1);
+    // What an evaluation is judged to have had the whole of (unfinished.ts, hasTheWholeTime): on a host with time to spare, its whole time. The module types it as its one value.
+    get RUN_CHECKING_BUDGET_MS(): SchemaValidator['RUN_CHECKING_BUDGET_MS'] {
+      return (actual.RUN_CHECKING_BUDGET_MS * (host.timeToSpare ?? 1)) as SchemaValidator['RUN_CHECKING_BUDGET_MS'];
     },
     schemaTimeForEvaluation: (request) => {
       const left = host.leavesMs?.();
