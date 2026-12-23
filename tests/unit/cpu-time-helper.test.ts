@@ -17,10 +17,18 @@ describe('cpuMs', () => {
   });
 
   it('counts time spent computing', () => {
+    // The spin stops on the clock cpuMs reads, the calling thread's where Node
+    // has one. Stopped on the process's clock, it also counted V8's helper
+    // threads and every other thread in the process, so on a busy machine it
+    // could end before this thread had spent 50 ms (47 measured at 93% load).
+    const clock = (): number => {
+      const used = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage();
+      return (used.user + used.system) / 1000;
+    };
     const cpu = cpuMs(() => {
-      const end = process.cpuUsage().user + 50_000;
-      while (process.cpuUsage().user < end) {
-        // spin for 50 ms of user CPU
+      const end = clock() + 50;
+      while (clock() < end) {
+        // spin for 50 ms of this thread's CPU
       }
     });
     expect(cpu).toBeGreaterThanOrEqual(50);
