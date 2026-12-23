@@ -25,8 +25,9 @@ import { defaultConfig } from '../../src/config/defaults.js';
 import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../src/eval/rules/completeness.js';
-import { PROBE_NOT_RUN, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
+import { PROBE_NOT_RUN, probePattern, regexBacktrackingBudgetExceeded } from '../../src/eval/rules/regex-budget.js';
 import { __setSandboxHeldMidMatchForTests, __setSandboxStartDelayForTests, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { StartWaits } from '../../src/eval/start-waits.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 
 /**
@@ -173,8 +174,14 @@ describe("the sandbox's account of a match the host holds up past its deadline",
 });
 
 describe('a probe whose match the pattern itself keeps running to its deadline, on a host that runs it', () => {
-  it('still refuses it as superlinear', () => {
-    // Exponential: a few milliseconds on 16 characters, and still running at the deadline on 32.
-    expect(regexBacktrackingBudgetExceeded('^(a|a)*$')).toMatch(/superlinear backtracking/); // lgtm[js/redos] — intentionally hostile test input
+  it('still refuses it as superlinear, by the match stopped at its deadline', () => {
+    // Polynomial, with a lookahead that ends each probe input under 33 characters at once: the probe
+    // spends nothing before its 64-character match, which ran 20.9 s to its end where it was measured.
+    // So the probe ends on that match stopped at its one-second deadline, never on the sum of matches
+    // that finished, and it charges the stop the whole second it was given.
+    const charged: number[] = [];
+    const answer = probePattern('(?=a{33})a*a*a*a*a*a*a*b', '', () => 1_000, new StartWaits(), (ms) => charged.push(ms));
+    expect(answer).toMatch(/superlinear backtracking \(still running after \d+ms on a 64-character input\)/);
+    expect(charged.at(-1)).toBe(1_000);
   }, 60_000);
 });
