@@ -106,9 +106,10 @@ describe("a rule's match the host holds up past its 100 ms", () => {
 
 describe('a pattern that backtracks, on a host that runs it', () => {
   const hostile = [
-    // Exponential: still running at 100 ms on 32 characters and a b.
-    ['^(a|a)*$', `${'a'.repeat(32)}b`],
-    // Polynomial: no nesting at all, and the static checks pass it.
+    // Each was still running at 5 s where it was measured, fifty times the 100 ms a rule's match is given.
+    // Polynomial over any character: with no = in the output, each start tries every split of what follows it.
+    ['.*.*.*.*=.*', 'a'.repeat(20_000)],
+    // Polynomial with no nesting at all, and the static checks pass it.
     ['a*a*a*a*a*b', 'a'.repeat(200)],
   ] as const;
 
@@ -116,7 +117,7 @@ describe('a pattern that backtracks, on a host that runs it', () => {
     '%s is still stopped at its 100 ms and reported as backtracking, the host holding it up %i ms of them',
     (pattern, ms, output) => {
       const { request, time, budget } = aRequest();
-      const answer = held(() => rule('regex_no_match', pattern, 'hostile').evaluate({ output, schemaTime: time, regexBudget: budget }), ms); // lgtm[js/redos] — intentionally hostile test input
+      const answer = held(() => rule('regex_no_match', pattern, 'hostile').evaluate({ output, schemaTime: time, regexBudget: budget }), ms);
       expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true });
       expect(answer.skipReason).toMatch(/^Regex evaluation terminated: pattern exceeded the 100ms matching budget on this output \(superlinear backtracking\) and was killed in its sandbox worker\./);
       expect(budget).toEqual({ breaches: 1, undone: 1 });
