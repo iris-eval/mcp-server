@@ -61,16 +61,20 @@ describe('cpuMs', () => {
   });
 });
 
-/** Spins until the process has spent `ms` more of user CPU. */
+/** Spins until the process has spent `ms` more of CPU. Reading the clock is a system call, so system time counts too. */
 function spin(ms: number): void {
-  const end = process.cpuUsage().user + ms * 1000;
-  while (process.cpuUsage().user < end) {
+  const used = (): number => {
+    const { user, system } = process.cpuUsage();
+    return user + system;
+  };
+  const end = used() + ms * 1000;
+  while (used() < end) {
     // spin
   }
 }
 
 describe('cpuAtAQuarterAndWhole', () => {
-  it('times a quarter of the length and then the whole, and not the making of either', () => {
+  it('runs a sixteenth of the length untimed, then times a quarter and the whole, and not the making of any', () => {
     const lengths: number[] = [];
     const { quarter, whole } = cpuAtAQuarterAndWhole(
       (n) => {
@@ -83,19 +87,33 @@ describe('cpuAtAQuarterAndWhole', () => {
         return n * 2;
       },
     );
-    expect(lengths).toEqual([100, 400]);
+    expect(lengths).toEqual([25, 100, 400]);
     expect([quarter.result, whole.result]).toEqual([200, 800]);
     expect(quarter.cpu).toBeLessThan(50);
     expect(whole.cpu).toBeLessThan(50);
   });
 
-  it('measures a whole at or over the bound once more, and keeps the lesser', () => {
-    // The quarter takes nothing, so the bound is 400 ms; the whole takes 500 ms, then nothing.
-    const spent = [0, 500, 0];
-    const { quarter, whole } = cpuAtAQuarterAndWhole((n) => n, 4, () => spin(spent.shift()!));
-    expect(spent).toEqual([]);
-    expect(quarter.cpu).toBeLessThan(50);
-    expect(whole.cpu).toBeLessThan(100);
+  it('measures a whole under the bound once, with its quarter', () => {
+    // The untimed sixteenth, then a quarter that takes nothing, so the bound is 400 ms, and a whole of 200.
+    const spent = [0, 0, 200, 0, 0];
+    cpuAtAQuarterAndWhole((n) => n, 64, () => spin(spent.shift()!));
+    expect(spent).toEqual([0, 0]);
+  });
+
+  it('measures the pair again when the whole is at or over the bound, and returns the second pair', () => {
+    // After the untimed sixteenth, the first quarter takes nothing, so its bound is 400 ms,
+    // and its whole takes 500. The second quarter takes 100 ms, as on a machine that became
+    // busy after the first, so the second bound is 800 ms, and the second whole takes 500 again.
+    const spent = [0, 0, 500, 100, 500];
+    const lengths: number[] = [];
+    const { quarter, whole } = cpuAtAQuarterAndWhole((n) => n, 64, (n) => {
+      lengths.push(n);
+      spin(spent.shift()!);
+    });
+    expect(lengths).toEqual([4, 16, 64, 16, 64]);
+    expect(quarter.cpu).toBeGreaterThanOrEqual(90);
+    expect(whole.cpu).toBeGreaterThanOrEqual(450);
+    expect(whole.cpu).toBeLessThan(fourfoldBound(quarter.cpu));
   });
 });
 

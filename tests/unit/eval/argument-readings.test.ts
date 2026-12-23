@@ -13,7 +13,8 @@ import { addressRule, LISTED_MOST, plainTwin } from '../../../src/eval/allowed-a
 import { LONG_HOST, patternReadings, readingsOf } from '../../../src/eval/argument-readings.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import type { EvalContext } from '../../../src/types/eval.js';
-import { cpuMs } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 import { allowedWhole, deniedWhole, generatedValues } from '../../helpers/whole-readings.js';
 
 // Many of this file's tables read long generated values, and on a shared runner some take past vitest's
@@ -2091,16 +2092,9 @@ describe('argument readings — one value', () => {
     beforeAll(() => readingsOf(SHAPES[0][1](20_000)));
 
     // Each shape is a case of its own with a time of its own: a slow runner takes longer, and a failure names its shape.
-    it.each(SHAPES)('%s', (_name, shape) => {
-      const [text, longer] = [shape(300_000), shape(1_200_000)];
-      const at = cpuMs(() => readingsOf(text));
-      // A cost that is high but grows evenly is caught here. The dearest, a host of 20,000 different ideographs, takes about 0.25 s on a performance core and 0.35 s on an efficiency core, the slower kind, and the dearest URL about 0.17 s and 0.27 s: two seconds is more than five times the first.
-      expect(at, text.slice(0, 24)).toBeLessThan(2_000);
-      // And four times the text costs about four times as much, never sixteen: one bound at one length cannot tell a cost that grows with the square of the length from one that is only high, nor this one a high cost that grows evenly, hence both. The CPU clock moves in steps of about 16 ms, hence the floor, and a pause in the middle is given a second try.
-      const bound = 8 * Math.max(at, 50);
-      let fourfold = cpuMs(() => readingsOf(longer));
-      if (fourfold >= bound) fourfold = Math.min(fourfold, cpuMs(() => readingsOf(longer)));
-      expect(fourfold, `${text.slice(0, 24)}: ${at} ms, and four times as long ${fourfold} ms`).toBeLessThan(bound);
+    it.each(SHAPES)('%s', (name, shape) => {
+      // Read at 300,000 characters and at four times that (tests/helpers/cpu-time.ts): four times the text costs about four times as much, never sixteen, on any machine, and the ceiling holds a cost that is high but grows evenly. The dearest, a host of 20,000 different ideographs, takes about 0.25 s at 300,000 on a performance core and 0.35 s on an efficiency core, the slower kind.
+      expectGrewEvenly(name, cpuAtAQuarterAndWhole(shape, 1_200_000, readingsOf));
     }, 60_000);
   });
 });

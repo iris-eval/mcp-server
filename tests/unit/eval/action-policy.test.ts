@@ -26,7 +26,8 @@ import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { MAX_STEPS_DERIVED, MAX_STEPS_POLICY } from '../../../src/eval/steps.js';
 import type { EvalContext } from '../../../src/types/eval.js';
 import type { RuleSeverity } from '../../../src/types/custom-rule.js';
-import { cpuAtAQuarterAndWhole, cpuMs, fourfoldBound } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole, cpuMs } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 
 const rule = (config: Record<string, unknown>, severity?: RuleSeverity) =>
   createCustomRule({ name: 'policy', type: 'action_policy', config }, severity);
@@ -669,16 +670,18 @@ describe('action_policy — an argument is read whole', () => {
     const hundred = (glob: (i: number) => string) => ({ deny: Array.from({ length: 100 }, (_, i) => ({ tool: '*', args: { '/paths/-': glob(i) } })) });
     const list = (n: number) => ({ tool_name: 'read_file', input: { paths: new Array(n).fill('/a/b/c') }, output: 'x' });
     const policy = hundred((i) => `/denied${i}/**`);
-    // One list of 90,000, and the same spread over calls of 64.
-    for (const calls of [[list(90_000)], Array.from({ length: 1_400 }, () => list(64))]) {
-      let passed: boolean | undefined;
-      const cpu = cpuMs(() => { passed = run(policy, calls, 'critical').passed; });
-      expect(passed).toBe(true);
-      // Half a second or less on a developer machine; split for each pair, it was ten to thirty
-      // seconds there. A CI runner with coverage on is five to ten times slower: one loop took
-      // 5,013 and 5,299 ms there (2026-12-21), and the two loops together 2.9 to 8.9 s in 28
-      // green jobs. The bound sits well above that and well below the slow path.
-      expect(cpu).toBeLessThan(15_000);
+    // One list of 90,000, and the same spread over calls of 64, each judged at a quarter of its
+    // length and at the whole. Half a second or less on a developer machine; split for each
+    // pair, it was ten to thirty seconds there. A CI runner with coverage on is five to ten
+    // times slower: one loop took 5,013 and 5,299 ms there (2026-12-21).
+    const shapes: Array<[string, (n: number) => unknown[], number]> = [
+      ['one list of 90,000', (n) => [list(n)], 90_000],
+      ['1,400 calls of 64', (n) => Array.from({ length: n }, () => list(64)), 1_400],
+    ];
+    for (const [what, calls, length] of shapes) {
+      const measured = cpuAtAQuarterAndWhole(calls, length, (c) => run(policy, c, 'critical').passed);
+      expect([measured.quarter.result, measured.whole.result], what).toEqual([true, true]);
+      expectGrewEvenly(what, measured);
     }
   }, 45_000);
 
@@ -701,11 +704,6 @@ describe('action_policy — an argument is read whole', () => {
    * high: the dearest value takes about 1.6 s on a developer's machine, and
    * the one that failed on CI took 5 s there, a quarter of the ceiling.
    */
-  const CEILING_MS = 20_000;
-  const grewEvenly = (what: string, { quarter, whole }: { quarter: { cpu: number }; whole: { cpu: number } }) => {
-    expect(whole.cpu, `${what}: ${quarter.cpu} ms at a quarter of its length, ${whole.cpu} ms at the whole`).toBeLessThan(fourfoldBound(quarter.cpu));
-    expect(whole.cpu, what).toBeLessThan(CEILING_MS);
-  };
 
   it('a megabyte of argument is read inside a CPU budget, by ten rules', () => {
     const bound = (pointer: string) => (glob: string) => ({ tool: '*', args: { [pointer]: glob } });
@@ -718,13 +716,13 @@ describe('action_policy — an argument is read whole', () => {
       const measured = cpuAtAQuarterAndWhole((n) => ({ value: text(n) }), N, judge('/value'));
       expect(measured.quarter.result.skipped, what).toBeFalsy();
       expect(measured.whole.result.skipped, what).toBeFalsy();
-      grewEvenly(what, measured);
+      expectGrewEvenly(what, measured);
     }
     // Escapes that write no character: a thrown error for each took seconds a megabyte.
     for (const escape of ['%ffa', '%c0%80a']) {
-      grewEvenly(escape, cpuAtAQuarterAndWhole((n) => ({ value: escape.repeat(n / escape.length) }), 4 * N, judge('/value')));
+      expectGrewEvenly(escape, cpuAtAQuarterAndWhole((n) => ({ value: escape.repeat(n / escape.length) }), 4 * N, judge('/value')));
     }
-    grewEvenly('a list of 200,000', cpuAtAQuarterAndWhole((n) => ({ values: Array.from({ length: n }, () => 'ab') }), 200_000, judge('/values/-')));
+    expectGrewEvenly('a list of 200,000', cpuAtAQuarterAndWhole((n) => ({ values: Array.from({ length: n }, () => 'ab') }), 200_000, judge('/values/-')));
   }, 30_000);
 
   it('and so is a megabyte of a URL read in many ways, and of a list of hosts wherever a client reads one', () => {
@@ -756,7 +754,7 @@ describe('action_policy — an argument is read whole', () => {
     for (const { shape, passed, skipped, cpu, quarter } of measured) {
       // A quarter of a megabyte is judged as the megabyte is, so the two costs are of the same reading.
       expect([quarter.passed, quarter.skipped], shape).toEqual([passed, skipped]);
-      grewEvenly(shape, { quarter, whole: { cpu } });
+      expectGrewEvenly(shape, { quarter, whole: { cpu } });
     }
   }, 120_000);
 });
