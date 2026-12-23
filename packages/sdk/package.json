@@ -81,10 +81,10 @@
     }
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^1.8.0",
+    "@anthropic-ai/sdk": "^1.21.0",
     "@types/node": "^22.20.8",
-    "ai": "^7.0.173",
-    "openai": "^7.57.0",
+    "ai": "^7.1.7",
+    "openai": "^7.75.0",
     "typescript": "^6.0.3"
   }
 }
