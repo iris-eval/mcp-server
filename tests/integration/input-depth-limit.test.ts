@@ -59,6 +59,9 @@ const arrays = (levels: number): unknown => JSON.parse(`${'['.repeat(levels)}1${
  * deepest an evaluation reads (512), and inside what the store can write out
  * (JSON.stringify) on each of CI's runners. On the Windows runner, Node 22
  * threw writing out a trace nested 3,000 levels deep (run 51358062992).
+ * Measured on CI (run 51375629526), a test's thread writes out 1,730 levels
+ * of objects on Windows with Node 22.24.0, 4,091 on Linux, and 4,379 on
+ * Linux with Node 24.24.0.
  */
 const STORED_DEEP = 1_000;
 
