@@ -124,12 +124,14 @@ export async function runRetentionSweep(storage: IStorageAdapter, config: IrisCo
       logger.info(`Retention cleanup: nothing older than ${config.retention.days} days was deleted, so the database file was not rewritten`);
     }
     /*
-     * A copy taken before a migration holds every trace as it was then, so
-     * one older than the window holds traces the window says are gone: it
-     * goes too, even when it is the only copy (#704).
+     * A copy taken before a migration or a restore holds every trace as it
+     * was then, so one older than the window holds traces the window says
+     * are gone: it goes too, even when it is the only copy (#704). The
+     * backups `iris-eval backup` wrote are the person's own copies, kept
+     * where they chose: the sweep leaves them (storage/backup.ts).
      */
     const deletedBackups = config.storage.path === ':memory:' ? 0 : pruneBackups(config.storage.path, { olderThan: new Date(Date.now() - config.retention.days * 86_400_000) }).length;
-    if (deletedBackups > 0) logger.info(`Retention cleanup: deleted ${deletedBackups} copy(ies) of the database taken before an upgrade, older than ${config.retention.days} days`);
+    if (deletedBackups > 0) logger.info(`Retention cleanup: deleted ${deletedBackups} copy(ies) of the database taken before an upgrade or a restore, older than ${config.retention.days} days`);
     // What was kept is a report on a sweep that already ran: a failure to count it does not undo the sweep or hide what it deleted.
     let kept: SweepOutcome['kept'] = null;
     try {

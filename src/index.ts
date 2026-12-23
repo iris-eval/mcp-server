@@ -31,7 +31,7 @@ import { createLiveKeyRing } from './security/live-key-ring.js';
 import { registerPlugins } from './eval/plugins.js';
 import { irisHome } from './utils/iris-home.js';
 import { requestSizeLimitBytes } from './utils/size-limit.js';
-import { pruneBackups } from './storage/backup.js';
+import { deleteRestoreLeftovers, deleteUserBackups, listBackups, pruneBackups } from './storage/backup.js';
 import { announceUpgrade, fatalLine } from './cli/upgrade-notice.js';
 import {
   seedDemoData,
@@ -97,6 +97,20 @@ if (process.argv[2] === 'install') {
 if (process.argv[2] === 'export') {
   const { runExport } = await import('./cli/export.js');
   process.exit(await runExport(process.argv.slice(3), { stdout: process.stdout, stderr: process.stderr }));
+}
+
+/*
+ * `backup` and `restore` likewise (0.26.0): their own flags, and neither may
+ * start a server or migrate the file first. A backup is of the file as it
+ * is; a restore refuses while any server has the file open.
+ */
+if (process.argv[2] === 'backup') {
+  const { runBackup } = await import('./cli/backup.js');
+  process.exit(await runBackup(process.argv.slice(3), { stdout: process.stdout, stderr: process.stderr }));
+}
+if (process.argv[2] === 'restore') {
+  const { runRestore } = await import('./cli/restore.js');
+  process.exit(await runRestore(process.argv.slice(3), { stdout: process.stdout, stderr: process.stderr }));
 }
 
 let parsed;
@@ -176,6 +190,8 @@ Usage: ${COMMAND} [options]
        ${COMMAND} ingest [--file <path>] [--evaluate] [--eval-type <bundle>] [--fail-on <basis>] [--dataset <id|label>] [--allow-empty] [--redact <mode>] [--source cli|hook]
        ${COMMAND} install <client> [--uninstall] | --list | --upgrade   (add Iris to an MCP client's config, or move every client to this version; install --help)
        ${COMMAND} export traces|evaluations --format csv|jsonl [--out <file>] [filters]   (export --help for the filters)
+       ${COMMAND} backup [<file>] [--force]   (a copy of the database, safe while servers run; backup --help)
+       ${COMMAND} restore <file> | --list   (replace the database with a backup, keeping a copy of it; restore --help)
 
 Options:
   --transport <type>       Transport type: stdio (default) or http
@@ -205,8 +221,10 @@ Options:
   --purge                  Delete EVERY stored trace, span and evaluation from the configured
                            database, compact the file and truncate the write-ahead log so the
                            deleted text does not linger on disk, then exit. Deployed rules, the
-                           audit log and preferences are kept, and the copies of the database
-                           taken before an upgrade are deleted too. Not reversible. Stop any running
+                           audit log and preferences are kept; the copies of the database taken
+                           before an upgrade or a restore, and the backups \`${COMMAND} backup\`
+                           wrote to the backups folder in your Iris home, are deleted too. Not
+                           reversible. Stop any running
                            Iris server first — the file is compacted in place.
   --version                Print the version and exit
   -h, --help               Show this help message
@@ -325,12 +343,13 @@ Dashboard preferences ($IRIS_HOME/preferences.json, default ~/.iris/preferences.
  * combined with a server mode: it opens the store, does its work and exits.
  */
 const verb = parsed.positionals[0];
-if (verb === 'install' || verb === 'export') {
-  process.stderr.write(`${COMMAND}: ${verb} comes first and takes no server flags: ${COMMAND} ${verb} ${verb === 'install' ? '<client>' : 'traces|evaluations'}.\nRun \`${COMMAND} ${verb} --help\` for usage.\n`);
+const OWN_FLAGS: Record<string, string> = { install: '<client>', export: 'traces|evaluations', backup: '[<file>]', restore: '<file>' };
+if (verb !== undefined && verb in OWN_FLAGS) {
+  process.stderr.write(`${COMMAND}: ${verb} comes first and takes no server flags: ${COMMAND} ${verb} ${OWN_FLAGS[verb]}.\nRun \`${COMMAND} ${verb} --help\` for usage.\n`);
   process.exit(2);
 }
 if (parsed.positionals.length > 1 || (verb !== undefined && verb !== 'ingest')) {
-  process.stderr.write(`${COMMAND}: unknown command "${parsed.positionals.join(' ')}". The commands are "ingest", "export" and "install".\nRun \`${COMMAND} --help\` for usage.\n`);
+  process.stderr.write(`${COMMAND}: unknown command "${parsed.positionals.join(' ')}". The commands are "ingest", "export", "backup", "restore" and "install".\nRun \`${COMMAND} --help\` for usage.\n`);
   process.exit(2);
 }
 if (verb === 'ingest') {
@@ -448,11 +467,22 @@ async function runPurge(): Promise<void> {
   announceUpgrade(storage.upgradeReport?.());
   try {
     const { traces, evalResults } = await storage.purge(LOCAL_TENANT);
-    // The copies taken before a migration hold the same traces (storage/backup.ts).
-    const backups = config.storage.path === ':memory:' ? [] : pruneBackups(config.storage.path, { keep: 0 });
+    // The copies taken before a migration or a restore hold the same traces, and so do the backups in the Iris home (storage/backup.ts).
+    const memory = config.storage.path === ':memory:';
+    const kinds = new Map(listBackups(config.storage.path).map((b) => [b.path, b.kind]));
+    const copies = memory ? [] : pruneBackups(config.storage.path, { keep: 0 });
+    const beforeUpgrade = copies.filter((p) => kinds.get(p) === 'upgrade').length;
+    // A restore that was killed leaves its staged copy beside the database: every trace of the backup it was restoring.
+    const beforeRestore = copies.length - beforeUpgrade + (memory ? 0 : deleteRestoreLeftovers(config.storage.path).length);
+    const userBackups = memory ? [] : deleteUserBackups(config.storage.path);
+    const deleted = [
+      ...(beforeUpgrade > 0 ? [`${beforeUpgrade} copy(ies) of it taken before an upgrade deleted`] : []),
+      ...(beforeRestore > 0 ? [`${beforeRestore} copy(ies) of it taken before a restore deleted`] : []),
+      ...(userBackups.length > 0 ? [`${userBackups.length} backup(s) of it deleted: ${userBackups.join(', ')}`] : []),
+    ];
     process.stderr.write(
       `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${config.storage.path}" ` +
-        `(database compacted, write-ahead log truncated${backups.length > 0 ? `; ${backups.length} copy(ies) of it taken before an upgrade deleted` : ''}). ` +
+        `(database compacted, write-ahead log truncated${deleted.map((d) => `; ${d}`).join('')}). ` +
         'Deployed rules, audit log and preferences were kept.\n',
     );
   } finally {

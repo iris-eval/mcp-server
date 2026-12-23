@@ -273,7 +273,7 @@ const ERASE_WAIT_MS = 250;
  * with no run is never the baseline. `runExpr` names its table: a bare
  * `run_id` inside the subquery would be the runs table's own.
  */
-const NOT_THE_BASELINE_RUN = (runExpr: string): string => `NOT EXISTS (SELECT 1 FROM runs b WHERE b.tenant_id = ? AND b.baseline = 1 AND b.run_id = ${runExpr})`;
+export const NOT_THE_BASELINE_RUN = (runExpr: string): string => `NOT EXISTS (SELECT 1 FROM runs b WHERE b.tenant_id = ? AND b.baseline = 1 AND b.run_id = ${runExpr})`;
 
 /** How many times the merge a sweep owes runs a step that threw before it stops (settleOwedMerge), and the pause before each retry, times the attempt. */
 const MERGE_STEP_ATTEMPTS = 3;
