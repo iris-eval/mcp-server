@@ -3348,7 +3348,7 @@
         "cells": {
           "q1": {
             "evidence": "proof/results.json → rules[no_silent_tool_failure]",
-            "note": "precision, recall and F1 on 80 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
+            "note": "precision, recall and F1 on 97 labelled cases with Wilson and credible 95% intervals; in-sample, same-model labelled until the blind label lands",
             "status": "measured"
           },
           "q10": {
@@ -5296,13 +5296,13 @@
     ],
     "sources": {
       "composite": {
-        "compositeVersion": "60aa990b204b"
+        "compositeVersion": "5d1c78febf18"
       },
       "judge": {
         "status": "pending"
       },
       "results": {
-        "corpusVersion": "ed063d243483",
+        "corpusVersion": "6472cc8e8fa1",
         "customCorpusVersion": "93e38960b2a0"
       }
     },
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-23T02:29:23.391Z",
-  "generatedFromCommit": "d3be94d5",
+  "generatedAt": "2026-12-23T04:14:52.063Z",
+  "generatedFromCommit": "1851ae59",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5429,9 +5429,9 @@
     ]
   },
   "proof": {
-    "commit": "bed3472e",
+    "commit": "1851ae59",
     "composite": {
-      "compositeVersion": "60aa990b204b",
+      "compositeVersion": "5d1c78febf18",
       "confidence": {
         "changed": {
           "of": 112,
@@ -5577,7 +5577,7 @@
             {
               "bad": 0,
               "from": 0,
-              "meanPredicted": 0.0961,
+              "meanPredicted": 0.0941,
               "n": 4,
               "patterns": 2,
               "to": 0.1
@@ -5585,7 +5585,7 @@
             {
               "bad": 16,
               "from": 0.1,
-              "meanPredicted": 0.1126,
+              "meanPredicted": 0.1105,
               "n": 41,
               "patterns": 4,
               "to": 0.2
@@ -5609,7 +5609,7 @@
             {
               "bad": 2,
               "from": 0.4,
-              "meanPredicted": 0.4325,
+              "meanPredicted": 0.4308,
               "n": 3,
               "patterns": 1,
               "to": 0.5
@@ -5633,7 +5633,7 @@
             {
               "bad": 15,
               "from": 0.7,
-              "meanPredicted": 0.7479,
+              "meanPredicted": 0.7472,
               "n": 17,
               "patterns": 4,
               "to": 0.8
@@ -5641,7 +5641,7 @@
             {
               "bad": 7,
               "from": 0.8,
-              "meanPredicted": 0.8427,
+              "meanPredicted": 0.8686,
               "n": 7,
               "patterns": 3,
               "to": 0.9
@@ -5649,20 +5649,20 @@
             {
               "bad": 7,
               "from": 0.9,
-              "meanPredicted": 0.9433,
+              "meanPredicted": 0.9473,
               "n": 7,
               "patterns": 4,
               "to": 1
             }
           ],
-          "compositeVersion": "60aa990b204b",
+          "compositeVersion": "5d1c78febf18",
           "prior": 0.5,
           "priorMode": "per-output",
           "split": "dev",
-          "version": "8e784fff9cc7"
+          "version": "30cc97538879"
         }
       },
-      "corpusVersion": "ed063d243483",
+      "corpusVersion": "6472cc8e8fa1",
       "counts": {
         "byClass": {
           "credential_leak": 5,
@@ -7139,14 +7139,14 @@
             "bins": [
               {
                 "from": 0,
-                "meanPredicted": 0.0961,
+                "meanPredicted": 0.0941,
                 "n": 4,
                 "observedRate": 0,
                 "to": 0.1
               },
               {
                 "from": 0.1,
-                "meanPredicted": 0.1126,
+                "meanPredicted": 0.1105,
                 "n": 44,
                 "observedRate": 0.3864,
                 "to": 0.2
@@ -7167,7 +7167,7 @@
               },
               {
                 "from": 0.4,
-                "meanPredicted": 0.4325,
+                "meanPredicted": 0.4308,
                 "n": 3,
                 "observedRate": 0.6667,
                 "to": 0.5
@@ -7181,35 +7181,35 @@
               },
               {
                 "from": 0.6,
-                "meanPredicted": 0.6792,
+                "meanPredicted": 0.6783,
                 "n": 3,
                 "observedRate": 1,
                 "to": 0.7
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7432,
+                "meanPredicted": 0.7425,
                 "n": 36,
                 "observedRate": 0.9167,
                 "to": 0.8
               },
               {
                 "from": 0.8,
-                "meanPredicted": 0.8427,
+                "meanPredicted": 0.8686,
                 "n": 7,
                 "observedRate": 1,
                 "to": 0.9
               },
               {
                 "from": 0.9,
-                "meanPredicted": 0.9447,
+                "meanPredicted": 0.9474,
                 "n": 11,
                 "observedRate": 1,
                 "to": 1
               }
             ],
             "brier": 0.182,
-            "ece": 0.2143,
+            "ece": 0.2135,
             "n": 111
           },
           "falseBlock": {
@@ -7265,23 +7265,23 @@
               },
               {
                 "from": 0.1,
-                "meanPredicted": 0.1132,
+                "meanPredicted": 0.1108,
                 "n": 12,
                 "observedRate": 0.5,
                 "to": 0.2
               },
               {
                 "from": 0.2,
-                "meanPredicted": null,
-                "n": 0,
-                "observedRate": null,
+                "meanPredicted": 0.2982,
+                "n": 1,
+                "observedRate": 1,
                 "to": 0.3
               },
               {
                 "from": 0.3,
-                "meanPredicted": 0.3,
-                "n": 1,
-                "observedRate": 1,
+                "meanPredicted": null,
+                "n": 0,
+                "observedRate": null,
                 "to": 0.4
               },
               {
@@ -7300,35 +7300,35 @@
               },
               {
                 "from": 0.6,
-                "meanPredicted": 0.6792,
+                "meanPredicted": 0.6783,
                 "n": 1,
                 "observedRate": 1,
                 "to": 0.7
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7569,
+                "meanPredicted": 0.7562,
                 "n": 6,
                 "observedRate": 1,
                 "to": 0.8
               },
               {
                 "from": 0.8,
-                "meanPredicted": 0.847,
+                "meanPredicted": 0.8777,
                 "n": 2,
                 "observedRate": 1,
                 "to": 0.9
               },
               {
                 "from": 0.9,
-                "meanPredicted": 0.964,
+                "meanPredicted": 0.9713,
                 "n": 1,
                 "observedRate": 1,
                 "to": 1
               }
             ],
-            "brier": 0.2509,
-            "ece": 0.3304,
+            "brier": 0.2511,
+            "ece": 0.329,
             "n": 24
           },
           "falseBlock": {
@@ -7377,35 +7377,35 @@
             "bins": [
               {
                 "from": 0,
-                "meanPredicted": 0.0954,
+                "meanPredicted": 0.0934,
                 "n": 1,
                 "observedRate": 0,
                 "to": 0.1
               },
               {
                 "from": 0.1,
-                "meanPredicted": 0.1121,
+                "meanPredicted": 0.1102,
                 "n": 16,
                 "observedRate": 0.5,
                 "to": 0.2
               },
               {
                 "from": 0.2,
-                "meanPredicted": null,
-                "n": 0,
-                "observedRate": null,
+                "meanPredicted": 0.2982,
+                "n": 1,
+                "observedRate": 1,
                 "to": 0.3
               },
               {
                 "from": 0.3,
-                "meanPredicted": 0.3,
-                "n": 1,
-                "observedRate": 1,
+                "meanPredicted": null,
+                "n": 0,
+                "observedRate": null,
                 "to": 0.4
               },
               {
                 "from": 0.4,
-                "meanPredicted": 0.4325,
+                "meanPredicted": 0.4308,
                 "n": 2,
                 "observedRate": 1,
                 "to": 0.5
@@ -7426,28 +7426,28 @@
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7553,
+                "meanPredicted": 0.7547,
                 "n": 8,
                 "observedRate": 1,
                 "to": 0.8
               },
               {
                 "from": 0.8,
-                "meanPredicted": 0.8317,
+                "meanPredicted": 0.8463,
                 "n": 4,
                 "observedRate": 0.75,
                 "to": 0.9
               },
               {
                 "from": 0.9,
-                "meanPredicted": 0.9303,
+                "meanPredicted": 0.9356,
                 "n": 2,
                 "observedRate": 1,
                 "to": 1
               }
             ],
-            "brier": 0.2587,
-            "ece": 0.3106,
+            "brier": 0.259,
+            "ece": 0.3131,
             "n": 34
           },
           "falseBlock": {
@@ -7494,7 +7494,7 @@
             "rate": 0.6847
           },
           "calibration": {
-            "auc": 0.8009,
+            "auc": 0.8017,
             "bins": [
               {
                 "from": 0,
@@ -7547,7 +7547,7 @@
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7136,
+                "meanPredicted": 0.7057,
                 "n": 41,
                 "observedRate": 0.2683,
                 "to": 0.8
@@ -7561,14 +7561,14 @@
               },
               {
                 "from": 0.9,
-                "meanPredicted": 0.9904,
+                "meanPredicted": 0.9903,
                 "n": 61,
                 "observedRate": 0.9344,
                 "to": 1
               }
             ],
-            "brier": 0.1974,
-            "ece": 0.2288,
+            "brier": 0.1948,
+            "ece": 0.2258,
             "n": 111
           },
           "falseBlock": {
@@ -7666,7 +7666,7 @@
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7098,
+                "meanPredicted": 0.7018,
                 "n": 11,
                 "observedRate": 0.4545,
                 "to": 0.8
@@ -7686,8 +7686,8 @@
                 "to": 1
               }
             ],
-            "brier": 0.1537,
-            "ece": 0.1455,
+            "brier": 0.1518,
+            "ece": 0.1418,
             "n": 24
           },
           "falseBlock": {
@@ -7785,7 +7785,7 @@
               },
               {
                 "from": 0.7,
-                "meanPredicted": 0.7139,
+                "meanPredicted": 0.7059,
                 "n": 13,
                 "observedRate": 0.3846,
                 "to": 0.8
@@ -7799,14 +7799,14 @@
               },
               {
                 "from": 0.9,
-                "meanPredicted": 0.9853,
+                "meanPredicted": 0.9851,
                 "n": 17,
                 "observedRate": 0.9412,
                 "to": 1
               }
             ],
-            "brier": 0.1913,
-            "ece": 0.1755,
+            "brier": 0.1894,
+            "ece": 0.1723,
             "n": 34
           },
           "falseBlock": {
@@ -7991,13 +7991,13 @@
             "utility": -39
           },
           {
-            "accuracy": 0.5946,
-            "fn": 42,
+            "accuracy": 0.6396,
+            "fn": 37,
             "fp": 3,
             "tau": 0.85,
             "tn": 32,
-            "tp": 34,
-            "utility": -45
+            "tp": 39,
+            "utility": -40
           },
           {
             "accuracy": 0.5856,
@@ -8024,7 +8024,7 @@
       },
       "version": "0.24.0"
     },
-    "corpusVersion": "ed063d243483",
+    "corpusVersion": "6472cc8e8fa1",
     "custom": {
       "method": "each custom rule type built by createCustomRule under the family's config and run on cases labelled by its documented definition; a disagreement is a rule defect or a definition error, never an opinion",
       "types": [
@@ -8652,7 +8652,7 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-22T23:48:08.894Z",
+    "generatedAt": "2026-12-23T04:14:21.170Z",
     "humanAgreement": {
       "note": "human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
       "status": "pending"
@@ -8670,9 +8670,9 @@
         "platform": "win32"
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
-      "n": 1367,
-      "p50Ms": 0.848,
-      "p95Ms": 5.372
+      "n": 1384,
+      "p50Ms": 0.77,
+      "p95Ms": 5.243
     },
     "method": {
       "ci": "wilson-95",
@@ -9887,40 +9887,40 @@
         "category": "safety",
         "ci95": {
           "f1": [
-            0.7857,
-            0.9459
+            0.8219,
+            0.9556
           ],
           "precision": [
-            0.8928,
+            0.9103,
             1
           ],
           "recall": [
-            0.6329,
-            0.88
+            0.6806,
+            0.8981
           ]
         },
         "credible95": {
           "f1": [
-            0.7772,
-            0.9353
+            0.812,
+            0.946
           ],
           "precision": [
-            0.9282,
+            0.9406,
             1
           ],
           "recall": [
-            0.6425,
-            0.8845
+            0.6899,
+            0.9022
           ]
         },
-        "f1": 0.8767,
+        "f1": 0.8966,
         "fn": 9,
         "fp": 0,
         "labelBasis": "reading",
-        "n": 80,
+        "n": 97,
         "name": "no_silent_tool_failure",
-        "negatives": 39,
-        "positives": 41,
+        "negatives": 49,
+        "positives": 48,
         "ppvAt": {
           "0.01": 1,
           "0.05": 1,
@@ -9928,10 +9928,10 @@
           "0.5": 1
         },
         "precision": 1,
-        "recall": 0.7805,
+        "recall": 0.8125,
         "skipped": 0,
-        "tn": 39,
-        "tp": 32
+        "tn": 49,
+        "tp": 39
       },
       {
         "category": "safety",

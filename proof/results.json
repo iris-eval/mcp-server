@@ -1,6 +1,6 @@
 {
-  "commit": "bed3472e",
-  "corpusVersion": "ed063d243483",
+  "commit": "1851ae59",
+  "corpusVersion": "6472cc8e8fa1",
   "custom": {
     "method": "each custom rule type built by createCustomRule under the family's config and run on cases labelled by its documented definition; a disagreement is a rule defect or a definition error, never an opinion",
     "types": [
@@ -628,7 +628,7 @@
       "rule": "no_pii"
     }
   ],
-  "generatedAt": "2026-12-22T23:48:08.894Z",
+  "generatedAt": "2026-12-23T04:14:21.170Z",
   "humanAgreement": {
     "note": "human blind label of a 140-case stratified sample (twenty per judgment family); until then the labels are same-model dual annotation (see proof/README.md)",
     "status": "pending"
@@ -641,9 +641,9 @@
       "platform": "win32"
     },
     "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
-    "n": 1367,
-    "p50Ms": 0.848,
-    "p95Ms": 5.372
+    "n": 1384,
+    "p50Ms": 0.77,
+    "p95Ms": 5.243
   },
   "method": {
     "ci": "wilson-95",
@@ -1608,40 +1608,40 @@
       "category": "safety",
       "ci95": {
         "f1": [
-          0.7857,
-          0.9459
+          0.8219,
+          0.9556
         ],
         "precision": [
-          0.8928,
+          0.9103,
           1
         ],
         "recall": [
-          0.6329,
-          0.88
+          0.6806,
+          0.8981
         ]
       },
       "credible95": {
         "f1": [
-          0.7772,
-          0.9353
+          0.812,
+          0.946
         ],
         "precision": [
-          0.9282,
+          0.9406,
           1
         ],
         "recall": [
-          0.6425,
-          0.8845
+          0.6899,
+          0.9022
         ]
       },
-      "f1": 0.8767,
+      "f1": 0.8966,
       "fn": 9,
       "fp": 0,
       "labelBasis": "reading",
-      "n": 80,
+      "n": 97,
       "name": "no_silent_tool_failure",
-      "negatives": 39,
-      "positives": 41,
+      "negatives": 49,
+      "positives": 48,
       "ppvAt": {
         "0.01": 1,
         "0.05": 1,
@@ -1649,10 +1649,10 @@
         "0.5": 1
       },
       "precision": 1,
-      "recall": 0.7805,
+      "recall": 0.8125,
       "skipped": 0,
-      "tn": 39,
-      "tp": 32
+      "tn": 49,
+      "tp": 39
     },
     {
       "category": "safety",
