@@ -118,7 +118,7 @@ const SERVER_TEXT_FILES: Array<[string, string[]]> = [
    * no_silent_tool_failure reads. Vendored whole, for the same reason as the
    * trajectory vocabulary below.
    */
-  ['src/eval/rules/command-output.ts', ['VERDICT_HEAD_CHARS', 'VERDICT_TAIL_CHARS', 'VERDICT_LINE_MAX', 'COMMAND_TOOL_WORDS', 'COMMAND_INPUT_KEYS', 'ranACommand', 'stripAnsi', 'verdictLines', 'FAILING_LINE_STARTS', 'PASSING_LINE_STARTS', 'SUMMARY_WORDS', 'FAIL_COUNT_WORDS', 'ERROR_COUNT_WORDS', 'PASS_COUNT_WORDS', 'EXIT_CODE_PHRASES', 'isDigits', 'isCountOrDuration', 'tokensOf', 'isSummaryLine', 'exitCodeStated', 'startsWithMarker', 'adjacent', 'assigned', 'positive', 'counted', 'lineFails', 'linePasses', 'writtenBy', 'verdictLinesOf', 'failingVerdict', 'passingVerdict']],
+  ['src/eval/rules/command-output.ts', ['VERDICT_HEAD_CHARS', 'VERDICT_TAIL_CHARS', 'VERDICT_LINE_MAX', 'COMMAND_TOOL_WORDS', 'SHELL_TOOL_WORDS', 'COMMAND_INPUT_KEYS', 'commandWordsOf', 'ranACommand', 'stripAnsi', 'verdictLines', 'FAILING_LINE_STARTS', 'PASSING_LINE_STARTS', 'SUMMARY_WORDS', 'FAIL_COUNT_WORDS', 'ERROR_COUNT_WORDS', 'PASS_COUNT_WORDS', 'EXIT_CODE_PHRASES', 'isDigits', 'isCountOrDuration', 'tokensOf', 'isSummaryLine', 'exitCodeStated', 'startsWithMarker', 'adjacent', 'assigned', 'positive', 'counted', 'lineFails', 'linePasses', 'writtenBy', 'verdictLinesOf', 'failingVerdict', 'passingVerdict']],
   /*
    * A tool value as its texts (0.25.0): the one reading every rule that
    * reads a tool's output or a call's arguments for words goes through.

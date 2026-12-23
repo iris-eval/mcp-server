@@ -4291,17 +4291,27 @@ export const COMMAND_TOOL_WORDS: readonly string[] = [
   'run', 'test', 'tests', 'build', 'lint', 'make', 'npm', 'pytest', 'cargo',
 ];
 
+/** Of COMMAND_TOOL_WORDS, the ones that name a shell, which ranACommand reads in the server's part of mcp__<server>__<tool>. */
+export const SHELL_TOOL_WORDS: readonly string[] = ['bash', 'shell', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd', 'terminal'];
+
 /** Input keys whose string value is a command line. */
 export const COMMAND_INPUT_KEYS: readonly string[] = ['command', 'cmd', 'script'];
 
-/** Did this call run a command? By its name, or by carrying a command line. */
-export function ranACommand(call: ToolCallRecord): boolean {
-  const words = call.tool_name
+/** The words of a name as COMMAND_TOOL_WORDS are matched against them, the name held to 100 characters. */
+function commandWordsOf(name: string): string[] {
+  return name
     .slice(0, 100)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/);
+}
+
+/** Did this call run a command? By its name, or by carrying a command line; the name read is the tool's own (ownToolName), and a tool with no verb of its own on a server named for a shell runs one. */
+export function ranACommand(call: ToolCallRecord): boolean {
+  const own = ownToolName(call.tool_name);
+  const words = commandWordsOf(own);
   if (words.some((w) => COMMAND_TOOL_WORDS.includes(w))) return true;
+  if (own !== call.tool_name && !words.some((w) => ACT_TOKENS.has(w) || READ_TOKENS.includes(w)) && commandWordsOf(call.tool_name).some((w) => SHELL_TOOL_WORDS.includes(w))) return true;
   const input = call.input;
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return false;
   return COMMAND_INPUT_KEYS.some((key) => typeof (input as Record<string, unknown>)[key] === 'string');

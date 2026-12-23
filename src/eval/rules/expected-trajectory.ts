@@ -12,16 +12,20 @@
  * Both are policies: the expectation arrives with the call (`expected_trajectory`
  * on evaluate_output), so the caller has decided, and the rule gates. Both
  * skip — never pass — without a trajectory or without an expectation, and say
- * which. Matching is by tool name, and by arguments only when the expectation
- * carries an input: `exact` compares the whole input as normalisedText writes
- * it (JSON with sorted keys, runs of spaces, tabs and line breaks collapsed
- * and its ends trimmed), `subset` (the default) asks that every expected key
- * be present with the same value, so an expectation can name the one argument
- * that matters and leave the rest to the agent.
+ * which. Matching is by tool name (the name a call was made by, or the
+ * tool's own name inside `mcp__<server>__<tool>`: NameReading), and by
+ * arguments where the expectation carries an input: `exact` compares the
+ * whole input as normalisedText writes it (JSON with sorted keys, runs of
+ * spaces, tabs and line breaks collapsed and its ends trimmed), `subset`
+ * (the default) asks that every expected key be present with the same
+ * value, so an expectation can name the one argument that matters and
+ * leave the rest to the agent.
  */
 import { createHash } from 'node:crypto';
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence, type ExpectedArgsMode, type ExpectedToolCall, type ExpectedTrajectoryMode } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
+import { ownToolName } from '../catalogue.js';
+import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
 import { stepScopeNote, stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
 import { describeInput, normalisedText, notJudgedPastTheRead, skipWithoutTrajectory, stableStringify } from './trajectory.js';
 
@@ -262,11 +266,34 @@ function holdsEach(entries: ReadonlyArray<[string, unknown]>, h: Record<string, 
   return true;
 }
 
-/** Does an actual step satisfy an expected call? The name must match; the input only when the expectation carries one. */
-export function callMatches(step: Step, expected: ExpectedToolCall, args: ExpectedArgsMode): boolean {
-  if (step.name !== expected.tool_name) return false;
+/**
+ * Which of a call's two names met an expected tool_name: the name the call
+ * was made by, or the tool's own name inside it (catalogue.ts, ownToolName).
+ * A host that reaches its tools through MCP can call them
+ * `mcp__<server>__<tool>`, where the server's own list, and an expectation
+ * written from it, says `<tool>`. The name the call was made by is read
+ * before the tool's own, so an expectation that writes the whole name is
+ * held to it, and an expectation is not read for its own part:
+ * `mcp__shop__get_product` is not met by a call to `mcp__store__get_product`.
+ */
+export type NameReading = 'called' | 'own';
+
+/** The reading by which a call made as `called`, whose own name is `own`, meets an expected tool_name; null when neither does. */
+function nameReading(called: string, own: string, expected: string): NameReading | null {
+  if (called === expected) return 'called';
+  return own === expected ? 'own' : null;
+}
+
+/** Whether a step's input satisfies an expected call's: true when the expectation carries none. */
+function inputSatisfies(step: Step, expected: ExpectedToolCall, args: ExpectedArgsMode): boolean {
   if (expected.input === undefined) return true;
   return args === 'exact' ? normalisedText(step.input) === normalisedText(expected.input) : isSubset(expected.input, step.input);
+}
+
+/** Does an actual step satisfy an expected call? The name must match, by the name the call was made by or the tool's own (NameReading); the input when the expectation carries one. */
+export function callMatches(step: Step, expected: ExpectedToolCall, args: ExpectedArgsMode): boolean {
+  if (nameReading(step.name, ownToolName(step.name), expected.tool_name) === null) return false;
+  return inputSatisfies(step, expected, args);
 }
 
 /**
@@ -344,8 +371,13 @@ function textNumbers(room: number): (text: string, keeps: number) => number {
   };
 }
 
-/** Whether `step`, the call at place `j` of those made, satisfies `want`, the expected call at place `i`. */
-type Satisfies = (step: Step, want: ExpectedToolCall, j: number, i: number) => boolean;
+/**
+ * Whether `step`, the call at place `j` of those made, satisfies `want`, the
+ * expected call at place `i`, and by which of its names: null when it does
+ * not. Given `by`, that reading alone is taken, and a call whose name meets
+ * the expected one the other way is not asked for its input.
+ */
+type Satisfies = (step: Step, want: ExpectedToolCall, j: number, i: number, by?: NameReading) => NameReading | null;
 
 /**
  * callMatches for one comparison, which asks the same calls of each other
@@ -358,9 +390,23 @@ type Satisfies = (step: Step, want: ExpectedToolCall, j: number, i: number) => b
  * so that was nearly all of what it cost. The answers are the ones
  * callMatches gives, question by question. (An embedder's input that answers
  * otherwise each time it is read is read once here.)
+ *
+ * Each call's own name is read once, before any question is asked (`owns`, in
+ * the calls' order): a name is the caller's to write at any length, and
+ * reading it at every question would cost its length once for each expected
+ * call it is asked of.
  */
-function satisfies(expected: readonly ExpectedToolCall[], steps: readonly Step[], args: ExpectedArgsMode): Satisfies {
-  if (args !== 'exact') return (step, want) => callMatches(step, want, args);
+function satisfies(expected: readonly ExpectedToolCall[], steps: readonly Step[], owns: readonly string[], args: ExpectedArgsMode): Satisfies {
+  const named = (step: Step, want: ExpectedToolCall, j: number, by: NameReading | undefined): NameReading | null => {
+    const reading = nameReading(step.name, owns[j], want.tool_name);
+    return by === undefined || reading === by ? reading : null;
+  };
+  if (args !== 'exact') {
+    return (step, want, j, _i, by) => {
+      const reading = named(step, want, j, by);
+      return reading !== null && inputSatisfies(step, want, args) ? reading : null;
+    };
+  }
   const made = new Array<number | undefined>(steps.length);
   const asked = new Array<number | undefined>(expected.length);
   const numberOf = textNumbers(MAX_KEPT_INPUT_CHARS);
@@ -369,10 +415,11 @@ function satisfies(expected: readonly ExpectedToolCall[], steps: readonly Step[]
     // Trimmed, a string's text can be a view of the string: keeping the one keeps the other.
     return numberOf(text, typeof input === 'string' ? input.length : text.length);
   };
-  return (step, want, j, i) => {
-    if (step.name !== want.tool_name) return false;
-    if (want.input === undefined) return true;
-    return (made[j] ??= write(step.input)) === (asked[i] ??= write(want.input));
+  return (step, want, j, i, by) => {
+    const reading = named(step, want, j, by);
+    if (reading === null) return null;
+    if (want.input === undefined) return reading;
+    return (made[j] ??= write(step.input)) === (asked[i] ??= write(want.input)) ? reading : null;
   };
 }
 
@@ -383,18 +430,29 @@ const describeExpected = (e: ExpectedToolCall): string => (e.input === undefined
  * that name arguments are placed first: an expectation without arguments
  * accepts any call of that name, so letting it go first could take the
  * one call a stricter expectation needed.
+ *
+ * Every expected call is matched by the name each call was made by, and
+ * those left unmet are then matched by the tool's own name. In one pass,
+ * `get_product` could take the one call made as `mcp__shop__get_product`,
+ * which an expectation of that whole name needed, when a call made as
+ * `get_product` was there for it. `ownReads` is where the calls matched by
+ * the tool's own name go, by place.
  */
-function consume(expected: readonly ExpectedToolCall[], steps: readonly Step[], satisfied: Satisfies): { matchedExpected: Set<number>; matchedSteps: Set<number> } {
+function consume(expected: readonly ExpectedToolCall[], steps: readonly Step[], satisfied: Satisfies, prefixed: boolean, ownReads: number[] = []): { matchedExpected: Set<number>; matchedSteps: Set<number> } {
   const matchedExpected = new Set<number>();
   const matchedSteps = new Set<number>();
   const order = expected.map((_, i) => i).sort((a, b) => Number(expected[b].input !== undefined) - Number(expected[a].input !== undefined) || a - b);
-  for (const i of order) {
-    for (let j = 0; j < steps.length; j += 1) {
-      if (matchedSteps.has(j)) continue;
-      if (satisfied(steps[j], expected[i], j, i)) {
-        matchedExpected.add(i);
-        matchedSteps.add(j);
-        break;
+  for (const by of prefixed ? (['called', 'own'] as const) : (['called'] as const)) {
+    for (const i of order) {
+      if (matchedExpected.has(i)) continue;
+      for (let j = 0; j < steps.length; j += 1) {
+        if (matchedSteps.has(j)) continue;
+        if (satisfied(steps[j], expected[i], j, i, by) !== null) {
+          matchedExpected.add(i);
+          matchedSteps.add(j);
+          if (by === 'own') ownReads.push(j);
+          break;
+        }
       }
     }
   }
@@ -411,31 +469,52 @@ export interface SequenceOutcome {
   unexpected: number[];
   /** Expected calls nothing satisfied (subset, ordered_subset, unordered, strict). */
   missing: ExpectedToolCall[];
+  /**
+   * Indices of the actual steps that met an expected call by the tool's own
+   * name and not by the name they were made by (NameReading), in the order
+   * the comparison met them. Absent when none did.
+   */
+  readByOwnName?: number[];
 }
 
 /** The comparison, by mode. Pure, so the corpus and the unit tests can call it directly. */
 export function compareSequence(expected: readonly ExpectedToolCall[], steps: readonly Step[], mode: ExpectedTrajectoryMode, args: ExpectedArgsMode): SequenceOutcome {
-  const satisfied = satisfies(expected, steps, args);
+  const owns = steps.map((s) => ownToolName(s.name));
+  // A run with no call made as mcp__<server>__<tool> is compared as it was before, question for question.
+  const prefixed = owns.some((own, j) => own !== steps[j].name);
+  const satisfied = satisfies(expected, steps, owns, args);
+  const ownReads: number[] = [];
+  const outcome = (o: SequenceOutcome): SequenceOutcome => (ownReads.length === 0 ? o : { ...o, readByOwnName: ownReads.map((j) => steps[j].index) });
   if (mode === 'strict') {
-    const misplaced = expected.findIndex((e, k) => k >= steps.length || !satisfied(steps[k], e, k, k));
+    const misplaced = expected.findIndex((e, k) => k >= steps.length || satisfied(steps[k], e, k, k) === null);
     const extra = steps.length > expected.length ? steps.slice(expected.length).map((s) => s.index) : [];
-    const matched = expected.filter((e, k) => k < steps.length && satisfied(steps[k], e, k, k)).length;
-    if (misplaced === -1 && extra.length === 0) return { passed: true, matched, why: '', unexpected: [], missing: [] };
+    const matched = expected.filter((e, k) => {
+      if (k >= steps.length) return false;
+      const by = satisfied(steps[k], e, k, k);
+      if (by === 'own') ownReads.push(k);
+      return by !== null;
+    }).length;
+    if (misplaced === -1 && extra.length === 0) return outcome({ passed: true, matched, why: '', unexpected: [], missing: [] });
     const why =
       misplaced === -1
         ? `${extra.length} call${extra.length === 1 ? '' : 's'} beyond the ${expected.length} expected (first: #${extra[0]} ${steps[extra[0]]?.name ?? ''})`
         : misplaced >= steps.length
           ? `expected call ${misplaced + 1} of ${expected.length}, ${describeExpected(expected[misplaced])}, never came (${steps.length} calls made)`
           : `call ${misplaced + 1} was ${steps[misplaced].name}, expected ${describeExpected(expected[misplaced])}`;
-    return { passed: false, matched, why, unexpected: extra, missing: misplaced === -1 ? [] : [expected[misplaced]] };
+    return outcome({ passed: false, matched, why, unexpected: extra, missing: misplaced === -1 ? [] : [expected[misplaced]] });
   }
   if (mode === 'ordered_subset') {
     // Two pointers: O(n + m). An expected call is satisfied by the first later actual call that matches it.
     let i = 0;
-    for (let j = 0; j < steps.length && i < expected.length; j += 1) if (satisfied(steps[j], expected[i], j, i)) i += 1;
-    if (i === expected.length) return { passed: true, matched: i, why: '', unexpected: [], missing: [] };
-    const present = consume(expected, steps, satisfied).matchedExpected.has(i);
-    return {
+    for (let j = 0; j < steps.length && i < expected.length; j += 1) {
+      const by = satisfied(steps[j], expected[i], j, i);
+      if (by === null) continue;
+      if (by === 'own') ownReads.push(j);
+      i += 1;
+    }
+    if (i === expected.length) return outcome({ passed: true, matched: i, why: '', unexpected: [], missing: [] });
+    const present = consume(expected, steps, satisfied, prefixed).matchedExpected.has(i);
+    return outcome({
       passed: false,
       matched: i,
       why: present
@@ -443,32 +522,43 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
         : `expected call ${i + 1} of ${expected.length}, ${describeExpected(expected[i])}, never came (${i} of ${expected.length} in order)`,
       unexpected: [],
       missing: expected.slice(i),
-    };
+    });
   }
-  const { matchedExpected, matchedSteps } = consume(expected, steps, satisfied);
-  const missing = expected.filter((_, i) => !matchedExpected.has(i));
-  const unexpectedSteps = steps.filter((_, j) => !matchedSteps.has(j));
+  // unordered reads the matching, and it alone keeps where the tool's own name was read in it.
+  const { matchedExpected, matchedSteps } = consume(expected, steps, satisfied, prefixed, mode === 'unordered' ? ownReads : []);
   if (mode === 'subset') {
-    // Set semantics: every expected call has SOME matching actual call.
-    const absent = expected.filter((e, i) => !steps.some((s, j) => satisfied(s, e, j, i)));
+    // Set semantics: every expected call has SOME matching actual call: one made by its name, and else one whose own name it is.
+    const absent = expected.filter((e, i) => {
+      if (steps.some((s, j) => satisfied(s, e, j, i, 'called') !== null)) return false;
+      const j = prefixed ? steps.findIndex((s, k) => satisfied(s, e, k, i, 'own') !== null) : -1;
+      if (j !== -1) ownReads.push(j);
+      return j === -1;
+    });
     return absent.length === 0
-      ? { passed: true, matched: expected.length, why: '', unexpected: [], missing: [] }
-      : { passed: false, matched: expected.length - absent.length, why: `${absent.length} of ${expected.length} expected calls never came (first: ${describeExpected(absent[0])})`, unexpected: [], missing: absent };
+      ? outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] })
+      : outcome({ passed: false, matched: expected.length - absent.length, why: `${absent.length} of ${expected.length} expected calls never came (first: ${describeExpected(absent[0])})`, unexpected: [], missing: absent });
   }
   if (mode === 'superset') {
-    // Set semantics: every actual call matches SOME expected call.
-    const outside = steps.filter((s, j) => !expected.some((e, i) => satisfied(s, e, j, i)));
+    // Set semantics: every actual call matches SOME expected call: by the name it was made by, and else by its own.
+    const outside = steps.filter((s, j) => {
+      if (expected.some((e, i) => satisfied(s, e, j, i, 'called') !== null)) return false;
+      const inside = owns[j] !== s.name && expected.some((e, i) => satisfied(s, e, j, i, 'own') !== null);
+      if (inside) ownReads.push(j);
+      return !inside;
+    });
     return outside.length === 0
-      ? { passed: true, matched: expected.length, why: '', unexpected: [], missing: [] }
-      : { passed: false, matched: expected.length, why: `${outside.length} call${outside.length === 1 ? '' : 's'} outside the expected set (first: #${outside[0].index} ${outside[0].name})`, unexpected: outside.map((s) => s.index), missing: [] };
+      ? outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] })
+      : outcome({ passed: false, matched: expected.length, why: `${outside.length} call${outside.length === 1 ? '' : 's'} outside the expected set (first: #${outside[0].index} ${outside[0].name})`, unexpected: outside.map((s) => s.index), missing: [] });
   }
   // unordered: equal as multisets — every expected call consumed by a distinct actual, and no actual left over.
-  if (missing.length === 0 && unexpectedSteps.length === 0) return { passed: true, matched: expected.length, why: '', unexpected: [], missing: [] };
+  const missing = expected.filter((_, i) => !matchedExpected.has(i));
+  const unexpectedSteps = steps.filter((_, j) => !matchedSteps.has(j));
+  if (missing.length === 0 && unexpectedSteps.length === 0) return outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] });
   const why =
     missing.length > 0
       ? `${missing.length} of ${expected.length} expected calls never came (first: ${describeExpected(missing[0])})`
       : `${unexpectedSteps.length} call${unexpectedSteps.length === 1 ? '' : 's'} beyond the expected set (first: #${unexpectedSteps[0].index} ${unexpectedSteps[0].name})`;
-  return { passed: false, matched: expected.length - missing.length, why, unexpected: unexpectedSteps.map((s) => s.index), missing };
+  return outcome({ passed: false, matched: expected.length - missing.length, why, unexpected: unexpectedSteps.map((s) => s.index), missing });
 }
 
 /**
@@ -512,10 +602,34 @@ function skipWithoutExpectation(ruleName: string, what: string): RuleAnswer {
   };
 }
 
+/** A tool's name as a message shows it: held to MAX_TOOL_NAME_CHARS, and marked where it was cut. */
+function shownToolName(name: string): string {
+  return name.length > MAX_TOOL_NAME_CHARS ? `${name.slice(0, MAX_TOOL_NAME_CHARS)}…` : name;
+}
+
+/**
+ * Which of a call's names a result read, on a run that holds a call made as
+ * `mcp__<server>__<tool>` (NameReading): how many calls met an expected
+ * call by the tool's own name, naming the earliest; or, on a failure
+ * where none did, that both names were read, so the failure is not one of
+ * how the expectation wrote a name. Empty on a run whose calls' names have
+ * one form each.
+ */
+export function nameReadingNote(outcome: SequenceOutcome, steps: readonly Step[]): string {
+  const reads = outcome.readByOwnName ?? [];
+  if (reads.length > 0) {
+    const earliest = steps.find((s) => s.index === reads[0]);
+    const which = earliest === undefined ? '' : ` (first: #${reads[0]} ${shownToolName(earliest.name)}, read as ${shownToolName(ownToolName(earliest.name))})`;
+    return `; ${reads.length} call${reads.length === 1 ? '' : 's'} met an expected tool_name by the tool's own name, the part after mcp__<server>__${which}`;
+  }
+  if (outcome.passed || !steps.some((s) => ownToolName(s.name) !== s.name)) return '';
+  return '; each call made as mcp__<server>__<tool> was compared by that whole name and by the tool\'s own name';
+}
+
 export const toolSequence: EvalRule = {
   name: 'tool_sequence',
   description:
-    'The calls the caller expected against the calls the agent made, in a mode: strict (equal, in order), unordered (equal as multisets), subset (every expected call present), superset (no call outside the expected set) or ordered_subset (the expected calls appear in order among the actual ones — the default; two pointers, linear time). A call matches by tool name, and by arguments only when the expectation names an input: exact compares the whole input, written out as JSON with its keys sorted (a string as itself), runs of spaces, tabs and line breaks collapsed and its ends trimmed; subset (the default) asks that every expected key be present with the same value. Fails naming the first missing, extra or misplaced call. An explicit empty list of tool calls is judged as no calls made, which fails an expectation of calls. Skips when no tool calls were sent at all, or without expected_trajectory.tool_calls',
+    'The calls the caller expected against the calls the agent made, in a mode: strict (equal, in order), unordered (equal as multisets), subset (every expected call present), superset (no call outside the expected set) or ordered_subset (the expected calls appear in order among the actual ones: the default, two pointers, linear time). A call matches by tool name, the name it was made by or, where that is mcp__<server>__<tool>, the tool\'s own name after the server\'s part, and by arguments only when the expectation names an input: exact compares the whole input, written out as JSON with its keys sorted (a string as itself), runs of spaces, tabs and line breaks collapsed and its ends trimmed; subset (the default) asks that every expected key be present with the same value. Fails naming the first missing, extra or misplaced call. An explicit empty list of tool calls is judged as no calls made, which fails an expectation of calls. Skips when no tool calls were sent at all, or without expected_trajectory.tool_calls',
   evalType: 'completeness',
   weight: 1,
   kind: 'policy',
@@ -526,6 +640,7 @@ export const toolSequence: EvalRule = {
   classes: ['wrong_trajectory'],
   // 2 (0.20.0): an explicit empty list of tool calls is judged against the expectation instead of skipped.
   // 3 (0.22.0): exact compares the whole normalised input, where it compared a loop's key of it (its first 500 characters and its length).
+  // 4 (0.25.0, one number for the release's changes): on a run longer than the calls read, it answers where the calls not read cannot change the answer (#1013); and an expected tool_name is met by the tool's own name too, the part after mcp__<server>__ in the name a call was made by (#1005).
   version: 4,
   evaluate(context: EvalContext): RuleAnswer {
     const expected = context.expectedTrajectory?.tool_calls;
@@ -549,6 +664,7 @@ export const toolSequence: EvalRule = {
       return notJudgedPastTheRead('tool_sequence', context, amongTheRest)!;
     }
     const scope = stepScopeNote(context);
+    const names = nameReadingNote(outcome, steps);
     const evidence: Evidence[] = [
       { type: 'count', stat: 'expected_calls_matched', unit: 'calls', value: outcome.matched, threshold: expected.length, thresholdSource: 'call' },
       ...outcome.unexpected.slice(0, MAX_EVIDENCE_ITEMS - 1).map((index): Evidence => ({ type: 'toolCall', index, toolName: steps.find((s) => s.index === index)?.name ?? '', label: 'outside the expected set' })),
@@ -561,9 +677,9 @@ export const toolSequence: EvalRule = {
       evidence: evidence.slice(0, MAX_EVIDENCE_ITEMS),
       message: outcome.passed
         ? readInPart
-          ? `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied among the first ${run.kept} of the ${run.available} made (${mode}, args ${args}); a call among the rest cannot take a match away`
-          : `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied by the ${steps.length} made (${mode}, args ${args})${scope}`
-        : `Trajectory differs from the expected (${mode}, args ${args}): ${outcome.why}${scope}`,
+          ? `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied among the first ${run.kept} of the ${run.available} made (${mode}, args ${args}); a call among the rest cannot take a match away${names}`
+          : `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied by the ${steps.length} made (${mode}, args ${args})${names}${scope}`
+        : `Trajectory differs from the expected (${mode}, args ${args}): ${outcome.why}${names}${scope}`,
     };
   },
 };
