@@ -139,6 +139,30 @@ describe('installIris — mcpServers files', () => {
     expect(readJson(profile.configPath).mcpServers['iris-eval'].type).toBe('custom');
   });
 
+  it('writes `timeout` for a client that sets one, adds it to an older entry, keeps a timeout the user set, and uninstall takes it out with the entry', () => {
+    const profile = { ...makeProfile(), entryTimeout: 600_000 };
+    installIris(profile, V1);
+    expect(readJson(profile.configPath).mcpServers['iris-eval']).toEqual({ ...V1_ENTRY, timeout: 600_000 });
+    expect(installIris(profile, V1).action).toBe('no-change');
+    // An entry from a release that wrote no timeout gains it, beside what the user added.
+    writeFileSync(profile.configPath, JSON.stringify({ mcpServers: { 'iris-eval': { ...UNPINNED, env: { IRIS_LOG_LEVEL: 'debug' } } } }), 'utf-8');
+    expect(installIris(profile, V1).action).toBe('updated');
+    expect(readJson(profile.configPath).mcpServers['iris-eval']).toEqual({ ...V1_ENTRY, env: { IRIS_LOG_LEVEL: 'debug' }, timeout: 600_000 });
+    // A timeout the user set is theirs.
+    writeFileSync(profile.configPath, JSON.stringify({ mcpServers: { 'iris-eval': { ...UNPINNED, timeout: 30_000 } } }), 'utf-8');
+    expect(installIris(profile, V1).action).toBe('updated');
+    expect(readJson(profile.configPath).mcpServers['iris-eval']).toEqual({ ...V1_ENTRY, timeout: 30_000 });
+    expect(installIris(profile, V1).action).toBe('no-change');
+    expect(uninstallIris(profile).action).toBe('removed');
+    expect(readJson(profile.configPath)).toEqual({ mcpServers: {} });
+  });
+
+  it('writes no `timeout` for a client that sets none', () => {
+    const profile = makeProfile();
+    installIris(profile, V1);
+    expect(readJson(profile.configPath).mcpServers['iris-eval']).not.toHaveProperty('timeout');
+  });
+
   it('throws a clear error, and leaves the file alone, when the existing file is malformed', () => {
     const profile = makeProfile();
     writeFileSync(profile.configPath, '{ this is not json', 'utf-8');

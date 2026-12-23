@@ -72,7 +72,9 @@ describe('iris-eval install (the CLI entry point)', () => {
     expect(add.stdout).toContain(path);
     // On Windows the entry starts npx through `cmd /c` (Gemini CLI 0.74 cannot start a bare npx there).
     const pinned = ['-y', `@iris-eval/mcp-server@${PKG_VERSION}`];
-    const entry = process.platform === 'win32' ? { command: 'cmd', args: ['/c', 'npx', ...pinned] } : { command: 'npx', args: pinned };
+    const launch = process.platform === 'win32' ? { command: 'cmd', args: ['/c', 'npx', ...pinned] } : { command: 'npx', args: pinned };
+    // Gemini CLI's own request timeout, so `gemini mcp list` waits for the server as a session does.
+    const entry = { ...launch, timeout: 600_000 };
     expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ mcpServers: { 'iris-eval': entry } });
     const remove = await runCli(['install', 'gemini', '--uninstall']);
     expect(remove.code).toBe(0);

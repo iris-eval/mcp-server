@@ -38,6 +38,9 @@
  * the package, such as `--dashboard`. Uninstall removes only the Iris entry;
  * other servers stay.
  *
+ * A key a client needs on the entry (Cursor's `type`, Gemini CLI's `timeout`)
+ * is added to an older entry that lacks it, and one the user set is kept.
+ *
  * The entry KEY is `iris-eval` — the same name every other Iris install
  * surface uses (the README's paste-in configs, .well-known/mcp.json, the
  * Cursor deeplink, the Claude Code plugin). An earlier installer wrote
@@ -135,10 +138,13 @@ function launchKeys(launch: LaunchCommand, trailing: string[]): Json {
 }
 
 /** The entry a fresh install writes for this client. */
-export function entryFor(profile: Pick<ClientProfile, 'configMode' | 'entryType'>, launch: LaunchCommand): Json {
+export function entryFor(profile: Pick<ClientProfile, 'configMode' | 'entryType' | 'entryTimeout'>, launch: LaunchCommand): Json {
   const type = profile.entryType ? { type: profile.entryType } : {};
+  const timeout = profile.entryTimeout ? { timeout: profile.entryTimeout } : {};
   // Zed's documented entry carries `env` alongside `command` and `args`.
-  return profile.configMode === 'zed-context-servers' ? { ...type, ...launchKeys(launch, []), env: {} } : { ...type, ...launchKeys(launch, []) };
+  return profile.configMode === 'zed-context-servers'
+    ? { ...type, ...launchKeys(launch, []), env: {}, ...timeout }
+    : { ...type, ...launchKeys(launch, []), ...timeout };
 }
 
 /**
@@ -146,13 +152,15 @@ export function entryFor(profile: Pick<ClientProfile, 'configMode' | 'entryType'
  * existing one with only its launch keys changed. An entry in Zed's retired
  * nested shape (`command: { path, args }`) becomes the documented flat one.
  */
-function mergeEntry(current: unknown, profile: Pick<ClientProfile, 'configMode' | 'entryType'>, launch: LaunchCommand): Json {
+function mergeEntry(current: unknown, profile: Pick<ClientProfile, 'configMode' | 'entryType' | 'entryTimeout'>, launch: LaunchCommand): Json {
   if (!isRecord(current)) return entryFor(profile, launch);
   const nested = isRecord(current.command) ? current.command : undefined;
   const trailing = trailingArgs(nested ? nested.args : current.args);
   // A client that requires `type` gets it on an older entry that lacks one; a type already there is the user's.
   const type = profile.entryType && current.type === undefined ? { type: profile.entryType } : {};
-  return { ...type, ...current, ...launchKeys(launch, trailing) };
+  // A timeout is added the same way, and one already there is the user's.
+  const timeout = profile.entryTimeout && current.timeout === undefined ? { timeout: profile.entryTimeout } : {};
+  return { ...type, ...current, ...launchKeys(launch, trailing), ...timeout };
 }
 
 /** Deterministic serialisation, key order ignored — for "did anything change" and the edit check. */
