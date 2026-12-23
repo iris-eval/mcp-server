@@ -12,24 +12,13 @@
  * So a pull request runs the two when it changes a file macOS can break in
  * its own way (LISTED and PLATFORM_CODE below), and every other run (each
  * push to main, the daily run, a run by hand) runs them on every commit.
- * ci.yml's macos-gate job runs this script; the two macOS jobs run unless it
- * answered `false`. GitHub reports a skipped job as a passed check, so a gate
- * that failed or gave no answer must mean "run": this writes `false` when it
- * read the whole file list and found nothing listed, and `true` on anything
- * else, an error included.
- *
- *   node scripts/ci/macos-gate.mjs
- *
- * Env: EVENT (github.event_name), REPO (owner/name), PR (the pull request's
- * number), GH_TOKEN (for gh; the job grants pull-requests: read),
- * GITHUB_OUTPUT and GITHUB_STEP_SUMMARY (written when set).
+ * ci.yml's changes job runs scripts/ci/change-gate.mjs, which answers `macos`
+ * with decide() below; the two macOS jobs run unless it answered `false`.
+ * GitHub reports a skipped job as a passed check, so a gate that failed or
+ * gave no answer must mean "run": decide() answers `false` when it read the
+ * whole file list and found nothing listed, and `true` on anything else, an
+ * error included.
  */
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /**
  * Code that reaches the operating system in a way macOS answers differently:
@@ -139,52 +128,3 @@ export function decide({ event, files, error, textAt = () => null, installFiles 
   if (why.length > 0) return { macos: true, why };
   return { macos: false, why: [`none of the ${files.length} changed files is one macOS runs for`] };
 }
-
-/** The pull request's files, every page, from the API through gh. */
-function listFiles(repo, pr) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? '')) throw new Error(`REPO is not owner/name: ${JSON.stringify(repo)}`);
-  if (!/^\d+$/.test(pr ?? '')) throw new Error(`PR is not a pull request number: ${JSON.stringify(pr)}`);
-  const r = spawnSync('gh', ['api', `repos/${repo}/pulls/${pr}/files`, '--paginate', '--jq', '.[] | {filename, status, previous_filename, patch}'], {
-    encoding: 'utf8',
-    maxBuffer: 1024 * 1024 * 1024,
-  });
-  if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(`gh api exited ${r.status}: ${(r.stderr ?? '').trim().slice(0, 300)}`);
-  return r.stdout
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line));
-}
-
-function textAt(path) {
-  try {
-    return readFileSync(join(root, path), 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function main() {
-  const event = process.env.EVENT ?? '';
-  let verdict;
-  try {
-    verdict =
-      event === 'pull_request'
-        ? decide({ event, files: listFiles(process.env.REPO, process.env.PR), textAt, installFiles: installTimeFiles(textAt('package.json') ?? '') })
-        : decide({ event });
-  } catch (err) {
-    verdict = decide({ event, error: err instanceof Error ? err.message : String(err) });
-  }
-  const answer = verdict.macos ? 'true' : 'false';
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `macos=${answer}\n`);
-  const shown = verdict.why.slice(0, 20);
-  const more = verdict.why.length > shown.length ? [`and ${verdict.why.length - shown.length} more`] : [];
-  console.log(`[macos-gate] macos=${answer}`);
-  for (const line of [...shown, ...more]) console.log(`[macos-gate]   ${line}`);
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    const head = verdict.macos ? '**The two macOS checks run on this commit.**' : '**The two macOS checks are skipped on this pull request**; every push to main runs them.';
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${head}\n\n${[...shown, ...more].map((l) => `- ${l}`).join('\n')}\n`);
-  }
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

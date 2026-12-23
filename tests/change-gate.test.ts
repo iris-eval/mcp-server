@@ -1,0 +1,501 @@
+/*
+ * Which CI jobs a pull request runs (scripts/ci/change-gate.mjs), and the
+ * workflow wiring that makes a skip safe.
+ *
+ * A pull request skips a job only when the job is not a required check and
+ * no changed file is one the job reads. This file holds three things:
+ *   - the decision, on the kinds of change a pull request makes, on every
+ *     event, and when the gate cannot read what changed (it runs everything);
+ *   - ci.yml: every gated job waits for the gate and runs unless the answer is
+ *     `false`, every narrowed matrix falls back to its full list, and no job
+ *     that reports a required check (but the two macOS ones) waits for it;
+ *   - the drift guard: each gated job's import closure, computed from its
+ *     entry files, must lie inside the paths that run it, and each path its
+ *     code reads by string must too, or be listed below with the reason. A
+ *     hand-kept path table goes stale; this is what notices.
+ *
+ * Shape (line-based, no YAML parser in the tree): jobs are the blocks under
+ * `jobs:` at two-space indent, as tests/macos-gate.test.ts reads them.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
+import { decide, FILE_LIST_CAP } from '../scripts/ci/macos-gate.mjs';
+
+const root = resolve(__dirname, '..');
+const read = (rel: string): string => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+const tracked: string[] = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+
+interface ChangedFile {
+  filename: string;
+  status?: string;
+  previous_filename?: string | null;
+  patch?: string | null;
+}
+type Plan = ReturnType<typeof plan>;
+
+const changed = (filename: string, patch = '@@ -1 +1 @@\n-a\n+b'): ChangedFile => ({ filename, status: 'modified', patch });
+/** A pull request's plan; a file's text is the given one, else its text in this checkout. */
+const pr = (files: (string | ChangedFile)[], text: Record<string, string> = {}, installFiles: string[] | null = []): Plan =>
+  plan({
+    event: 'pull_request',
+    files: files.map((f) => (typeof f === 'string' ? changed(f) : f)),
+    textAt: (p: string) => text[p] ?? (existsSync(join(root, p)) ? read(p) : null),
+    installFiles,
+  });
+const running = (p: Plan) => Object.keys(p.jobs).filter((id) => p.jobs[id].runs);
+const ALL_JOBS = Object.keys(GATED);
+
+describe('the gate: which jobs a pull request runs', () => {
+  it('a docs-only, website-only or dashboard-UI-only change runs none of them', () => {
+    for (const files of [['docs/guide.md', 'README.md', 'CHANGELOG.md'], ['docs/blog/041-new.md'], ['website/src/app/page.tsx', 'website/package-lock.json'], ['dashboard/src/components/layout/Header.tsx'], ['proof/results.json']]) {
+      const p = pr(files);
+      expect(running(p), files.join(' ')).toEqual([]);
+      expect(p.macos, files.join(' ')).toBe(false);
+      expect(p.everything).toBeNull();
+    }
+  });
+
+  it("a test-only change runs the main suite's built-in-driver cells, and the job whose suite the test is", () => {
+    expect(running(pr(['tests/unit/eval/verdict.test.ts']))).toEqual(['test-node']);
+    expect(running(pr(['tests/stall/event-loop.test.ts']))).toEqual(['stall-guard']);
+    expect(running(pr(['tests/upgrade/from-previous-release.test.ts']))).toEqual(['upgrade']);
+    expect(running(pr(['tests/unit/storage/erasure.test.ts']))).toEqual(['test-node', 'search-index']);
+    expect(pr(['tests/unit/storage/erasure.test.ts']).jobs['search-index'].legs).toBeNull();
+  });
+
+  it('a server change runs the jobs that build or start the server, on Linux, and one leg of each client', () => {
+    const p = pr(['src/tools/get-traces.ts'], { 'src/tools/get-traces.ts': 'export const x = 1;\n' });
+    expect(p.macos).toBe(false);
+    expect(running(p).sort()).toEqual(
+      ['test-node', 'search-index', 'stall-guard', 'upgrade', 'no-native-sqlite', 'mcpb-pack', 'mcpb', 'fresh-clone-build', 'gate-action', 'python-client', 'sdk-js', 'langchain-js', 'otel-recipes'].sort(),
+    );
+    expect(p.jobs['search-index'].legs).toEqual(['ubuntu-latest']);
+    expect(p.jobs.upgrade.legs).toEqual(['ubuntu-latest']);
+    expect(p.jobs.mcpb.legs).toEqual(['ubuntu-latest']);
+    expect(p.jobs['python-client'].legs).toEqual(['3.12']);
+    expect(p.jobs['sdk-js'].legs).toEqual([22]);
+    expect(p.jobs['langchain-js'].legs).toEqual([22]);
+    expect(p.jobs['test-node'].legs).toBeNull();
+    expect(p.jobs['mcpb-electron'].runs).toBe(false);
+  });
+
+  it('an eval rule also runs the CUSUM table, and a storage file the tokenizer table', () => {
+    expect(running(pr(['src/eval/rules/safety.ts']))).toContain('cusum-thresholds');
+    expect(running(pr(['src/eval/rules/safety.ts']))).not.toContain('search-tokenizer-table');
+    expect(running(pr(['src/storage/unicode61.generated.ts']))).toContain('search-tokenizer-table');
+  });
+
+  it('server code that reaches Windows in its own way runs every leg, Electron included; a file that only names a module in a string does not', () => {
+    const win = pr(['src/tools/x.ts'], { 'src/tools/x.ts': "import { join } from 'node:path';\n" });
+    expect(win.macos).toBe(false);
+    for (const id of ['search-index', 'upgrade', 'mcpb']) expect(win.jobs[id].legs, id).toBeNull();
+    expect(win.jobs['mcpb-electron'].runs).toBe(true);
+    expect(win.jobs['mcpb-electron'].why).toMatch(/node:path/);
+    expect(win.jobs['python-client'].legs).toEqual(['3.12']);
+    const words = pr(['src/eval/rules/x.ts'], { 'src/eval/rules/x.ts': "const LOOKS_FOR = ['child_process', 'rename('];\n" });
+    expect(words.jobs.mcpb.legs).toEqual(['ubuntu-latest']);
+    const removed = pr([changed('src/tools/y.ts', "@@ -1,2 +1,1 @@\n-import { sep } from 'node:path';\n const y = 1;")], { 'src/tools/y.ts': 'const y = 1;\n' });
+    expect(removed.jobs['mcpb-electron'].why).toMatch(/takes out/);
+  });
+
+  it("whatever runs macOS runs the Windows legs too: storage, the CLI, startup", () => {
+    for (const f of ['src/storage/driver.ts', 'src/cli/install/clients.ts', 'src/index.ts']) {
+      const p = pr([f]);
+      expect(p.macos, f).toBe(true);
+      expect(p.jobs['search-index'].legs, f).toBeNull();
+      expect(p.jobs['mcpb-electron'].runs, f).toBe(true);
+    }
+  });
+
+  it("a change to a client's own package runs every leg of it", () => {
+    const sdk = pr(['packages/sdk/src/recorder.ts']);
+    expect(running(sdk).sort()).toEqual(['langchain-js', 'sdk-js', 'sdk-js-exit']);
+    expect(sdk.jobs['sdk-js'].legs).toBeNull();
+    expect(running(pr(['packages/python/src/iris_eval/client.py']))).toEqual(['python-client']);
+    expect(running(pr(['docs/otel-recipes.md']))).toEqual(['python-client']);
+    expect(running(pr(['examples/otel-recipes/js/package-lock.json']))).toEqual(['otel-recipes']);
+    expect(running(pr(['packages/langchain/src/handler.ts']))).toEqual(['langchain-js']);
+  });
+
+  it('the MCPB pack runs exactly when a job that tests its bundle runs', () => {
+    expect(pr(['scripts/mcpb/pack.mjs']).jobs['mcpb-pack'].runs).toBe(true);
+    expect(pr(['docs/x.md']).jobs['mcpb-pack'].runs).toBe(false);
+    for (const files of [['src/tools/get-traces.ts'], ['tests/mcpb/bundle.test.ts'], ['docs/x.md'], ['src/storage/driver.ts']]) {
+      const p = pr(files);
+      expect(p.jobs['mcpb-pack'].runs, files[0]).toBe(p.jobs.mcpb.runs || p.jobs['mcpb-electron'].runs);
+    }
+  });
+
+  it('CI itself, what every job installs, and a file npm runs at install time run every job, every leg', () => {
+    for (const f of ['.github/workflows/ci.yml', 'scripts/ci/change-gate.mjs', 'scripts/ci/macos-gate.mjs', 'package.json', 'package-lock.json', '.npmrc', '.nvmrc', '.gitattributes']) {
+      const p = pr(['docs/x.md', f]);
+      expect(p.everything?.startsWith(`${f}:`), `${f}: ${p.everything}`).toBe(true);
+      expect(running(p), f).toEqual(ALL_JOBS);
+      for (const id of ALL_JOBS) expect(p.jobs[id].legs, `${f} ${id}`).toBeNull();
+    }
+    expect(pr(['scripts/setup.mjs'], {}, ['scripts/setup.mjs']).everything).toMatch(/install time/);
+  });
+
+  it('a path no row names runs every job, and every file in the repository today is one some row names', () => {
+    expect(pr(['newdir/x.ts']).everything).toMatch(/^newdir\/x\.ts: a path no row/);
+    expect(pr([{ filename: 'docs/new.md', previous_filename: 'newdir/old.ts', status: 'renamed' }]).everything).toMatch(/^newdir\/old\.ts/);
+    expect(tracked.length).toBeGreaterThan(3000);
+    expect(tracked.filter((f) => !known(f))).toEqual([]);
+  });
+
+  it('every event but a pull request runs every job, every leg', () => {
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'merge_group', '', undefined]) {
+      const p = plan({ event, files: [changed('docs/x.md')] });
+      expect(running(p), String(event)).toEqual(ALL_JOBS);
+      expect(p.macos).toBe(true);
+      expect(outputLines(p).filter((l) => !/=true$/.test(l)), String(event)).toEqual([]);
+    }
+  });
+
+  it('a list it cannot read whole runs every job: an error, an empty or missing list, the API cap, a nameless file, an unreadable package.json', () => {
+    const docs = (n: number) => Array.from({ length: n }, (_, i) => changed(`docs/${i}.md`));
+    const cases: [string, Plan][] = [
+      ['error', plan({ event: 'pull_request', error: 'gh api exited 1: HTTP 502' })],
+      ['empty', plan({ event: 'pull_request', files: [] })],
+      ['missing', plan({ event: 'pull_request', files: undefined })],
+      ['cap', plan({ event: 'pull_request', files: docs(FILE_LIST_CAP), textAt: () => null, installFiles: [] })],
+      ['nameless', plan({ event: 'pull_request', files: [{ filename: '' }], installFiles: [] })],
+      ['package.json', plan({ event: 'pull_request', files: [changed('docs/x.md')], installFiles: null })],
+    ];
+    for (const [what, p] of cases) {
+      expect(running(p), what).toEqual(ALL_JOBS);
+      expect(p.macos, what).toBe(true);
+    }
+    expect(running(plan({ event: 'pull_request', files: docs(FILE_LIST_CAP - 1), textAt: () => null, installFiles: [] }))).toEqual([]);
+  });
+
+  it("the macOS answer is decide()'s, unchanged, on every input above", () => {
+    const inputs = [
+      { event: 'pull_request', files: [changed('docs/x.md')], textAt: () => null, installFiles: [] },
+      { event: 'pull_request', files: [changed('src/storage/driver.ts')], textAt: () => 'x', installFiles: [] },
+      { event: 'pull_request', files: [changed('src/eval/x.ts')], textAt: () => "new Worker('x')", installFiles: [] },
+      { event: 'push', files: [] },
+      { event: 'pull_request', error: 'boom' },
+    ];
+    for (const input of inputs) {
+      const p = plan(input);
+      const d = decide(input);
+      expect(p.macos).toBe(d.macos);
+      expect(p.macosWhy).toEqual(d.why);
+    }
+  });
+
+  it('writes every job, and a leg list only where it narrows one, never an empty list', () => {
+    for (const files of [['docs/x.md'], ['src/tools/get-traces.ts'], ['src/storage/driver.ts'], ['tests/unit/eval/a.test.ts'], ['.github/workflows/ci.yml']]) {
+      const lines = outputLines(pr(files));
+      const keys = lines.map((l) => l.slice(0, l.indexOf('=')));
+      expect(keys.every((k) => OUTPUTS.includes(k)), files[0]).toBe(true);
+      for (const id of ['macos', ...ALL_JOBS]) expect(keys, `${files[0]} ${id}`).toContain(id);
+      for (const l of lines) {
+        const value = l.slice(l.indexOf('=') + 1);
+        expect(value, l).not.toBe('');
+        if (value.startsWith('[')) expect((JSON.parse(value) as unknown[]).length, l).toBeGreaterThan(0);
+        else expect(['true', 'false'], l).toContain(value);
+      }
+    }
+  });
+
+  it('says why for each job, in lines a person reads', () => {
+    const lines = describePlan(pr(['src/tools/get-traces.ts'], { 'src/tools/get-traces.ts': 'export const x = 1;\n' }));
+    expect(lines[0]).toMatch(/^macOS: the two macOS checks are skipped/);
+    expect(lines).toContain('runs  search-index (os ubuntu-latest only): src/tools/get-traces.ts: server code, and no changed file reaches Windows or macOS in its own way');
+    expect(lines).toContain('skips zizmor: no file it reads changed');
+    expect(lines[lines.length - 1]).toMatch(/every required check/);
+  });
+
+  it('the Windows rule reads imports, not words', () => {
+    for (const t of ["import { join } from 'node:path';", "import fs from 'fs';", "const { spawn } = require('child_process');", 'x.replace(/\\//g, path.sep)', 'process.env.APPDATA', "await import('node:os')"]) expect(WINDOWS_CODE.test(t), t).toBe(true);
+    for (const t of ["'child_process'", 'rename(a, b)', 'spawn the worker', 'const os = 1;']) expect(WINDOWS_CODE.test(t), t).toBe(false);
+  });
+});
+
+/** A workflow's jobs, by id, each with its body (the lines under its id). */
+function jobsOf(text: string): Map<string, string> {
+  const jobs = new Map<string, string>();
+  const at = text.search(/^jobs:\s*$/m);
+  let current: string | null = null;
+  let body: string[] = [];
+  for (const line of text.slice(at).split('\n').slice(1)) {
+    const id = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (id) {
+      if (current) jobs.set(current, body.join('\n'));
+      current = id[1];
+      body = [];
+    } else if (/^\S/.test(line)) break;
+    else body.push(line);
+  }
+  if (current) jobs.set(current, body.join('\n'));
+  return jobs;
+}
+/** The job's own lines: its body up to the comment that opens the next job. */
+function own(body: string): string[] {
+  const lines: string[] = [];
+  for (const line of body.split('\n')) {
+    if (/^ {0,3}\S/.test(line)) break;
+    lines.push(line);
+  }
+  return lines;
+}
+/** Whether a job's name, matrix expressions and all, can report this check. */
+function reports(name: string, context: string): boolean {
+  if (!name.includes('${{')) return name === context;
+  const parts = name.split(/\$\{\{[^}]*\}\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`));
+  return new RegExp(`^${parts.join('.+')}$`).test(context);
+}
+const key = (body: string, name: string): string | null => own(body).find((l) => l.startsWith(`    ${name}:`))?.slice(`    ${name}:`.length).trim() ?? null;
+const needsOf = (body: string): string[] => (key(body, 'needs') ?? '').replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
+
+describe('ci.yml: the gate, and the jobs that wait for it', () => {
+  const ci = read('.github/workflows/ci.yml');
+  const jobs = jobsOf(ci);
+  const job = (id: string): string => {
+    const body = jobs.get(id);
+    expect(body, `ci.yml has a job ${id}`).toBeDefined();
+    return body as string;
+  };
+  const required = new Set((JSON.parse(read('.github/required-checks.json')) as { contexts: string[] }).contexts);
+
+  it('the changes job runs the gate on every event, with a read-only token, and lists every answer as an output', () => {
+    const gate = job('changes');
+    expect(key(gate, 'runs-on')).toBe('ubuntu-latest');
+    expect(key(gate, 'if')).toBeNull();
+    expect(key(gate, 'needs')).toBeNull();
+    const lines = own(gate);
+    const at = lines.indexOf('    outputs:');
+    const outputs = lines.slice(at + 1, lines.findIndex((l, i) => i > at && /^ {4}\S/.test(l)));
+    expect(outputs).toEqual(OUTPUTS.map((o: string) => `      ${o}: \${{ steps.decide.outputs.${o} }}`));
+    expect(lines.join('\n')).toMatch(/\n {4}permissions:\n {6}contents: read\n {6}pull-requests: read\b/);
+    expect(lines.join('\n')).toMatch(/^ {8}run: node scripts\/ci\/change-gate\.mjs$/m);
+    expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
+  });
+
+  it("every gated job waits for it and runs unless its answer is `false`, and a job it also needs must have succeeded", () => {
+    for (const id of ALL_JOBS) {
+      const body = job(id);
+      const needs = needsOf(body);
+      expect(needs, id).toContain('changes');
+      const producers = needs.filter((n) => n !== 'changes').map((n) => `needs.${n}.result == 'success' && `).join('');
+      expect(key(body, 'if'), id).toBe(`\${{ !cancelled() && ${producers}needs.changes.outputs.${id} != 'false' }}`);
+    }
+  });
+
+  it('each narrowed matrix reads its list from the gate and falls back to the full one, which holds the narrowed legs', () => {
+    for (const [id, g] of Object.entries(GATED)) {
+      if (!g.key) continue;
+      const line = own(job(id)).find((l) => l.startsWith(`        ${g.key}: `));
+      expect(line, `${id} ${g.key}`).toBeDefined();
+      const m = new RegExp(`^ {8}${g.key}: \\$\\{\\{ fromJSON\\(needs\\.changes\\.outputs\\.${id}-${g.key} \\|\\| (.+)\\) \\}\\}$`).exec(line as string);
+      expect(m, line).not.toBeNull();
+      const fallback = (m as RegExpExecArray)[1];
+      const lists = [...fallback.matchAll(/'(\[[^']*\])'/g)].map((x) => JSON.parse(x[1]) as unknown[]);
+      expect(lists.length, fallback).toBeGreaterThan(0);
+      for (const list of lists) for (const leg of (g.server === 'one' ? g.one : g.linux) ?? []) expect(list, `${id}: ${fallback}`).toContain(leg);
+    }
+  });
+
+  it('no job that reports a required check waits for it, but the two macOS ones; nor does a job one of those needs', () => {
+    const waits = [...jobs].filter(([, body]) => needsOf(body).includes('changes')).map(([id]) => id);
+    expect(waits.sort()).toEqual([...ALL_JOBS, 'test-macos', 'real-clients-macos'].sort());
+    for (const [id, body] of jobs) {
+      const name = key(body, 'name') ?? id;
+      if (![...required].some((c) => reports(name, c)) || ['test-macos', 'real-clients-macos'].includes(id)) continue;
+      expect(needsOf(body), `${id} (${name}) reports a required check`).not.toContain('changes');
+      for (const n of needsOf(body)) expect(needsOf(job(n)), `${id} needs ${n}`).not.toContain('changes');
+    }
+    for (const id of ['test', 'lint-and-typecheck', 'security-exposure', 'real-clients-pack', 'changes']) expect(key(job(id), 'needs'), id).toBeNull();
+  });
+
+  it('a job that does not wait for the gate does not read its answers', () => {
+    for (const [id, body] of jobs) if (!needsOf(body).includes('changes')) expect(own(body).join('\n'), id).not.toContain('needs.changes');
+  });
+});
+
+/*
+ * The drift guard. Each gated job's entry files are what its steps run: a
+ * vitest config's include, the files a step names, a script. Their import
+ * closure (relative imports, `.js` read as `.ts`) must lie inside the paths
+ * that run the job, and so must every repository path their code names in a
+ * string; a path the job reads and the gate does not know of is a skip that
+ * should have been a run.
+ */
+const TOP = new Set(tracked.map((f) => f.split('/')[0]));
+const CODE = /\.(m?[jt]sx?|cjs|py)$/;
+
+function importClosure(entries: string[]): Set<string> {
+  const seen = new Set<string>();
+  const stack = [...entries];
+  const resolveFrom = (from: string, spec: string): string | null => {
+    const base = posix.normalize(posix.join(posix.dirname(from), spec));
+    const tries = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.js$/, '.tsx'), `${base}.ts`, `${base}.mjs`, `${base}.js`, `${base}/index.ts`, `${base}/index.js`];
+    return tries.find((t) => existsSync(join(root, t)) && statSync(join(root, t)).isFile()) ?? null;
+  };
+  while (stack.length) {
+    const f = stack.pop() as string;
+    if (seen.has(f) || !existsSync(join(root, f))) continue;
+    seen.add(f);
+    if (!/\.(m?[jt]sx?|cjs|mts)$/.test(f)) continue;
+    for (const m of read(f).matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const r = resolveFrom(f, m[1]);
+      if (r) stack.push(r);
+    }
+  }
+  return seen;
+}
+
+/**
+ * The repository paths a file's code names in strings: a literal path, or the
+ * literal parts of one built on a line (`join(root, 'docs', 'x.md')`,
+ * `ROOT / "docs" / "x.md"`, `'../fixtures/' + name`). A path that starts
+ * `./` or `../` is read from the file's folder, any other from the root.
+ */
+function pathsNamedIn(file: string): string[] {
+  const found = new Set<string>();
+  for (const line of read(file).split('\n')) {
+    const lits = [...line.matchAll(/'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\\n$]*)`/g)].map((m) => ({ text: m[1] ?? m[2] ?? m[3], at: m.index as number, end: (m.index as number) + m[0].length }));
+    for (let i = 0, j = 0; i < lits.length; i = j + 1) {
+      j = i;
+      let path = lits[i].text;
+      // Commas join only the arguments of a join() or resolve(); in a list they part paths.
+      const before = line.slice(0, lits[i].at);
+      const inJoin = /\b(join|resolve)\([^)]*$/.test(before) || /\b(join|resolve)\(.*\)\s*,\s*$/.test(before);
+      const sep = inJoin ? /^\s*[,/+]\s*$/ : /^\s*[/+]\s*$/;
+      while (j + 1 < lits.length && sep.test(line.slice(lits[j].end, lits[j + 1].at))) {
+        j++;
+        path = `${path.replace(/\/$/, '')}/${lits[j].text}`;
+      }
+      // Only folder steps, or steps from a base the line does not show (`join(dir, '..', 'x')`): no repository path.
+      if (path.split('/').every((x) => x === '..' || x === '.' || x === '')) continue;
+      if (/^\.\.?(\/|$)/.test(path) && inJoin && !/(__dirname|import\.meta\.dirname|dirname\(.*\))\s*,\s*$/.test(before)) continue;
+      const fromFile = /^\.\.?\//.test(path) ? posix.normalize(posix.join(posix.dirname(file), path)) : path;
+      const clean = (fromFile.startsWith('../') ? path.replace(/^(\.\.?\/)+/, '') : fromFile).replace(/\/$/, '');
+      // A bare folder name counts only as an argument of a join or a path operand, not as a word.
+      const joined = j > i || /[,/]\s*$/.test(before);
+      if (TOP.has(clean.split('/')[0]) && (clean.includes('/') || tracked.includes(clean) || joined)) found.add(clean);
+    }
+  }
+  return [...found];
+}
+
+/** Whether a pull request that changes only this path (a file, the `.ts` a `.js` names, or a folder: a file in it) runs the job. */
+function runsFor(id: string, path: string): boolean {
+  const ts = path.replace(/\.js$/, '.ts');
+  const file = tracked.includes(path) ? path : tracked.includes(ts) ? ts : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path);
+  const p = pr([file]);
+  return p.everything !== null || p.jobs[id].runs;
+}
+
+const SETUP = ['tests/setup/runtime-guard.ts', 'tests/setup/iris-home.ts'];
+const under = (dir: string, re = CODE) => tracked.filter((f) => f.startsWith(dir) && re.test(f));
+/** The files the search-index job's step names. */
+const searchFiles = (own(jobsOf(read('.github/workflows/ci.yml')).get('search-index') ?? '').find((l) => / - run: npx vitest run /.test(l)) ?? '')
+  .replace(/.*npx vitest run /, '')
+  .split(/\s+/)
+  .filter((f) => f.startsWith('tests/'));
+
+/** Each gated job's entry files: what its steps run, in this repository. */
+const ENTRIES: Record<string, string[]> = {
+  zizmor: [...under('.github/workflows/', /\.yml$/), ...under('.github/actions/', /./), '.github/dependabot.yml', '.github/zizmor.yml'],
+  'test-node': [...tracked.filter((f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f)), ...SETUP, 'vitest.config.ts'],
+  'search-index': [...searchFiles, ...SETUP],
+  'stall-guard': [...under('tests/stall/'), ...SETUP],
+  'cusum-thresholds': ['scripts/cusum/render-thresholds.ts'],
+  'search-tokenizer-table': ['scripts/search/render-unicode61.ts'],
+  upgrade: [...under('tests/upgrade/'), ...SETUP],
+  'no-native-sqlite': ['src/index.ts'],
+  'mcpb-pack': ['scripts/mcpb/pack.mjs', 'scripts/mcpb/verify.mjs', 'src/index.ts'],
+  mcpb: [...under('tests/mcpb/'), 'scripts/mcpb/pack.mjs', ...SETUP],
+  'mcpb-electron': ['tests/mcpb/electron-host/main.mjs'],
+  'fresh-clone-build': ['scripts/check-tools-listed.mjs', 'scripts/build-dashboard.mjs', 'src/index.ts'],
+  'gate-action': [...under('.github/actions/gate/'), 'scripts/ci/seed-gate-dataset.mjs', 'src/index.ts'],
+  'python-client': under('packages/python/', /\.py$/),
+  'sdk-js': [...under('packages/sdk/src/'), ...under('packages/sdk/test/')],
+  'sdk-js-exit': ['packages/sdk/test/exit-delivery.test.ts'],
+  'langchain-js': [...under('packages/langchain/src/'), ...under('packages/langchain/test/')],
+  // The recipes' test puts packages/python/tests on its import path and imports live.py from it (tests/otel-recipes/test_recipes_e2e.py).
+  'otel-recipes': [...under('tests/otel-recipes/', /\.py$/), ...under('examples/otel-recipes/'), 'packages/python/tests/live.py'],
+};
+
+/*
+ * Paths a job's code names in a string that do not run it, each with why
+ * that is safe. Keyed by job, then by the path as the code names it.
+ */
+const COPIED = 'copied from the npm tarball into the bundle as it is; no check reads its text, and the bundle is compared with the tarball it came from';
+const READ_BUT_NOT_RUN: Record<string, Record<string, string>> = {
+  mcpb: { LICENSE: COPIED, 'README.md': COPIED },
+  'mcpb-pack': { LICENSE: COPIED, 'README.md': COPIED },
+};
+
+describe('the drift guard: what each gated job reads runs it', () => {
+  it('every gated job has its entry files, and they exist', () => {
+    expect(Object.keys(ENTRIES).sort()).toEqual([...ALL_JOBS].sort());
+    for (const [id, files] of Object.entries(ENTRIES)) {
+      expect(files.length, id).toBeGreaterThan(0);
+      for (const f of files) expect(existsSync(join(root, f)), `${id}: ${f}`).toBe(true);
+    }
+    expect(ENTRIES['search-index'].length, "the search-index step's file list").toBeGreaterThan(SETUP.length + 5);
+  });
+
+  it("every file in a job's import closure runs it", () => {
+    const missed: string[] = [];
+    for (const [id, entries] of Object.entries(ENTRIES)) {
+      for (const f of importClosure(entries)) {
+        if (runsFor(id, f)) continue;
+        // test (22, node) and test (24, node) add only the built-in SQLite driver to the suite test (22) and test (24)
+        // run on every pull request: a file that cannot reach the store runs the same there.
+        if (id === 'test-node' && ![...importClosure([f])].some((x) => x.startsWith('src/storage/'))) continue;
+        missed.push(`${id}: ${f}`);
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it("every repository path a gated job's code names in a string runs it, or is listed with why not", () => {
+    const missed: string[] = [];
+    for (const [id, entries] of Object.entries(ENTRIES)) {
+      // The main suite reads hundreds of files by name, and test (22) and test (24) run it on every pull request.
+      if (id === 'test-node') continue;
+      // Server code's own reads are what the package ships; build, a required check, packs them on every pull request.
+      const files = [...new Set([...importClosure(entries), ...entries])].filter((f) => CODE.test(f) && !named(SERVER, f));
+      for (const f of files) for (const p of pathsNamedIn(f)) if (!runsFor(id, p) && !READ_BUT_NOT_RUN[id]?.[p]) missed.push(`${id}: ${f} names ${p}`);
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it('each listed exception is still named by its job', () => {
+    for (const [id, paths] of Object.entries(READ_BUT_NOT_RUN)) {
+      const seen = new Set([...importClosure(ENTRIES[id]), ...ENTRIES[id]].filter((f) => CODE.test(f)).flatMap(pathsNamedIn));
+      for (const p of Object.keys(paths)) expect(seen.has(p), `${id}: ${p}`).toBe(true);
+    }
+  });
+});
+
+
+describe('tests/integration runs once in each configuration, not twice in one', () => {
+  const ci = read('.github/workflows/ci.yml');
+  const jobs = jobsOf(ci);
+
+  it("the integration job is the test job's Node 22 cell: ubuntu, Node 22, the native driver (the default when IRIS_SQLITE_DRIVER is unset)", () => {
+    const body = own(jobs.get('integration') ?? '').join('\n');
+    expect(key(jobs.get('integration') ?? '', 'runs-on')).toBe('ubuntu-latest');
+    expect(body).toMatch(/\n {10}node-version: 22\n/);
+    expect(body).not.toMatch(/IRIS_SQLITE_DRIVER/);
+    expect(body).toMatch(/\n {6}- run: npm run test:integration\n?/);
+    expect(read('src/storage/driver.ts')).toMatch(/IRIS_SQLITE_DRIVER/);
+  });
+
+  it('so that cell, and only it, leaves tests/integration out of the main suite; every other cell, the preflight and npm test run it', () => {
+    expect(read('vitest.config.ts')).toContain("...(process.env.INTEGRATION_IN_ITS_OWN_JOB === 'true' ? ['tests/integration/**'] : []),");
+    const setters = ci.split('\n').filter((l) => /^\s+INTEGRATION_IN_ITS_OWN_JOB:/.test(l));
+    expect(setters).toEqual(['      INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}']);
+    expect(own(jobs.get('test') ?? '').join('\n')).toContain(setters[0]);
+    expect(read('scripts/preflight.mjs')).not.toContain('INTEGRATION_IN_ITS_OWN_JOB');
+  });
+});

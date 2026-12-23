@@ -10,8 +10,10 @@ on:
   # checks a merge needs, test (22, macOS) and Real clients (macos-latest). A
   # pull request runs them when it changes code macOS can break in its own way
   # (storage, platform and worker-thread code, startup, the CLI, the dashboard
-  # server, dependencies, CI or the test harness; the macos-gate job decides),
+  # server, dependencies, CI or the test harness; the changes job decides),
   # and reports them skipped, which GitHub counts as passed, when it does not.
+  # The same job skips, on a pull request, each job that is not a required
+  # check and that no changed file reaches; every other run runs every job.
   schedule:
     - cron: '17 9 * * *'
   workflow_dispatch:
@@ -66,6 +68,8 @@ jobs:
   # (`docker buildx imagetools inspect ghcr.io/zizmorcore/zizmor:<version>`).
   zizmor:
     name: Workflows security (zizmor)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.zizmor != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -156,20 +160,24 @@ jobs:
       - run: npm ci
       - run: npm run typecheck:tests
 
-  # Whether this run needs the two required macOS checks, test (22, macOS)
-  # and Real clients (macos-latest). macOS runners are the scarce ones: in two
-  # days 188 macOS jobs were cancelled because no runner took them, while every
-  # pull request, docs and website included, waited on the two. Of 491 failed
-  # runs from 2026-04 to 2026-12-22, 10 had a macOS job fail and no other job
-  # fail, and those the change itself caused changed storage, worker-thread or
-  # startup code. scripts/ci/macos-gate.mjs reads the pull request's files
-  # from the API and answers `true` when one is a file macOS can break in its
-  # own way (the script lists them and says why), or on any other event, or
-  # when it cannot read the list whole; `false` when it read the list and
-  # found none. The two jobs run unless the answer is `false`, so a gate that
-  # failed, and gave no answer, runs them.
-  macos-gate:
-    name: Does this change run the macOS checks
+  # Which jobs this run needs. scripts/ci/change-gate.mjs reads the pull
+  # request's files from the API and answers, for each job that is not a
+  # required check, `true` when a changed file is one the job reads (the
+  # script lists them by job and says why), and `false` when none is. It also
+  # answers `macos` for the two required macOS checks, test (22, macOS) and
+  # Real clients (macos-latest), by scripts/ci/macos-gate.mjs's rule: macOS
+  # runners are the scarce ones, and of 491 failed runs from 2026-04 to
+  # 2026-12-22, 10 had a macOS job fail and no other job fail, and those the
+  # change itself caused changed storage, worker-thread or startup code.
+  #
+  # Any other event, a list it cannot read whole, or a path no row of the
+  # script names answers `true` for every job. A gated job runs unless its
+  # answer is `false`, and a matrix whose legs the script narrows falls back
+  # to its full list when the answer is empty, so a gate that failed, and gave
+  # no answer, runs everything. Every other required check, and the jobs they
+  # need, run on every pull request without waiting for this one.
+  changes:
+    name: Which jobs this change runs
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -177,29 +185,55 @@ jobs:
       pull-requests: read   # the pull request's file list
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
+      zizmor: ${{ steps.decide.outputs.zizmor }}
+      test-node: ${{ steps.decide.outputs.test-node }}
+      search-index: ${{ steps.decide.outputs.search-index }}
+      search-index-os: ${{ steps.decide.outputs.search-index-os }}
+      stall-guard: ${{ steps.decide.outputs.stall-guard }}
+      cusum-thresholds: ${{ steps.decide.outputs.cusum-thresholds }}
+      search-tokenizer-table: ${{ steps.decide.outputs.search-tokenizer-table }}
+      upgrade: ${{ steps.decide.outputs.upgrade }}
+      upgrade-os: ${{ steps.decide.outputs.upgrade-os }}
+      no-native-sqlite: ${{ steps.decide.outputs.no-native-sqlite }}
+      mcpb-pack: ${{ steps.decide.outputs.mcpb-pack }}
+      mcpb: ${{ steps.decide.outputs.mcpb }}
+      mcpb-os: ${{ steps.decide.outputs.mcpb-os }}
+      mcpb-electron: ${{ steps.decide.outputs.mcpb-electron }}
+      fresh-clone-build: ${{ steps.decide.outputs.fresh-clone-build }}
+      gate-action: ${{ steps.decide.outputs.gate-action }}
+      python-client: ${{ steps.decide.outputs.python-client }}
+      python-client-python: ${{ steps.decide.outputs.python-client-python }}
+      sdk-js: ${{ steps.decide.outputs.sdk-js }}
+      sdk-js-node-version: ${{ steps.decide.outputs.sdk-js-node-version }}
+      sdk-js-exit: ${{ steps.decide.outputs.sdk-js-exit }}
+      langchain-js: ${{ steps.decide.outputs.langchain-js }}
+      langchain-js-node-version: ${{ steps.decide.outputs.langchain-js-node-version }}
+      otel-recipes: ${{ steps.decide.outputs.otel-recipes }}
     steps:
-      # The commit under test: the platform rule reads each changed source and test file's text.
+      # The commit under test: the platform rules read each changed source and test file's text.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 22
-      - name: The changed files, and whether one of them runs macOS
+      - name: The changed files, and the jobs they reach
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: node scripts/ci/macos-gate.mjs
+        run: node scripts/ci/change-gate.mjs
 
   test:
-    # Branch protection requires "test (22)" and "test (24)" by name; the
-    # native cells carry those names, the built-in cells add theirs, and
-    # test (22, macOS) is the test-macos job below. "test (20)" is gone with
-    # Node 20 and must be removed from the required set, or it blocks every
-    # PR waiting for a check that cannot report.
+    # Branch protection requires "test (22)" and "test (24)" by name; these
+    # cells carry those names, the built-in driver's cells are the test-node
+    # job below, and test (22, macOS) is the test-macos job. "test (20)" is
+    # gone with Node 20 and must be removed from the required set, or it
+    # blocks every PR waiting for a check that cannot report. No `needs:`:
+    # test (22) is the longest job a pull request waits on, and starts with
+    # the run.
     name: ${{ matrix.driver == 'native' && format('test ({0})', matrix.node-version) || format('test ({0}, {1})', matrix.node-version, matrix.driver) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -212,16 +246,15 @@ jobs:
       matrix:
         node-version: [22, 24]
         driver: [native]
-        # The storage driver seam: the whole suite once more on
-        # Node's built-in SQLite, on both supported lines.
-        include:
-          - node-version: 22
-            driver: node
-          - node-version: 24
-            driver: node
     env:
       IRIS_SQLITE_DRIVER: ${{ matrix.driver }}
       NODE_LINE: ${{ matrix.node-version }}
+      # The integration job runs tests/integration on ubuntu, Node 22 and the
+      # native driver, which is this job's Node 22 cell, so that cell leaves
+      # the folder to it (vitest.config.ts). Every other cell runs it: they
+      # are the only jobs that run the whole folder on Node 24, on node:sqlite
+      # and on macOS (native-from-source runs two of its files).
+      INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -244,23 +277,60 @@ jobs:
   # WiseLibs/better-sqlite3#1514 reports a crash on Node 20 and 22, a crash a
   # Linux matrix cannot see, and would ship.
   #
-  # A required check, run on a pull request when macos-gate does not answer
-  # `false`, and on every other run. It is a job of its own, not a cell of the
-  # test matrix: a matrix job that is skipped reports its name unexpanded,
-  # matrix expression and all, so the required name does not report and the
-  # merge waits on it, while a skipped job with a literal name reports that
-  # name, which GitHub counts as passed. `!cancelled()` runs it when the gate
-  # failed. Its steps are the test job's, line for line, and its env sets
-  # what that job's matrix sets (tests/macos-gate.test.ts holds them equal).
+  # A required check, run on a pull request when the changes job does not
+  # answer `false` for macOS, and on every other run. It is a job of its own,
+  # not a cell of the test matrix: a matrix job that is skipped reports its
+  # name unexpanded, matrix expression and all, so the required name does not
+  # report and the merge waits on it, while a skipped job with a literal name
+  # reports that name, which GitHub counts as passed. `!cancelled()` runs it
+  # when the gate failed. Its steps are the test job's, line for line, and its
+  # env sets what that job's Node 22 cell sets, except that it runs
+  # tests/integration: the integration job runs on ubuntu only
+  # (tests/macos-gate.test.ts holds them equal).
   test-macos:
     name: test (22, macOS)
-    needs: [macos-gate]
-    if: ${{ !cancelled() && needs.macos-gate.outputs.macos != 'false' }}
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 20
     env:
       IRIS_SQLITE_DRIVER: native
       NODE_LINE: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      # Coverage gate: enforces the ratchet floors in vitest.config.ts
+      # (a plain `npm test` run would leave the thresholds unenforced).
+      - run: npm run test:coverage
+
+  # The storage driver seam: the whole suite once more on Node's built-in
+  # SQLite, on both supported lines. Not a required check, so a job of its
+  # own, gated: test (22) and test (24) run the suite on every pull request,
+  # and these two add only the driver, so they run when code changed
+  # (scripts/ci/change-gate.mjs says which). Its steps are the test job's,
+  # line for line (tests/macos-gate.test.ts holds them equal).
+  test-node:
+    name: test (${{ matrix.node-version }}, node)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.test-node != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    env:
+      IRIS_SQLITE_DRIVER: node
+      NODE_LINE: ${{ matrix.node-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -286,8 +356,14 @@ jobs:
   # FTS5 (the built-in gains it at 22.16.0). Each cell asserts that promise
   # for its own driver and Node, and the 22.13.0 cells run the scan fallback
   # end to end on a real SQLite without FTS5.
+  #
+  # On a pull request whose server code reaches neither Windows nor macOS in
+  # its own way, the changes job narrows `os` to ubuntu (an empty answer is
+  # the full list).
   search-index:
     name: search index (${{ matrix.os }}, ${{ matrix.driver }}, Node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.search-index != 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -296,13 +372,16 @@ jobs:
         # macOS runners are scarce and this job does not gate a merge: a pull
         # request and each push to main run it on Linux and Windows, and the daily
         # run on main's head runs all three.
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.search-index-os || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]')) }}
         driver: [native, node]
         node-version: ['22.13.0', 24]
         exclude:
           # The native driver bundles its own SQLite, the same on every Node line; one Node per OS is enough.
           - driver: native
             node-version: '22.13.0'
+          # On ubuntu, Node 24, these files run in test (24) and test (24, node), on the same driver: the same cells twice.
+          - os: ubuntu-latest
+            node-version: 24
     env:
       IRIS_SQLITE_DRIVER: ${{ matrix.driver }}
     defaults:
@@ -340,6 +419,8 @@ jobs:
   # drivers.
   stall-guard:
     name: stall guard (${{ matrix.driver }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.stall-guard != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -456,6 +537,8 @@ jobs:
   # a server's first request. This regenerates every row from its seed and
   # fails when the committed table differs from the simulation.
   cusum-thresholds:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.cusum-thresholds != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -475,6 +558,8 @@ jobs:
   # (src/storage/unicode61.generated.ts). This asks SQLite again and fails
   # when the committed table differs.
   search-tokenizer-table:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.search-tokenizer-table != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -527,6 +612,8 @@ jobs:
   # installs were most of what the package's download count measured.
   upgrade:
     name: Upgrade from the previous release (${{ matrix.os }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.upgrade != 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -534,8 +621,9 @@ jobs:
       matrix:
         # macOS runners are scarce and this job does not gate a merge: a pull
         # request and each push to main run it on Linux and Windows, and the daily
-        # run on main's head runs all three.
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        # run on main's head runs all three. A pull request whose server code
+        # reaches neither Windows nor macOS in its own way runs ubuntu only.
+        os: ${{ fromJSON(needs.changes.outputs.upgrade-os || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]')) }}
     defaults:
       run:
         shell: bash
@@ -616,7 +704,8 @@ jobs:
     name: Install without better-sqlite3 (node:sqlite)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [real-clients-pack]
+    needs: [changes, real-clients-pack]
+    if: ${{ !cancelled() && needs.real-clients-pack.result == 'success' && needs.changes.outputs.no-native-sqlite != 'false' }}
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
@@ -716,8 +805,9 @@ jobs:
   # The real-clients job on macOS: Claude Code and Gemini CLI read their
   # config from a path of their own on each OS, and the installer writes it
   # there. A required check, gated as test-macos is and for the same reasons:
-  # run on a pull request when macos-gate does not answer `false`, and on
-  # every other run; a job of its own so that a skip reports its literal name.
+  # run on a pull request when the changes job does not answer `false` for
+  # macOS, and on every other run; a job of its own so that a skip reports its
+  # literal name.
   # `!cancelled()` runs it when the pack job failed too, and its first step
   # then fails it: skipped, it would read as passed with nothing tested. The
   # steps after that one are the real-clients job's, line for line
@@ -726,8 +816,8 @@ jobs:
     name: Real clients (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 20
-    needs: [macos-gate, real-clients-pack]
-    if: ${{ !cancelled() && needs.macos-gate.outputs.macos != 'false' }}
+    needs: [changes, real-clients-pack]
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     defaults:
       run:
         shell: bash
@@ -790,6 +880,8 @@ jobs:
   # does (scripts/mcpb/pack.mjs) — twice, to show the build is deterministic
   # — then checks the bundle holds the tarball's files byte for byte.
   mcpb-pack:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.mcpb-pack != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -833,14 +925,16 @@ jobs:
     name: MCPB bundle (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    needs: [mcpb-pack]
+    needs: [changes, mcpb-pack]
+    if: ${{ !cancelled() && needs.mcpb-pack.result == 'success' && needs.changes.outputs.mcpb != 'false' }}
     strategy:
       fail-fast: false
       matrix:
         # macOS runners are scarce and this job does not gate a merge: a pull
         # request and each push to main run it on Linux and Windows, and the daily
-        # run on main's head runs all three.
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        # run on main's head runs all three. A pull request whose server code
+        # reaches neither Windows nor macOS in its own way runs ubuntu only.
+        os: ${{ fromJSON(needs.changes.outputs.mcpb-os || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]')) }}
         node-version: ['22.13.0', 24]
     defaults:
       run:
@@ -900,7 +994,8 @@ jobs:
     name: MCPB bundle in Electron's Node (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    needs: [mcpb-pack]
+    needs: [changes, mcpb-pack]
+    if: ${{ !cancelled() && needs.mcpb-pack.result == 'success' && needs.changes.outputs.mcpb-electron != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1228,6 +1323,8 @@ jobs:
   # on pnpm 10 alone, stayed green. The allow-list is in pnpm-workspace.yaml.
   fresh-clone-build:
     name: fresh-clone-build (pnpm ${{ matrix.pnpm }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.fresh-clone-build != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -1438,6 +1535,8 @@ jobs:
   # on a push it posts nothing. All three are asserted.
   gate-action:
     name: Gate action — dogfood
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.gate-action != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1541,12 +1640,15 @@ jobs:
   # docs/otel-recipes.md says (tests/test_langsmith_otel_e2e.py).
   python-client:
     name: Python client (${{ matrix.python }}${{ matrix.sdks == 'oldest' && ', oldest provider SDKs' || '' }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.python-client != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13']
+        # A pull request that changes server code and not the client runs 3.12, with the newest and the oldest provider SDKs.
+        python: ${{ fromJSON(needs.changes.outputs.python-client-python || '["3.10", "3.11", "3.12", "3.13"]') }}
         sdks: [latest]
         include:
           - python: '3.12'
@@ -1615,12 +1717,15 @@ jobs:
   # not yet published: this job is its proof, and it uploads nothing.
   sdk-js:
     name: JavaScript SDK (node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.sdk-js != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        # A pull request that changes server code and not the SDK runs Node 22.
+        node-version: ${{ fromJSON(needs.changes.outputs.sdk-js-node-version || '[22, 24]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -1662,6 +1767,8 @@ jobs:
   # needs no server build.
   sdk-js-exit:
     name: JavaScript SDK delivery at exit (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.sdk-js-exit != 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -1700,12 +1807,15 @@ jobs:
   # it uploads nothing.
   langchain-js:
     name: LangChain.js integration (node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.langchain-js != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        # A pull request that changes server code and not the handler or the SDK runs Node 22.
+        node-version: ${{ fromJSON(needs.changes.outputs.langchain-js-node-version || '[22, 24]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -1752,6 +1862,8 @@ jobs:
   # failure rather than a skip. No key; the same result every run.
   otel-recipes:
     name: OTel recipe (${{ matrix.recipe }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.otel-recipes != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:

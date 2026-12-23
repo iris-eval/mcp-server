@@ -32,12 +32,17 @@
  * Every job of every workflow that runs on a pull request is either a step
  * here or in CI_ONLY with the reason; tests/preflight-mirrors-ci.test.ts fails
  * when a job is neither.
+ *
+ * Before its steps it prints which CI jobs a pull request of this branch
+ * runs and skips, and why: the answer of ci.yml's changes job, from the same
+ * function (scripts/ci/change-gate.mjs), read from git instead of the API.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describe as describePlan, planHere } from './ci/change-gate.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 /** Where the root suite's JSON report goes; replaced with a fresh temporary path when it runs. */
@@ -115,7 +120,7 @@ export const STEPS = [
   { name: 'stall guard (native driver)', ci: ['ci.yml#stall-guard'], run: 'npx vitest run --config tests/stall/vitest.config.ts' },
   {
     name: 'every test, with the coverage floors',
-    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#integration', 'ci.yml#search-index'],
+    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#test-node', 'ci.yml#integration', 'ci.yml#search-index'],
     run: `npx vitest run --coverage --reporter=dot --reporter=json --outputFile.json="${ROOT_REPORT}"`,
   },
   { name: 'truthbase regenerated matches the committed one', fast: true, ci: ['claims-alignment.yml#check-truthbase-regen'], run: 'node scripts/claims/generate.mjs --check' },
@@ -139,7 +144,7 @@ export const CI_ONLY = {
   'ci.yml#no-native-sqlite': 'installs the packed server into an empty project without better-sqlite3',
   'ci.yml#real-clients': 'installs Claude Code, Gemini CLI and the other MCP clients and drives them',
   'ci.yml#real-clients-macos': 'the real-clients job on a macOS runner',
-  'ci.yml#macos-gate': "reads the pull request's file list from GitHub's API to decide whether the two macOS checks run",
+  'ci.yml#changes': "reads the pull request's file list from GitHub's API to decide which jobs run; this prints the same answer from git, before the steps",
   'ci.yml#mcpb-pack': 'packs the MCPB bundle for the bundle jobs',
   'ci.yml#mcpb': 'unpacks and validates the MCPB bundle on each OS',
   'ci.yml#mcpb-electron': "runs the bundle inside Electron's Node",
@@ -359,6 +364,11 @@ function main(scratch) {
   const commit = git(['rev-parse', 'HEAD']);
   const base = baseOf();
   const changed = git(['diff', '--name-only', `${base}...HEAD`]).split('\n').filter(Boolean);
+  // What CI will run for this change, and why: the changes job's own answer (scripts/ci/change-gate.mjs), read from git here.
+  if (changed.length) {
+    process.stdout.write('preflight — CI on a pull request of this branch (scripts/ci/change-gate.mjs):\n');
+    for (const line of describePlan(planHere({ local: true, base }))) process.stdout.write(`  ${line}\n`);
+  }
   // The tests the change reaches (vitest's own import graph), capped; the dashboard runs its own, and the excluded folders run in their own CI jobs.
   let testFiles = [];
   if (!full && changed.length) {
