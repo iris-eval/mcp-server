@@ -286,7 +286,26 @@ export function placementByName(name: string): Placement {
  * Such a call is placed by its name, as it is with no catalogue.
  */
 export function placementOf(name: string, tools: readonly ToolDescriptor[] | undefined): Placement {
-  return declaredEffect(catalogueMatch(indexOf(tools), toolNameOf(name))) ?? placementByName(name);
+  return placerFor(tools)(name);
+}
+
+/**
+ * placementOf for the calls of one run: the catalogue indexed once, and
+ * each name placed once. A rule that places every call of a run asks this,
+ * so a run of n calls against a catalogue of m tools reads the catalogue
+ * once and not n times.
+ */
+export function placerFor(tools: readonly ToolDescriptor[] | undefined): (name: string) => Placement {
+  const index = indexOf(tools);
+  const placed = new Map<string, Placement>();
+  return (name) => {
+    let placement = placed.get(name);
+    if (placement === undefined) {
+      placement = declaredEffect(catalogueMatch(index, toolNameOf(name))) ?? placementByName(name);
+      placed.set(name, placement);
+    }
+    return placement;
+  };
 }
 
 /** The catalogue by name, each name as the rules read it. */

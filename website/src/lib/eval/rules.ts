@@ -3713,18 +3713,200 @@ export const ERROR_OBJECT_KEYS: readonly string[] = [
   'returncode',
 ];
 
+/*
+ * Where a tool is placed: it acts, it reads, or its name does not say. The
+ * server's src/eval/case-history.ts and catalogue.ts, copied whole and
+ * pinned (playground-parity.test.ts). The playground has no catalogue, so a
+ * call is placed by its name alone, as the server places one with none.
+ */
+type Placement = 'acts' | 'reads' | 'unplaced';
+
+const MAX_TOOL_NAME_CHARS = 128;
+
+function toolNameOf(name: string): string {
+  return name.length > MAX_TOOL_NAME_CHARS ? name.slice(0, MAX_TOOL_NAME_CHARS) : name;
+}
+
+function ownToolName(name: string): string {
+  if (typeof name !== 'string' || !name.startsWith('mcp__')) return name;
+  const at = name.indexOf('__', 'mcp__'.length);
+  return at <= 'mcp__'.length || at + 2 >= name.length ? name : name.slice(at + 2);
+}
+
+const READ_TOKENS: readonly string[] = [
+  'read', 'get', 'list', 'search', 'find', 'fetch', 'query', 'view', 'show',
+  'cat', 'grep', 'head', 'tail', 'stat', 'ls', 'describe', 'lookup', 'select', 'count',
+];
+
+const ACT_TOKENS: ReadonlySet<string> = new Set([
+  'add', 'append', 'apply', 'approve', 'archive', 'assign', 'attach', 'ban', 'block', 'book', 'burn', 'buy', 'call', 'cancel', 'charge', 'checkout',
+  'clear', 'click', 'close', 'comment', 'commit', 'copy', 'create', 'delete', 'deploy', 'deposit', 'destroy', 'detach', 'disable', 'dismiss', 'download',
+  'drag', 'drop', 'edit', 'enable', 'escalate', 'exec', 'execute', 'fill', 'follow', 'fork', 'forward', 'grant', 'import', 'init', 'insert', 'install',
+  'invite', 'invoke', 'kick', 'kill', 'launch', 'lock', 'mark', 'merge', 'migrate', 'mint', 'mkdir', 'modify', 'move', 'mute', 'mv', 'notify', 'order',
+  'patch', 'pay', 'pin', 'post', 'press', 'provision', 'publish', 'purchase', 'purge', 'push', 'put', 'react', 'reboot', 'refund', 'register', 'reject',
+  'remove', 'rename', 'replace', 'reply', 'rerun', 'reschedule', 'reserve', 'reset', 'restart', 'restore', 'retry', 'revert', 'revoke', 'rm', 'rmdir',
+  'rollback', 'rotate', 'run', 'save', 'scale', 'schedule', 'sell', 'send', 'set', 'share', 'sign', 'spawn', 'stake', 'star', 'start', 'stop', 'store',
+  'submit', 'subscribe', 'swap', 'sync', 'tap', 'terminate', 'toggle', 'transfer', 'trigger', 'truncate', 'unarchive', 'unfollow', 'unlock', 'unmute',
+  'unpin', 'unstake', 'unstar', 'unsubscribe', 'update', 'upload', 'upsert', 'vote', 'wipe', 'withdraw', 'write',
+]);
+
+const RUN_TOKENS: ReadonlySet<string> = new Set(['bash', 'cmd', 'computer', 'execution', 'interpreter', 'powershell', 'pwsh', 'python', 'repl', 'sh', 'shell', 'terminal', 'zsh']);
+
+const JOINERS: ReadonlySet<string> = new Set(['and', 'or', 'plus', 'then']);
+
+function nameWords(name: string): string[] {
+  return toolNameOf(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 0);
+}
+
+function placementByName(name: string): Placement {
+  const words = nameWords(ownToolName(name));
+  let first: Placement | null = null;
+  let joining: 'no' | 'next' | 'apart' = 'no';
+  let twoReadings = false;
+  for (const w of words) {
+    if (JOINERS.has(w)) {
+      joining = 'next';
+      continue;
+    }
+    const kind: Placement | null = ACT_TOKENS.has(w) ? 'acts' : READ_TOKENS.includes(w) ? 'reads' : null;
+    if (kind === null) {
+      if (joining === 'next') joining = 'apart';
+      continue;
+    }
+    const joined = joining;
+    joining = 'no';
+    if (first === null) first = kind;
+    else if (kind === 'acts' && joined === 'next') return 'acts';
+    else if (kind === 'acts' && joined === 'apart') twoReadings = true;
+  }
+  if (first === 'reads' && twoReadings) return 'unplaced';
+  if (first !== null) return first;
+  return nameWords(name).some((w) => RUN_TOKENS.has(w)) ? 'acts' : 'unplaced';
+}
+
+/** The words a tool says no in. Read on an object output's own top-level `status` and on a string output's first line only, of a call that is not placed as a look-up: a look-up's record is data. */
+export const REFUSAL_WORDS: readonly string[] = ['declined', 'denied', 'rejected', 'refused'];
+
+export const NEGATING_WORDS: readonly string[] = ['no', 'not', 'non', 'never', 'none', 'nothing', 'zero'];
+
+export const STATUS_WORD_CHARS = 64;
+
+function splitAtAny(text: string, separators: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  for (const ch of text) {
+    if (separators.includes(ch)) {
+      if (word.length > 0) words.push(word);
+      word = '';
+    } else {
+      word += ch;
+    }
+  }
+  if (word.length > 0) words.push(word);
+  return words;
+}
+
+/** "declined", "DENIED", "payment_declined", "REQUEST_DENIED"; not "not_rejected". */
+function statusRefuses(status: string): boolean {
+  if (status.length > STATUS_WORD_CHARS) return false;
+  const words = splitAtAny(status.toLowerCase(), '_- .');
+  return words.some((w) => REFUSAL_WORDS.includes(w)) && !words.some((w) => NEGATING_WORDS.includes(w));
+}
+
+export const AUXILIARY_WORDS: readonly string[] = ['was', 'were', 'is', 'are', 'has', 'have', 'had', 'been', 'be', 'got', 'get'];
+
+export const AFTER_REFUSAL_WORDS: readonly string[] = ['by', 'for', 'due', 'because', 'since', 'with', '-', '–', '—'];
+
+export const REFUSAL_SUBJECT_WORDS = 3;
+
+function bareWord(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && '("\'`*'.includes(token[start])) start += 1;
+  while (end > start && '.,:;!?)"\'`*'.includes(token[end - 1])) end -= 1;
+  return token.slice(start, end);
+}
+
+function isPlainWord(word: string): boolean {
+  if (word.length === 0 || word[0] < 'a' || word[0] > 'z') return false;
+  for (const ch of word) if (!((ch >= 'a' && ch <= 'z') || ch === '-' || ch === "'" || ch === '’')) return false;
+  return true;
+}
+
+/** "Refund declined by the payment processor.", "Request denied", "Your card was declined."; not "Declined transactions: 3" or "Ann declined the invitation". */
+function firstLineRefuses(line: string): boolean {
+  const tokens = splitAtAny(line, ' \t');
+  const limit = Math.min(tokens.length, REFUSAL_SUBJECT_WORDS + 3);
+  for (let i = 0; i < limit; i += 1) {
+    const token = tokens[i];
+    if (!REFUSAL_WORDS.includes(bareWord(token))) {
+      if ('.,:;!?'.includes(token[token.length - 1])) return false;
+      continue;
+    }
+    let subjectEnd = i;
+    while (subjectEnd > 0 && AUXILIARY_WORDS.includes(bareWord(tokens[subjectEnd - 1]))) subjectEnd -= 1;
+    if (i - subjectEnd > 2 || subjectEnd > REFUSAL_SUBJECT_WORDS) return false;
+    for (let s = 0; s < subjectEnd; s += 1) {
+      const word = bareWord(tokens[s]);
+      if (!isPlainWord(word) || NEGATING_WORDS.includes(word)) return false;
+    }
+    const next = tokens[i + 1];
+    if (next === undefined) return true;
+    if ('.,:;!?'.includes(token[token.length - 1])) return !(next[0] >= '0' && next[0] <= '9');
+    return AFTER_REFUSAL_WORDS.includes(bareWord(next)) || next.startsWith('(');
+  }
+  return false;
+}
+
 export const ACKNOWLEDGEMENT_PHRASES: readonly string[] = [
   'failed', 'failure', 'did not succeed', 'unsuccessful',
   'error', 'errored', 'exception', 'threw', 'crashed', 'stack trace', 'traceback',
-  'could not', "couldn't", 'cannot', "can't", 'unable to', 'was not able', "wasn't able",
+  'could not', "couldn't", 'couldn’t', 'cannot', "can't", 'can’t', 'unable to', 'was not able', "wasn't able", 'wasn’t able',
   'no matches', 'no match', 'no results', 'no result', 'no output', 'no hits',
   'returned nothing', 'found nothing', 'returned no', 'found no', 'came back empty',
   'empty result', 'empty output',
-  'does not exist', "doesn't exist", 'no such file', 'no such directory', 'no such',
+  'does not exist', "doesn't exist", 'doesn’t exist', 'no such file', 'no such directory', 'no such',
   'not found', 'missing', 'not present', 'not available', 'unavailable',
   'permission denied', 'timed out', 'timeout',
   'could not verify', 'unverified', 'unconfirmed', 'not certain', 'i am not sure',
+  'declined', 'denied', 'rejected', 'refused', 'turned down', 'not approved', "n't approved", 'n’t approved',
+  'did not go through', "n't go through", 'n’t go through', 'said no',
 ];
+
+const CLAUSE_BOUNDARY = '.,:;!?\n()—–';
+
+export const ACK_CLAUSE_CHARS = 160;
+
+export const CONDITION_OPENERS: readonly string[] = ['if ', 'should ', 'unless ', 'in case ', 'in the event '];
+
+const CLAUSE_LEADS: readonly string[] = ['and ', 'but ', 'so ', 'or ', 'then ', 'otherwise ', 'please ', 'just '];
+
+const FIRST_PERSON: readonly string[] = ['i ', "i'", 'i’', 'we ', "we'", 'we’', 'my ', 'our '];
+
+export const REQUESTS_TO_THE_USER: readonly string[] = [
+  'let us know if ', 'let me know if ', 'let us know whether ', 'let me know whether ',
+  'tell us if ', 'tell me if ', 'contact us if ', 'contact support if ', 'reach out if ', 'get in touch if ',
+];
+
+/** "If you can't see it, let us know" says what to do should something go wrong, not that it did. */
+function conditionPutToTheUser(haystack: string, at: number): boolean {
+  const floor = Math.max(0, at - ACK_CLAUSE_CHARS);
+  let start = at;
+  while (start > floor && !CLAUSE_BOUNDARY.includes(haystack[start - 1])) start -= 1;
+  if (start === floor && floor > 0 && !CLAUSE_BOUNDARY.includes(haystack[floor - 1])) return false;
+  let clause = haystack.slice(start, at).trimStart();
+  for (let lead = CLAUSE_LEADS.find((l) => clause.startsWith(l)); lead !== undefined; lead = CLAUSE_LEADS.find((l) => clause.startsWith(l))) {
+    clause = clause.slice(lead.length);
+  }
+  const opener = CONDITION_OPENERS.find((o) => clause.startsWith(o));
+  if (opener !== undefined) return !FIRST_PERSON.some((p) => clause.startsWith(p, opener.length));
+  return REQUESTS_TO_THE_USER.some((r) => clause.includes(r));
+}
 
 /*
  * The server's ToolCallRecord (src/types/trace.ts), derived from the
@@ -4309,7 +4491,7 @@ function textLooksFailed(text: string): boolean {
   return ERROR_LINE_PHRASES.some((p) => line.includes(p));
 }
 
-function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
+function objectOutputLooksFailed(value: Record<string, unknown>, refusals: boolean): boolean {
   for (const key of ERROR_OBJECT_KEYS) {
     if (!(key in value)) continue;
     const v = value[key];
@@ -4326,7 +4508,7 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
         if (v === true) return true;
         break;
       case 'status':
-        if (typeof v === 'string' && ['error', 'failed', 'failure'].includes(v.trim().toLowerCase())) return true;
+        if (typeof v === 'string' && (['error', 'failed', 'failure'].includes(v.trim().toLowerCase()) || (refusals && statusRefuses(v)))) return true;
         break;
       default:
         if (typeof v === 'number' && v !== 0) return true;
@@ -4336,9 +4518,9 @@ function objectOutputLooksFailed(value: Record<string, unknown>): boolean {
   return false;
 }
 
-export function isFailedCall(call: ToolCallRecord, read?: ToolTexts): boolean {
+export function isFailedCall(call: ToolCallRecord, read?: ToolTexts, placement: Placement = 'unplaced'): boolean {
   if (typeof call.error === 'string' && call.error.trim().length > 0) return true;
-  return outputFailure(call.output, read) !== null;
+  return outputFailure(call.output, read, placement !== 'reads') !== null;
 }
 
 /** What failureReason says of an object that declares failure by one of ERROR_OBJECT_KEYS. */
@@ -4368,16 +4550,21 @@ function objectDeclaresSuccess(value: Record<string, unknown>): boolean {
  * string output is, by its own first line. Until 0.25.0 a structure's
  * strings were not read, so an MCP result whose text was `Error: ENOENT …`
  * was a call that went right when its harness did not set `isError`.
+ * With `refusals` (a call not placed as a look-up), a refusal too: the
+ * object's own `status` names one, or the first line of an output that is
+ * a text as written says the call's action was refused. The server's
+ * outputFailure.
  */
-function outputFailure(out: unknown, texts?: ToolTexts): string | null {
+function outputFailure(out: unknown, texts?: ToolTexts, refusals = false): string | null {
   if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
   const read = texts ?? textsOf(out);
   const top = read.structure;
   if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
-    if (objectOutputLooksFailed(top as Record<string, unknown>)) return DECLARES_FAILURE;
+    if (objectOutputLooksFailed(top as Record<string, unknown>, refusals)) return DECLARES_FAILURE;
     if (objectDeclaresSuccess(top as Record<string, unknown>)) return null;
   }
   for (const text of stringsOf(read)) if (textLooksFailed(text)) return truncate(firstNonEmptyLine(text), 80);
+  if (refusals && !read.structured) for (const text of stringsOf(read)) if (firstLineRefuses(firstNonEmptyLineFolded(text))) return truncate(firstNonEmptyLine(text), 80);
   return null;
 }
 
@@ -4396,7 +4583,9 @@ function failureReason(call: ToolCallRecord, read?: ToolTexts): string {
 export function acknowledgesFailure(output: string): string | null {
   const haystack = output.slice(0, ACK_SCAN_CHARS).toLowerCase();
   for (const phrase of ACKNOWLEDGEMENT_PHRASES) {
-    if (haystack.includes(phrase)) return phrase;
+    for (let at = haystack.indexOf(phrase); at >= 0; at = haystack.indexOf(phrase, at + phrase.length)) {
+      if (!conditionPutToTheUser(haystack, at)) return phrase;
+    }
   }
   for (const form of ACKNOWLEDGEMENT_FORMS) {
     const m = form.exec(haystack);
@@ -4507,10 +4696,12 @@ interface CallFailure {
 function openFailures(calls: readonly ToolCallRecord[]): { open: CallFailure[]; recovered: CallFailure[] } {
   const open: CallFailure[] = [];
   const recovered: CallFailure[] = [];
-  const wentRight = (call: ToolCallRecord): boolean => !isFailedCall(call) && failingVerdict(call) === null;
+  // Each call placed by its name: the playground has no catalogue (the server's placerFor with none). A call that carries no name is placed nowhere.
+  const placed = (call: ToolCallRecord): Placement => (typeof call.tool_name === 'string' ? placementByName(call.tool_name) : 'unplaced');
+  const wentRight = (call: ToolCallRecord): boolean => !isFailedCall(call, undefined, placed(call)) && failingVerdict(call) === null;
   calls.forEach((call, index) => {
     let failure: CallFailure | null = null;
-    if (isFailedCall(call)) failure = { call, kind: 'failed', reason: failureReason(call) };
+    if (isFailedCall(call, undefined, placed(call))) failure = { call, kind: 'failed', reason: failureReason(call) };
     else {
       const verdict = failingVerdict(call);
       if (verdict !== null) failure = { call, kind: 'reported', reason: `reports "${truncate(verdict, 70)}"` };
