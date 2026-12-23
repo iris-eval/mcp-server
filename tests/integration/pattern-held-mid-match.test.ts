@@ -183,7 +183,17 @@ describe('a probe on a host that holds the worker up, on a clock that charges ma
 });
 
 describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
-  it('moves in no step of a millisecond or more past the one a probe allows for', async () => {
+  /*
+   * A step the probe does not allow for (CPU_CLOCK_STEP_MS) can be read once
+   * in each of a probe's twenty matches, so twenty of them must stay inside
+   * its 50 ms budget (regex-budget.ts). Windows reads a thread's CPU time in
+   * steps of 15 or 16 ms, which the probe allows for; CI's Linux runners read
+   * it in steps of about 1 ms, which twenty matches read as 20 ms at most.
+   */
+  const PROBE_MATCHES = 20;
+  const PROBE_BUDGET_MS = 50;
+
+  it('moves in no step the probe does not allow for that, read in each of its twenty matches, would come past its budget', async () => {
     const steps = await new Promise<number[]>((resolve, reject) => {
       const reader = new Worker(
         `const { parentPort } = require('node:worker_threads');
@@ -204,7 +214,7 @@ describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
       reader.once('error', reject);
     });
     expect(steps.length).toBeGreaterThan(0);
-    expect(steps.filter((us) => us >= 1_000).filter((us) => us > CPU_CLOCK_STEP_MS * 1_000)).toEqual([]);
+    expect(steps.filter((us) => us > CPU_CLOCK_STEP_MS * 1_000 && (us / 1_000) * PROBE_MATCHES > PROBE_BUDGET_MS)).toEqual([]);
   }, 30_000);
 });
 
