@@ -13,12 +13,12 @@
 import { describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { EvalEngine } from '../../../src/eval/engine.js';
-import { newStepReads, stepReadsOf, toSteps } from '../../../src/eval/steps.js';
+import { everyCallRecorded, newStepReads, stepReadsOf, toSteps } from '../../../src/eval/steps.js';
 import { groundedInReads, noSilentToolFailure, GROUND_SCAN_CHARS_PER_CALL } from '../../../src/eval/rules/safety.js';
 import { askCoverage } from '../../../src/eval/rules/completeness.js';
 import { textsOf, TOOL_VALUE_CHARS } from '../../../src/eval/text/tool-values.js';
 import type { EvalContext } from '../../../src/types/eval.js';
-import type { Step } from '../../../src/types/trace.js';
+import type { Span, Step } from '../../../src/types/trace.js';
 
 const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, defaultConfig.eval);
 
@@ -118,7 +118,7 @@ describe('a step output read once in one evaluation', () => {
       toolCalls: [{ tool_name: 'bash', input: { command: 'npm test' }, output: { stdout: ' Test Files  1 failed | 3 passed (4)' } }],
     } as EvalContext;
     const told = textsOf({ stdout: ' Test Files  4 passed (4)' });
-    const handed = { ...ctx, stepReads: { output: () => told, input: () => null, toolSpans: () => [] } } as EvalContext;
+    const handed = { ...ctx, stepReads: { output: () => told, input: () => null, toolSpans: () => [], spansRecorded: () => true } } as EvalContext;
     const r = await engine.evaluateAll(handed);
     expect(r.rule_results.find((x) => x.ruleName === 'no_silent_tool_failure')?.passed).toBe(false);
     expect(r.verdict).toEqual((await engine.evaluateAll(ctx)).verdict);
@@ -126,5 +126,59 @@ describe('a step output read once in one evaluation', () => {
 
   it('grounded_in_reads reads an output to the characters the shared reading reads', () => {
     expect(GROUND_SCAN_CHARS_PER_CALL).toBe(TOOL_VALUE_CHARS);
+  });
+});
+
+describe('whether every call recorded its result is read again in each evaluation', () => {
+  const t0 = Date.UTC(2026, 11, 1);
+  const span = (i: number): Span => ({
+    trace_id: 't',
+    span_id: `s${i}`,
+    name: 'tool.read_file',
+    kind: 'TOOL',
+    status_code: 'OK',
+    start_time: new Date(t0 + i * 1000).toISOString(),
+    attributes: { 'tool.name': 'read_file', 'tool.input': { path: `src/f${i}.ts` }, 'tool.output': `contents of f${i}` },
+  });
+  const attributesOf = (s: Span): Record<string, unknown> => s.attributes as Record<string, unknown>;
+
+  it('a span list answered, a span edited in place so it lacks its result, and answered again: the second answer follows the edit', () => {
+    const spans = [span(0), span(1), span(2)];
+    // As a caller that reads it without the engine, and as two evaluations, each with its own reading.
+    expect(everyCallRecorded({ spans })).toBe(true);
+    expect(everyCallRecorded({ spans, stepReads: newStepReads() })).toBe(true);
+    delete attributesOf(spans[1])['tool.output'];
+    expect(everyCallRecorded({ spans })).toBe(false);
+    expect(everyCallRecorded({ spans, stepReads: newStepReads() })).toBe(false);
+    attributesOf(spans[1])['tool.output'] = 'contents of f1';
+    expect(everyCallRecorded({ spans })).toBe(true);
+  });
+
+  it('through the engine, the evidence of a second evaluation follows the edit', async () => {
+    // The engine reads a copy of the span list it makes for each evaluation (withoutNulls), so this holds whatever is kept per list.
+    const spans = [span(0), span(1), span(2)];
+    // A capture source that promises every call's result: the evidence says whether the record kept that promise.
+    const ctx = { input: 'Read the three files.', output: 'I read the three files.', spans, recordedBy: 'harness', capture: { name: 'test-harness', complete: ['tool_outputs'] } } as EvalContext;
+    const carried = async (c: EvalContext) => (await engine.evaluateAll(c)).provenance?.evidence?.carried;
+    expect(await carried(ctx)).toContain('tool_outputs');
+    delete attributesOf(spans[1])['tool.output'];
+    expect(await carried(ctx)).not.toContain('tool_outputs');
+    // The same as a fresh copy of the edited list.
+    expect(await carried(ctx)).toEqual(await carried({ ...ctx, spans: spans.map((s) => ({ ...s, attributes: { ...s.attributes } })) }));
+    attributesOf(spans[1])['tool.output'] = 'contents of f1';
+    expect(await carried(ctx)).toContain('tool_outputs');
+  });
+
+  it("one evaluation's reading answers once for a list, and for another list as its own", () => {
+    const spans = [span(0), span(1)];
+    const other = [span(2)];
+    delete attributesOf(other[0])['tool.output'];
+    const reading = newStepReads();
+    expect(everyCallRecorded({ spans, stepReads: reading })).toBe(true);
+    expect(everyCallRecorded({ spans: other, stepReads: reading })).toBe(false);
+    expect(everyCallRecorded({ spans, stepReads: reading })).toBe(true);
+    // Within one evaluation the answer read earlier stands: the spans are read once.
+    delete attributesOf(spans[0])['tool.output'];
+    expect(reading.spansRecorded(spans)).toBe(true);
   });
 });

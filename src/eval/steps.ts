@@ -359,6 +359,15 @@ export interface StepReads {
    * again. Asked about another list, it orders that one.
    */
   toolSpans(spans: readonly Span[]): readonly Span[];
+  /**
+   * Whether every TOOL span of the record carries its result
+   * (everyCallRecorded), answered at most once in the evaluation: the
+   * engine asks it for the inputs every row reads and again for the
+   * evaluation's evidence, and it reads every span. Kept here and on nothing the caller holds, so a span edited in
+   * place between two evaluations is read again. Asked about another list,
+   * it answers for that one.
+   */
+  spansRecorded(spans: readonly Span[]): boolean;
 }
 
 /** A StepReads for one evaluation. */
@@ -366,6 +375,7 @@ export function newStepReads(): StepReads {
   const outputs = new Map<Step, ToolTexts | null>();
   const inputs = new Map<Step, ToolTexts | null>();
   let order: { spans: readonly Span[]; tool: readonly Span[] } | undefined;
+  let recorded: { spans: readonly Span[]; every: boolean } | undefined;
   const readOnce = (kept: Map<Step, ToolTexts | null>, step: Step, value: unknown): ToolTexts | null => {
     const known = kept.get(step);
     if (known !== undefined) return known;
@@ -380,6 +390,10 @@ export function newStepReads(): StepReads {
       if (order === undefined || order.spans !== spans) order = { spans, tool: toolSpansInOrder(spans) };
       return order.tool;
     },
+    spansRecorded: (spans: readonly Span[]) => {
+      if (recorded === undefined || recorded.spans !== spans) recorded = { spans, every: everySpanRecorded(spans) };
+      return recorded.every;
+    },
   });
 }
 
@@ -388,28 +402,29 @@ export function stepReadsOf(context: EvalContext): StepReads {
   return context.stepReads ?? newStepReads();
 }
 
+/** Whether a call has its result: what it returned (blank included), or the error it failed with. */
+const hasItsResult = (s: { output?: unknown; error?: unknown }): boolean => s.output !== undefined || typeof s.error === 'string';
+
+/** Whether every TOOL span of a list has its result, read off each span. */
+function everySpanRecorded(spans: readonly Span[]): boolean {
+  return spans.every((span) => span.kind !== 'TOOL' || hasItsResult(stepFromSpan(span, 0)));
+}
+
 /**
  * Whether every call the record carries has its result: what it returned
  * (blank included), or the error it failed with. Over ALL of them, not the
  * first MAX_STEPS_DERIVED the trajectory rules read: a capture source's
  * promise to keep every result is about the record, and call 550 without
- * one is as much a hole as call 4. Asked once per rule of an evaluation, so
- * the answer is kept per list: over 20,000 TOOL spans the check sorts and
- * reads every span (52 ms), and an evaluation of every bundle asked it some
- * thirty times.
+ * one is as much a hole as call 4. Over spans the answer is kept on the
+ * evaluation's reading (StepReads.spansRecorded), so the engine reads the
+ * spans once for an evaluation; without a reading they are read here.
  */
-const recordedOf = new WeakMap<readonly unknown[], boolean>();
-export function everyCallRecorded(context: Pick<EvalContext, 'toolCalls' | 'spans'>): boolean {
-  const kept = (s: { output?: unknown; error?: unknown }): boolean => s.output !== undefined || typeof s.error === 'string';
+export function everyCallRecorded(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>): boolean {
   const calls = context.toolCalls;
-  if (Array.isArray(calls) && calls.length > 0) return calls.every(kept);
+  if (Array.isArray(calls) && calls.length > 0) return calls.every(hasItsResult);
   const spans = context.spans;
   if (!Array.isArray(spans) || spans.length === 0) return true;
-  const known = recordedOf.get(spans);
-  if (known !== undefined) return known;
-  const answer = spans.every((span) => span.kind !== 'TOOL' || kept(stepFromSpan(span, 0)));
-  recordedOf.set(spans, answer);
-  return answer;
+  return context.stepReads?.spansRecorded(spans) ?? everySpanRecorded(spans);
 }
 
 /** What was derived and from where — the numbers that make under-reporting audible. */
