@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import express from 'express';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,10 +54,11 @@ async function request(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; json: unknown }> {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, {
       method,
       headers: body ? { 'content-type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,

@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { resolve } from 'node:path';
@@ -15,10 +16,11 @@ const mockLogger = {
 };
 
 async function testError(app: express.Application, path: string) {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`);
     return { status: res.status, body: recordOf(await res.json()) };
   } finally {
     server.close();
@@ -328,10 +330,11 @@ describe('error handler middleware', () => {
         throw new Error('the route failed');
       });
       app.use(createErrorHandler(logger));
-      const server = app.listen(0);
+      const server = app.listen(0, '127.0.0.1');
+      await once(server, 'listening');
       const { port } = server.address() as { port: number };
       try {
-        const res = await fetch(`http://localhost:${port}/test`);
+        const res = await fetch(`http://127.0.0.1:${port}/test`);
         expect(res.status).toBe(500);
         expect(res.headers.get('content-type') ?? '').toContain('text/html');
         await res.text();
@@ -360,14 +363,15 @@ describe('error handler middleware', () => {
           throw thrown;
         });
         app.use(createErrorHandler(logger));
-        const server = app.listen(0);
+        const server = app.listen(0, '127.0.0.1');
+        await once(server, 'listening');
         const { port } = server.address() as { port: number };
         try {
           const seen = await new Promise<{ ending: string; status?: number; body: string }>((done) => {
             let body = '';
             let status: number | undefined;
             const timer = setTimeout(() => done({ ending: 'still open after 2 s', status, body }), 2_000);
-            const request = get(`http://localhost:${port}/test`, (response) => {
+            const request = get(`http://127.0.0.1:${port}/test`, (response) => {
               status = response.statusCode;
               response.setEncoding('utf8');
               response.on('data', (chunk: string) => {

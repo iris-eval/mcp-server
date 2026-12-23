@@ -9,6 +9,7 @@
  * the real routes with the real tenant middleware.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerMomentRoutes } from '../../../../src/dashboard/routes/moments.js';
 import { registerAuditRoutes } from '../../../../src/dashboard/routes/audit.js';
@@ -37,10 +38,11 @@ function makeApp() {
 }
 
 async function request(path: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const server = makeApp().listen(0);
+  const server = makeApp().listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`);
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     return { status: res.status, body };
   } finally {

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { createAuthMiddleware, type AuthedRequest } from '../../../src/middleware/auth.js';
 import { buildKeyRing, sha256Hex } from '../../../src/security/keys.js';
@@ -18,10 +19,11 @@ function makeConfig(apiKey?: string): Pick<IrisConfig, 'security'> {
 }
 
 async function testRequest(app: express.Application, path: string, headers?: Record<string, string>) {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`, { headers });
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, { headers });
     return { status: res.status, body: await res.json() };
   } finally {
     server.close();

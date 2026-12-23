@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import express from 'express';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,10 +44,11 @@ async function request(
   path: string,
   init?: RequestInit,
 ): Promise<{ status: number; raw: string; body: Record<string, unknown> }> {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`, init);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, init);
     const raw = await res.text();
     return { status: res.status, raw, body: JSON.parse(raw) as Record<string, unknown> };
   } finally {

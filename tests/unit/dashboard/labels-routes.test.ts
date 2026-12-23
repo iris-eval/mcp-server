@@ -11,6 +11,7 @@
  *   as it was: what they say about how often the failure is present is
  *   reported, and is the prior of nothing.
  */
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,10 +76,11 @@ async function harness(withEngine = true, evalConfig: ConstructorParameters<type
 }
 
 async function call(app: express.Express, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${port}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
       headers: body !== undefined ? { 'content-type': 'application/json' } : {},
       body: body !== undefined ? JSON.stringify(body) : undefined,
