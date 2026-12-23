@@ -115,7 +115,7 @@ export const STEPS = [
   { name: 'stall guard (native driver)', ci: ['ci.yml#stall-guard'], run: 'npx vitest run --config tests/stall/vitest.config.ts' },
   {
     name: 'every test, with the coverage floors',
-    ci: ['ci.yml#test', 'ci.yml#integration', 'ci.yml#search-index'],
+    ci: ['ci.yml#test', 'ci.yml#test-macos', 'ci.yml#integration', 'ci.yml#search-index'],
     run: `npx vitest run --coverage --reporter=dot --reporter=json --outputFile.json="${ROOT_REPORT}"`,
   },
   { name: 'truthbase regenerated matches the committed one', fast: true, ci: ['claims-alignment.yml#check-truthbase-regen'], run: 'node scripts/claims/generate.mjs --check' },
@@ -138,6 +138,8 @@ export const CI_ONLY = {
   'ci.yml#real-clients-pack': 'packs a throwaway version for the real-client jobs',
   'ci.yml#no-native-sqlite': 'installs the packed server into an empty project without better-sqlite3',
   'ci.yml#real-clients': 'installs Claude Code, Gemini CLI and the other MCP clients and drives them',
+  'ci.yml#real-clients-macos': 'the real-clients job on a macOS runner',
+  'ci.yml#macos-gate': "reads the pull request's file list from GitHub's API to decide whether the two macOS checks run",
   'ci.yml#mcpb-pack': 'packs the MCPB bundle for the bundle jobs',
   'ci.yml#mcpb': 'unpacks and validates the MCPB bundle on each OS',
   'ci.yml#mcpb-electron': "runs the bundle inside Electron's Node",
@@ -206,19 +208,66 @@ export function readersOf(changed, tests, readText, exists) {
 }
 
 /**
+ * The built-in rules in a source file and the version each declares: every
+ * `export const x: EvalRule = { ... }` object, read as the truthbase's
+ * generator reads it (scripts/claims/generators/eval-rules.mjs), from the
+ * export to the first line that closes it. Each entry carries the rule's
+ * name and the name it is exported under, since a test may name either.
+ */
+export function ruleVersionsIn(text) {
+  const rules = [];
+  for (const m of text.matchAll(/export\s+const\s+(\w+)\s*:\s*EvalRule\s*=\s*\{/g)) {
+    const end = text.indexOf('\n};', m.index);
+    const block = text.slice(m.index, end === -1 ? undefined : end);
+    const name = block.match(/^\s*name:\s*'([a-z_]+)',/m)?.[1];
+    const version = block.match(/^\s*version:\s*(\d+),/m)?.[1];
+    if (name && version) rules.push({ name, exported: m[1], version: Number(version) });
+  }
+  return rules;
+}
+
+/**
+ * The rules whose version a change moved, from the rule files as they were at
+ * the base and as they are now (each a list of file texts). A rule that moved
+ * from one file to another keeps its version and is not among them; a rule
+ * the change adds or deletes is not either, since no test held its old
+ * version. Returns each such rule's name and the name it is exported under.
+ */
+export function bumpedRules(before, after) {
+  const was = new Map(before.flatMap(ruleVersionsIn).map((r) => [r.name, r.version]));
+  return after.flatMap(ruleVersionsIn).filter((r) => was.has(r.name) && was.get(r.name) !== r.version).flatMap((r) => [r.name, r.exported]);
+}
+
+/**
+ * The tests that name a rule whose version the change moved. A test that
+ * holds a rule's version (`ruleVersion: 3`, `askCoverage.version`) imports
+ * the engine or the rule file, which most of the suite imports too, so a
+ * change that bumps a version reaches more files than REACHED_CAP and such a
+ * test was left to CI, which failed it. A test is taken to name a rule when
+ * its text holds the rule's name or the name it is exported under as a whole
+ * word.
+ */
+export function namersOf(names, tests, readText) {
+  if (names.length === 0) return [];
+  const named = new RegExp(`\\b(?:${[...new Set(names)].join('|')})\\b`);
+  return tests.filter((test) => named.test(readText(test)));
+}
+
+/**
  * The root-suite test files the fast run executes: every file the change
  * reaches by import when there are at most REACHED_CAP of them, else only the
  * branch's own test files; and, either way, the files that read a changed file
- * as text (readersOf), which are few and quick. Returns the files and a
- * sentence saying which.
+ * as text (readersOf) and the files that name a rule whose version the change
+ * moved (namersOf). Returns the files and a sentence saying which.
  */
-export function testsToRun(reached, own, readers = []) {
+export function testsToRun(reached, own, readers = [], namers = []) {
   const mine = own.filter(rootSuite);
   const graph = [...new Set([...reached.filter(rootSuite), ...mine])];
   const base = graph.length <= REACHED_CAP ? graph : mine;
   const more = [...new Set(readers.filter(rootSuite))].filter((f) => !base.includes(f));
-  const files = [...base, ...more].sort();
-  const reading = more.length ? `, and ${more.length} more that read a changed file` : '';
+  const pinned = [...new Set(namers.filter(rootSuite))].filter((f) => !base.includes(f) && !more.includes(f));
+  const files = [...base, ...more, ...pinned].sort();
+  const reading = `${more.length ? `, and ${more.length} more that read a changed file` : ''}${pinned.length ? `, and ${pinned.length} more that name a rule whose version changed` : ''}`;
   if (graph.length <= REACHED_CAP) return { files, why: `${graph.length} test file(s) this change reaches${reading}` };
   return { files, why: `this change reaches ${graph.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}${reading}; CI runs the rest` };
 }
@@ -257,7 +306,13 @@ function main(scratch) {
     const reached = listed.status === 0 ? listed.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
     const suite = git(['ls-files', 'tests']).split('\n').filter(rootSuite);
     const readers = readersOf(changed, suite, (t) => readFileSync(join(root, t), 'utf-8'), (p) => existsSync(join(root, p)));
-    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers);
+    const ruleFiles = changed.filter((f) => /^src\/eval\/.*\.ts$/.test(f));
+    const bumped = bumpedRules(
+      ruleFiles.map((f) => git(['show', `${base}:${f}`])),
+      ruleFiles.filter((f) => existsSync(join(root, f))).map((f) => readFileSync(join(root, f), 'utf-8')),
+    );
+    const namers = namersOf(bumped, suite, (t) => readFileSync(join(root, t), 'utf-8'));
+    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers);
     testFiles = chosen.files;
     if (code || testFiles.length) process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own and the ones that read a changed file, ${chosen.files.length} test file(s)`}\n`);
   }

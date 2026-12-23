@@ -99,16 +99,32 @@ export const EQUIVALENCE_TEXT = {
     'Not equivalent within the margin you supplied: the 90% interval on the difference reaches outside ±δ. The runs may still be indistinguishable — that is a different statement.',
   asItStands:
     'The 90% interval on the difference lies inside ±δ, the margin you supplied, as the runs stand. With the cases left without checks for want of time counted the other way it reaches outside, so the runs are not called equivalent.',
+  overThePairs:
+    'The 90% interval on the difference over the pairs lies inside ±δ, the margin you supplied. Cases of either run with no counterpart in the other are in no pair, and with each counted as a pair, at either end it can come to, the interval reaches outside, so the runs are not called equivalent.',
 } as const;
 
-/** What the answer says of the margin: its interval can lie inside while the finding does not hold however an unfinished run is finished. */
+/** What the answer says of the margin: its interval can lie inside while the finding does not hold with the cases that have no counterpart counted as pairs, or however an unfinished run is finished. */
 export function equivalenceFinding(e: NonNullable<CompareRunsResult['equivalent_within']>): keyof typeof EQUIVALENCE_TEXT {
   if (e.holds) return 'holds';
-  return e.interval.lo > -e.margin && e.interval.hi < e.margin ? 'asItStands' : 'fails';
+  const inside = (d: { lo: number; hi: number }): boolean => d.lo > -e.margin && d.hi < e.margin;
+  if (!inside(e.interval)) return 'fails';
+  return e.with_no_counterpart !== undefined && !inside(e.with_no_counterpart) ? 'overThePairs' : 'asItStands';
 }
 
 export function fmtEquivalence(e: CompareRunsResult['equivalent_within']): string {
   if (!e) return '—';
   const finding = equivalenceFinding(e);
-  return `${finding === 'fails' ? 'interval reaches outside' : 'interval inside'} ±${(e.margin * 100).toFixed(1)} pts${finding === 'asItStands' ? ' as the runs stand' : ''}`;
+  const where = finding === 'asItStands' ? ' as the runs stand' : finding === 'overThePairs' ? ' over the pairs alone' : '';
+  return `${finding === 'fails' ? 'interval reaches outside' : 'interval inside'} ±${(e.margin * 100).toFixed(1)} pts${where}`;
+}
+
+/** The cases of each run that no pair holds, as a sentence; empty where there are none, or from an older server. */
+export function noCounterpart(p: NonNullable<CompareRunsResult['paired']>): string {
+  const [first, second] = [p.no_counterpart_before ?? 0, p.no_counterpart_after ?? 0];
+  if (first + second === 0) return '';
+  const cases = (n: number): string => `${n} case${n === 1 ? '' : 's'}`;
+  const are = first + second === 1 ? 'is' : 'are';
+  if (first > 0 && second > 0) return ` ${cases(first)} of the first run and ${second} of the second have no counterpart in the other, and are in no pair.`;
+  if (first > 0) return ` ${cases(first)} of the first run ${first === 1 ? 'has' : 'have'} no counterpart in the second, and ${are} in no pair.`;
+  return ` ${cases(second)} of the second run ${second === 1 ? 'has' : 'have'} no counterpart in the first, and ${are} in no pair.`;
 }

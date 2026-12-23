@@ -1074,6 +1074,8 @@ export interface CompareEquivalence {
   margin: number;
   margin_source: 'caller';
   interval: { lo: number; hi: number };
+  /** Where cases of either run have no counterpart: the interval's reach with each counted as a pair, at both ends; absent from an older server. */
+  with_no_counterpart?: { lo: number; hi: number };
   holds: boolean;
 }
 
@@ -1119,6 +1121,9 @@ export interface CompareRunsResult {
     fell: { share: number; lo: number; hi: number } | null;
     /** Of b, the pairs whose second verdict was not checked rather than failed. */
     fell_not_checked?: number;
+    /** The cases of each run with no counterpart in the other, in no pair; absent from an older server. */
+    no_counterpart_before?: number;
+    no_counterpart_after?: number;
   } | null;
   worse: boolean;
   /** True only when the second run was judged on no less than the first, however an unfinished run is finished. */

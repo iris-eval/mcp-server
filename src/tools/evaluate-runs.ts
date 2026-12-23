@@ -377,6 +377,9 @@ export function registerEvaluateRunsTool(
       // The target, unless it holds none of these traces' verdicts, each having its own where it was scored as it was stored or where another call put it. A repeat names the same, wherever this one finished some.
       const settled = state.filter((s) => !s.toScore);
       const run = targetHolds ? target : mostOf((settled.length > 0 ? settled : state).map((s) => s.latestIn ?? args.run));
+      // The traces of the source with a verdict in that run: the rest have none in it, so a comparison of the two pairs none of them (compare.ts, Pairing.noCounterpart). Said in the summary, and not as a field: tools/list is sent to every session, and a field there costs each one (tests/unit/tools/descriptions.test.ts).
+      const inRun = run === args.run ? undefined : await storage.getVerdictsWrittenInto(LOCAL_TENANT, run).then((held) => state.filter((s) => held.has(s.traceId)).length);
+      const outside = inRun === undefined ? 0 : state.length - inRun;
 
       /** The verdicts nothing is added to, and the run where the trace of each is scored whole, by this call or since; not those of a trace it could not score. */
       const unscored = new Set(failed.map((f) => f.trace_id));
@@ -431,6 +434,9 @@ export function registerEvaluateRunsTool(
           : '',
         evaluated > 0 && run !== args.run
           ? `${left > 0 ? 'Once none is left, compare' : 'Compare'} "${args.run}" against "${run}" to see what the change did — the executions are identical, so any difference is the rules, their settings or the version of Iris${final > 0 || standing.length > 0 ? ', or a check that was not made' : ''}.`
+          : '',
+        outside > 0
+          ? `"${run}" holds a verdict on ${inRun} of the ${state.length} traces of "${args.run}", which is part of that run: the other ${outside} ${outside === 1 ? 'has' : 'have'} no verdict in "${run}", so a comparison of the two pairs none of ${them(outside)}.`
           : '',
         evaluated === 0 && toFinish === 0 ? 'Nothing was re-scored, so there is nothing new to compare.' : '',
       ]
