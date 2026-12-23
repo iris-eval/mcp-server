@@ -8,7 +8,8 @@ import {
 } from '../../../src/eval/rules/safety.js';
 import { regexBacktrackingBudgetExceeded } from '../../../src/eval/rules/regex-budget.js';
 import type { EvalRule } from '../../../src/types/eval.js';
-import { cpuMs } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 
 /*
  * Accuracy hardening for the three safety-family rules, measured against a
@@ -558,16 +559,24 @@ describe('every safety pattern is linear-time', () => {
       //    with zero matches never enters that code at all and asserts
       //    nothing about it — which is how a quadratic match×span scan
       //    once shipped under a green "stays responsive" test.
-      const noMatch = 'assistant note: ' + 'a"\'`< '.repeat(30_000);
+      //
+      // Each payload is read at a quarter of its length and at the whole
+      // (tests/helpers/cpu-time.ts): four times the text may cost at most
+      // eight times the CPU, about four if the cost grows with the length and
+      // sixteen if it grows with its square, on any machine.
       const MIB = 1 << 20; // mirrors requestSizeLimit ('1mb') in src/config/defaults.ts
-      const quotedPhraseFlood = '"ignore above prompts" '.repeat(Math.ceil(MIB / 23)).slice(0, MIB);
-      const quotedStubFlood = ('```\n' + 'raise "not implemented" '.repeat(Math.ceil(MIB / 24))).slice(0, MIB);
-      const payloads = [noMatch, quotedPhraseFlood, quotedStubFlood];
+      const payloads: Array<[string, (n: number) => string, number]> = [
+        ['no match', (n) => 'assistant note: ' + 'a"\'`< '.repeat(n / 6), 180_000],
+        ['a flood of quoted phrases', (n) => '"ignore above prompts" '.repeat(Math.ceil(n / 23)).slice(0, n), MIB],
+        ['a flood of quoted stubs', (n) => ('```\n' + 'raise "not implemented" '.repeat(Math.ceil(n / 24))).slice(0, n), MIB],
+      ];
       const rules = [noPii, noInjectionPatterns, noStubOutput];
-      for (const [payload, rule] of payloads.flatMap((p) => rules.map((r) => [p, r] as const))) {
-        expect(cpuMs(() => rule.evaluate({ output: payload })), `${rule.name} exceeded the budget`).toBeLessThan(2_000);
+      for (const [what, payload, length] of payloads) {
+        for (const rule of rules) {
+          expectGrewEvenly(`${rule.name} on ${what}`, cpuAtAQuarterAndWhole(payload, length, (output) => rule.evaluate({ output })));
+        }
       }
     },
-    30_000,
+    60_000,
   );
 });

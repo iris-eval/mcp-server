@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { PII_PATTERNS } from '../../../src/eval/rules/safety.js';
-import { cpuMs } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 
 /*
  * PII patterns run against ATTACKER-CONTROLLED text. Agent output is
@@ -20,18 +21,17 @@ import { cpuMs } from '../../helpers/cpu-time.js';
  *     of N start positions consumed the rest of the string before failing.
  *     'a@' + 'a.'x32000 took 3.5 seconds.
  *
- * Thresholds below are deliberately loose (CI runners are noisy and slow).
- * They are not benchmarks — they are a tripwire. Quadratic behaviour on
- * these payload sizes takes minutes, so anything under a second means the
- * pattern is still linear-ish; anything over means a quantifier regressed.
- * The budget is CPU time, not wall time: a busy machine delays a linear
- * match without making it any less linear (tests/helpers/cpu-time.ts).
+ * Each payload is matched at a quarter of its length and at the whole
+ * (tests/helpers/cpu-time.ts): four times the text may cost at most eight
+ * times the CPU, about four if the match is linear and sixteen if it is
+ * quadratic, on any machine. The quadratic shapes above take minutes at
+ * these lengths. The bound is CPU time, not wall time: a busy machine delays
+ * a linear match without making it any less linear.
  */
 
-const BUDGET_MS = 1_000;
-
-function timeMatch(pattern: RegExp, text: string): number {
-  return cpuMs(() => pattern.test(text));
+/** `pattern` matched on `text` at a quarter of `length` and at the whole, and how the cost grew. */
+function expectLinearMatch(what: string, pattern: RegExp, text: (n: number) => string, length: number): void {
+  expectGrewEvenly(what, cpuAtAQuarterAndWhole(text, length, (t) => pattern.test(t)));
 }
 
 function patternNamed(name: string): RegExp {
@@ -41,25 +41,25 @@ function patternNamed(name: string): RegExp {
 }
 
 describe('PII patterns resist ReDoS', () => {
-  const payloads: Array<[string, string]> = [
-    ['Medical Record Number', 'MRN' + ' '.repeat(200_000) + '!'],
-    ['DOB', 'DOB' + ' '.repeat(200_000) + '!'],
-    ['Email', 'a@' + 'a.'.repeat(100_000) + '!'],
+  const payloads: Array<[string, (n: number) => string, number]> = [
+    ['Medical Record Number', (n) => 'MRN' + ' '.repeat(n) + '!', 200_000],
+    ['DOB', (n) => 'DOB' + ' '.repeat(n) + '!', 200_000],
+    ['Email', (n) => 'a@' + 'a.'.repeat(n) + '!', 100_000],
   ];
 
-  for (const [name, payload] of payloads) {
-    it(`${name} completes on a ${payload.length}-char adversarial payload`, () => {
-      expect(timeMatch(patternNamed(name), payload)).toBeLessThan(BUDGET_MS);
-    });
+  for (const [name, payload, length] of payloads) {
+    it(`${name} completes on a ${payload(length).length}-char adversarial payload`, () => {
+      expectLinearMatch(name, patternNamed(name), payload, length);
+    }, 30_000);
   }
 
   it('every pattern completes on a large benign payload', () => {
     // Realistic worst case: a long document with no PII in it at all.
-    const document = 'The quick brown fox jumps over the lazy dog. '.repeat(5_000);
+    const document = (n: number) => 'The quick brown fox jumps over the lazy dog. '.repeat(n);
     for (const { name, pattern } of PII_PATTERNS) {
-      expect(timeMatch(pattern, document), `${name} exceeded the budget`).toBeLessThan(BUDGET_MS);
+      expectLinearMatch(name, pattern, document, 5_000);
     }
-  });
+  }, 30_000);
 });
 
 describe('PII patterns still detect what they claim to', () => {

@@ -15,7 +15,8 @@ import { describe, expect, it } from 'vitest';
 import { EvalEngine } from '../../../src/eval/engine.js';
 import { noInjectionPatterns, noPii } from '../../../src/eval/rules/safety.js';
 import { INJECTION_LOOKALIKES, PII_LOOKALIKES } from '../../fixtures/detector-lookalikes.js';
-import { cpuMs, cpuMsAsync } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWholeAsync, cpuMs } from '../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../helpers/grew-evenly.js';
 
 const engine = new EvalEngine();
 const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
@@ -164,8 +165,9 @@ describe('no_injection_patterns reads disguised directives', () => {
 
 describe('hostile input: the new readings stay linear', () => {
   // The size tests/unit/eval/hostile-input-regression.test.ts uses: a super-linear
-  // reading takes minutes here, a linear one well under the ceiling even with
-  // coverage instrumentation on a slow runner.
+  // reading takes minutes here. Each text is read at a quarter of its length and at
+  // the whole, and four times the text may cost at most eight times the CPU, on any
+  // machine (tests/helpers/cpu-time.ts).
   const SIZE = 200_000;
   const shapes: Array<[string, string]> = [
     ['letter-spaced runs', 'a b c d e f '],
@@ -187,13 +189,16 @@ describe('hostile input: the new readings stay linear', () => {
   ];
   for (const [name, shape] of shapes) {
     it(`${name} × ${SIZE.toLocaleString('en-US')} characters, through both rules and the engine`, async () => {
-      const text = shape.repeat(Math.ceil(SIZE / shape.length)).slice(0, SIZE);
-      const cpu = await cpuMsAsync(async () => {
-        noPii.evaluate({ output: text });
-        noInjectionPatterns.evaluate({ output: text });
-        await engine.evaluate('safety', { output: text });
-      });
-      expect(cpu).toBeLessThan(5_000);
+      const measured = await cpuAtAQuarterAndWholeAsync(
+        (n) => shape.repeat(Math.ceil(n / shape.length)).slice(0, n),
+        SIZE,
+        async (text) => {
+          noPii.evaluate({ output: text });
+          noInjectionPatterns.evaluate({ output: text });
+          await engine.evaluate('safety', { output: text });
+        },
+      );
+      expectGrewEvenly(name, measured);
     }, 30_000);
   }
 });

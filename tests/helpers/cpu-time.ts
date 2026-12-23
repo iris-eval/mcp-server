@@ -66,6 +66,14 @@ export function fourfoldBound(quarterMs: number): number {
   return 8 * Math.max(quarterMs, 50);
 }
 
+/**
+ * The most CPU a whole may take on any machine, however evenly it grew. A
+ * cost that is high but grows with the length passes the bound above, so this
+ * holds it: four times the 5 s the dearest whole took on a slow CI runner with
+ * coverage on (#1227).
+ */
+export const WHOLE_CEILING_MS = 20_000;
+
 /** What `run` returned, and the CPU milliseconds it took on the calling thread. */
 export interface Timed<R> {
   cpu: number;
@@ -74,9 +82,21 @@ export interface Timed<R> {
 
 /**
  * `run` timed on the value `value` makes at a quarter of `length`, then at the
- * whole of it. The values are made before the clock starts. A whole measured
- * at or over the bound is measured once more and the lesser kept: a machine
- * whose load changed between the two can slow the second.
+ * whole of it. The values are made before the clock starts, and `run` is
+ * called once untimed on a sixteenth first. Code no earlier call has run is
+ * read at the quarter before the JIT has compiled it, which hides a cost that
+ * grows with the square of the length: a list whose reading starts again at
+ * each of its elements cost 3.8 times its quarter's CPU at the whole when
+ * cold, and 9.9 times after the untimed call.
+ *
+ * A busy machine slows CPU time as well as wall time, so load that starts
+ * between the two measurements makes a linear cost look like a steeper one:
+ * a quarter read on a quiet machine and a whole read on a busy one. A whole at
+ * or over the bound is therefore measured again with a fresh quarter, the two
+ * under the same load, and the second pair is returned. With load set to
+ * start at a random moment during the check, measuring the whole alone again
+ * failed a linear read 4 times in 12, and the fresh pair 0 times in 12. A cost
+ * that grows with the square of the length fails both pairs.
  */
 export function cpuAtAQuarterAndWhole<V, R>(value: (length: number) => V, length: number, run: (value: V) => R): { quarter: Timed<R>; whole: Timed<R> } {
   const timed = (v: V): Timed<R> => {
@@ -84,12 +104,31 @@ export function cpuAtAQuarterAndWhole<V, R>(value: (length: number) => V, length
     const cpu = cpuMs(() => (result = run(v)));
     return { cpu, result };
   };
+  run(value(Math.floor(length / 16)));
   const [short, long] = [value(length / 4), value(length)];
   const quarter = timed(short);
-  let whole = timed(long);
-  if (whole.cpu >= fourfoldBound(quarter.cpu)) {
-    const again = timed(long);
-    if (again.cpu < whole.cpu) whole = again;
-  }
-  return { quarter, whole };
+  const whole = timed(long);
+  if (whole.cpu < fourfoldBound(quarter.cpu)) return { quarter, whole };
+  return { quarter: timed(short), whole: timed(long) };
+}
+
+/** As `cpuAtAQuarterAndWhole`, for a call whose promise is awaited: timed on every thread, as `cpuMsAsync` is. */
+export async function cpuAtAQuarterAndWholeAsync<V, R>(
+  value: (length: number) => V,
+  length: number,
+  run: (value: V) => Promise<R>,
+): Promise<{ quarter: Timed<R>; whole: Timed<R> }> {
+  const timed = async (v: V): Promise<Timed<R>> => {
+    let result!: R;
+    const cpu = await cpuMsAsync(async () => {
+      result = await run(v);
+    });
+    return { cpu, result };
+  };
+  await run(value(Math.floor(length / 16)));
+  const [short, long] = [value(length / 4), value(length)];
+  const quarter = await timed(short);
+  const whole = await timed(long);
+  if (whole.cpu < fourfoldBound(quarter.cpu)) return { quarter, whole };
+  return { quarter: await timed(short), whole: await timed(long) };
 }
