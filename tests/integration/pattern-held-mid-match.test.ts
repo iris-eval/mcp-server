@@ -135,16 +135,17 @@ describe('a probe on a host that holds the worker up in the middle of each match
   }, 60_000);
 });
 
-describe('a probe on a host that holds the worker up, on a clock that charges each match a step it did not run', () => {
+describe('a probe on a host that holds the worker up, on a clock that charges matches a step they did not run', () => {
   /*
    * Windows reads a thread's CPU time in steps of 15 or 16 ms, and charges a
    * thread a step when the tick falls while it runs (CPU_CLOCK_STEP_MS).
    * Under 18 busy processes on 20 cores, 173 of 20,000 matches of this probe
-   * read a step they did not run, up to 3 in one probe; here every match is
-   * charged one, the most it can be.
+   * read a step they did not run, up to 3 in one probe. Here the first
+   * `charged` matches are charged one each.
    */
-  function onSteppedClock<T>(work: () => T, stepMs = 16): T {
-    __setSandboxCpuClockForTests(stepMs, 16);
+  function onSteppedClock<T>(work: () => T, charged: number, stepMs = 16): T {
+    let match = 0;
+    __setSandboxCpuClockForTests(stepMs, () => (match++ < charged ? 16 : 0));
     try {
       return held(work, HELD_MS);
     } finally {
@@ -152,32 +153,37 @@ describe('a probe on a host that holds the worker up, on a clock that charges ea
     }
   }
 
-  it('passes an honest pattern: a reading of a step says nothing of the match', () => {
-    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(honest))).toBeNull();
+  it('passes an honest pattern four of whose matches read a step, more than any probe read there', () => {
+    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(honest), 4)).toBeNull();
   }, 60_000);
 
-  it('still refuses a*a*a*a*a*b, at the 64-character match that ran past a step', () => {
-    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(superlinear))).toMatch(/superlinear backtracking \(still running after \d+ms on a 64-character input\)/);
+  it('refuses one fourteen of whose matches read a step: no more is known of it than of a pattern that runs a step each match', () => {
+    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(honest), 14)).toMatch(/superlinear backtracking/);
   }, 60_000);
 
-  it('reads a match charged a step as none run, and one that ran past a step as what it ran', () => {
-    expect(onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000))).toMatchObject({ kind: 'match', cpuMs: 0 });
+  it('still refuses a*a*a*a*a*b, at its 64-character match, after four matches that read a step', () => {
+    expect(onSteppedClock(() => regexBacktrackingBudgetExceeded(superlinear), 4)).toMatch(/superlinear backtracking \(still running after \d+ms on a 64-character input\)/);
+  }, 60_000);
+
+  it('reads a match charged a step as that step, and one that ran past a step as what it ran', () => {
+    // Not cut to the match's wall time: matches of 5 ms cut so would read 1.6 ms on average.
+    expect((onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 1) as { cpuMs: number }).cpuMs).toBeGreaterThanOrEqual(16);
     // Run first on short inputs, as the probe's earlier matches run it, so that V8 compiles it before the long one.
     const ran = onSteppedClock(() => {
       for (let i = 0; i < 2; i++) sandboxedRegexTest(superlinear, '', `${'a'.repeat(16)}\0`, 1_000);
       return sandboxedRegexTest(superlinear, '', `${'a'.repeat(64)}\0`, 1_000);
-    });
+    }, 0);
     expect(ran).toMatchObject({ kind: 'match' });
     expect((ran as { cpuMs: number }).cpuMs).toBeGreaterThan(16);
-    // On a clock read finer, the step charged is read, up to the match's wall time: the clock above did charge it.
-    const charged = onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 0) as { ranMs: number; cpuMs: number };
+    // On a clock read finer, the step charged is read, up to the match's wall time.
+    const charged = onSteppedClock(() => sandboxedRegexTest(honest, '', 'abc', 1_000), 1, 0) as { ranMs: number; cpuMs: number };
     expect(charged.cpuMs).toBeGreaterThan(0);
     expect(charged.cpuMs).toBeLessThanOrEqual(charged.ranMs);
   }, 60_000);
 });
 
 describe("this platform's CPU clock, as the sandbox's worker reads it", () => {
-  it('moves in no step of a millisecond or more that the sandbox does not read as none run', async () => {
+  it('moves in no step of a millisecond or more past the one a probe allows for', async () => {
     const steps = await new Promise<number[]>((resolve, reject) => {
       const reader = new Worker(
         `const { parentPort } = require('node:worker_threads');
