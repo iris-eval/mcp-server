@@ -94,20 +94,22 @@ function timed<T>(call: () => T): [T, number] {
 }
 
 /**
- * One line in the job's log. Gemini CLI's `mcp list` gives a server 5 seconds
- * to connect unless the server's entry sets `timeout`, and runners differ in
- * speed several times over, so each client's check prints how long its list
- * took and every runner's log shows the margin.
+ * Prints, in the job's log, how long a client's list took and how long one
+ * bare start of the server through npx takes right after it. Gemini CLI's
+ * `mcp list` waits 5 seconds for a server to connect
+ * (`MCP_LIST_DEFAULT_TIMEOUT_MSEC = 5000` in 0.74.0's
+ * packages/cli/src/commands/mcp/list.ts) unless the server's entry sets
+ * `timeout`, and runners differ in speed several times over, so every
+ * runner's log shows the margin. The list is timed as the check runs it, so
+ * it includes the client's first start of the server. The bare start runs
+ * after it, in the project with the clients' environment; its exit is
+ * printed, not asserted.
  */
-function report(line: string): void {
-  // eslint-disable-next-line no-console
-  console.log(line);
-}
-
-/** One start of the server through the clients' own `npx -y` command and environment, outside any client, timed. */
-function startThroughNpx(): string {
+function report(client: string, listMs: number): void {
   const [started, ms] = timed(() => run('npx', ['-y', `@iris-eval/mcp-server@${version()}`, '--version']));
-  return `\`npx -y @iris-eval/mcp-server@${version()} --version\` took ${ms} ms (exit ${started.status})`;
+  const exit = started.status === 0 ? '' : ` (exit ${started.status})`;
+  // eslint-disable-next-line no-console
+  console.log(`${client}: list took ${listMs} ms (first start); npx --version after it took ${ms} ms${exit}`);
 }
 
 describe('real clients connect to the server install wrote', () => {
@@ -147,7 +149,7 @@ describe('real clients connect to the server install wrote', () => {
     const add = iris(['install', 'claude-code']);
     expect(add.status, add.out).toBe(0);
     const [list, listed] = timed(() => run('claude', ['mcp', 'list']));
-    report(`Claude Code: \`claude mcp list\` took ${listed} ms`);
+    report('Claude Code', listed);
     expect(list.out).toMatch(new RegExp(`iris-eval: npx -y @iris-eval/mcp-server@${escapeRe(version())}\\s+-\\s+✔ Connected`));
     const get = run('claude', ['mcp', 'get', 'iris-eval']);
     expect(get.status, get.out).toBe(0);
@@ -169,8 +171,7 @@ describe('real clients connect to the server install wrote', () => {
       const add = iris(['install', 'gemini']);
       expect(add.status, add.out).toBe(0);
       const [list, listed] = timed(() => run('gemini', ['mcp', 'list']));
-      // The bare start runs after the list, so the list meets the server as it did before this line was added.
-      report(`Gemini CLI: \`gemini mcp list\` took ${listed} ms; ${startThroughNpx()}`);
+      report('Gemini CLI', listed);
       // On Windows install writes `cmd /c npx` for Gemini CLI (src/cli/install/clients.ts says why).
       const launch = process.platform === 'win32' ? 'cmd /c npx' : 'npx';
       expect(list.out).toMatch(new RegExp(`iris-eval: ${escapeRe(launch)} -y @iris-eval/mcp-server@${escapeRe(version())} \\(stdio\\) - Connected`));
