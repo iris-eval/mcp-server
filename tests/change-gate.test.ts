@@ -272,7 +272,7 @@ describe('the gate: which jobs a pull request runs', () => {
     }
   });
 
-  it('a pull request runs the two macOS checks on Intel, and on Apple Silicon when it changes what npm builds for each architecture', () => {
+  it('a pull request runs Real clients (macos-latest) on Intel, and on Apple Silicon when it changes what npm builds for each architecture', () => {
     // Changes that run macOS, and CI itself, which runs every job: Intel.
     for (const f of ['src/storage/driver.ts', 'src/cli/export.ts', 'tests/real-clients/real-clients.test.ts', '.github/workflows/ci.yml', 'scripts/ci/change-gate.mjs', '.gitattributes']) {
       const p = pr(['docs/x.md', f]);
@@ -290,11 +290,11 @@ describe('the gate: which jobs a pull request runs', () => {
     expect(pr(['scripts/setup.mjs'], {}, ['scripts/setup.mjs']).macosLabel).toBe(MACOS.appleSilicon);
     expect(pr([{ filename: 'docs/old-lockfile.json', previous_filename: 'package-lock.json', status: 'renamed' }]).macosLabel).toBe(MACOS.appleSilicon);
     expect(outputLines(pr(['src/storage/driver.ts']))).toContain(`macos-label=${MACOS.intel}`);
-    expect(describePlan(pr(['src/storage/driver.ts']))).toContain(`macOS runner: ${MACOS.intel}: no changed file changes what npm builds for each architecture`);
-    expect(describePlan(pr(['docs/x.md'])).filter((l) => l.startsWith('macOS runner'))).toEqual([]);
+    expect(describePlan(pr(['src/storage/driver.ts']))).toContain(`Real clients (macos-latest) runs on ${MACOS.intel}: no changed file changes what npm builds for each architecture`);
+    expect(describePlan(pr(['docs/x.md'])).filter((l) => l.startsWith('Real clients (macos-latest) runs on'))).toEqual([]);
   });
 
-  it('a pull request that changes only the real clients\' manifest or lockfile, as a Dependabot bump does, runs them on Apple Silicon', () => {
+  it('a pull request that changes the real clients\' manifest or lockfile alone, as a Dependabot bump does, runs Real clients on Apple Silicon', () => {
     for (const f of ['tests/real-clients/clients/package-lock.json', 'tests/real-clients/clients/package.json']) {
       const p = pr([f]);
       expect([p.macos, p.macosLabel, p.macosLabelWhy], f).toEqual([true, MACOS.appleSilicon, `${f}: what npm builds for each architecture`]);
@@ -414,9 +414,10 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
   });
 
-  it('the two macOS checks run on the Mac the gate names; any answer but Intel, none included, runs Apple Silicon', () => {
+  it('test (22, macOS) runs on Apple Silicon on every run, and Real clients on the Mac the gate names; any answer but Intel, none included, runs Apple Silicon', () => {
+    expect(key(job('test-macos'), 'runs-on')).toBe(MACOS.appleSilicon);
     const runner = `\${{ needs.changes.outputs.macos-label == '${MACOS.intel}' && '${MACOS.intel}' || '${MACOS.appleSilicon}' }}`;
-    for (const id of ['test-macos', 'real-clients-macos']) {
+    for (const id of ['real-clients-macos']) {
       expect(key(job(id), 'runs-on'), id).toBe(runner);
       expect(needsOf(job(id)), id).toContain('changes');
       // Each lockfile the job installs from with `npm ci` is one whose change runs it on Apple Silicon.

@@ -86,32 +86,6 @@ const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, 
 
 const version = (): string => JSON.parse(readFileSync(join(project, 'node_modules', '@iris-eval', 'mcp-server', 'package.json'), 'utf8')).version;
 
-/** A call's result and how long it took, in whole milliseconds. */
-function timed<T>(call: () => T): [T, number] {
-  const started = performance.now();
-  const result = call();
-  return [result, Math.round(performance.now() - started)];
-}
-
-/**
- * Prints, in the job's log, how long a client's list took and how long one
- * bare start of the server through npx takes right after it. Gemini CLI's
- * `mcp list` waits 5 seconds for a server to connect
- * (`MCP_LIST_DEFAULT_TIMEOUT_MSEC = 5000` in 0.74.0's
- * packages/cli/src/commands/mcp/list.ts) unless the server's entry sets
- * `timeout`, and runners differ in speed several times over, so every
- * runner's log shows the margin. The list is timed as the check runs it, so
- * it includes the client's first start of the server. The bare start runs
- * after it, in the project with the clients' environment; its exit is
- * printed, not asserted.
- */
-function report(client: string, listMs: number): void {
-  const [started, ms] = timed(() => run('npx', ['-y', `@iris-eval/mcp-server@${version()}`, '--version']));
-  const exit = started.status === 0 ? '' : ` (exit ${started.status})`;
-  // eslint-disable-next-line no-console
-  console.log(`${client}: list took ${listMs} ms (first start); npx --version after it took ${ms} ms${exit}`);
-}
-
 describe('real clients connect to the server install wrote', () => {
   it('the project holds the packed server', () => {
     expect(enabled, 'IRIS_REAL_CLIENTS=1, which the CI real-clients job sets').toBe(true);
@@ -148,8 +122,7 @@ describe('real clients connect to the server install wrote', () => {
     writeFileSync(config, JSON.stringify({ projects: Object.fromEntries([...folders].map((folder) => [folder, trust])) }));
     const add = iris(['install', 'claude-code']);
     expect(add.status, add.out).toBe(0);
-    const [list, listed] = timed(() => run('claude', ['mcp', 'list']));
-    report('Claude Code', listed);
+    const list = run('claude', ['mcp', 'list']);
     expect(list.out).toMatch(new RegExp(`iris-eval: npx -y @iris-eval/mcp-server@${escapeRe(version())}\\s+-\\s+✔ Connected`));
     const get = run('claude', ['mcp', 'get', 'iris-eval']);
     expect(get.status, get.out).toBe(0);
@@ -170,8 +143,7 @@ describe('real clients connect to the server install wrote', () => {
     try {
       const add = iris(['install', 'gemini']);
       expect(add.status, add.out).toBe(0);
-      const [list, listed] = timed(() => run('gemini', ['mcp', 'list']));
-      report('Gemini CLI', listed);
+      const list = run('gemini', ['mcp', 'list']);
       // On Windows install writes `cmd /c npx` for Gemini CLI (src/cli/install/clients.ts says why).
       const launch = process.platform === 'win32' ? 'cmd /c npx' : 'npx';
       expect(list.out).toMatch(new RegExp(`iris-eval: ${escapeRe(launch)} -y @iris-eval/mcp-server@${escapeRe(version())} \\(stdio\\) - Connected`));

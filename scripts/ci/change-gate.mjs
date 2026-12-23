@@ -11,9 +11,10 @@
  * The two required macOS checks keep their own rule, unchanged: decide() in
  * ./macos-gate.mjs answers `macos`. Every other required check runs on every
  * pull request, with no `needs:` on this job. macosRunner() below answers
- * `macos-label`, the runner the two run on: Intel on a pull request that does
- * not change what npm builds for each architecture, Apple Silicon on every
- * other run.
+ * `macos-label`, the runner Real clients (macos-latest) runs on: Intel on a
+ * pull request that does not change what npm builds for each architecture,
+ * Apple Silicon on every other run. test (22, macOS) runs on Apple Silicon
+ * on every run.
  *
  * The root suite on Windows answers `windows`: it runs where macOS runs, and
  * where a changed source file holds or takes out code Windows answers in its
@@ -63,24 +64,25 @@ export const named = (list, path) => list.some((p) => names(p, path));
 export const EVERYTHING = ['.github/workflows/ci.yml', 'scripts/ci/', 'package.json', 'package-lock.json', '.npmrc', '.nvmrc', '.gitattributes'];
 
 /**
- * The two runners the required macOS checks run on: Apple Silicon, what most
- * Macs run, and Intel, the same macOS on the other architecture, whose
- * runners GitHub hands out sooner (ci.yml, above test-macos, has the figures).
+ * The two runners Real clients (macos-latest) runs on: Apple Silicon, what
+ * most Macs run, and Intel, the same macOS on the other architecture, whose
+ * runners GitHub hands out sooner (ci.yml, above real-clients-macos, has the
+ * figures).
  */
 export const MACOS = { appleSilicon: 'macos-latest', intel: 'macos-26-intel' };
 
 /**
- * What npm builds for each architecture, for the two macOS checks: the root
+ * What npm builds for each architecture, for Real clients (macos-latest): the root
  * manifest and lockfile, npm's settings and the Node version file (the native
  * SQLite driver's prebuilt binary is one per architecture), and the real
  * clients' manifest and lockfile, which pin each client's binary per
  * architecture. The files package.json's install-time scripts name count too.
- * A pull request that changes one runs the two on Apple Silicon.
+ * A pull request that changes one runs it on Apple Silicon.
  */
 export const BUILT_PER_ARCHITECTURE = ['package.json', 'package-lock.json', '.npmrc', '.nvmrc', 'tests/real-clients/clients/package.json', 'tests/real-clients/clients/package-lock.json'];
 
 /**
- * The runner the two macOS checks run on, and why: Apple Silicon on every
+ * The runner Real clients (macos-latest) runs on, and why: Apple Silicon on every
  * event but a pull request, on a pull request whose file list it cannot read
  * whole, and on one that changes what npm builds for each architecture; Intel
  * on every other pull request. ci.yml runs Apple Silicon on any answer but
@@ -405,7 +407,7 @@ export function describe(p) {
     p.macos ? `macOS: test (22, macOS) and Real clients (macos-latest) run: ${p.macosWhy[0]}` : `macOS: the two macOS checks are skipped: ${p.macosWhy[0]}`,
     p.windows ? `Windows: test (22, windows, 1/2) and (2/2) run: ${p.windowsWhy}` : `Windows: the root suite on Windows is skipped: ${p.windowsWhy}`,
   ];
-  if (p.macos) lines.push(`macOS runner: ${p.macosLabel}: ${p.macosLabelWhy}`);
+  if (p.macos) lines.push(`Real clients (macos-latest) runs on ${p.macosLabel}: ${p.macosLabelWhy}`);
   if (p.everything) return [...lines, `every job runs, and the release rehearsal: ${p.everything}`];
   for (const [id, g] of Object.entries(GATED)) {
     const j = p.jobs[id];

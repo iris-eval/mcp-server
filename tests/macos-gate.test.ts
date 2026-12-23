@@ -305,7 +305,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
   it('test (22, macOS) is a job of its own: literal name, macOS runner, run unless the gate answered false, and when it failed', () => {
     const mac = job('test-macos');
     expect(key(mac, 'name')).toBe('test (22, macOS)');
-    expect(key(mac, 'runs-on')).toBe(RUNNER);
+    expect(key(mac, 'runs-on')).toBe(MACOS.appleSilicon);
     expect(key(mac, 'needs')).toBe('[changes]');
     expect(key(mac, 'if')).toBe(FAIL_CLOSED);
     expect(key(mac, 'strategy')).toBeNull();
