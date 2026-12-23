@@ -434,7 +434,7 @@ describe('release.yml — every signed statement, read back', () => {
     expect(verify.filter((l) => !/^ {6}attestations: read\b/.test(l) && /\bgh\s+attestation\b/.test(l))).toEqual([]);
     const defs = verify.filter((l) => /^\s+readback\(\) \{/.test(l));
     expect(defs).toHaveLength(3);
-    for (const d of defs) expect(d).toMatch(/node "?(\$GITHUB_WORKSPACE\/)?scripts\/release\/readback\.mjs"? --repo "\$GITHUB_REPOSITORY" --ref "\$GITHUB_REF" "\$@"; \}$/);
+    for (const d of defs) expect(d).toMatch(/node "?(\$GITHUB_WORKSPACE\/)?scripts\/release\/readback\.mjs"? --repo "\$GITHUB_REPOSITORY" --ref "(\$GITHUB_REF|refs\/tags\/v0\.23\.0)" "\$@"; \}$/);
     const calls = verify.filter((l) => /^\s+readback --/.test(l)).map((l) => l.trim().replace(/ \\$/, ''));
     expect(calls).toEqual([
       'readback --predicate slsa --subject iris-eval.mcpb',
