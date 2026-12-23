@@ -955,8 +955,9 @@ export class EvalEngine {
      */
     const time = schemaTimeForEvaluation(call.requestSchemaTime);
     const regexBudget = { breaches: 0, undone: 0 };
-    // The steps, and their outputs' and arguments' texts, read once for every rule of this evaluation (steps.ts, StepReads).
-    const read: EvalContext = { ...call, regexBudget, schemaTime: time, steps: toSteps(call), stepReads: newStepReads() };
+    // The steps, their outputs' and arguments' texts, and the order of the record's TOOL spans, read once for every rule of this evaluation (steps.ts, StepReads).
+    const stepReads = newStepReads();
+    const read: EvalContext = { ...call, regexBudget, schemaTime: time, steps: toSteps({ toolCalls: call.toolCalls, spans: call.spans, stepReads }), stepReads };
     // What the call carried, worked out once for the evaluation from the list just made: every rule's row and the coverage read it (stamp.ts).
     const present = inputsPresent(read);
     /*

@@ -29,7 +29,7 @@
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import type { ToolDescriptor } from '../../types/trace.js';
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
-import { stepScopeNote, stepsOf } from '../steps.js';
+import { searchPastTheRead, stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
 import { contentTerms } from '../terms.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory } from './trajectory.js';
@@ -78,6 +78,7 @@ export const toolChoice: EvalRule = {
   question: 'relevant',
   classes: ['wrong_tool'],
   // 2: a call named mcp__<server>__<tool> counts as a call to its tool's entry (catalogue.ts, catalogueMatch).
+  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a fire stands where no call among the rest reaches a tool the calls read did not that fits the ask, and is not judged where one does (#1013).
   version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
@@ -156,11 +157,37 @@ export const toolChoice: EvalRule = {
      * says why; a fire is not, because the call that fits may be among the
      * rest.
      */
+    let searched = '';
     if (fired) {
-      const partial = notJudgedPastTheRead('tool_choice', context, `a call to ${best!.tool.name}, or to another tool that fits the ask,`);
-      if (partial) return partial;
+      const run = stepStatsOf(context);
+      if (run.kept < run.available) {
+        /*
+         * So the rest is searched for a call that could change it: one to an
+         * entry the calls read did not reach that fits some of the ask, or
+         * to the uncalled tool with the highest fit. A call to any other entry
+         * leaves both fits as they are. None in the run: the fire is the run's, as it was in
+         * 0.24.0. One found may or may not close the gap, which the fits of
+         * every tool called would say, so the rule is not judged.
+         */
+        const termsOf = new Map<string, Set<string>>();
+        let at = 0;
+        for (const tool of catalogue.values()) {
+          termsOf.set(tool.name, entryTerms[at]);
+          at += 1;
+        }
+        const seen = new Set<string>();
+        const end = searchPastTheRead(context, (call) => {
+          if (seen.has(call.name)) return false;
+          seen.add(call.name);
+          const entry = catalogueMatch(catalogue, call.name)?.tool.name;
+          if (entry === undefined || calledEntries.has(entry)) return false;
+          return entry === best!.tool.name || fitOf(actionable, termsOf.get(entry)!) > 0;
+        });
+        if (end !== 'ended') return notJudgedPastTheRead('tool_choice', context, `a call to ${best!.tool.name}, or to another tool that fits the ask,`)!;
+        searched = readInPartNote(context, `the rest were searched for a call to ${best!.tool.name}, or to another tool that fits the ask, and none was found`);
+      }
     }
-    const scope = readInPartNote(context, 'a call among the rest adds to the tools called and takes none away') || stepScopeNote(context);
+    const scope = searched || readInPartNote(context, 'a call among the rest adds to the tools called and takes none away') || stepScopeNote(context);
     // A call an engine built in code was handed with no name is in the list as nothing, as it always was.
     const calledList = calledAs.join(calledAs.some((c) => typeof c === 'string' && c.includes(', ')) ? '; ' : ', ');
     const evidence: Evidence[] = [

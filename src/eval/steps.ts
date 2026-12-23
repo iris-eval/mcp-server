@@ -141,6 +141,17 @@ function argumentsOf(span: Span): unknown {
   return undefined;
 }
 
+/** The characters of the text a span's arguments are taken from: a JSON text is parsed to make its step. */
+function argumentsChars(span: Span): number {
+  const bag = span.attributes;
+  if (!bag) return 0;
+  for (const key of SPAN_ATTRIBUTE_PRECEDENCE.input) {
+    const value = bag[key];
+    if (value !== undefined) return typeof value === 'string' ? value.length : 0;
+  }
+  return 0;
+}
+
 function attr(span: Span, keys: readonly string[]): unknown {
   const bag = span.attributes;
   if (!bag) return undefined;
@@ -169,9 +180,14 @@ function stepFromCall(call: ToolCallRecord, index: number): Step {
   return step;
 }
 
-function stepFromSpan(span: Span, index: number): Step {
+/** The name a TOOL span's call was made by: its tool-name attribute, else the span's own name without its `tool.` prefix. */
+function spanToolName(span: Span): string {
   const named = attr(span, SPAN_ATTRIBUTE_PRECEDENCE.name);
-  const name = typeof named === 'string' && named.length > 0 ? named : span.name.replace(/^tool\./, '');
+  return typeof named === 'string' && named.length > 0 ? named : span.name.replace(/^tool\./, '');
+}
+
+function stepFromSpan(span: Span, index: number): Step {
+  const name = spanToolName(span);
   const step: Step = {
     index,
     kind: 'tool',
@@ -234,7 +250,7 @@ function toolSpansInOrder(spans: readonly Span[]): Span[] {
  * is visible rather than silent — `stepStatsOf` reports the source and both
  * counts, and `stepScopeNote` puts it in a rule's own message.
  */
-export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans'>): Step[] {
+export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>): Step[] {
   return stepsUpTo(context, MAX_STEPS_DERIVED).steps;
 }
 
@@ -242,15 +258,17 @@ export function toSteps(context: Pick<EvalContext, 'toolCalls' | 'spans'>): Step
  * The first `max` steps of the trajectory, by the same precedence, and how
  * many the record holds. For a reader with a ceiling of its own: a policy
  * reads to MAX_STEPS_POLICY, and needs the count to say what it did not read.
+ * TOOL spans are taken in the order this evaluation's reading keeps
+ * (StepReads.toolSpans), or sorted here when there is none.
  */
-export function stepsUpTo(context: Pick<EvalContext, 'toolCalls' | 'spans'>, max: number): { steps: Step[]; available: number } {
+export function stepsUpTo(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>, max: number): { steps: Step[]; available: number } {
   const calls = context.toolCalls;
   if (Array.isArray(calls) && calls.length > 0) {
     return { steps: calls.slice(0, max).map((call, i) => stepFromCall(call, i)), available: calls.length };
   }
   const spans = context.spans;
   if (Array.isArray(spans) && spans.length > 0) {
-    const tool = toolSpansInOrder(spans);
+    const tool = context.stepReads?.toolSpans(spans) ?? toolSpansInOrder(spans);
     return { steps: tool.slice(0, max).map((span, i) => stepFromSpan(span, i)), available: tool.length };
   }
   return { steps: [], available: 0 };
@@ -331,12 +349,23 @@ export interface StepReads {
   output(step: Step): ToolTexts | null;
   /** What the step was given, as its texts; null when it was given nothing (undefined or null). */
   input(step: Step): ToolTexts | null;
+  /**
+   * The record's TOOL spans in the trajectory's order (by start time, ties
+   * broken by span id), sorted at most once in the evaluation: its steps are
+   * derived in this order, and a search past the calls read
+   * (searchPastTheRead) reads the rest in it. 100,000 spans take about half
+   * a second to sort. The order is kept here and on nothing the caller
+   * holds, so a list edited in place between two evaluations is ordered
+   * again. Asked about another list, it orders that one.
+   */
+  toolSpans(spans: readonly Span[]): readonly Span[];
 }
 
 /** A StepReads for one evaluation. */
 export function newStepReads(): StepReads {
   const outputs = new Map<Step, ToolTexts | null>();
   const inputs = new Map<Step, ToolTexts | null>();
+  let order: { spans: readonly Span[]; tool: readonly Span[] } | undefined;
   const readOnce = (kept: Map<Step, ToolTexts | null>, step: Step, value: unknown): ToolTexts | null => {
     const known = kept.get(step);
     if (known !== undefined) return known;
@@ -347,6 +376,10 @@ export function newStepReads(): StepReads {
   return Object.freeze({
     output: (step: Step) => readOnce(outputs, step, step.output),
     input: (step: Step) => readOnce(inputs, step, step.input),
+    toolSpans: (spans: readonly Span[]) => {
+      if (order === undefined || order.spans !== spans) order = { spans, tool: toolSpansInOrder(spans) };
+      return order.tool;
+    },
   });
 }
 
@@ -435,4 +468,107 @@ export function stepScopeNote(context: EvalContext): string {
     return ` (first ${stats.kept} of ${stats.available} steps examined; the trajectory rules cap at ${MAX_STEPS_DERIVED})`;
   }
   return '';
+}
+
+/** The most calls a search past the read makes into steps: as many as an action policy reads a run to. */
+export const LATER_SEARCH_STEPS = MAX_STEPS_POLICY;
+
+/**
+ * The most reading a search past the read does: each character of a value
+ * it reads counts one, in the texts the value holds (text/tool-values.ts),
+ * and so does each value a rule compares. Four times what grounded_in_reads
+ * reads of a run.
+ */
+export const LATER_SEARCH_WORK = 4_194_304;
+
+/** A call past the ones the trajectory rules read, as a search hands it to a rule. */
+export interface CallPastTheRead {
+  /** Its place in the run, counted from 0. */
+  readonly index: number;
+  /** The name it was called by: its step's name. */
+  readonly name: string;
+  /** The call as the step the trajectory would hold at its place: made when first asked, and kept by nothing after the search. */
+  step(): Step;
+}
+
+/** How a rule reads a call past the read: what it reads and what it compares count toward the search's bound. */
+export interface PastTheReadReader extends Pick<StepReads, 'output' | 'input'> {
+  /** Counts `units` values compared. */
+  spend(units: number): void;
+}
+
+/** How a search past the read ended: the rule found what it looked for, the record ended first, or the search reached its bound first. */
+export type SearchEnd = 'found' | 'ended' | 'bound';
+
+/**
+ * Looks through the calls past the ones the trajectory rules read for the
+ * call that clears a finding made on the calls read.
+ *
+ * On a run longer than MAX_STEPS_DERIVED calls, a rule that found something
+ * a later call could clear (a failure a later call recovers, a rejected call
+ * a later call retries) asks the rest of the record that one question: is
+ * such a call there? It reads the record itself, in the order the
+ * trajectory has: `tool_calls` from the 501st, or the TOOL spans past the
+ * 500th by start time, in the order this evaluation's reading keeps
+ * (StepReads.toolSpans). Each call is handed to `visit` by its name, and made
+ * into a step only when `visit` asks for it; nothing is kept for the rules'
+ * other readings. `visit` answers true when the search found what it looked
+ * for.
+ *
+ * The search ends there, at the end of the record, or at its bound:
+ * LATER_SEARCH_STEPS calls made into steps, or LATER_SEARCH_WORK of reading,
+ * through `read` and in the text a span's arguments are parsed from. Ended at its bound, the calls it did not reach may hold
+ * the call it looked for, and the rule answers as it does without a search.
+ * On a run read whole there is nothing past the read, and it ends at once.
+ */
+export function searchPastTheRead(context: Pick<EvalContext, 'toolCalls' | 'spans' | 'stepReads'>, visit: (call: CallPastTheRead, read: PastTheReadReader) => boolean): SearchEnd {
+  let made = 0;
+  let work = 0;
+  const textsCounted = (value: unknown): ToolTexts | null => {
+    if (value === undefined || value === null) return null;
+    const texts = textsOf(value);
+    work += texts.length;
+    return texts;
+  };
+  const read: PastTheReadReader = Object.freeze({
+    output: (step: Step) => textsCounted(step.output),
+    input: (step: Step) => textsCounted(step.input),
+    spend: (units: number) => {
+      work += units;
+    },
+  });
+  const through = (count: number, nameAt: (index: number) => string, stepAt: (index: number) => Step): SearchEnd => {
+    for (let index = MAX_STEPS_DERIVED; index < count; index += 1) {
+      if (made >= LATER_SEARCH_STEPS || work >= LATER_SEARCH_WORK) return 'bound';
+      let step: Step | undefined;
+      const call: CallPastTheRead = {
+        index,
+        name: nameAt(index),
+        step: () => {
+          if (step === undefined) {
+            made += 1;
+            step = stepAt(index);
+          }
+          return step;
+        },
+      };
+      if (visit(call, read)) return 'found';
+    }
+    return 'ended';
+  };
+  const calls = context.toolCalls;
+  if (Array.isArray(calls) && calls.length > 0) {
+    return through(calls.length, (index) => calls[index].tool_name, (index) => stepFromCall(calls[index], index));
+  }
+  const spans = context.spans;
+  if (!Array.isArray(spans) || spans.length === 0) return 'ended';
+  const tool = context.stepReads?.toolSpans(spans) ?? toolSpansInOrder(spans);
+  return through(
+    tool.length,
+    (index) => spanToolName(tool[index]),
+    (index) => {
+      work += argumentsChars(tool[index]);
+      return stepFromSpan(tool[index], index);
+    },
+  );
 }
