@@ -26,7 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, RELEASE, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
+import { BUILT_PER_ARCHITECTURE, describe as describePlan, GATED, known, MACOS, macosRunner, named, OUTPUTS, outputLines, plan, RELEASE, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
 import { decide, FILE_LIST_CAP } from '../scripts/ci/macos-gate.mjs';
 
 const root = resolve(__dirname, '..');
@@ -234,7 +234,7 @@ describe('the gate: which jobs a pull request runs', () => {
       expect(running(p), String(event)).toEqual(ALL_JOBS);
       expect(p.macos).toBe(true);
       expect(p.windows).toBe(true);
-      expect(outputLines(p).filter((l) => !/=true$/.test(l)), String(event)).toEqual([]);
+      expect(outputLines(p).filter((l) => !/=true$/.test(l)), String(event)).toEqual([`macos-label=${MACOS.appleSilicon}`]);
     }
   });
 
@@ -272,16 +272,58 @@ describe('the gate: which jobs a pull request runs', () => {
     }
   });
 
+  it('a pull request runs the two macOS checks on Intel, and on Apple Silicon when it changes what npm builds for each architecture', () => {
+    // Changes that run macOS, and CI itself, which runs every job: Intel.
+    for (const f of ['src/storage/driver.ts', 'src/cli/export.ts', 'tests/real-clients/real-clients.test.ts', '.github/workflows/ci.yml', 'scripts/ci/change-gate.mjs', '.gitattributes']) {
+      const p = pr(['docs/x.md', f]);
+      expect([p.macosLabel, p.macosLabelWhy], f).toEqual([MACOS.intel, 'no changed file changes what npm builds for each architecture']);
+    }
+    expect(pr(['src/storage/driver.ts']).macos).toBe(true);
+    // What npm builds for each architecture: Apple Silicon, with the file named. A path under tests/ is one the
+    // repository holds, so a misspelt one cannot go unmatched; a root file (.npmrc) counts when it is added.
+    for (const f of BUILT_PER_ARCHITECTURE) {
+      if (f.startsWith('tests/')) expect(isFile(f), `${f} exists`).toBe(true);
+      const p = pr(['docs/x.md', f]);
+      expect(p.macos, f).toBe(true);
+      expect([p.macosLabel, p.macosLabelWhy], f).toEqual([MACOS.appleSilicon, `${f}: what npm builds for each architecture`]);
+    }
+    expect(pr(['scripts/setup.mjs'], {}, ['scripts/setup.mjs']).macosLabel).toBe(MACOS.appleSilicon);
+    expect(pr([{ filename: 'docs/old-lockfile.json', previous_filename: 'package-lock.json', status: 'renamed' }]).macosLabel).toBe(MACOS.appleSilicon);
+    expect(outputLines(pr(['src/storage/driver.ts']))).toContain(`macos-label=${MACOS.intel}`);
+    expect(describePlan(pr(['src/storage/driver.ts']))).toContain(`macOS runner: ${MACOS.intel}: no changed file changes what npm builds for each architecture`);
+    expect(describePlan(pr(['docs/x.md'])).filter((l) => l.startsWith('macOS runner'))).toEqual([]);
+  });
+
+  it('every event but a pull request, and a pull request whose list it cannot read whole, runs them on Apple Silicon', () => {
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'merge_group', '', undefined]) {
+      expect(plan({ event, files: [changed('docs/x.md')] }).macosLabel, String(event)).toBe(MACOS.appleSilicon);
+    }
+    expect(macosRunner({ event: 'push' })).toEqual({ label: MACOS.appleSilicon, why: 'a push tests Apple Silicon' });
+    expect(macosRunner({ event: 'schedule' })).toEqual({ label: MACOS.appleSilicon, why: 'a schedule tests Apple Silicon' });
+    const docs = (n: number) => Array.from({ length: n }, (_, i) => changed(`docs/${i}.md`));
+    const unread: [string, Plan][] = [
+      ['error', plan({ event: 'pull_request', error: 'gh api exited 1: HTTP 502' })],
+      ['empty', plan({ event: 'pull_request', files: [] })],
+      ['missing', plan({ event: 'pull_request', files: undefined })],
+      ['cap', plan({ event: 'pull_request', files: docs(FILE_LIST_CAP), textAt: () => null, installFiles: [] })],
+      ['nameless', plan({ event: 'pull_request', files: [{ filename: '' }], installFiles: [] })],
+      ['package.json', plan({ event: 'pull_request', files: [changed('docs/x.md')], installFiles: null })],
+    ];
+    for (const [what, p] of unread) expect(p.macosLabel, what).toBe(MACOS.appleSilicon);
+    expect(plan({ event: 'pull_request', files: docs(FILE_LIST_CAP - 1), textAt: () => null, installFiles: [] }).macosLabel).toBe(MACOS.intel);
+  });
+
   it('writes every job, and a leg list only where it narrows one, never an empty list', () => {
     for (const files of [['docs/x.md'], ['src/tools/get-traces.ts'], ['src/storage/driver.ts'], ['tests/unit/eval/a.test.ts'], ['.github/workflows/ci.yml']]) {
       const lines = outputLines(pr(files));
       const keys = lines.map((l) => l.slice(0, l.indexOf('=')));
       expect(keys.every((k) => [...OUTPUTS, 'release'].includes(k)), files[0]).toBe(true);
-      for (const id of ['macos', 'windows', ...ALL_JOBS, 'release']) expect(keys, `${files[0]} ${id}`).toContain(id);
+      for (const id of ['macos', 'macos-label', 'windows', ...ALL_JOBS, 'release']) expect(keys, `${files[0]} ${id}`).toContain(id);
       for (const l of lines) {
         const value = l.slice(l.indexOf('=') + 1);
         expect(value, l).not.toBe('');
-        if (value.startsWith('[')) expect((JSON.parse(value) as unknown[]).length, l).toBeGreaterThan(0);
+        if (l.startsWith('macos-label=')) expect(Object.values(MACOS), l).toContain(value);
+        else if (value.startsWith('[')) expect((JSON.parse(value) as unknown[]).length, l).toBeGreaterThan(0);
         else expect(['true', 'false'], l).toContain(value);
       }
     }
@@ -363,6 +405,23 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     expect(lines.join('\n')).toMatch(/\n {4}permissions:\n {6}contents: read\n {6}pull-requests: read\b/);
     expect(lines.join('\n')).toMatch(/^ {8}run: node scripts\/ci\/change-gate\.mjs$/m);
     expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
+  });
+
+  it('the two macOS checks run on the Mac the gate names; any answer but Intel, none included, runs Apple Silicon', () => {
+    const runner = `\${{ needs.changes.outputs.macos-label == '${MACOS.intel}' && '${MACOS.intel}' || '${MACOS.appleSilicon}' }}`;
+    for (const id of ['test-macos', 'real-clients-macos']) {
+      expect(key(job(id), 'runs-on'), id).toBe(runner);
+      expect(needsOf(job(id)), id).toContain('changes');
+      // Each lockfile the job installs from with `npm ci` is one whose change runs it on Apple Silicon.
+      const installs = own(job(id))
+        .join('\n')
+        .split(/\n(?= {6}- )/)
+        .map((step) => step.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'))
+        .filter((step) => /\bnpm ci\b/.test(step))
+        .map((step) => /^\s+cd (\S+)\s*$/m.exec(step)?.[1] ?? '.');
+      expect(installs.length, id).toBeGreaterThan(0);
+      for (const dir of installs) expect(named(BUILT_PER_ARCHITECTURE, dir === '.' ? 'package-lock.json' : `${dir}/package-lock.json`), `${id}: npm ci in ${dir}`).toBe(true);
+    }
   });
 
   it("every gated job waits for it and runs unless its answer is `false`, and a job it also needs must have succeeded", () => {

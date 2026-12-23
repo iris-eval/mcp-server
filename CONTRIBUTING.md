@@ -114,6 +114,8 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
 
   On any other PR (docs, the website, the dashboard's UI, a rule or a test with none of that code in it) the two report as skipped, which GitHub counts as passed, and they run on `main` once the PR merges. The list is [`scripts/ci/macos-gate.mjs`](scripts/ci/macos-gate.mjs); if the job that reads it (`Which jobs this change runs`) fails, both run. The macOS cells that block no merge, and the WebKit end-to-end run, run once a day on `main`'s head.
 
+  **Which Mac they run on.** On `main`, in the daily run and in a run by hand, the two run on Apple Silicon (`macos-latest`), what most Macs run. A PR runs them on Intel (`macos-26-intel`, the same macOS), whose runners GitHub hands out sooner, unless it changes what npm builds for each architecture: the root `package.json` or `package-lock.json`, `.npmrc`, `.nvmrc`, a file the root `package.json` runs at install time, or `tests/real-clients/clients/package.json` or its `package-lock.json`. Such a PR runs them on Apple Silicon. `Real clients (macos-latest)` keeps that name on either Mac. The rule is `macosRunner()` in [`scripts/ci/change-gate.mjs`](scripts/ci/change-gate.mjs); if that job fails, both run on Apple Silicon.
+
   **The root suite on Windows**, `test (22, windows, 1/2)` and `test (22, windows, 2/2)`, runs on every push to `main` and blocks no merge. A PR runs it wherever it runs the two macOS checks, and also when it changes this:
 
   | What Windows can break | The change |
