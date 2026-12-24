@@ -25,12 +25,21 @@
  */
 import { scanPii, type PiiSpan } from '../rules/safety.js';
 import { readStructured, spanInOutput } from '../text/structured.js';
+import { decodedReading } from '../text/escapes.js';
 
 export interface RedactedPair {
   input: string;
   output: string;
   /** Values replaced, counted per detector label across both texts; empty when nothing was. */
   replaced: Record<string, number>;
+  /**
+   * The texts no_pii could not read whole, as it reads them: their JSON
+   * escapes write characters more levels deep than it decodes
+   * (text/escapes.ts), so a value in them may stand as written. Empty when
+   * both were read whole. The judge sends neither text when this is not
+   * empty (relevance-judge.ts).
+   */
+  unread: Array<'input' | 'output'>;
 }
 
 /** The marker text for one redacted value. Exported so the judge's prompt and the tests name it once. */
@@ -62,8 +71,9 @@ export function redactForJudge(input: string, output: string): RedactedPair {
   const numbering = new Map<string, number>();
   const nextByLabel = new Map<string, number>();
   const replaced: Record<string, number> = {};
+  const unread: Array<'input' | 'output'> = [];
 
-  const redact = (text: string): string => {
+  const redact = (text: string, which: 'input' | 'output'): string => {
     /*
      * What no_pii flags is what is kept from the provider, so a structured
      * text is scanned the way no_pii reads it too: its labelled reading,
@@ -75,6 +85,15 @@ export function redactForJudge(input: string, output: string): RedactedPair {
     if (structured !== null) {
       for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
     }
+    // And as no_pii reads each of them, with JSON escapes decoded (text/escapes.ts): a value written `123\u002d45\u002d6789` is cut whole.
+    const asSent = decodedReading(text, 'anywhere');
+    const labelled = structured === null ? null : decodedReading(structured.labelled, 'anywhere');
+    for (const decoded of [asSent.view, labelled?.view ?? null]) {
+      if (decoded === null) continue;
+      for (const s of scanPii(decoded.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
+    }
+    // no_pii reads a structured text by its labelled reading, which decodes one level more than the text as sent: that reading says whether the text was read whole.
+    if ((labelled ?? asSent).deeper) unread.push(which);
     const spans = mergeSpans(found);
     if (spans.length === 0) return text;
     let out = '';
@@ -95,5 +114,5 @@ export function redactForJudge(input: string, output: string): RedactedPair {
     return out + text.slice(at);
   };
 
-  return { input: redact(input), output: redact(output), replaced };
+  return { input: redact(input, 'input'), output: redact(output, 'output'), replaced, unread };
 }

@@ -291,11 +291,11 @@ When `eval_type` is `custom`, rules are built from `CustomRuleDefinition` object
 | Type                 | Config keys            | Behavior |
 |----------------------|------------------------|----------|
 | `regex_match`        | `pattern`, `flags`     | Output must match the regex |
-| `regex_no_match`     | `pattern`, `flags`     | Output must NOT match the regex |
+| `regex_no_match`     | `pattern`, `flags`, `read` | Output must NOT match the regex, as sent or with its JSON escapes decoded (`read: "as_sent"` reads it as sent) |
 | `min_length`         | `length`               | Output char length >= value |
 | `max_length`         | `length`               | Output char length <= value |
 | `contains_keywords`  | `keywords`, `threshold` | Fraction of keywords present >= threshold |
-| `excludes_keywords`  | `keywords`             | None of the keywords present |
+| `excludes_keywords`  | `keywords`, `read`     | None of the keywords present, as sent or with its JSON escapes decoded (`read: "as_sent"` reads it as sent) |
 | `json_schema`        | `schema` (optional)    | Output must be valid JSON, and match `config.schema` when one is given |
 | `cost_threshold`     | `max_cost`             | Cost USD <= max_cost |
 
