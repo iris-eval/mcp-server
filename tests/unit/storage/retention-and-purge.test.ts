@@ -460,7 +460,7 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
    * waited for it, or ended, and the index is counted then: the order is
    * read off the file, at any speed.
    */
-  it('a start without FTS5 issues the erasure’s first step only after the checkpoint thread reports it has started', async () => {
+  it('a start without FTS5 makes no step of the erasure until the checkpoint thread reports it has started', async () => {
     await fileThatKeptAnIndex();
     const whole = indexRows();
     expect(whole).toBeGreaterThan(0);

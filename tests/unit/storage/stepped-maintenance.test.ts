@@ -451,9 +451,8 @@ describe('an index retired at the start is erased in steps (#695)', () => {
   /**
    * A file whose index lost its triggers and kept its words, with one trace
    * deleted meanwhile: its words are then in the old index's pages alone,
-   * which the rebuild must erase. A start without FTS5 left a file so until
-   * the release that erases a forfeited index; here the triggers are
-   * dropped by hand, as that start did.
+   * which the rebuild must erase. The triggers are dropped here by hand
+   * (forfeitIndex), with no erasure after it.
    */
   async function retiredFile(word: string): Promise<string> {
     const path = tempDb();
