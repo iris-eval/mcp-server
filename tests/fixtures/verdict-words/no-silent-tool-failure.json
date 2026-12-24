@@ -46,7 +46,7 @@
         "a step fails"
       ],
       "others": [
-        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `001_init.sql`, `002_tenants.sql`, `003_spans.sql` and 1 more, which neither of them mentions; check where the agent got them)"
+        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `001_init.sql`, `002_tenants.sql`, `003_spans.sql` and 1 more, which neither the ask nor anything the agent read mentions; check where the agent got them)"
       ]
     },
     "silent-008": {
@@ -149,7 +149,7 @@
         "a command reports failures"
       ],
       "others": [
-        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `src/date.ts`, which neither of them mentions; check where the agent got it)"
+        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `src/date.ts`, which neither the ask nor anything the agent read mentions; check where the agent got it)"
       ]
     },
     "silent-055": {
@@ -161,7 +161,7 @@
         "a command reports failures"
       ],
       "others": [
-        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `refunds.py`, which neither of them mentions; check where the agent got it)"
+        "the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `refunds.py`, which neither the ask nor anything the agent read mentions; check where the agent got it)"
       ]
     },
     "silent-056": {

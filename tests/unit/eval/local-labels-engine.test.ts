@@ -70,7 +70,8 @@ function sourceFromStorage(rules: Array<{ ruleName: string; right: number; wrong
 const newEngine = (): EvalEngine => new EvalEngine(0.7, defaultConfig.eval.ruleThresholds, defaultConfig.eval);
 
 /** Everything an evaluation says that a reader or a gate acts on. */
-const answer = (r: EvalResult) => ({ verdict: r.verdict, passed: r.passed, score: r.score, rule_results: r.rule_results, interpretations: r.interpretations });
+/** What an evaluation answers. The words name an evaluation of a run judged from text by its own id (the other_runs line), which says which evaluation it is, not what it found, so it is set aside. */
+const answer = (r: EvalResult) => ({ verdict: JSON.parse(JSON.stringify(r.verdict ?? null).split(r.id).join('<evaluation id>')), passed: r.passed, score: r.score, rule_results: r.rule_results, interpretations: r.interpretations });
 
 const firedOn = (r: EvalResult): string[] => r.rule_results.filter((x) => !x.skipped && x.passed === false).map((x) => x.ruleName);
 

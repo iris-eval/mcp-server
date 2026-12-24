@@ -477,7 +477,7 @@ function inClause(text: string): string {
  * and what that is in the words of the class it found (FAILURE_CLASSES).
  * Each span grounded_in_reads labels `ungrounded <kind>` is a location the
  * reply cites that neither the ask nor anything the agent read mentions
- * (its own definition, which its plain words say), and is said so. A rule
+ * (its own definition, in its own word), and is said so. A rule
  * whose fire points at no span of the output is named with the class it
  * found, and one that found no class by its words and id alone. `onTrace`:
  * the evaluation is a stored trace's verdict, whose page answers the check.
@@ -501,8 +501,7 @@ function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace
   const byName = (clause: string | null): string => (words !== undefined ? `${words} (${o.rule}${clause !== null ? `: ${clause}` : ''})` : clause !== null ? `${o.rule} (${clause})` : o.rule);
   const inTrace = (c: string): string => (onTrace && IN_THE_TRACE.has(c) ? " in this run's trace" : '');
   if (o.rule === 'grounded_in_reads' && named.length > 0) {
-    const where = words !== undefined ? 'which neither of them mentions' : 'which neither the ask nor anything the agent read mentions';
-    return byName(`the reply cites ${found}, ${where}; check where the agent got ${it}${inTrace('ungrounded')}`);
+    return byName(`the reply cites ${found}, which neither the ask nor anything the agent read mentions; check where the agent got ${it}${inTrace('ungrounded')}`);
   }
   if (classes.length === 0) return byName(null);
   const what = andList(classes.map((c) => inClause(CLASS_TEXT.get(c)!)));
@@ -635,10 +634,20 @@ export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' 
   return silentWords(speaker, output, othersOf(rows, [layer, ...(verdict.also ?? [])]), rows, options, typeof result.id === 'string' ? result.id : undefined);
 }
 
-/** What each result's words were made with (withNextSteps), so a response that names another trace can have them made again from the same run. */
-const MADE = new WeakMap<EvalResult, WordsOptions>();
+/**
+ * What each verdict's words were made with (withNextSteps), so a response
+ * that names another trace has them made again from the same run. Kept by
+ * the verdict object, which a shallow copy of the result shares.
+ */
+const MADE = new WeakMap<Verdict, WordsOptions>();
 
 const idOf = (id: string | null | undefined): string | undefined => (typeof id === 'string' && id !== '' ? id : undefined);
+
+/** Whether storage.redact cut the critical spans from this output: each cut's marker stands where storage writes it (storedPositions). */
+function textWasCut(result: Pick<EvalResult, 'rule_results' | 'output_text'>): boolean {
+  const cuts = cutSpansOf(result.rule_results);
+  return cuts.length > 0 && typeof result.output_text === 'string' && storedPositions(result.output_text, cuts) !== null;
+}
 
 /**
  * The verdict as a response carries it, its words made for the trace the
@@ -648,24 +657,21 @@ const idOf = (id: string | null | undefined): string | undefined => (typeof id =
  * (eval/response.ts) asks here, and the words are made again from the same
  * run (the steps the engine read the tools' reasons from). A stored row's
  * words were made with its own trace (SqliteAdapter) and come back as they
- * are. A result whose words this module did not make (a copy of one) keeps
- * its summary, and its other_runs line is written for the trace named.
+ * are. The words are made whole each time, not edited: a verdict that carries words
+ * this module has no record of (one read back from JSON) has them made
+ * again from what the result holds, and a verdict with none gets none.
  */
 export function verdictForResponse(result: EvalResult, at: { traceId?: string | null; besideTraceId?: string | null }): Verdict | undefined {
   const verdict = result.verdict;
   if (verdict === undefined) return undefined;
   const traceId = idOf(at.traceId);
   const besideTraceId = traceId === undefined ? idOf(at.besideTraceId) : undefined;
-  const made = MADE.get(result);
-  if (made !== undefined) {
-    if (idOf(made.traceId) === traceId && idOf(made.besideTraceId) === besideTraceId) return verdict;
-    const { summary: _summary, next: _next, ...composed } = verdict;
-    const words = wordsOf(result, composed, { ...made, traceId, besideTraceId });
-    return words === null ? composed : { summary: words.summary, next: words.next, ...composed };
-  }
-  if (verdict.next === undefined) return verdict;
-  const own = otherRunsText({ traceId, besideTraceId, evalId: idOf(result.id) });
-  return { ...verdict, next: verdict.next.map((n) => (n.kind === 'other_runs' && n.rule === SILENT ? { ...n, text: own } : n)) };
+  const made = MADE.get(verdict);
+  if (made === undefined && verdict.summary === undefined) return verdict;
+  if (made !== undefined && idOf(made.traceId) === traceId && idOf(made.besideTraceId) === besideTraceId) return verdict;
+  const { summary: _summary, next: _next, ...composed } = verdict;
+  const words = wordsOf(result, composed, { ...(made ?? { redacted: textWasCut(result) }), traceId, besideTraceId });
+  return words === null ? composed : { summary: words.summary, next: words.next, ...composed };
 }
 
 /**
@@ -679,5 +685,5 @@ export function withNextSteps(result: EvalResult, options: WordsOptions = {}): v
   const { summary: _summary, next: _next, ...composed } = verdict;
   const words = wordsOf(result, composed, options);
   result.verdict = words === null ? composed : { summary: words.summary, next: words.next, ...composed };
-  MADE.set(result, options);
+  MADE.set(result.verdict, options);
 }
