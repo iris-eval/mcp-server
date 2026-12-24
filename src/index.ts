@@ -204,10 +204,12 @@ Options:
                            isolated temp home. Exit code 0 = healthy, 1 = a check failed.
   --purge                  Delete EVERY stored trace, span and evaluation from the configured
                            database, compact the file and truncate the write-ahead log so the
-                           deleted text does not linger on disk, then exit. Deployed rules, the
-                           audit log and preferences are kept, and the copies of the database
-                           taken before an upgrade are deleted too. Not reversible. Stop any running
-                           Iris server first — the file is compacted in place.
+                           deleted text does not linger on disk, then exit. The copies of the
+                           database taken before an upgrade are deleted too. Kept: deployed
+                           rules, the audit log, preferences, labels with their notes, datasets,
+                           runs and the pinned baseline, and the relevance judge's daily spend.
+                           Not reversible. Stop any running Iris server before you run it:
+                           the file is compacted in place.
   --version                Print the version and exit
   -h, --help               Show this help message
 
@@ -458,7 +460,7 @@ async function runPurge(): Promise<void> {
       `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${config.storage.path}" ` +
         `(database compacted, write-ahead log truncated${backups.length > 0 ? `; ${backups.length} copy(ies) of it taken before an upgrade deleted` : ''}). ` +
         `Every tenant's traces, spans and evaluations were deleted${tenants > 1 ? ` (${tenants} tenants)` : ''}. ` +
-        'Deployed rules, audit log and preferences were kept.\n',
+        "Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.\n",
     );
   } finally {
     await storage.close();

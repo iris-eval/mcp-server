@@ -71,7 +71,7 @@ import { backupDatabase, backupDatabaseWith, type BackupResult } from './backup.
 import { PKG_VERSION } from '../config/defaults.js';
 import { Checkpointer, AUTOCHECKPOINT_PAGES, TAIL_CHECKPOINT_PAGES, STEP_TRUNCATE_PAGES } from './checkpointer.js';
 import { readPathsMissing, DROP_REPLACED, READ_PATH_INDEX_NAMES } from './read-paths.js';
-import { assumeFts5, fts5Available, reconcileSearchIndex, indexNextBatch, nextBuildBatch, nextStepSize, eraseRetiredStep, isShadowWriteRefused, retiredRemain, ERASE_ROWS, ERASE_ROWS_RANGE, sweepEraseMode, deleteOwingMerge, mergeOwed, mergeOwedStep, MAX_PADS, levelMergeStep, filterIndexMissing, CREATE_FILTER_INDEX, MERGE_PAGES, MERGE_PAGES_RANGE, searchIndexProgress, type SearchIndexStatus, BUILD_BATCH, unindexedRemain, indexInsertedTraces, bulkIndexDelete, indexCjk, indexCjkPending, CJK_PENDING_TABLE, SEARCH_DOCS_TABLE, type SearchIndexState, BUILD_BATCH_RANGE, enqueueTraces, indexQueued, queueWaiting, queuedUpTo, searchFilterIndexExists, dropSearchFilterIndex, QUEUE_TABLE } from './search-index.js';
+import { assumeFts5, fts5Available, reconcileSearchIndex, indexNextBatch, nextBuildBatch, nextStepSize, eraseRetiredStep, isShadowWriteRefused, retiredRemain, dropRetiredIndex, fts5IndexPresent, ERASE_ROWS, ERASE_ROWS_RANGE, sweepEraseMode, deleteOwingMerge, mergeOwed, mergeOwedStep, MAX_PADS, levelMergeStep, filterIndexMissing, CREATE_FILTER_INDEX, MERGE_PAGES, MERGE_PAGES_RANGE, searchIndexProgress, type SearchIndexStatus, BUILD_BATCH, unindexedRemain, indexInsertedTraces, bulkIndexDelete, indexCjk, indexCjkPending, CJK_PENDING_TABLE, SEARCH_DOCS_TABLE, type SearchIndexState, BUILD_BATCH_RANGE, enqueueTraces, indexQueued, queueWaiting, queuedUpTo, searchFilterIndexExists, dropSearchFilterIndex, QUEUE_TABLE } from './search-index.js';
 import { parseSearch, searchRefusal, describeTerm, mayHoldCjk, type ParsedSearch, type TraceMatch } from './search.js';
 import { installSearchFunctions, matchSearch, type MatchRequest, type MatchResult, type SearchPlan } from './search-match.js';
 import { SearchWorkerClient, SearchWorkerUnavailable, warnSearchWorkerUnavailable } from './search-worker-client.js';
@@ -3865,11 +3865,14 @@ export class SqliteAdapter implements IStorageAdapter {
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
     const deleteAll = this.db.transaction(() => {
+      this.refuseIndexItCannotErase();
       const evalResults = this.db.prepare('DELETE FROM eval_results WHERE tenant_id = ?').run(tenantId).changes;
       // spans cascade (FK ON DELETE CASCADE).
       const remove = () => this.db.prepare('DELETE FROM traces WHERE tenant_id = ?').run(tenantId).changes;
       const indexed = this.indexKept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE} WHERE tenant_id = ?`).get(tenantId) as { n: number }).n) : 0;
       const traces = this.indexKept ? bulkIndexDelete(this.db, indexed, remove) : remove();
+      // A retired index holds this tenant's words with every other's, and is out of use: dropped whole (purgeEveryTenant says why here).
+      dropRetiredIndex(this.db);
       return { traces, evalResults };
     });
     const counts = deleteAll();
@@ -3889,6 +3892,7 @@ export class SqliteAdapter implements IStorageAdapter {
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
     const deleteAll = this.db.transaction((): PurgeEveryTenantResult => {
+      this.refuseIndexItCannotErase();
       // Counted before anything goes. A span carries its own tenant_id, which need not be its trace's.
       const tenants = Number(
         (this.db.prepare('SELECT COUNT(*) AS n FROM (SELECT tenant_id FROM traces UNION SELECT tenant_id FROM spans UNION SELECT tenant_id FROM eval_results)').get() as { n: number }).n,
@@ -3898,11 +3902,35 @@ export class SqliteAdapter implements IStorageAdapter {
       const remove = () => this.db.prepare('DELETE FROM traces').run().changes;
       const indexed = this.indexKept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE}`).get() as { n: number }).n) : 0;
       const traces = this.indexKept ? bulkIndexDelete(this.db, indexed, remove) : remove();
+      /*
+       * An index retired when storage.searchIndex was turned off, or when a
+       * rebuild replaced it, holds the words of every trace it indexed. The
+       * start erases it in steps, after it, and a --purge exits before that
+       * is done. Dropped here, in this transaction, so the commit that
+       * deletes the traces is the one that removes their words: a kill at
+       * any point leaves both or neither.
+       */
+      dropRetiredIndex(this.db);
       return { traces, evalResults, tenants };
     });
     const counts = deleteAll();
     await this.compactAfterPurge();
     return counts;
+  }
+
+  /**
+   * A purge removes the words of what it deletes, or deletes nothing. A
+   * SQLite without FTS5 (Node's built-in before 22.16) can neither empty
+   * nor drop an FTS5 index that this file kept, or retired, where FTS5 was
+   * there: refused, inside the purge's transaction, before any row goes.
+   */
+  private refuseIndexItCannotErase(): void {
+    if (this.searchIndex === 'unavailable' && fts5IndexPresent(this.db)) {
+      throw new Error(
+        'this database holds a full-text search index, and this SQLite has no FTS5 to erase it with, so nothing was deleted. ' +
+          'Run it with the native driver (IRIS_SQLITE_DRIVER=native) or on Node 22.16 or later',
+      );
+    }
   }
 
   /*

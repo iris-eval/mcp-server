@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import type { Driver } from '../../../src/storage/driver.js';
 import { driverHasFts5 } from './fts5-here.js';
+import { assumeFts5, retiredRemain } from '../../../src/storage/search-index.js';
 import { generateEvalId } from '../../../src/utils/ids.js';
 import { LOCAL_TENANT, asTenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
@@ -287,6 +288,112 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
     await adapter.insertEvalResult(ACME, evalRow(undefined, 'unlinked'));
     await adapter.insertTrace(LOCAL_TENANT, trace('t-local', new Date().toISOString()));
     expect(await adapter.purgeEveryTenant()).toEqual({ traces: 1, evalResults: 1, tenants: 2 });
+  });
+
+  /*
+   * A file that kept a search index, opened with storage.searchIndex off:
+   * the start retires the index (renames it) and erases it in steps after
+   * the start, and a --purge exits before that is done. Here the erase is
+   * held, by a connection whose writes to the shadow tables fail, so the
+   * purge meets all of the retired index every time.
+   */
+  const LOCAL_ID = 'a'.repeat(32);
+  const ACME_ID = 'b'.repeat(32);
+  const REFUSED = 'this database holds a full-text search index, and this SQLite has no FTS5 to erase it with, so nothing was deleted';
+  const files = () => [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
+  const holdTheErase = () => {
+    db().writeShadowTables = (() => {
+      throw new Error('held by the test');
+    }) as Driver['writeShadowTables'];
+  };
+
+  async function reopen(options: ConstructorParameters<typeof SqliteAdapter>[1], beforeInitialize?: () => void): Promise<void> {
+    await adapter.close();
+    adapter = new SqliteAdapter(dbPath, options);
+    beforeInitialize?.();
+    await adapter.initialize();
+  }
+
+  async function fileThatKeptAnIndex(): Promise<void> {
+    // Written with the index on: by this driver where its SQLite has FTS5, by better-sqlite3 where it has none.
+    await reopen({ driver: indexed ? driver : 'native' });
+    await seed(LOCAL_TENANT, LOCAL_ID, 'the local refund was approved');
+    await seed(ACME, ACME_ID, `acme ticket ${MARK} ${CJK}`);
+    // A search indexes what waits before it reads.
+    expect((await adapter.queryTraces(ACME, { search: MARK })).total).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM trace_search_docs')).toBe(2);
+  }
+
+  async function retiredAndHeld(): Promise<Array<[string, string]>> {
+    const log: Array<[string, string]> = [];
+    await reopen({ driver, searchIndex: 'off', log: (level, line) => log.push([level, line]) }, holdTheErase);
+    // Anti-theater: the start retired the index, and its erase stopped before it erased a row.
+    expect(await adapter.whenSearchIndexReady()).toBe('off');
+    expect(log).toContainEqual(['warn', expect.stringMatching(/^Erasing the search index stopped \(held by the test\)/)]);
+    expect(retiredRemain(db())).toBe(true);
+    expect(count('SELECT COUNT(*) AS n FROM trace_search_docs_retired')).toBe(2);
+    await adapter.checkpoint();
+    expect(fileHolds(dbPath, TAIL)).toBe(true);
+    return log;
+  }
+
+  it('drops the index a file kept before the index was turned off, in the purge’s transaction, so no word or id of a deleted trace is left on disk', async () => {
+    await fileThatKeptAnIndex();
+    if (!indexed) {
+      // No FTS5 here to retire the index with, or to drop it: the purge refuses (the last test in this block).
+      await reopen({ driver, searchIndex: 'off' });
+      await expect(adapter.purgeEveryTenant()).rejects.toThrow(REFUSED);
+      expect(count('SELECT COUNT(*) AS n FROM traces')).toBe(2);
+      return;
+    }
+    await retiredAndHeld();
+
+    expect(await adapter.purgeEveryTenant()).toEqual({ traces: 2, evalResults: 2, tenants: 2 });
+
+    expect(retiredRemain(db())).toBe(false);
+    for (const table of ['traces', 'spans', 'eval_results', 'case_runs']) expect(count(`SELECT COUNT(*) AS n FROM ${table}`), table).toBe(0);
+    for (const needle of [TAIL, CJK, LOCAL_ID, ACME_ID]) for (const file of files()) expect(fileHolds(file, needle), `${needle} in ${file}`).toBe(false);
+  });
+
+  it('purge(tenantId) drops the retired index too: the purged tenant’s words and ids go, and the other tenant’s rows stay', async () => {
+    await fileThatKeptAnIndex();
+    if (!indexed) {
+      await reopen({ driver, searchIndex: 'off' });
+      await expect(adapter.purge(ACME)).rejects.toThrow(REFUSED);
+      expect(count('SELECT COUNT(*) AS n FROM traces')).toBe(2);
+      return;
+    }
+    await retiredAndHeld();
+
+    expect(await adapter.purge(ACME)).toEqual({ traces: 1, evalResults: 1 });
+
+    expect(retiredRemain(db())).toBe(false);
+    expect(count('SELECT COUNT(*) AS n FROM traces WHERE tenant_id = ?', ACME)).toBe(0);
+    // The other tenant's trace stays, and a search finds it: with the index off, a search reads the traces.
+    expect((await adapter.queryTraces(LOCAL_TENANT, { search: 'refund' })).traces.map((t) => t.trace_id)).toEqual([LOCAL_ID]);
+    for (const needle of [TAIL, CJK, ACME_ID]) for (const file of files()) expect(fileHolds(file, needle), `${needle} in ${file}`).toBe(false);
+  });
+
+  it('refuses, and deletes nothing, where this SQLite has no FTS5 and the file holds a search index, kept or retired', async () => {
+    await fileThatKeptAnIndex();
+    for (const state of ['kept', 'retired'] as const) {
+      if (state === 'retired') {
+        // Retired by a start with FTS5 and the index off, its erase held, then closed.
+        await reopen({ driver: indexed ? driver : 'native', searchIndex: 'off' }, holdTheErase);
+        expect(await adapter.whenSearchIndexReady()).toBe('off');
+      }
+      // This connection answers as a SQLite without FTS5 does (Node's built-in before 22.16 is one).
+      await reopen({ driver }, () => assumeFts5(db(), false));
+      // Anti-theater: the index this connection can neither empty nor drop is in the file.
+      const present = (db().prepare("SELECT name FROM sqlite_master WHERE name IN ('trace_search', 'trace_search_retired')").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(present, state).toEqual([state === 'kept' ? 'trace_search' : 'trace_search_retired']);
+      await expect(adapter.purgeEveryTenant(), state).rejects.toThrow(REFUSED);
+      await expect(adapter.purge(ACME), state).rejects.toThrow(REFUSED);
+      expect(count('SELECT COUNT(*) AS n FROM traces'), state).toBe(2);
+      expect(count('SELECT COUNT(*) AS n FROM eval_results'), state).toBe(2);
+    }
+    await adapter.checkpoint();
+    expect(fileHolds(dbPath, TAIL)).toBe(true);
   });
 });
 

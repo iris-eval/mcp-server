@@ -536,9 +536,14 @@ export interface IStorageAdapter {
   /**
    * Delete EVERY trace, span and eval result for the tenant, then compact
    * the database so the deleted text does not linger in free pages or in
-   * the write-ahead log. Returns what was removed. Deployed rules, the
-   * audit log and preferences are not storage rows and are untouched.
-   * Other tenants' rows stay; purgeEveryTenant deletes them all.
+   * the write-ahead log. Returns what was removed. Verdict labels,
+   * datasets, runs and the pinned baseline, and the relevance judge's daily
+   * spend stay; deployed rules, the audit log and preferences are not
+   * storage rows and are untouched. Other tenants' rows stay;
+   * purgeEveryTenant deletes them all. A search index retired when
+   * storage.searchIndex was turned off is dropped whole: it is out of use,
+   * and holds this tenant's words. On a SQLite without FTS5, a file that
+   * holds a search index is refused, and nothing is deleted.
    */
   purge(tenantId: TenantId): Promise<{ traces: number; evalResults: number }>;
   /**
