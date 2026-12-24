@@ -142,6 +142,15 @@ describe(`grounded_in_reads checks the plain locations first: ${MAX_TOKEN_CHARS}
     expectNotJudged(run({ input: ASK, output: [deepInvented, ...files(MAX_CLAIMS_CHECKED)].join('\n'), toolCalls: listing(files(MAX_CLAIMS_CHECKED)) }));
   });
 
+  it('a deep or long location cited again, in its own words or after a plain spelling of itself, is checked once', () => {
+    const [d] = deep(1);
+    const [l] = longOnes(1);
+    expectFound(run({ input: ASK, output: [d, l, d, l, `${d}.`, `(${l})`].join('\n'), toolCalls: listing([d, l]) }), 2);
+    // `x.md` is plain and `x.md.` after 128 characters is not: one location, checked once.
+    const edge = `docs/${'x'.repeat(MAX_TOKEN_CHARS - 8)}.md`;
+    expectFound(run({ input: ASK, output: `${edge}.\n${edge}`, toolCalls: listing([edge]) }), 1);
+  });
+
   it('a location is plain by its length as written and by its depth', () => {
     expect(scanTokens('a/b/c/d/e/f/g/guide.md')[0]).toMatchObject({ cls: 'path', plain: true });
     expect(scanTokens('a/b/c/d/e/f/g/h/guide.md')[0]).toMatchObject({ cls: 'path', plain: false });
