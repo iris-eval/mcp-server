@@ -458,8 +458,8 @@ export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
  *   check's share of it (checkArguments), was spent.
  * - `schema_check`: checking a call's arguments against its schema ran the
  *   whole second one check may take.
- * - `sandbox_error`: the pattern's match threw on this output in the
- *   sandbox's worker, for example out of stack.
+ * - `sandbox_error`: a pattern's match threw in the sandbox's worker, on
+ *   this output or in its schema's probe, for example out of stack.
  * Only `pattern` and `breaker` are the cost of the evaluation's own
  * patterns' time: what reads that keys on them (verdict.ts, the coverage
  * line's words; evaluate_runs' count of patterns stopped). A gate that

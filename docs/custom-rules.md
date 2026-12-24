@@ -509,9 +509,9 @@ These deploy (or arrive inline via `custom_rules`) — and at evaluation time th
 | `request_time` | The 2 s one request may spend on schemas and patterns was spent. |
 | `evaluation_time` | The 2 s one evaluation may spend on schemas and patterns, or a check's share of it, was spent. |
 | `schema_check` | Checking a call's arguments against its schema ran the whole second one check may take. |
-| `sandbox_error` | The pattern's match threw on this output in the sandbox's worker, for example out of stack. |
+| `sandbox_error` | A pattern's match threw in the sandbox's worker, on this output or in its schema's probe, for example out of stack. |
 
-An output crafted to stall the pattern on a loaded host, or a request whose earlier traces spend the time its later ones need, reads the same way, so the recipe covers each. `pattern` and `breaker` are the cost of the evaluation's own patterns, and the coverage line names each limit in its own words. A rule that a cap on what it reads left unjudged carries `skipClass: "defeated"` without `budgetExceeded`: an output, or a call's arguments, over 65,536 characters as JSON, an output nested past 256 levels, or a schema check that runs out of stack. `skipped && skipClass === "defeated"` is the key that holds every rule left unjudged: by a limit, by a cap, and a rule that threw or read evidence that was cut.
+An output crafted to stall the pattern on a loaded host, or a request whose earlier traces spend the time its later ones need, reads the same way, so the recipe covers each. `pattern` and `breaker` are the cost of the evaluation's own patterns, and the coverage line names each limit in its own words. A rule that a cap on what it reads left unjudged carries `skipClass: "defeated"` without `budgetExceeded`, such as an output or a call's arguments over 65,536 characters as JSON, an output nested past 256 levels, or a schema check that runs out of stack. `skipped && skipClass === "defeated"` is the key that holds both: the rules a limit or one of these caps left unjudged, and a rule that threw or read evidence that was cut.
 
 Two additional bounds keep a hostile output from stalling a request repeatedly:
 
