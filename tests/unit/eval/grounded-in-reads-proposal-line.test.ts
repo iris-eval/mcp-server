@@ -60,11 +60,11 @@ describe('grounded_in_reads: a proposal exempts the locations on its own line', 
   });
 
   it.each([
-    ['\r\n', 'CRLF'],
-    ['\r', 'a carriage return'],
-    ['\u2028', 'a line separator'],
-    ['\u2029', 'a paragraph separator'],
-  ])('a list after a proposal is checked when its lines end in %#: %s', (br) => {
+    ['CRLF', '\r\n'],
+    ['a carriage return', '\r'],
+    ['a line separator', '\u2028'],
+    ['a paragraph separator', '\u2029'],
+  ])('a list after a proposal is checked when its lines end in %s', (_name, br) => {
     const output = ['You could read these:', 'docs/setup.md', 'docs/invented.md'].join(br);
     expectInvented(run({ input: ASK, output, toolCalls: reads }), 'docs/invented.md', 2);
   });
@@ -85,7 +85,12 @@ describe('proposalSpans', () => {
     ]);
   });
 
-  it.each([['\n'], ['\r'], ['\u2028'], ['\u2029']])('ends a line at %j', (br) => {
+  it.each([
+    ['a line feed', '\n'],
+    ['a carriage return', '\r'],
+    ['a line separator', '\u2028'],
+    ['a paragraph separator', '\u2029'],
+  ])('ends a line at %s', (_name, br) => {
     const text = `You could add a.md${br}b.md${br}You could add c.md`;
     const second = text.lastIndexOf('You could');
     expect(proposalSpans(text, sentencesOf)).toEqual([
