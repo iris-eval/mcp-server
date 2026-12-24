@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { sessionFromBaggage, traceContextFrom, withTraceContext } from '../../otel/trace-context.js';
-import { evaluateStoredTrace } from '../../eval/ingest.js';
+import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld } from '../../eval/ingest.js';
 import { dormantRulesFrom } from '../../eval/dormant.js';
 import type { CustomRuleStore } from '../../custom-rule-store.js';
 import type { IStorageAdapter } from '../../types/query.js';
@@ -107,12 +107,17 @@ export function registerTraceRoutes(
       // the log_trace tool's evaluate: true and the CLI: the same context,
       // the same bundle default, the same serializer. The superRefine on
       // ingestTraceSchema guarantees output is present.
-      const { response } = await evaluateStoredTrace(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
+      const evaluated = await evaluateStoredTraceUnlessHeld(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
         evalType: body.eval_type,
         dormant: options?.customRuleStore ? dormantRulesFrom(options.customRuleStore.quarantined(tenantId)) : undefined,
         rulesChanged: options?.customRuleStore?.changesSinceStart(tenantId),
       });
-      res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: response });
+      // Stored and not scored, the database held by another writer: answered as stored, not as one to send again (src/eval/ingest.ts).
+      if (evaluated === undefined) {
+        res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: null, evaluation_error: EVALUATION_HELD });
+        return;
+      }
+      res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: evaluated.response });
     } catch (err) {
       if (err instanceof Error && err.name === 'ZodError') {
         res.status(400).json(validationErrorBody('Invalid trace payload', (err as unknown as { issues: unknown }).issues));
