@@ -134,7 +134,7 @@ async function callAsACallerWould(name: string, args: Record<string, unknown>): 
 }
 
 /** `iris-eval ingest --evaluate` over these traces, on this test's database: its exit code and what it wrote. */
-async function ingest(lines: Array<Record<string, unknown>>, failOn?: 'policy_gate'): Promise<{ code: number; out: Array<Record<string, unknown>>; err: string }> {
+async function ingest(lines: Array<Record<string, unknown>>, failOn?: 'policy_gate' | 'detector_veto'): Promise<{ code: number; out: Array<Record<string, unknown>>; err: string }> {
   const out: string[] = [];
   const err: string[] = [];
   const sink = (to: string[]) => new Writable({ write: (chunk, _encoding, done) => (to.push(String(chunk)), done()) });
@@ -264,5 +264,20 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     expect(rest.code, rest.err).toBe(0);
     expect(traces('held-cli-write')).toBe(3);
     for (const n of [1, 2, 3]) expect(count("SELECT COUNT(*) AS n FROM traces WHERE agent_name = 'held-cli-write' AND output = ?", `refund issued ${n}`)).toBe(1);
+  });
+
+  it('iris-eval ingest --fail-on: a run the database stopped exits 2 even when a verdict before the stop tripped', async () => {
+    const real = SqliteAdapter.prototype.insertTraces;
+    let seen = 0;
+    vi.spyOn(SqliteAdapter.prototype, 'insertTraces').mockImplementation(async function (this: SqliteAdapter, ...args: Parameters<SqliteAdapter['insertTraces']>) {
+      if (++seen !== 2) return real.apply(this, args);
+      return whileHeld(this, () => real.apply(this, args));
+    });
+    const pii = { agent_name: 'held-cli-tripped', output: 'The reporter is Marisol Quintero, SSN 123-45-6789, and her card was charged twice.' };
+    const { code, out, err } = await ingest([pii, { agent_name: 'held-cli-tripped', output: 'refund issued' }], 'detector_veto');
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ line: 1, tripped: 'detector_veto' });
+    expect(code).toBe(2);
+    expect(err).toContain('so trace 2 of the input (line 2) and the ones after it were not stored;');
   });
 });
