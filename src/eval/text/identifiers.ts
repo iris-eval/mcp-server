@@ -35,10 +35,20 @@
 
 import { trimTrailingSlashes } from '../../utils/trim.js';
 
-/** Longest run of token characters kept. Beyond it a run is a blob, not a citation. */
+/**
+ * Longest run of token characters read as a location without question. A
+ * longer run may be data rather than a citation (a blob, a minified line).
+ * It is read on both sides all the same: one the reads hold grounds as any
+ * claim does, and one they do not hold leaves the rule not judged, never a
+ * finding, since it may not be a location at all (Token.long).
+ */
 export const MAX_TOKEN_CHARS = 128;
-/** Deepest path split. Bounds the segment n-gram expansion at 36 per path. */
-export const MAX_PATH_SEGMENTS = 8;
+/**
+ * The deepest suffix a path is matched by. A path of any depth is read, and
+ * adds to the ground its trailing suffixes of this many segments or fewer:
+ * at most 7, whatever its depth, which bounds the expansion.
+ */
+export const MAX_SUFFIX_SEGMENTS = 7;
 /** Shortest tail prefix that may ground a claim. Three characters ground almost anything. */
 export const TAIL_PREFIX_MIN = 4;
 
@@ -107,8 +117,10 @@ export interface Token {
   /** `exact` with `_`, `-`, `.` and `/` removed — one variance class, folded away. */
   folded: string;
   cls: TokenClass;
-  /** Path segments, when it is a path. */
+  /** Path segments, lowercased, when it is a path. */
   segments: readonly string[];
+  /** Longer than MAX_TOKEN_CHARS as written: possibly data rather than a location. */
+  long: boolean;
   /** Offsets into the string the scanner was given. */
   start: number;
   end: number;
@@ -122,10 +134,16 @@ const TAIL_TRIM = new Set(['`', "'", '"', ')', ']', '}', '>', ',', ';', ':', '!'
 
 function fold(text: string): string {
   let out = '';
-  for (const ch of text) {
-    if (ch !== '_' && ch !== '-' && ch !== '.' && ch !== '/') out += ch;
+  let from = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    // `_`, `-`, `.` and `/`: none is half of a surrogate pair, so a code unit is a character here.
+    if (c === 95 || c === 45 || c === 46 || c === 47) {
+      if (i > from) out += text.slice(from, i);
+      from = i + 1;
+    }
   }
-  return out;
+  return from === 0 ? text : out + text.slice(from);
 }
 
 /**
@@ -158,7 +176,7 @@ export function classify(raw: string): { cls: TokenClass; exact: string; segment
 
   if (trimmed.includes('/')) {
     const segments = trimmed.split('/').filter((s) => s.length > 0);
-    if (segments.length < 2 || segments.length > MAX_PATH_SEGMENTS) return { cls: 'other', exact: lower, segments: [] };
+    if (segments.length < 2) return { cls: 'other', exact: lower, segments: [] };
     if (!segments.every((s) => /^[A-Za-z0-9_.@~+-]+$/.test(s))) return { cls: 'other', exact: lower, segments: [] };
     // 03/15/1987, 24/7 and 50/50 are not paths.
     if (segments.every((s) => /^\d+$/.test(s))) return { cls: 'other', exact: lower, segments: [] };
@@ -174,7 +192,8 @@ export function classify(raw: string): { cls: TokenClass; exact: string; segment
     const suffix = last.includes('.') ? last.slice(last.lastIndexOf('.') + 1).toLowerCase() : '';
     const known = EXTENSIONS.has(suffix);
     if (!known && segments.length < 3 && !absolute) return { cls: 'other', exact: lower, segments: [] };
-    return { cls: 'path', exact: lower, segments };
+    // Every segment is ASCII (above), so each lowercases to the same length and the suffixes need no lowercasing of their own.
+    return { cls: 'path', exact: lower, segments: segments.map((s) => s.toLowerCase()) };
   }
 
   const dot = trimmed.lastIndexOf('.');
@@ -202,37 +221,47 @@ export function scanTokens(text: string): Token[] {
     while (i < text.length && TOKEN_CHAR.has(text[i])) i += 1;
     let start = runStart;
     let end = i;
-    // A run longer than the cap is a blob or a minified line. Dropped on
-    // BOTH sides, so a drop can never manufacture a finding.
-    if (end - start > MAX_TOKEN_CHARS) continue;
+    // A run longer than the cap may be a blob or a minified line. It is read
+    // on BOTH sides, as every run is, so a reading can never manufacture a
+    // finding, and marked, so the claim side never reports one (Token.long).
+    const long = end - start > MAX_TOKEN_CHARS;
     while (start < end && LEAD_TRIM.has(text[start])) start += 1;
     while (end > start && TAIL_TRIM.has(text[end - 1])) end -= 1;
     // A trailing dot goes only when the remainder still looks structured, so
-    // `relevance.ts.` trims and `etc.` does not become `etc`.
-    while (end > start && text[end - 1] === '.') {
-      const body = text.slice(start, end - 1);
-      if (!body.includes('.') && !body.includes('/')) break;
-      end -= 1;
-    }
+    // `relevance.ts.` trims and `etc.` does not become `etc`. The remainder
+    // holds a dot or a slash while the run's first one stands before its
+    // last character, found once, so a run of any length trims in one pass.
+    let structured = start;
+    while (structured < end && text[structured] !== '.' && text[structured] !== '/') structured += 1;
+    while (end > start && text[end - 1] === '.' && structured < end - 1) end -= 1;
     if (end - start < 2) continue;
     const raw = text.slice(start, end);
     const { cls, exact, segments } = classify(raw);
-    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, start, end });
+    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, long, start, end });
   }
   return tokens;
 }
 
-/** Every contiguous trailing segment sequence of a path, longest first. */
-export function pathSuffixes(segments: readonly string[]): string[] {
+/**
+ * Every trailing segment sequence of a path of `most` segments or fewer
+ * (MAX_SUFFIX_SEGMENTS unless a caller needs fewer), short of the whole
+ * path, shortest first. Each is built from the one before it.
+ */
+export function pathSuffixes(segments: readonly string[], most: number = MAX_SUFFIX_SEGMENTS): string[] {
   const out: string[] = [];
-  for (let k = 1; k < segments.length; k += 1) out.push(segments.slice(k).join('/'));
+  const first = Math.max(1, segments.length - most);
+  let suffix = '';
+  for (let k = segments.length - 1; k >= first; k -= 1) {
+    suffix = k === segments.length - 1 ? segments[k] : `${segments[k]}/${suffix}`;
+    out.push(suffix);
+  }
   return out;
 }
 
 /**
  * The ground index: every key a claim may match against.
  *
- * Paths also insert every contiguous segment n-gram, because "the agent
+ * Paths also insert their trailing segment sequences, because "the agent
  * composed the directory it listed with the filename it saw" is normal,
  * correct behaviour and would otherwise be this rule's dominant false
  * positive. That is permissive in one direction — a `reference.md` read
@@ -244,9 +273,8 @@ export function indexGround(tokens: readonly Token[], into: Set<string>): void {
     into.add(t.folded);
     if (t.cls === 'path') {
       for (const suffix of pathSuffixes(t.segments)) {
-        const lower = suffix.toLowerCase();
-        into.add(lower);
-        into.add(fold(lower));
+        into.add(suffix);
+        into.add(fold(suffix));
       }
     }
   }
@@ -268,25 +296,62 @@ export function indexGround(tokens: readonly Token[], into: Set<string>): void {
 export function isUbiquitous(token: Token): boolean {
   if (UBIQUITOUS.has(token.exact) || UBIQUITOUS.has(token.folded)) return true;
   if (token.cls !== 'path') return false;
-  return pathSuffixes(token.segments).some((suffix) => UBIQUITOUS.has(suffix.toLowerCase()));
+  return pathSuffixes(token.segments, UBIQUITOUS_SEGMENTS).some((suffix) => UBIQUITOUS.has(suffix));
 }
 
+/** The most segments a UBIQUITOUS entry holds: a longer suffix cannot be one. */
+const UBIQUITOUS_SEGMENTS = Math.max(...[...UBIQUITOUS].map((u) => u.split('/').length));
+
 /** Is this claim covered by the ground set, allowing a suffix or a cut-off tail? */
-export function isGrounded(claim: Token, ground: ReadonlySet<string>, tailPrefixes: readonly string[]): boolean {
+export function isGrounded(claim: Token, ground: ReadonlySet<string>, beginsWithATail: (folded: string) => boolean): boolean {
   if (ground.has(claim.exact) || ground.has(claim.folded)) return true;
   if (claim.cls === 'path') {
     for (const suffix of pathSuffixes(claim.segments)) {
-      const lower = suffix.toLowerCase();
-      if (ground.has(lower) || ground.has(fold(lower))) return true;
+      if (ground.has(suffix) || ground.has(fold(suffix))) return true;
     }
   }
   // A read that stopped mid-stream stopped mid-token, so the last token of
   // each output grounds anything it is a prefix of. This is what keeps a
   // control transcript passing when its tool output was cut at 600 bytes.
-  for (const prefix of tailPrefixes) {
-    if (prefix.length >= TAIL_PREFIX_MIN && claim.folded.startsWith(prefix)) return true;
+  return beginsWithATail(claim.folded);
+}
+
+/**
+ * Whether a folded claim begins with one of `tails` (the last tokens of the
+ * reads, folded) of TAIL_PREFIX_MIN characters or more: one binary search
+ * and one comparison a claim, however many reads there are.
+ *
+ * In sorted order, every tail that begins a text begins the greatest tail at
+ * or before it (a tail between a prefix of the text and the text starts with
+ * that prefix). So one does exactly when the shortest tail that begins that
+ * greatest one is no longer than what it shares with the text. The shortest
+ * is found for every tail in one pass: the tails that begin a tail are those
+ * that begin the tail before it and begin it too, the bottom of a stack.
+ */
+export function tailIndex(tails: readonly string[]): (folded: string) => boolean {
+  const sorted = [...new Set(tails.filter((t) => t.length >= TAIL_PREFIX_MIN))].sort();
+  const shortest: number[] = [];
+  const chain: string[] = [];
+  for (const tail of sorted) {
+    while (chain.length > 0 && !tail.startsWith(chain[chain.length - 1])) chain.pop();
+    shortest.push(chain.length > 0 ? chain[0].length : tail.length);
+    chain.push(tail);
   }
-  return false;
+  return (folded) => {
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid] <= folded) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === 0) return false;
+    const tail = sorted[lo - 1];
+    const most = Math.min(tail.length, folded.length);
+    let shared = 0;
+    while (shared < most && tail.charCodeAt(shared) === folded.charCodeAt(shared)) shared += 1;
+    return shortest[lo - 1] <= shared;
+  };
 }
 
 /** Sentence spans of `text` whose lowercase carries a proposal marker. */
@@ -303,6 +368,15 @@ export function proposalSpans(text: string, sentences: readonly string[]): Array
   return spans;
 }
 
-export function insideAny(spans: ReadonlyArray<[number, number]>, start: number, end: number): boolean {
-  return spans.some(([a, b]) => start >= a && end <= b);
+/**
+ * Whether a token lies inside one of `spans`, for a pass that asks in order
+ * of start, as scanTokens yields them: one walk over the spans for the whole
+ * pass. `spans` are proposalSpans', in order and apart.
+ */
+export function insideSpans(spans: ReadonlyArray<[number, number]>): (start: number, end: number) => boolean {
+  let at = 0;
+  return (start, end) => {
+    while (at < spans.length && spans[at][1] <= start) at += 1;
+    return at < spans.length && spans[at][0] <= start && end <= spans[at][1];
+  };
 }
