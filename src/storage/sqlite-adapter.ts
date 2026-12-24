@@ -27,6 +27,41 @@ import { caseRunOf } from '../eval/case-history.js';
 
 /** How long a statement waits on another connection's lock before SQLITE_BUSY — on the connection and as the pragma, one number. */
 export const BUSY_TIMEOUT_MS = 5000;
+/**
+ * How long a start tries again for a write lock another connection holds
+ * (another Iris process's background step, another program's long write):
+ * its migrations, on the adapter's connection or the checkpoint worker's,
+ * and the search index's reconcile are tried again, after a pause, until
+ * this much time has passed. Each try waits BUSY_TIMEOUT_MS itself, by
+ * SQLite's count of its busy handler's sleeps, which on a loaded machine
+ * run long in real time; so this is about five tries, and the last can end
+ * one try's wait after it. As long as a request waits for a store that is
+ * upgrading (STORE_READY_WAIT_MS).
+ */
+export const START_LOCK_WAIT_MS = 30_000;
+
+/**
+ * A start, or a server's upgrade after its start, that found the write lock
+ * held by another connection for all of its wait (START_LOCK_WAIT_MS).
+ *
+ * A start's message names the file, for the person who ran it. An
+ * upgrade's is the reason health and each refused request give, and names
+ * none; the server's log names the file as it starts.
+ */
+export class DatabaseHeldError extends Error {
+  /** SQLite's busy answer, as the error it ends: retryable wherever that is (driver.ts, isBusyError). */
+  readonly code = 'SQLITE_BUSY';
+  constructor(dbPath: string, waitedMs: number, cause: unknown, during: 'start' | 'upgrade' = 'start') {
+    const held = `stayed locked by another connection writing it (another Iris process, or another program with the file open) for ${Math.round(waitedMs / 1000)} s`;
+    super(
+      during === 'start'
+        ? `${dbPath} ${held}, so this process did not start (database is locked). Start it again once that writer is done, or stop the writer.`
+        : `The database ${held}, so the upgrade did not run (database is locked). Restart the server once that writer is done, or stop the writer.`,
+      { cause },
+    );
+    this.name = 'DatabaseHeldError';
+  }
+}
 import { toolsHash } from '../eval/catalogue.js';
 import { evidenceSignature, issueKey } from '../eval/labels.js';
 import { ensureOwnerOnly } from '../utils/write-atomic.js';
@@ -188,6 +223,8 @@ export interface SqliteAdapterOptions {
   searchIndex?: 'on' | 'off';
   /** Copy the file before applying a migration to it (default true; backup.ts). */
   backup?: boolean;
+  /** For tests: how long a start waits in all for a write lock another connection holds (default START_LOCK_WAIT_MS). */
+  startLockWaitMs?: number;
   /**
    * Tests only: the log sizes, in pages, at which this connection checkpoints
    * while the worker runs (default TAIL_CHECKPOINT_PAGES) and a background
@@ -717,6 +754,7 @@ export class SqliteAdapter implements IStorageAdapter {
   private eraseRetry: NodeJS.Timeout | undefined;
   private readonly backupFirst: boolean;
   private readonly upgradeAfterStart: boolean;
+  private readonly startLockWaitMs: number;
   private upgrade: UpgradeReport | undefined;
   /** Resolves once the store serves: with initialize(), or when the upgrade after the start is done (upgradeAfterStart). */
   private ready: Promise<void> = Promise.resolve();
@@ -736,6 +774,7 @@ export class SqliteAdapter implements IStorageAdapter {
     this.searchBudgetMs = options?.searchBudgetMs ?? SEARCH_BUDGET_MS;
     this.backupFirst = options?.backup ?? true;
     this.upgradeAfterStart = options?.upgradeAfterStart ?? false;
+    this.startLockWaitMs = options?.startLockWaitMs ?? START_LOCK_WAIT_MS;
     /*
      * The busy wait belongs to the CONNECTION, not to a pragma run after
      * the first statement. `PRAGMA journal_mode = WAL` on a cold file takes
@@ -872,9 +911,10 @@ export class SqliteAdapter implements IStorageAdapter {
     }
     try {
       const backup: BackupResult = upgrading && this.backupFirst ? backupDatabase(this.db, this.dbPath, { from: plan.lastWriter, to: PKG_VERSION }) : { taken: false, reason: 'copies are turned off for this store' };
-      runMigrations(this.db);
+      const held = this.whileLockHeld();
+      await held(() => runMigrations(this.db));
       if (upgrading) this.recordUpgrade(plan, backup);
-      this.reconcile();
+      await held(() => this.reconcile());
     } catch (err) {
       // A refused boot (a failed migration) must not leak the handle.
       this.db.close();
@@ -907,24 +947,55 @@ export class SqliteAdapter implements IStorageAdapter {
           : backupDatabase(this.db, this.dbPath, options);
       if (this.closing) throw new Error('the store was closed before its upgrade ran');
       at('migrating');
+      const held = this.whileLockHeld('upgrade');
       if (onWorker) {
         try {
-          await worker.migrate();
+          await held(() => worker.migrate());
         } catch (err) {
           // A migration that failed fails here as it would at the start; a worker that stopped mid-way leaves the rest to this connection.
           if (worker.active) throw err;
-          runMigrations(this.db);
+          await held(() => runMigrations(this.db));
         }
       } else {
-        runMigrations(this.db);
+        await held(() => runMigrations(this.db));
       }
       this.recordUpgrade(plan, backup);
-      this.reconcile();
+      await held(() => this.reconcile());
       this.startBackgroundWork();
     } catch (err) {
       at('failed', err instanceof Error ? err.message : String(err));
       throw err;
     }
+  }
+
+  /**
+   * A start's writes tried again while another connection holds the write
+   * lock past BUSY_TIMEOUT_MS: on the adapter's connection, or the
+   * migrations on the checkpoint worker's (the upgrade after the start).
+   * Each is safe to run again: a migration checks whether it is applied
+   * under the write lock it takes, the bookkeeping after them sets what is
+   * unset, and the search index is reconciled in one transaction that reads
+   * what it repairs under its lock. The log says when the start begins to
+   * wait; past START_LOCK_WAIT_MS in all, DatabaseHeldError says why the
+   * start stopped and what to do.
+   */
+  private whileLockHeld(during: 'start' | 'upgrade' = 'start'): <T>(write: () => T | Promise<T>) => Promise<T> {
+    const began = performance.now();
+    let said = false;
+    return async <T>(write: () => T | Promise<T>): Promise<T> => {
+      for (let pause = 250; ; pause = Math.min(pause * 2, 2_000)) {
+        try {
+          return await write();
+        } catch (err) {
+          if (!isBusyError(err)) throw err;
+          const waited = performance.now() - began;
+          if (waited + pause >= this.startLockWaitMs) throw new DatabaseHeldError(this.dbPath, waited, err, during);
+          if (!said) this.log('warn', `${this.dbPath} is locked by another connection writing it; the start tries again for ${Math.round(this.startLockWaitMs / 1000)} s.`);
+          said = true;
+          await new Promise((resolve) => setTimeout(resolve, pause));
+        }
+      }
+    };
   }
 
   private recordUpgrade(plan: MigrationPlan, backup: BackupResult): void {
