@@ -29,8 +29,8 @@ import { SEARCH_DRIVER } from './fts5-here.js';
 // A build of some seconds, and a process started beside it; the file they copy takes some seconds to fill on a loaded runner.
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
-/** The traces in the file whose index is built after the start: some seconds of steps. */
-const TRACES = 40_000;
+/** The traces in the file whose index is built after the start: some seconds of steps, about 5 s on a fast Linux runner. */
+const TRACES = 50_000;
 /**
  * How long the other process may wait for the lock: two shares of it, one
  * for the share it began in and one for steps that run long on a loaded
@@ -86,8 +86,8 @@ function copyOfTheFile(): { dir: string; path: string } {
   return { dir, path };
 }
 
-/** A store started on the file, building its index after the start and under way; and when the build was done. */
-async function building(path: string): Promise<{ store: SqliteAdapter; began: number; built: Promise<number> }> {
+/** A store started on the file, building its index after the start and under way; when its steps were seen under way, and when the build was done. */
+async function building(path: string): Promise<{ store: SqliteAdapter; began: number; stepping: number; built: Promise<number> }> {
   const began = now();
   const store = new SqliteAdapter(path, { driver: SEARCH_DRIVER, backup: false });
   open.push(store);
@@ -97,7 +97,7 @@ async function building(path: string): Promise<{ store: SqliteAdapter; began: nu
     expect(status.state).toBe('building');
     await new Promise((r) => setTimeout(r, 10));
   }
-  return { store, began, built };
+  return { store, began, stepping: now(), built };
 }
 
 /**
@@ -190,9 +190,10 @@ describe('background steps share the write lock with another process', () => {
   it('the lock is free for LOCK_REST_MS after each LOCK_SHARE_MS of steps', async () => {
     const { path } = copyOfTheFile();
     const watcher = await lockWatcher(path);
-    const { store, began, built } = await building(path);
+    const { store, began, stepping, built } = await building(path);
     const builtAt = await built;
-    const tries = (await watcher.stop()).filter(([at]) => at >= began && at <= builtAt);
+    // From the steps under way: the lock is free, too, between the start's own writes and the build's opening step, and that is no rest.
+    const tries = (await watcher.stop()).filter(([at]) => at >= stepping && at <= builtAt);
     // Runs of tries that found the lock free: the free windows, each at least as long as from the try that opened it to the one that closed it.
     const free: Array<{ from: number; to: number }> = [];
     let run: { from: number; to: number } | null = null;
@@ -213,7 +214,7 @@ describe('background steps share the write lock with another process', () => {
     const rests = free.filter((w) => w.to - w.from >= LOCK_REST_MS / 2 && w.to - w.from <= 2 * LOCK_REST_MS);
     // The stretches of the build between them.
     const stretches: number[] = [];
-    let since = began;
+    let since = stepping;
     for (const w of rests) {
       stretches.push(w.from - since);
       since = w.to;
@@ -221,26 +222,28 @@ describe('background steps share the write lock with another process', () => {
     stretches.push(builtAt - since);
     const middle = [...stretches].sort((a, b) => a - b)[Math.floor(stretches.length / 2)];
     const buildMs = builtAt - began;
+    const stepsMs = builtAt - stepping;
     const cycle = LOCK_SHARE_MS + LOCK_REST_MS;
     const seen = JSON.stringify({
       buildMs: Math.round(buildMs),
+      stepsMs: Math.round(stepsMs),
       tries: tries.length,
       rests: rests.length,
       medianWithoutRestMs: Math.round(middle),
       longestWithoutRestMs: Math.round(Math.max(...stretches)),
       freeWindowsOver100Ms: free.map((w) => Math.round(w.to - w.from)).filter((ms) => ms >= 100),
     });
-    // Long enough to need rests: several shares of the lock.
-    expect(buildMs, seen).toBeGreaterThan(2 * cycle);
+    // Long enough to need a rest, and steps after it: a share of the lock, a rest, and half a share more.
+    expect(stepsMs, seen).toBeGreaterThan(cycle + LOCK_SHARE_MS / 2);
     /*
      * A rest after each LOCK_SHARE_MS of steps: one in at least every one and
-     * a half cycles of a share and a rest, and in the middle stretch less
-     * than two cycles without one. A step runs to its end before a rest, so
-     * on a loaded machine, whose steps can run long, one stretch can be
-     * longer: this bounds the rests' number and the usual stretch, not the
-     * longest.
+     * a half cycles of a share and a rest, so as many as the steps seen had
+     * room for, and in the middle stretch less than two cycles without one.
+     * A step runs to its end before a rest, so on a loaded machine, whose
+     * steps can run long, one stretch can be longer: this bounds the rests'
+     * number and the usual stretch, not the longest.
      */
-    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(2, Math.floor(buildMs / (1.5 * cycle))));
+    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(1, Math.floor(stepsMs / (1.5 * cycle))));
     expect(middle, seen).toBeLessThan(2 * cycle);
     expect((await store.searchStatus()).state).toBe('ready');
     expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(TRACES);
