@@ -52,8 +52,8 @@ export const MAX_TOKEN_CHARS = 128;
 export const MAX_SUFFIX_SEGMENTS = 7;
 /**
  * The deepest path among the plain locations (Token.plain): those of
- * MAX_TOKEN_CHARS characters or fewer as written, the marks around them
- * included, and of this many segments or fewer. A rule that checks a
+ * MAX_TOKEN_CHARS characters or fewer with any full stops, colons or `$`
+ * written against them, and of this many segments or fewer. A rule that checks a
  * bounded number of locations checks the plain ones first, so the long and
  * the deep, which a listing can supply by the thousand, do not take their
  * places.
@@ -131,7 +131,7 @@ export interface Token {
   segments: readonly string[];
   /** Longer than MAX_TOKEN_CHARS, its marks trimmed: possibly data rather than a location. */
   long: boolean;
-  /** Of MAX_TOKEN_CHARS characters or fewer as written, marks included, and, a path, of PLAIN_PATH_SEGMENTS segments or fewer. */
+  /** Of MAX_TOKEN_CHARS characters or fewer with any full stops, colons or `$` written against it, and, a path, of PLAIN_PATH_SEGMENTS segments or fewer. */
   plain: boolean;
   /** Offsets into the string the scanner was given. */
   start: number;
