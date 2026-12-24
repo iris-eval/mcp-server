@@ -61,7 +61,7 @@
  */
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { openDriver, type Driver, type OpenOptions } from './driver.js';
 import { OWNER_ONLY_FILE_MODE } from '../utils/write-atomic.js';
 import { irisHome } from '../utils/iris-home.js';
@@ -590,6 +590,8 @@ export async function writeBackup(dbPath: string, target: string | undefined, op
   if (target !== undefined) {
     // Windows keeps a trailing dot or space only in the call that creates the file: Explorer could then neither rename nor delete it (measured).
     if (process.platform === 'win32' && /[. ]$/.test(target)) throw new BackupRefusedError(`${target} ends in a dot or a space, a name Windows Explorer cannot rename or delete. Name another file.`);
+    // A colon in a Windows file name names a stream inside a file: `x::$DATA` writes the file x itself, and `x:name` an empty x with the copy in a stream beside its data (measured).
+    if (process.platform === 'win32' && basename(resolve(target)).includes(':')) throw new BackupRefusedError(`${target} names a stream inside a file (the part after the colon), not a file. Name a file to write the backup to.`);
     if (isTheDatabase(target, dbPath)) throw new BackupRefusedError(`${target} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
     if (isDirectory(target)) throw new BackupRefusedError(`${target} is a directory. Name a file to write the backup to.`);
   }

@@ -84,12 +84,12 @@ function listText(dbPath: string): string {
     ...listLeftovers(dbPath).map((l) => ({
       takenAt: l.at,
       path: l.path,
-      what: l.kind === 'staged' ? "a stopped restore's copy of its backup (the next restore or start deletes it)" : 'an unfinished copy (the next restore or start deletes it)',
+      what: `${l.kind === 'staged' ? "a stopped restore's copy of its backup" : 'an unfinished copy'} (the next start, restore or retention sweep deletes it once it is an hour old)`,
     })),
-    ...copies.filter((b) => !b.complete).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished copy (retention.days or --purge deletes it)' })),
+    ...copies.filter((b) => !b.complete).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished copy (the retention sweep deletes it once it is older than retention.days)' })),
     ...listUserBackups(dbPath, { partial: true })
       .filter((b) => b.partial)
-      .map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished backup (the next backup deletes it)' })),
+      .map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished backup (the next backup of this database to backups/ deletes it once it is an hour old)' })),
   ]);
   const others = newestFirst(listOtherBackups(dbPath).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'not of this database' })));
   let out = rows.length === 0 ? `No backups of ${dbPath} in ${backupsDir()}, and no copies of it beside it.\n` : `${block(rows)}\nRestore one with ${COMMAND} restore <path>.\n`;

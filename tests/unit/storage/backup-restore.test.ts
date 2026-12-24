@@ -9,14 +9,14 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { Writable } from 'node:stream';
 
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { DatabaseHeldError, nodeSqliteAvailable, openDriver, type OpenOptions } from '../../../src/storage/driver.js';
 import { backupDatabaseWith, backupPath, backupsDir, databaseTag, deleteUserBackups, listBackups, listLeftovers, listOtherBackups, listUserBackups, pruneBackups, restoreCopyPath, stamp, userBackupPath, writeBackup } from '../../../src/storage/backup.js';
@@ -38,12 +38,20 @@ const POSIX = process.platform !== 'win32';
 type NodeSqliteModule = ReturnType<NonNullable<OpenOptions['loadNode']>>;
 /** The scratch home's backups folder, named here: a test checks a path the code computes against it before writing there. */
 const HOME_BACKUPS = join(process.env.IRIS_HOME!, 'backups');
+/** The files SQLite keeps beside a database. */
+const SIDECARS = ['-wal', '-journal', '-shm'];
 /** A path on this machine's own network share (\\localhost\C$\...), on Windows; reachable when the admin share is on. */
 const uncOf = (path: string) => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
 const UNC_REACHABLE = !POSIX && existsSync(uncOf(tmpdir()));
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
+// Every delete in the Iris home below (the database the two-database test writes there, the configuration files a restore test writes) rests on
+// IRIS_HOME being the scratch folder tests/setup/iris-home.ts makes under the system's temporary folder: checked first, so under any other setup no test here runs.
+beforeAll(() => {
+  const real = (p: string) => (POSIX ? realpathSync.native(p) : realpathSync.native(p).toLowerCase());
+  expect(real(process.env.IRIS_HOME!).startsWith(real(tmpdir()) + sep)).toBe(true);
+});
 // A backup in the default place goes where backupsDir() says: checked before every test, so one pointed anywhere but the scratch home fails here, before anything is written.
 beforeEach(() => {
   expect(backupsDir()).toBe(HOME_BACKUPS);
@@ -698,6 +706,8 @@ describe('the database named by another path', () => {
     const before = sha256(live);
     expect(isTheDatabase(link, live)).toBe(true);
     expect(isTheDatabase(join(dir, 'other.db'), live)).toBe(false);
+    // A file of a sidecar's name in another folder, not on disk, is not one of the database's.
+    expect(isTheDatabase(join(tempDir(), 'iris.db-wal'), live)).toBe(false);
     await expect(restoreDatabase(live, link)).rejects.toThrow(`${link} is the database itself. Name a backup to restore. Nothing was changed.`);
     await expect(writeBackup(live, link, { force: true })).rejects.toThrow(`${link} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
     expect(sha256(live)).toBe(before);
@@ -739,7 +749,66 @@ describe('the database named by another path', () => {
       await expect(restoreDatabase(live, other)).rejects.toThrow('is the database itself');
       await expect(writeBackup(live, other, { force: true })).rejects.toThrow('is the database itself');
     }
+    // The files SQLite keeps beside it, not on disk while no server has it open, through the link to its folder.
+    for (const suffix of SIDECARS) {
+      expect(existsSync(`${live}${suffix}`)).toBe(false);
+      const other = join(folder, `iris.db${suffix}`);
+      expect(isTheDatabase(other, live), other).toBe(true);
+      await expect(writeBackup(live, other)).rejects.toThrow(`${other} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+    }
     expect(sha256(live)).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(['iris.db', 'link.db']);
+  }, 60_000);
+
+  it.skipIf(POSIX)('on Windows, a file SQLite keeps beside it that is not on disk yet is refused as the file to back up to, named with `..`, in another case or through a junction to its folder', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    const junction = join(tempDir(), 'junction');
+    symlinkSync(dir, junction, 'junction');
+    for (const suffix of SIDECARS) {
+      // No server has it open: SQLite folded the log in at close, so none of the three is on disk.
+      expect(existsSync(`${live}${suffix}`)).toBe(false);
+      for (const other of [`${dir}\\sub\\..\\iris.db${suffix}`, `${live}${suffix}`.toUpperCase(), join(junction, `iris.db${suffix}`)]) {
+        expect(isTheDatabase(other, live), other).toBe(true);
+        await expect(writeBackup(live, other)).rejects.toThrow(`${other} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+      }
+    }
+    expect(isTheDatabase(join(junction, 'iris.db-backup.db'), live)).toBe(false);
+    expect(sha256(live)).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(['iris.db']);
+  }, 60_000);
+
+  it.skipIf(!UNC_REACHABLE)("on Windows, a file SQLite keeps beside it that is not on disk yet, named through this machine's network share (\\\\localhost\\C$, \\\\127.0.0.1\\C$, \\\\?\\UNC), is refused as the file to back up to", async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    const shares = (p: string) => [uncOf(p), `\\\\127.0.0.1\\${p[0]}$${p.slice(2)}`, `\\\\?\\UNC\\localhost\\${p[0]}$${p.slice(2)}`];
+    // Each form reaches the database's folder here, or the test would show nothing.
+    for (const folder of shares(dir)) expect(existsSync(folder), folder).toBe(true);
+    for (const suffix of SIDECARS) {
+      expect(existsSync(`${live}${suffix}`)).toBe(false);
+      for (const other of shares(`${live}${suffix}`)) {
+        expect(isTheDatabase(other, live), other).toBe(true);
+        expect(isTheDatabase(other.toUpperCase(), live), other).toBe(true);
+        await expect(writeBackup(live, other)).rejects.toThrow(`${other} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+      }
+    }
+    // A name beside it that is none of them is a backup like any other.
+    expect(isTheDatabase(shares(`${live}-backup.db`)[0], live)).toBe(false);
+    expect(sha256(live)).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(['iris.db']);
+  }, 60_000);
+
+  it.skipIf(POSIX)('on Windows, refuses a name with a colon, which names a stream inside a file, the database\'s own log named with ::$DATA among them', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    for (const other of [`${live}-wal::$DATA`, `${live}::$DATA`, `${live}:copy`, join(dir, 'copy.db:stream')]) {
+      await expect(writeBackup(live, other, { force: true })).rejects.toThrow(`${other} names a stream inside a file (the part after the colon), not a file. Name a file to write the backup to.`);
+    }
+    expect(sha256(live)).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(['iris.db']);
   }, 60_000);
 });
 
@@ -982,7 +1051,11 @@ describe('the commands, in process', () => {
     expect(labels(own)).toEqual(['your backup', 'taken before a restore (schema of Iris 0.25.0)', 'taken before an upgrade from Iris 0.24.0 to 0.25.0']);
     expect(own).toContain(mine);
     expect(left.split('\n')[0]).toBe('Left part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):');
-    expect(labels(left)).toEqual(['an unfinished copy (retention.days or --purge deletes it)', "a stopped restore's copy of its backup (the next restore or start deletes it)", 'an unfinished backup (the next backup deletes it)']);
+    expect(labels(left)).toEqual([
+      'an unfinished copy (the retention sweep deletes it once it is older than retention.days)',
+      "a stopped restore's copy of its backup (the next start, restore or retention sweep deletes it once it is an hour old)",
+      'an unfinished backup (the next backup of this database to backups/ deletes it once it is an hour old)',
+    ]);
     expect(own).not.toContain(unwhole);
     expect(left).toContain(unwhole);
     expect(left).toContain(staged);

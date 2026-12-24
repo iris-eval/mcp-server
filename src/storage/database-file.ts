@@ -117,20 +117,34 @@ function identityOf(path: string): string | undefined {
   }
 }
 
+/** A file name as the file system compares it: without regard to case on Windows and macOS. */
+const asCompared = (name: string) => (process.platform === 'win32' || process.platform === 'darwin' ? name.toLowerCase() : name);
+
 /**
  * Whether `path` names the database at `dbPath` or one of the files SQLite
- * keeps beside it: by real path, for a file that does not exist yet, and by
- * the file itself, for one that does. A hard link, a symbolic link, a path
- * through this machine's own network share (\\localhost\C$\...) or a bind
- * mount names the same file by a path no real-path comparison matches
- * (measured on Windows: a hard link and a \\localhost\C$ path each gave the
- * database's volume and file id exactly).
+ * keeps beside it, `-wal`, `-shm` and `-journal`, whether that file is on
+ * disk yet or not. First by real path. Then, for a file that exists, by the
+ * file itself, its volume and file id; for one that does not exist yet, by
+ * its folder's volume and file id and its name. A hard link, a symbolic
+ * link, a path through this machine's own network share
+ * (\\localhost\C$\..., \\127.0.0.1\C$\..., \\?\UNC\...) or a bind mount
+ * names the same file, or the same folder, by a path no real-path
+ * comparison matches: a share's folder resolves to itself (measured on
+ * Windows: a hard link and a \\localhost\C$ path each gave the database's
+ * volume and file id exactly, and a share path to its folder the folder's).
+ * A sidecar not on disk yet matters as much as one that is: SQLite deletes
+ * or overwrites a file of that name at the next open.
  */
 export function isTheDatabase(path: string, dbPath: string): boolean {
   const p = realPathOf(path);
   const id = identityOf(path);
+  const full = resolve(path);
+  // A file not on disk yet has no id of its own; its folder has one (NTFS, ext4, APFS), and the name decides within it.
+  const sameFolder = id === undefined && identityOf(dirname(full)) !== undefined && identityOf(dirname(full)) === identityOf(dirname(resolve(dbPath)));
+  const name = asCompared(basename(full));
   return ['', '-wal', '-shm', '-journal'].some((suffix) => {
     const other = `${dbPath}${suffix}`;
-    return realPathOf(other) === p || (id !== undefined && identityOf(other) === id);
+    if (realPathOf(other) === p) return true;
+    return id !== undefined ? identityOf(other) === id : sameFolder && name === asCompared(basename(resolve(other)));
   });
 }
