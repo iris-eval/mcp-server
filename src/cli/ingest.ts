@@ -20,7 +20,7 @@ import { configFilePath, loadConfig, type CliArgs } from '../config/index.js';
 import { irisHome } from '../utils/iris-home.js';
 import { createStorage } from '../storage/index.js';
 import { announceUpgrade } from './upgrade-notice.js';
-import { createCustomRuleStore } from '../custom-rule-store.js';
+import { createCustomRuleStore, RULE_NAME_PATTERN } from '../custom-rule-store.js';
 import { createCustomRule } from '../eval/rules/custom.js';
 import { builtInNameKept, isBuiltInRuleName } from '../eval/built-in-names.js';
 import { EvalEngine } from '../eval/engine.js';
@@ -93,17 +93,46 @@ export function reportedOf(ruleResults: ReadonlyArray<{ ruleName: string; role?:
 }
 
 /**
- * The sentence that says what this ingest read before it judged anything:
- * the Iris home, whether a settings file was there, and the rules of your
- * own it loaded. The gate's receipt opens with it (.github/actions/gate/
- * receipt.mjs reads it by this shape), so a job that ran none of your rules,
- * or ran on default settings, says so where its result is read.
+ * A rule as the read sentence names it: its name when it is one deploy_rule
+ * accepts, else its id when that is, else `unnamed`. A name written into
+ * custom-rules.json by hand can hold anything; printed as it is, it could
+ * break the sentence the receipt reads, or the Markdown it is shown in.
  */
-export function readSentence(o: { home: string; configPath: string; configFound: boolean; custom: number; plugins: number; off: number; quarantined: number }): string {
+export function ruleLabel(name: unknown, id?: unknown): string {
+  const fits = (v: unknown): v is string => typeof v === 'string' && v.length <= 80 && RULE_NAME_PATTERN.test(v);
+  return fits(name) ? name : fits(id) ? id : 'unnamed';
+}
+
+/** What a read sentence is made from: the rules by their labels (ruleLabel). */
+export interface ReadOfRules {
+  home: string;
+  configPath: string;
+  configFound: boolean;
+  /** The custom rules loaded, each with its severity. */
+  custom: ReadonlyArray<{ name: string; severity: string }>;
+  /** The plugins loaded, by their rule's name. */
+  plugins: ReadonlyArray<string>;
+  /** Custom rules in the file that are turned off. */
+  off: ReadonlyArray<string>;
+  /** Entries in the file this version could not read (the store's quarantine). */
+  quarantined: ReadonlyArray<string>;
+}
+
+/**
+ * The sentence that says what this ingest read before it judged anything:
+ * the Iris home, whether a settings file was there, each rule of your own it
+ * loaded (a custom rule with its severity), and each it did not run, with
+ * why. The gate's receipt opens with it (.github/actions/gate/receipt.mjs
+ * reads it by this shape), so a job that ran none of your rules, or ran one
+ * that cannot fail a run, says so where its result is read.
+ */
+export function readSentence(o: ReadOfRules): string {
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const settings = o.configFound ? `settings from ${o.configPath}` : `no ${o.configPath}, so default settings`;
-  const notRun = [o.off > 0 ? `${count(o.off, 'custom rule')} turned off` : '', o.quarantined > 0 ? `${count(o.quarantined, 'custom rule')} in quarantine` : ''].filter(Boolean);
-  return `${COMMAND} ingest: read the Iris home ${o.home}: ${settings}; ${count(o.custom, 'custom rule')} and ${count(o.plugins, 'plugin')} loaded${notRun.length > 0 ? `; not run: ${notRun.join(', ')}` : ''}`;
+  const custom = `${count(o.custom.length, 'custom rule')} loaded${o.custom.length > 0 ? `: ${o.custom.map((r) => `${r.name} (${r.severity})`).join(', ')}` : ''}`;
+  const plugins = `${count(o.plugins.length, 'plugin')} loaded${o.plugins.length > 0 ? `: ${o.plugins.join(', ')}` : ''}`;
+  const notRun = [...o.off.map((n) => `${n} (turned off)`), ...o.quarantined.map((n) => `${n} (in quarantine)`)];
+  return `${COMMAND} ingest: read the Iris home ${o.home}: ${settings}; ${custom}; ${plugins}${notRun.length > 0 ? `; not run: ${notRun.join(', ')}` : ''}`;
 }
 
 interface Layer {
@@ -217,9 +246,9 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     }
     // Plugin rules: the same loader the server boots with; a
     // file Iris cannot verify is a usage error before any trace is read.
-    let plugins = 0;
+    let plugins: string[] = [];
     try {
-      plugins = (await registerPlugins(engine, config)).length;
+      plugins = (await registerPlugins(engine, config)).map((p) => ruleLabel(p.rule.name));
     } catch (err) {
       o.stderr.write(`${COMMAND} ingest: ${err instanceof Error ? err.message : String(err)}
 `);
@@ -232,10 +261,14 @@ export async function runIngest(o: IngestOptions): Promise<number> {
         home: irisHome(),
         configPath,
         configFound: isFile(configPath),
-        custom: enabled.length,
+        // By the name the rule's result carries (its definition's), so the receipt finds the severity of a rule that fired.
+        custom: enabled.map((r) => ({ name: ruleLabel(r.definition.name, r.id), severity: r.severity })),
         plugins,
-        off: customRuleStore.list(LOCAL_TENANT).length - enabled.length,
-        quarantined: customRuleStore.quarantined(LOCAL_TENANT).length,
+        off: customRuleStore
+          .list(LOCAL_TENANT)
+          .filter((r) => !r.enabled)
+          .map((r) => ruleLabel(r.name, r.id)),
+        quarantined: customRuleStore.quarantined(LOCAL_TENANT).map((q) => ruleLabel((q as { name?: unknown } | null)?.name, (q as { id?: unknown } | null)?.id)),
       })}\n`,
     );
     const dormant = () => dormantRulesFrom(customRuleStore.quarantined(LOCAL_TENANT));

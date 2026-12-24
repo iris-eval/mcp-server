@@ -159,6 +159,8 @@ runs:
         GATE_ALLOW_EMPTY: ${{ inputs.allow-empty }}
         GATE_HOME: ${{ steps.ingest.outputs.home }}
         GATE_HOME_INPUT: ${{ inputs.iris-home }}
+        GATE_VERSION: ${{ inputs.version }}
+        GATE_COMMAND_SET: ${{ inputs.command != '' }}
       run: node "$GITHUB_ACTION_PATH/receipt.mjs"
 
     - name: The comment
