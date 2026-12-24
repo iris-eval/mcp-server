@@ -41,6 +41,21 @@ describe('error handler middleware', () => {
     expect(JSON.stringify(body)).not.toMatch(/someone|audit\.log|EACCES/);
   });
 
+  it("a change refused because the audit log's lock file could not be made says so, a 503 that names no path", async () => {
+    const app = express();
+    const lock = '/home/someone/.iris/audit.log.lock';
+    app.get('/test', async () => {
+      throw new AuditWriteError('/home/someone/.iris/audit.log', Object.assign(new Error(`EPERM: operation not permitted, open '${lock}'`), { code: 'EPERM', syscall: 'open', path: lock }));
+    });
+    app.use(createErrorHandler(mockLogger));
+    const { status, body } = await testError(app, '/test');
+    expect(status).toBe(503);
+    expect(body).toEqual({
+      error: "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause.",
+      code: 'IRIS_STORAGE_ERROR',
+    });
+  });
+
   /*
    * CWE-209 regression. res.sendFile on a missing index.html raises an
    * ENOENT whose message embeds an ABSOLUTE path, and the handler returned

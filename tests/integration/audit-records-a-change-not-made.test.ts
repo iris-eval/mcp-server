@@ -372,6 +372,42 @@ const CHANGES: Record<string, (store: CustomRuleStore) => unknown> = {
 };
 
 describe('the store: a change recorded and not made is recorded as not made', () => {
+  it("a change whose entry finds the audit log's lock file cannot be made: refused, saying so by its code with no path, and nothing written", () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    fault.openOf = `${auditPath}.lock`;
+    let thrown: unknown;
+    try {
+      store.deploy(LOCAL_TENANT, input('fresh'));
+    } catch (err) {
+      thrown = err;
+    }
+    heal();
+    expect(thrown).toBeInstanceOf(AuditWriteError);
+    expect(thrown).toMatchObject({ lockNotMade: true });
+    expect((thrown as Error).message).toBe(
+      "The audit log's lock file could not be made beside the log (ENOSPC), so the change was refused. Every write to the audit log takes that lock, and a change to the rules or the stored evidence is made only when it can be recorded. Let Iris create files in the Iris home and try again.",
+    );
+    expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+  });
+
+  it('a change whose entry the audit log itself refuses: the log named, as before', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    FAULTS['the audit entry cannot be written']();
+    let thrown: unknown;
+    try {
+      store.deploy(LOCAL_TENANT, input('fresh'));
+    } catch (err) {
+      thrown = err;
+    }
+    heal();
+    expect(thrown).toMatchObject({ name: 'AuditWriteError', lockNotMade: false });
+    expect((thrown as Error).message).toMatch(/^The audit log \(.+audit\.log\) could not be written, so the change was refused: ENOSPC/);
+  });
+
   for (const [change, make] of Object.entries(CHANGES)) {
     it(`${change}, with every write working: one entry for each change it made, none marked`, () => {
       const then = before();
@@ -923,6 +959,24 @@ describe('over the MCP tools: a change recorded and not made is recorded as not 
         await close();
       }
     });
+
+    it("when the audit log's lock file cannot be made: IRIS_STORAGE_ERROR saying so, with no path, and the trace kept", async () => {
+      const { client, storage, close, traceId } = await withTrace();
+      try {
+        const then = before();
+        fault.openOf = `${auditPath}.lock`;
+        const error = refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
+        heal();
+        expect(error.code).toBe('IRIS_STORAGE_ERROR');
+        expect(error.message).toMatch(/^The audit log's lock file could not be made beside the log \(ENOSPC\), so the change was refused\./);
+        expect(JSON.stringify(error)).not.toContain(dir);
+        expect(error.recovery).toEqual(['Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.']);
+        expect(await storage.getTrace(LOCAL_TENANT, traceId)).not.toBeNull();
+        expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+      } finally {
+        await close();
+      }
+    });
   });
 });
 
@@ -953,6 +1007,27 @@ describe("over the dashboard's routes: a change recorded and not made is recorde
       },
     };
   }
+
+  it("POST, when the audit log's lock file cannot be made: 503 saying so, the file as it was, and the cause in the server log", async () => {
+    const { base, logged, close } = await serve();
+    try {
+      const then = before();
+      const { path, init } = REQUESTS.POST!();
+      fault.openOf = `${auditPath}.lock`;
+      const r = await fetch(`${base}/rules/custom${path}`, init);
+      heal();
+      expect(r.status).toBe(503);
+      expect(await r.json()).toEqual({
+        error: "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause.",
+        code: 'IRIS_STORAGE_ERROR',
+      });
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+      expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+      expect(logged.join('\n')).toContain('(ENOSPC)');
+    } finally {
+      await close();
+    }
+  });
 
   for (const [door, request] of Object.entries(REQUESTS)) {
     it(`${door}, when the rules file cannot be written: 503, the file as it was, and a line saying it was not made, which the audit route reads in`, async () => {

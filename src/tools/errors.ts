@@ -334,9 +334,14 @@ export function toIrisError(err: unknown): IrisError {
   }
 
   if (name === 'AuditWriteError') {
-    // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
+    // The audit log could not be written, or the lock file beside it could not be made, so the change it would have recorded was not made (custom-rule-store.ts).
+    const lockNotMade = (err as { lockNotMade?: unknown }).lockNotMade === true;
     return irisError('IRIS_STORAGE_ERROR', message, {
-      recovery: ['Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.'],
+      recovery: [
+        lockNotMade
+          ? 'Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.'
+          : 'Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.',
+      ],
     });
   }
 

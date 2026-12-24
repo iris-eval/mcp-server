@@ -283,8 +283,9 @@ export function AuditPage() {
               'its audit file'
             )}{' '}
             before it makes the change, and never rewrites one: a change it then could not make gets a
-            second line, and is listed here as not made. A disk that fills, or a server that stops,
-            before that second line leaves the change listed with no mark, and in an append-only file
+            second line, and is listed here as not made. A disk that fills, a server that stops, or
+            another Iris process holding the log for the 5 seconds a write waits, before that second
+            line, leaves the change listed with no mark, and in an append-only file
             a replace the disk filled part way can leave its delete listed: the Rules and Traces
             pages show what is there now. It is a plain file: anyone who can write to it can edit
             it, and Iris does not detect that.

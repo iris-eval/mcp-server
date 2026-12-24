@@ -588,11 +588,22 @@ function generateRuleId(): string {
  * was refused. Named so a caller can tell it from a storage fault.
  */
 export class AuditWriteError extends Error {
+  /**
+   * The lock file every write to the log makes beside it could not be made
+   * (withFileLock): a folder that refuses new files, where the log itself
+   * may open. Said as that, by the cause's code and with no path.
+   */
+  readonly lockNotMade: boolean;
   constructor(auditPath: string, cause: unknown) {
+    const lockNotMade = (cause as { path?: unknown } | null)?.path === `${auditPath}.lock`;
     super(
-      `The audit log (${auditPath}) could not be written, so the change was refused: ${cause instanceof Error ? cause.message : String(cause)}. ` +
-        'A change to the rules or the stored evidence is made only when it can be recorded. Fix the file or its directory (permissions, free space) and try again.',
+      lockNotMade
+        ? `The audit log's lock file could not be made beside the log (${causeCode(cause)}), so the change was refused. ` +
+            'Every write to the audit log takes that lock, and a change to the rules or the stored evidence is made only when it can be recorded. Let Iris create files in the Iris home and try again.'
+        : `The audit log (${auditPath}) could not be written, so the change was refused: ${cause instanceof Error ? cause.message : String(cause)}. ` +
+            'A change to the rules or the stored evidence is made only when it can be recorded. Fix the file or its directory (permissions, free space) and try again.',
     );
+    this.lockNotMade = lockNotMade;
     this.name = 'AuditWriteError';
   }
 }

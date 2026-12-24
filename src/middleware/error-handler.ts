@@ -87,10 +87,13 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    */
   if (name === 'AuditWriteError') {
     log(`Request error: ${text}`, { status: 503 });
+    const lockNotMade = fieldOf(err, 'lockNotMade') === true;
     return {
       status: 503,
       body: {
-        error: 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
+        error: lockNotMade
+          ? "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause."
+          : 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
         code: 'IRIS_STORAGE_ERROR',
       },
     };
