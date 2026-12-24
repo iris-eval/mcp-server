@@ -247,7 +247,7 @@ Evaluate agent output quality using configurable rules. Runs a set of built-in o
 
 The response opens with the verdict, and a failed verdict opens with two fields written for the person who runs the agent:
 
-- `verdict.summary`: one sentence that names the check that failed, quotes the sentence of the output the failure contradicts, and says how each step went wrong.
+- `verdict.summary`: one sentence that names the check that failed, quotes the sentence of the output the failure contradicts where the rule found one, and says how each step went wrong.
 - `verdict.next`: what to do about it, as `{ kind, rule, text }` entries. `put_right` is what to tell the person the reply went to, and what to do or undo. `change_agent` is what to change in the agent so the next run does not do it. `other_runs` is where Iris lists the same failure in your other evaluations. `rule` is the rule the line comes from.
 
 For an agent that told a customer a refund went through when the payment tool declined it:

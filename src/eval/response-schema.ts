@@ -217,7 +217,7 @@ export const verdictSchema = z.looseObject({
   summary: z
     .string()
     .optional()
-    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts (a span a detector found private reads [REDACTED:<label>]), says how each step went wrong or where its reason is, and names the other rules that decided the verdict with what each found. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
+    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts where the rule found one (a span a detector found private reads [REDACTED:<label>]), says how each step went wrong or where its reason is, and names the other rules that decided the verdict with what each found. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
   next: z.array(nextStepSchema).optional().describe('on the same verdicts as summary: what to do about it, from the deciding rules only'),
   state: z.enum(['pass', 'fail', 'unknown']),
   passed: z.boolean(),
