@@ -115,6 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
+  /** On a budgetExceeded result, the limit that left the rule unjudged (src/types/eval.ts, StoppedBy). */
+  stoppedBy?: 'pattern' | 'breaker' | 'host' | 'start_waits' | 'request_time' | 'evaluation_time' | 'schema_check' | 'sandbox_error';
   /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
   unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**

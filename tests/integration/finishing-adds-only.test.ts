@@ -193,14 +193,15 @@ describe('a pattern that a busy host did not start, and that was then stopped tw
     const id = await onBusyHost(STARTS_NONE, () => log(server, { evaluate: true }));
     const early = row(await latest(id), 'backtracks');
     expect(early.message).toContain('was not run');
-    expect(early.budgetExceeded).toBeUndefined();
+    // Left by the start waits, and not by the pattern's own cost.
+    expect(early).toMatchObject({ budgetExceeded: true, stoppedBy: 'start_waits' });
 
     for (const unfinished of [1, 0]) expect(await onBusyHost(stops, () => finish(server))).toMatchObject({ run: 'v1', evaluated: 1, unfinished });
     const now = await latest(id);
     const once = await onBusyHost(stops, async () => latest(await log(server, { run: 'v2', evaluate: true })));
     // The one scored at once has a second time to come; what the two say is the same.
     expect(row(now, 'backtracks')).toEqual({ ...row(once, 'backtracks'), unfinished: { ...row(once, 'backtracks').unfinished, final: true } });
-    expect(row(now, 'backtracks')).toMatchObject({ skipped: true, budgetExceeded: true });
+    expect(row(now, 'backtracks')).toMatchObject({ skipped: true, budgetExceeded: true, stoppedBy: 'pattern' });
     expect(now.verdict).toEqual(once.verdict);
   });
 

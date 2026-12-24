@@ -580,8 +580,9 @@ The guard ladder is in `src/eval/schema-validator.ts` and every rung has a test 
    stopped, the request's later patterns are not run, and each says why. A verdict left without a check for want of
    this time is marked on what is stored (`src/eval/unfinished.ts`), and a later `evaluate_runs` over its run
    scores the trace again on that call's own 2 s. One that had the whole 2 s to itself and ran out of it is
-   final and is not scored again by a repeat. One whose pattern was stopped at its 100 ms is scored once
-   more, after the others of the run, and is final if the pattern is stopped again.
+   final and is not scored again by a repeat. One whose pattern was stopped at its 100 ms, or not run
+   because such stops opened the breaker, is scored once more, after the others of the run, and is final
+   if the pattern is stopped, or not run, again.
 
 **One tuning note, because it is a trap this repository has fallen into before.** These limits are
 wall-clock and therefore generous. A tight one refuses honest schemas on a loaded host — the guard-ladder

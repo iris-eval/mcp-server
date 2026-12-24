@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-24T08:44:16.825Z",
-  "generatedFromCommit": "c05dd602",
+  "generatedAt": "2026-12-24T14:57:11.450Z",
+  "generatedFromCommit": "d9da562b",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5853,7 +5853,7 @@
             "bins": [
               {
                 "from": 0,
-                "meanPredicted": 0.0387,
+                "meanPredicted": 0.0379,
                 "n": 24,
                 "observedRate": 0.75,
                 "to": 0.1
@@ -5922,8 +5922,8 @@
                 "to": 1
               }
             ],
-            "brier": 0.6754,
-            "ece": 0.7113,
+            "brier": 0.6769,
+            "ece": 0.7121,
             "n": 24
           },
           "falseBlock": {
@@ -5968,11 +5968,11 @@
             "rate": 0.3529
           },
           "calibration": {
-            "auc": 0.8708,
+            "auc": 0.8667,
             "bins": [
               {
                 "from": 0,
-                "meanPredicted": 0.0374,
+                "meanPredicted": 0.0367,
                 "n": 27,
                 "observedRate": 0.6667,
                 "to": 0.1
@@ -6041,8 +6041,8 @@
                 "to": 1
               }
             ],
-            "brier": 0.5972,
-            "ece": 0.6406,
+            "brier": 0.5983,
+            "ece": 0.6411,
             "n": 34
           },
           "falseBlock": {

@@ -232,13 +232,13 @@ export function probePattern(
        * run, the rest being the host's, as a wait for the worker to start a
        * match is. As for a match the worker did not start, no other match of
        * this read, deploy or request waits on the host (start-waits.ts), and
-       * what it was for says the host was too busy.
+       * what it was for says the host held a match up (heldUp).
        */
       const heldUp = outcome.kind === 'timeout' && wallMs >= PROBE_SURE_MS && !past;
       // A match the sandbox gave up on, its worker not started on it in the time it might wait, is charged that wait: no match ran.
       charge?.(heldUp ? outcome.cpuMs : outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
       if (heldUp) {
-        probeWaits.gaveUp();
+        probeWaits.heldUp();
         return PROBE_NOT_RUN;
       }
       if (outcome.kind === 'not_started' || outcome.kind === 'error') return PROBE_NOT_RUN;

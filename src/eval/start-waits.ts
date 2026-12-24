@@ -26,12 +26,16 @@ const COUNTED_FROM_MS = 1;
 
 /** Why a pattern was not run where the waits were spent. */
 export const HOST_TOO_BUSY_TO_MATCH = 'the host was too busy to start a match';
+/** Why a pattern was not run where a match before it, in the same request, was stopped having been held up (rules/custom.ts). */
+export const AFTER_A_HELD_UP_MATCH = 'a match before it in this request was stopped at its deadline, held up by a busy host';
 
 /** The waits of one read, one deploy or one request, and what is left of the most they may come to. */
 export class StartWaits {
   private waitedMs = 0;
   /** How much of it went before matches that were then started. */
   private beforeStartsMs = 0;
+  /** A match of this work was stopped at its deadline having been held up (heldUp). */
+  private heldAMatch = false;
 
   get leftMs(): number {
     return Math.max(0, START_WAIT_MS - this.waitedMs);
@@ -67,5 +71,20 @@ export class StartWaits {
    */
   gaveUp(): void {
     this.waitedMs = START_WAIT_MS;
+  }
+
+  /**
+   * A match was stopped at its deadline, and the host had held it up: no
+   * later match of this work is started, as where one was given up, and
+   * those not run say why (afterAHeldUpMatch).
+   */
+  heldUp(): void {
+    this.heldAMatch = true;
+    this.gaveUp();
+  }
+
+  /** The waits are spent because a match was held up and stopped (heldUp). */
+  get afterAHeldUpMatch(): boolean {
+    return this.heldAMatch && this.spent;
   }
 }

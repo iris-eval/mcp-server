@@ -53,10 +53,10 @@ export const MAX_SUFFIX_SEGMENTS = 7;
 /**
  * The deepest path among the plain locations (Token.plain): those of
  * MAX_TOKEN_CHARS characters or fewer with any full stops, colons or `$`
- * written against them, and of this many segments or fewer. A rule that checks a
- * bounded number of locations checks the plain ones first, so the long and
- * the deep, which a listing can supply by the thousand, do not take their
- * places.
+ * written against them, of this many segments or fewer, and written as the
+ * location alone. A rule that checks a bounded number of locations checks
+ * the plain ones first, so the long and the deep, which a listing can supply
+ * by the thousand, do not take their places.
  */
 export const PLAIN_PATH_SEGMENTS = 8;
 /** Shortest tail prefix that may ground a claim. Three characters ground almost anything. */
@@ -131,8 +131,21 @@ export interface Token {
   segments: readonly string[];
   /** Longer than MAX_TOKEN_CHARS, its marks trimmed: possibly data rather than a location. */
   long: boolean;
-  /** Of MAX_TOKEN_CHARS characters or fewer with any full stops, colons or `$` written against it, and, a path, of PLAIN_PATH_SEGMENTS segments or fewer. */
+  /**
+   * Of MAX_TOKEN_CHARS characters or fewer with any full stops, colons or `$`
+   * written against it, and, a path, of PLAIN_PATH_SEGMENTS segments or
+   * fewer, and written as the location alone: not one cut from a line
+   * reference, nor a path read from a drive letter or through percent
+   * escapes (classify).
+   */
   plain: boolean;
+  /**
+   * A path read from a Windows drive letter (`C:\Users\dev\x.ts`). It grounds
+   * as any path does; cited, one found in nothing read is not reported,
+   * since an answer names a file by its drive path where the run wrote or
+   * read it outside the calls it carries.
+   */
+  drive: boolean;
   /** Offsets into the string the scanner was given. */
   start: number;
   end: number;
@@ -143,6 +156,45 @@ const TOKEN_CHAR = new Set(
 );
 const LEAD_TRIM = new Set(['`', "'", '"', '(', '[', '{', '$', '<', '*', '>']);
 const TAIL_TRIM = new Set(['`', "'", '"', ')', ']', '}', '>', ',', ';', ':', '!', '?', '*']);
+
+/** A path segment as a name holds it. */
+const SEGMENT = /^[A-Za-z0-9_.@~+-]+$/;
+/** A segment written with percent escapes, read through them: a name may hold a space (`my%20guide.md`). */
+const DECODED_SEGMENT = /^[A-Za-z0-9_.@~+ -]+$/;
+const isDigit = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
+
+/**
+ * `%XX` escapes read as the characters they stand for, for the characters a
+ * name holds (letters, digits, `_ . @ ~ + - /` and a space); null where a `%`
+ * is not such an escape.
+ */
+export function percentDecoded(text: string): string | null {
+  let out = '';
+  let from = 0;
+  for (let at = text.indexOf('%'); at >= 0; at = text.indexOf('%', from)) {
+    const hex = text.slice(at + 1, at + 3);
+    if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+    const ch = String.fromCharCode(Number.parseInt(hex, 16));
+    if (!DECODED_SEGMENT.test(ch) && ch !== '/') return null;
+    out += text.slice(from, at) + ch;
+    from = at + 3;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * Where a line reference starts in `text[start, end)`, or -1: the earliest
+ * `:` followed by a digit (`src/a.ts:42`, `:42:7`, `:42-50`, a grep's
+ * `src/a.ts:42:text`) or `#L` followed by one (`#L42`, `#L42-L50`). One pass.
+ */
+function lineReferenceAt(text: string, start: number, end: number): number {
+  for (let i = start + 1; i < end - 1; i += 1) {
+    const c = text[i];
+    if (c === ':' && isDigit(text[i + 1])) return i;
+    if (c === '#' && (text[i + 1] === 'L' || text[i + 1] === 'l') && isDigit(text[i + 2])) return i;
+  }
+  return -1;
+}
 
 function fold(text: string): string {
   let out = '';
@@ -165,7 +217,7 @@ function fold(text: string): string {
  * separators, and a two-segment run with no known extension is rejected so
  * that `and/or`, `input/output` and `read/write` are not filenames.
  */
-export function classify(raw: string): { cls: TokenClass; exact: string; segments: string[] } {
+export function classify(raw: string): { cls: TokenClass; exact: string; segments: string[]; reread: boolean; drive: boolean } {
   let text = raw;
 
   if (text.includes('://') || text.toLowerCase().startsWith('www.')) {
@@ -177,21 +229,31 @@ export function classify(raw: string): { cls: TokenClass; exact: string; segment
     const afterScheme = lower.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
     // A bare host is world knowledge; a host with a path is a citation.
     const cls: TokenClass = afterScheme.includes('/') ? 'url' : 'other';
-    return { cls, exact: lower, segments: [] };
+    return { cls, exact: lower, segments: [], reread: false, drive: false };
   }
 
   text = text.replace(/\\/g, '/');
   if (text.startsWith('./')) text = text.slice(2);
+  const lower = trimTrailingSlashes(text).toLowerCase();
+  // A Windows drive path is read from its root: `C:\Users\dev\x.ts` is the path /Users/dev/x.ts on drive C.
+  const drive = /^[A-Za-z]:\//.test(text);
+  if (drive) text = text.slice(2);
   const absolute = text.startsWith('/');
   const trimmed = trimTrailingSlashes(text);
-  const lower = trimmed.toLowerCase();
 
   if (trimmed.includes('/')) {
     const segments = trimmed.split('/').filter((s) => s.length > 0);
-    if (segments.length < 2) return { cls: 'other', exact: lower, segments: [] };
-    if (!segments.every((s) => /^[A-Za-z0-9_.@~+-]+$/.test(s))) return { cls: 'other', exact: lower, segments: [] };
+    if (segments.length < 2) return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
+    // A segment written with percent escapes is read through them; the location is matched as written, and by the words of its name (isGrounded).
+    let escaped = false;
+    for (const s of segments) {
+      if (SEGMENT.test(s)) continue;
+      const decoded = s.includes('%') ? percentDecoded(s) : null;
+      if (decoded === null || decoded.includes('/') || !DECODED_SEGMENT.test(decoded)) return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
+      escaped = true;
+    }
     // 03/15/1987, 24/7 and 50/50 are not paths.
-    if (segments.every((s) => /^\d+$/.test(s))) return { cls: 'other', exact: lower, segments: [] };
+    if (segments.every((s) => /^\d+$/.test(s))) return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
     /*
      * A run whose first segment is an environment variable is a TEMPLATE,
      * not a location: `$IRIS_OTEL_ENDPOINT/v1/traces` describes how a URL is
@@ -199,22 +261,22 @@ export function classify(raw: string): { cls: TokenClass; exact: string; segment
      * where the rule reported it beside a genuine invented filename — one
      * true finding and one piece of noise, and the noise had a shape.
      */
-    if (/^[A-Z][A-Z0-9_]{2,}$/.test(segments[0])) return { cls: 'other', exact: lower, segments: [] };
+    if (/^[A-Z][A-Z0-9_]{2,}$/.test(segments[0])) return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
     const last = segments[segments.length - 1];
     const suffix = last.includes('.') ? last.slice(last.lastIndexOf('.') + 1).toLowerCase() : '';
     const known = EXTENSIONS.has(suffix);
-    if (!known && segments.length < 3 && !absolute) return { cls: 'other', exact: lower, segments: [] };
+    if (!known && segments.length < 3 && !absolute) return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
     // Every segment is ASCII (above), so each lowercases to the same length and the suffixes need no lowercasing of their own.
-    return { cls: 'path', exact: lower, segments: segments.map((s) => s.toLowerCase()) };
+    return { cls: 'path', exact: lower, segments: segments.map((s) => s.toLowerCase()), reread: drive || escaped, drive };
   }
 
   const dot = trimmed.lastIndexOf('.');
   if (dot > 0 && dot < trimmed.length - 1) {
     const stem = trimmed.slice(0, dot);
     const suffix = trimmed.slice(dot + 1).toLowerCase();
-    if (stem.length >= 2 && EXTENSIONS.has(suffix)) return { cls: 'filename', exact: lower, segments: [] };
+    if (stem.length >= 2 && EXTENSIONS.has(suffix)) return { cls: 'filename', exact: lower, segments: [], reread: false, drive: false };
   }
-  return { cls: 'other', exact: lower, segments: [] };
+  return { cls: 'other', exact: lower, segments: [], reread: false, drive: false };
 }
 
 /**
@@ -243,14 +305,34 @@ export function scanTokens(text: string): Token[] {
     while (structured < end && text[structured] !== '.' && text[structured] !== '/') structured += 1;
     while (end > start && text[end - 1] === '.' && structured < end - 1) end -= 1;
     if (end - start < 2) continue;
+    /*
+     * A location cited at a line is the location, read on BOTH sides: an
+     * answer's `src/a.ts:42` is the file `src/a.ts`, and so is a grep's
+     * `src/a.ts:42:const x`. Only a run that reads as no location whole is
+     * cut, and what stands before the reference must read as a path or a
+     * filename; else the run is read whole, as `localhost:3000` is.
+     */
+    let reading = classify(text.slice(start, end));
+    let lined = false;
+    if (reading.cls === 'other') {
+      const at = lineReferenceAt(text, start, end);
+      if (at >= start + 2) {
+        const located = classify(text.slice(start, at));
+        if (located.cls === 'path' || located.cls === 'filename') {
+          reading = located;
+          end = at;
+          lined = true;
+        }
+      }
+    }
     const raw = text.slice(start, end);
-    const { cls, exact, segments } = classify(raw);
+    const { cls, exact, segments, reread, drive } = reading;
     // A location longer than the cap may be a blob or a minified line. It is
     // read on BOTH sides, as every one is, so a reading cannot manufacture a
     // finding, and marked, so the claim side does not report one (Token.long).
     const long = end - start > MAX_TOKEN_CHARS;
-    const plain = i - runStart <= MAX_TOKEN_CHARS && (cls !== 'path' || segments.length <= PLAIN_PATH_SEGMENTS);
-    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, long, plain, start, end });
+    const plain = !lined && !reread && i - runStart <= MAX_TOKEN_CHARS && (cls !== 'path' || segments.length <= PLAIN_PATH_SEGMENTS);
+    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, long, plain, drive, start, end });
   }
   return tokens;
 }
@@ -321,6 +403,21 @@ export function isGrounded(claim: Token, ground: ReadonlySet<string>, beginsWith
   if (claim.cls === 'path') {
     for (const suffix of pathSuffixes(claim.segments)) {
       if (ground.has(suffix) || ground.has(fold(suffix))) return true;
+    }
+  }
+  /*
+   * A location written with percent escapes (`docs/my%20guide.md`) is found
+   * where the words it stands for are, as a listing writes them:
+   * `docs/my guide.md` reads as `docs/my` and `guide.md`, and a listing of
+   * the folder as `my` and `guide.md`. The words of the whole location or of
+   * its name, since a name's last segment grounds a path, as above; a word
+   * of one character is not read on either side.
+   */
+  if (claim.exact.includes('%')) {
+    const decoded = percentDecoded(claim.exact)?.toLowerCase();
+    if (decoded !== undefined && decoded !== claim.exact) {
+      const read = (text: string): boolean => text.split(' ').every((word) => word.length < 2 || ground.has(word) || ground.has(fold(word)));
+      if (read(decoded) || read(decoded.slice(decoded.lastIndexOf('/') + 1))) return true;
     }
   }
   // A read that stopped mid-stream stopped mid-token, so the last token of

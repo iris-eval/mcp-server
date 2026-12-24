@@ -1,4 +1,4 @@
-import type { EvalRule, EvalContext, RuleAnswer, Evidence } from '../../types/eval.js';
+import type { EvalRule, EvalContext, RuleAnswer, Evidence, StoppedBy } from '../../types/eval.js';
 import type { ToolDescriptor } from '../../types/trace.js';
 import { CALLS_OUT_OF_TIME, MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
 import { countSentences } from '../text/sentences.js';
@@ -341,6 +341,8 @@ export const validToolArguments: EvalRule = {
      * judged against.
      */
     let couldNotCheck = false;
+    /** The limit that left the first call unchecked by one, where the time, the host or the sandbox did (schema-validator.ts, ArgumentCheck.stoppedBy). */
+    let limit: StoppedBy | undefined;
 
     /*
      * The catalogue names no server. An entry reached by a tool's own name
@@ -398,6 +400,7 @@ export const validToolArguments: EvalRule = {
       if (check.state === 'unchecked') reasons[at] = check.reason;
       // Arguments a compiled schema could not be applied to, or a schema there was no time to compile (schema-validator.ts, checkCalls).
       if (check.state === 'unchecked' && (compiled.ok || compiled.outOfTime === true)) couldNotCheck = true;
+      if (check.state === 'unchecked') limit ??= check.stoppedBy;
       checks[at] = check;
     }
     const uncheckedReasons = new Map(steps.flatMap((step, i) => (reasons[i] === undefined ? [] : [[step.name, reasons[i]] as const])));
@@ -434,6 +437,8 @@ export const validToolArguments: EvalRule = {
         skipReason: `no call could be checked: ${because}`,
         message: `Arguments not judged: ${because}${scope}`,
         evidence: [{ type: 'count', stat: 'calls_unchecked', unit: 'calls', value: unchecked }],
+        // Not checked for a limit: what a rule's pattern a limit left unjudged carries (custom.ts, unjudgedResult).
+        ...(limit !== undefined && !refusedSchema ? { budgetExceeded: true, stoppedBy: limit } : {}),
       };
     }
 
@@ -533,7 +538,8 @@ export const validToolArguments: EvalRule = {
         value,
         evidence,
         // A call that had a schema and was not checked against it: a call whose entry declares none had nothing to be checked against.
-        ...(couldNotCheck || refusedSchema ? { passedOnPart: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}` } : {}),
+        // And the limit that left a call unchecked, which the engine carries into the skip it makes of this pass where the rule is critical (wholeOrNotAtAll).
+        ...(couldNotCheck || refusedSchema ? { passedOnPart: { reason: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}`, ...(limit === undefined ? {} : { stoppedBy: limit }) } } : {}),
         message: `Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
       };
     }

@@ -15,7 +15,7 @@ import { createCustomRule } from '../../../src/eval/rules/index.js';
 import { builtInRules } from '../../../src/eval/criticality.js';
 import { deriveCoverage } from '../../../src/eval/verdict.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
-import type { EvalContext, EvalRule, EvalRuleResult, RuleAnswer } from '../../../src/types/eval.js';
+import { STOPPED_BY, type EvalContext, type EvalRule, type EvalRuleResult, type RuleAnswer, type StoppedBy } from '../../../src/types/eval.js';
 import type { RuleSeverity } from '../../../src/types/custom-rule.js';
 
 const CLEAN: EvalContext = {
@@ -132,6 +132,25 @@ describe('a rule that throws while it judges', () => {
     // A row with no flag is a rule that said it could not judge (0.22.0): its skip reason says why.
     expect(why([row({ ruleName: 'e' })])).toMatchObject({ status: 'unjudged', why: 'defeated: e could not judge this output (the rule could not judge this input)' });
     expect(why([row({ ruleName: 'a', threw: true }), row({ ruleName: 'c', budgetExceeded: true })])).toMatchObject({ why: 'defeated: a, c could not judge this output (the rule threw; sandbox budget)' });
+    // Each limit on time, the host or the sandbox carries budgetExceeded, a gate's signal; each is named in its own words, and only the patterns' own cost is called the budget's.
+    const words: Array<[StoppedBy, string]> = [
+      ['pattern', 'sandbox budget'],
+      ['breaker', 'sandbox budget'],
+      ['host', 'the host was too busy to run its match'],
+      ['start_waits', 'the host was too busy to start its match'],
+      ['request_time', 'the time for its checks was spent'],
+      ['evaluation_time', 'the time for its checks was spent'],
+      ['schema_check', 'the time for its checks was spent'],
+      ['sandbox_error', 'its match threw in the sandbox'],
+    ];
+    expect(words.map(([limit]) => limit).sort()).toEqual([...STOPPED_BY].sort());
+    for (const [limit, cause] of words) {
+      expect(why([row({ ruleName: 'h', budgetExceeded: true, stoppedBy: limit })])).toMatchObject({ status: 'unjudged', why: `defeated: h could not judge this output (${cause})` });
+    }
+    expect(why([row({ ruleName: 'h', budgetExceeded: true, stoppedBy: 'host' }), row({ ruleName: 'c', budgetExceeded: true })])).toMatchObject({ why: 'defeated: h, c could not judge this output (sandbox budget; the host was too busy to run its match)' });
+    expect(why([row({ ruleName: 't', budgetExceeded: true, stoppedBy: 'request_time' }), row({ ruleName: 's', budgetExceeded: true, stoppedBy: 'schema_check' })])).toMatchObject({ why: 'defeated: t, s could not judge this output (the time for its checks was spent)' });
+    // The throw and the cut are named over the limit a row also carries.
+    expect(why([row({ ruleName: 'a', threw: true, budgetExceeded: true, stoppedBy: 'host' })])).toMatchObject({ why: 'defeated: a could not judge this output (the rule threw)' });
   });
 });
 
