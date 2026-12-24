@@ -50,7 +50,10 @@
  * breaks) and, at the very start, a byte-order mark, and that JSON.parse
  * accepts. A no-break space beside it, a sentence that contains JSON, a
  * fenced code block and a bare JSON string are read as written. Past STRUCTURED_OUTPUT_MAX_CHARS
- * the output is read as written.
+ * the output is read as written. Whichever text a rule reads, the rules that
+ * look for what must not be there also read it with its JSON escapes decoded
+ * (text/escapes.ts), so a value in any of these shapes is read as the
+ * characters it stands for.
  *
  * Emptiness: a blank string says nothing, so `{"answer": ""}` reads as
  * empty. An output with no string, number or boolean in it at all (`[]`,

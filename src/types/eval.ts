@@ -161,6 +161,18 @@ export interface EvalRule {
    * which is what every custom rule does.
    */
   outputView?: 'values' | 'labelled';
+  /**
+   * Which JSON escapes this rule also reads decoded, in the text it reads
+   * (the output as sent, or its `outputView`): `anywhere`, every escape
+   * wherever it stands; `json_strings`, `\uXXXX` anywhere and the
+   * one-letter escapes inside a JSON string in a JSON position
+   * (src/eval/text/escapes.ts). For a rule that looks for what must not be
+   * there: the engine runs it on the text and on the decoded text, and a
+   * finding in either is its finding. A text that still holds an escape
+   * after ESCAPE_LEVELS levels of decoding is not judged. Absent: the rule
+   * reads escapes as written.
+   */
+  escapes?: 'anywhere' | 'json_strings';
   evaluate(context: EvalContext): RuleAnswer;
 }
 

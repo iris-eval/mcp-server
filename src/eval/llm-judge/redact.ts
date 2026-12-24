@@ -25,6 +25,7 @@
  */
 import { scanPii, type PiiSpan } from '../rules/safety.js';
 import { readStructured, spanInOutput } from '../text/structured.js';
+import { decodedReading } from '../text/escapes.js';
 
 export interface RedactedPair {
   input: string;
@@ -74,6 +75,11 @@ export function redactForJudge(input: string, output: string): RedactedPair {
     const structured = readStructured(text);
     if (structured !== null) {
       for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
+    }
+    // And as no_pii reads each of them, with JSON escapes decoded (text/escapes.ts): a value written `123\u002d45\u002d6789` is cut whole.
+    for (const decoded of [decodedReading(text, 'anywhere').view, structured === null ? null : decodedReading(structured.labelled, 'anywhere').view]) {
+      if (decoded === null) continue;
+      for (const s of scanPii(decoded.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
     }
     const spans = mergeSpans(found);
     if (spans.length === 0) return text;

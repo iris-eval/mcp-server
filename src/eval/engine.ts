@@ -13,17 +13,19 @@ import type {
   Need,
   Provenance,
 } from '../types/eval.js';
+import { MAX_EVIDENCE_ITEMS, type Evidence } from '../types/eval.js';
 import { getRulesForType, createCustomRule } from './rules/index.js';
 import { builtInRules, criticalityResolver, type CriticalityOverrides, type EffectiveCriticality } from './criticality.js';
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
-import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from './stamp.js';
+import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { newStepReads, toSteps } from './steps.js';
 import { nextTurn, type TimeAllowance } from './deadline.js';
 import { schemaTimeForEvaluation } from './schema-validator.js';
 import { hasTheWholeTime, isLeft, rowAfter, settleUnfinished, usesUpTheWaits, withNothingLeft, type HadForChecks } from './unfinished.js';
-import { readStructured, spanInOutput, type StructuredOutput } from './text/structured.js';
+import { readStructured, spanInOutput, type OutputView, type StructuredOutput } from './text/structured.js';
+import { decodedReading, ESCAPE_LEVELS } from './text/escapes.js';
 import { toolsHash } from './catalogue.js';
 import { buildProvenance, configHash, deriveCoverage, judgedAlike, rulesetHash } from './verdict.js';
 import { evidenceOf } from './evidence.js';
@@ -1374,12 +1376,87 @@ function readingAs(
   run: (rule: EvalRule, context: EvalContext) => EvalRuleResult = evaluateGuarded,
 ): EvalRuleResult {
   const structured = readings.output;
-  if (structured === null || rule.outputView === undefined) return run(rule, context);
-  const view = structured[rule.outputView];
-  const expected = readings.expected?.[rule.outputView].text;
-  const result = run(rule, { ...context, output: view.text, outputRead: rule.outputView, ...(expected !== undefined ? { expected } : {}) });
-  const evidence = result.evidence?.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e));
-  return { ...result, ...(evidence !== undefined ? { evidence } : {}), ...(result.skipped === true ? {} : { read: rule.outputView }) };
+  const read = structured === null ? undefined : rule.outputView;
+  const view = structured === null || read === undefined ? null : structured[read];
+  const expected = read === undefined ? undefined : readings.expected?.[read].text;
+  const asRead = view === null ? context : { ...context, output: view.text, outputRead: read, ...(expected !== undefined ? { expected } : {}) };
+  const written = inOutput(run(rule, asRead), view);
+  const result = rule.escapes === undefined ? written : withEscapesDecoded(rule, asRead, view, written, run);
+  return read === undefined || result.skipped === true ? result : { ...result, read };
+}
+
+/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent. */
+function inOutput(result: EvalRuleResult, view: OutputView | null): EvalRuleResult {
+  if (view === null || result.evidence === undefined) return result;
+  return { ...result, evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) };
+}
+
+/**
+ * A rule that looks for what must not be there, over the text it reads and
+ * over the same text with its JSON escapes decoded (EvalRule.escapes,
+ * text/escapes.ts): a value written `123\u002d45\u002d6789` in a fenced
+ * block is the SSN it stands for. A finding in either reading is the
+ * rule's finding, so decoding can add a finding and a finding as written
+ * stays one. A text that still holds an escape past the last level
+ * decoded is not judged, unless a reading found something: a pass over a
+ * text read in part is not an answer.
+ */
+function withEscapesDecoded(rule: EvalRule, asRead: EvalContext, view: OutputView | null, written: EvalRuleResult, run: (rule: EvalRule, context: EvalContext) => EvalRuleResult): EvalRuleResult {
+  const decoded = decodedReading(view ?? asRead.output, rule.escapes ?? 'anywhere');
+  if (decoded.view === null) return written;
+  const merged = eitherReading(written, inOutput(run(rule, { ...asRead, output: decoded.view.text }), decoded.view));
+  if (!decoded.deeper || merged.skipped === true || merged.passed === false) return merged;
+  return {
+    ruleName: rule.name,
+    passed: false,
+    score: 0,
+    message: `Not judged: the output writes JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, and this rule reads them ${ESCAPE_LEVELS} levels deep`,
+    skipped: true,
+    skipClass: 'defeated',
+    evidenceIncomplete: true,
+    skipReason: `escapes nested more than ${ESCAPE_LEVELS} levels deep: the characters they stand for were not read`,
+  };
+}
+
+const fired = (r: EvalRuleResult): boolean => r.skipped !== true && r.passed === false;
+
+/** The evidence of both readings, each item once, the text as written first. */
+function bothEvidence(written: EvalRuleResult, decoded: EvalRuleResult): Evidence[] {
+  const seen = new Set<string>();
+  const out: Evidence[] = [];
+  for (const e of [...(written.evidence ?? []), ...(decoded.evidence ?? [])]) {
+    const key = JSON.stringify(e);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out.slice(0, Math.max(MAX_EVIDENCE_ITEMS, written.evidence?.length ?? 0, decoded.evidence?.length ?? 0));
+}
+
+/**
+ * One answer from the two readings of a text. A finding in either is the
+ * answer; where both find something, the lower score speaks (at one score,
+ * the reading that found more), with the evidence and the classes of both.
+ * A reading the rule could not finish
+ * leaves it unanswered, unless the rule had nothing to judge there. Where
+ * both pass, the text as written answers, unless the decoded reading
+ * reports more on its pass (the echo no_injection_compliance reports).
+ */
+function eitherReading(written: EvalRuleResult, decoded: EvalRuleResult): EvalRuleResult {
+  if (fired(written) && fired(decoded)) {
+    const more = (decoded.evidence?.length ?? 0) > (written.evidence?.length ?? 0);
+    const primary = decoded.score < written.score || (decoded.score === written.score && more) ? decoded : written;
+    const found = [...new Set([...(written.found ?? []), ...(decoded.found ?? [])])];
+    return { ...primary, evidence: bothEvidence(written, decoded), ...(found.length > 0 ? { found } : {}) };
+  }
+  if (fired(written)) return written;
+  if (fired(decoded)) return decoded;
+  if (written.skipped === true) return written;
+  if (decoded.skipped === true) return skipClassOf(decoded) === 'not_applicable' ? written : decoded;
+  const evidence = bothEvidence(written, decoded);
+  const passedOnPart = written.passedOnPart ?? decoded.passedOnPart;
+  const primary = evidence.length > (written.evidence?.length ?? 0) ? { ...decoded, evidence } : written;
+  return passedOnPart === undefined ? primary : { ...primary, passedOnPart };
 }
 
 /**

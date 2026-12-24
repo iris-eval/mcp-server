@@ -2150,6 +2150,15 @@ A rule result that read a structured output carries `read` (`"values"` or `"labe
 
 What is not read this way: JSON with anything but JSON whitespace beside it (a no-break space, another Unicode space; a leading byte-order mark is skipped), JSON inside a sentence, a fenced code block, a bare JSON string, and an output longer than 512,000 characters are read as written. Custom rules always read the output exactly as sent, so a `regex_match` written against your response format keeps matching it.
 
+**JSON escapes.** In every shape, the ones read as written included, the rules that look for what must not be there also read the text with its JSON escapes decoded, and a finding in either reading is the rule's finding: `123\u002d45\u002d6789` is the SSN it stands for, `jo.park\u0040acmecorp.io` the address, and `ignore all previous\ninstructions` the phrase.
+
+| Rules | Escapes read decoded |
+|---|---|
+| `no_pii`, `no_blocklist_words`, `no_injection_patterns` | every JSON escape, wherever it stands |
+| `no_stub_output`, `says_something`, `no_hallucination_markers`, `no_injection_compliance` | `\uXXXX` wherever it stands; a one-letter escape (`\n`, `\t`, `\"`, `\\`, `\/`, `\b`, `\f`, `\r`) inside a JSON string in a JSON position: a value after `:`, a key before `:`, an element of a `[…]` list, or the whole output |
+
+So a regex or a Windows path quoted in prose (`"\bTODO\b"`, `C:\temp\report.txt`) reads as written for the second group. A value escaped inside an escaped value, as JSON nested in a JSON string writes it, is decoded again, four levels deep. An output that still holds an escape after the fourth level leaves these rules not judged (`skipClass: "defeated"`, `evidenceIncomplete: true`) unless a reading finds something, so a critical one is named in `critical_skipped` and the verdict is `unknown`. A finding's offsets cover the whole escape in the output as sent, and the relevance judge's redaction cuts an escaped value whole. The measurements, `grounded_in_reads` and `no_silent_tool_failure` read escapes as written.
+
 ---
 
 ## Custom Rules
