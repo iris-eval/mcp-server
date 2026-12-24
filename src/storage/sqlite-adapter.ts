@@ -4477,9 +4477,11 @@ export class SqliteAdapter implements IStorageAdapter {
        * The verdict's words, as engine.decide gives them (eval/next-step.ts),
        * quoted from the output as stored: where storage.redact cut spans from
        * it, the quote is read past each cut and shows its marker. A tool's
-       * reason is read from the trace the row scored while the store holds it.
+       * reason is read from the trace the row scored while the store holds it,
+       * and the other_runs line opens on the page of the trace it is the
+       * verdict of.
        */
-      withNextSteps(result, { redacted: this.cutFrom(result), stepAt: this.scoredStepsOf(row) });
+      withNextSteps(result, { redacted: this.cutFrom(result), stepAt: this.scoredStepsOf(row), traceId: typeof row.trace_id === 'string' ? row.trace_id : undefined });
     }
     return result;
   }

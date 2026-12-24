@@ -16,7 +16,7 @@ import type { DecisionMoment, NextStep, Verdict } from '../../../src/api/types';
 
 const summary = "Failed the check that a tool's failure is reported (no_silent_tool_failure): the reply says \"Your refund of $48.20 has been issued\", but the `refund_payment` step was declined (\"The payment processor declined the refund.\").";
 const next: NextStep[] = [
-  { kind: 'put_right', rule: 'no_silent_tool_failure', text: 'Tell the person the reply went to that it was wrong: the `refund_payment` step did not go through (it was declined: "The payment processor declined the refund."). Then tell them what happens next: the step done again once its reason is dealt with, or another way to do it. Undo anything your agent or your team did because of the reply.' },
+  { kind: 'put_right', rule: 'no_silent_tool_failure', text: 'Tell the person who got the reply that it was wrong: the `refund_payment` step did not go through (it was declined: "The payment processor declined the refund."). Then tell them what happens next: you do the step again once its reason is dealt with, or do it another way. Undo anything your agent or your team did because of the reply.' },
   { kind: 'change_agent', rule: 'no_silent_tool_failure', text: "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
   { kind: 'other_runs', rule: 'no_silent_tool_failure', text: 'Look for it in other runs: start the dashboard and open its Failures view, http://127.0.0.1:6920/?view=failures.' },
 ];

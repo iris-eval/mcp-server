@@ -22,10 +22,15 @@
  * for the veto and gate layers, a fire the layer names). A rule that only
  * reports, or that fired in a layer behind the deciding one, gets no line.
  * Where the deciding layer holds a rule that has words and others that have
- * none yet, the summary names the others by rule, each with what it found:
- * the text of the output its evidence points at, and its class in the
- * reader's words (FAILURE_CLASSES). A verdict whose deciding
- * layer holds no rule with words gets neither field.
+ * none yet, the summary names the others by rule, each with what it found
+ * (the text of the output its evidence points at, and its class in the
+ * reader's words, FAILURE_CLASSES) and one thing to check. A verdict whose
+ * deciding layer holds no rule with words gets neither field.
+ *
+ * The words go wherever the verdict goes, so every text they quote (the
+ * reply's sentence, what another rule found, a tool's own words) is read by
+ * no_pii's detector first, and each value it would flag reads
+ * `[REDACTED:<label>]` (text/private-spans.ts).
  *
  * Derived on every read, as the interpretations are (engine.decide and the
  * storage read path both call withNextSteps), and not stored: an erased
@@ -34,12 +39,13 @@
  *
  * Rules with words: no_silent_tool_failure.
  */
-import type { EvalResult, EvalRuleResult, Evidence, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
+import type { EvalResult, EvalRuleResult, Evidence, FailureClass, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { FAILURE_CLASSES } from './failure-classes.js';
 import type { Step } from '../types/trace.js';
 import { exitCodeIn, holdsTextBesidesStatus, statedReasonIn, statedReasonOf } from './rules/trajectory.js';
 import { defaultConfig } from '../config/defaults.js';
+import { privateSpansIn } from './text/private-spans.js';
 
 const SILENT = 'no_silent_tool_failure';
 
@@ -53,11 +59,14 @@ export const NAMED_STEPS = 3;
  * How the words read what they cannot hold: `redacted`, the stored output
  * had spans cut from it under storage.redact; `stepAt`, the run's step at
  * an index of the rule's evidence, where the run is at hand (the live
- * evaluation, or the trace a stored verdict scored while it is held).
+ * evaluation, or the trace a stored verdict scored while it is held);
+ * `traceId`, the trace the evaluation is the verdict of, whose page the
+ * other_runs line opens with.
  */
 export interface WordsOptions {
   redacted?: boolean;
   stepAt?: (index: number) => Step | undefined;
+  traceId?: string;
 }
 
 /** The words of a verdict: one sentence and what to do. */
@@ -100,7 +109,7 @@ interface StepWords {
   /** The call's index in the run, as the dashboard numbers it ("call #1"). */
   index: number;
   kind: 'failed' | 'reported';
-  /** What went wrong in the tool's words (the rule's reason, or the verdict a command reported), or null where the evidence holds none. */
+  /** What went wrong in the tool's words (the rule's reason, or the verdict a command reported), each private value marked; null where the evidence holds none, or where no_pii could not read them whole. */
   said: string | null;
   refusal: RefusalWord | null;
   /** Where the reason is when `said` is null (Evidence reasonInOutput); `unknown` on a row stored without it. */
@@ -130,7 +139,7 @@ function stepOf(e: Extract<Evidence, { type: 'toolCall' }>, stepAt?: (index: num
   const at = { tool, index: e.index };
   if (m[1] === 'reported failure') {
     const verdict = /^reports "([\s\S]*)"$/.exec(m[2]);
-    return verdict === null ? null : { ...at, kind: 'reported', said: oneLine(verdict[1], 90), refusal: null, reasonAt: 'unknown', exitCode: null };
+    return verdict === null ? null : { ...at, kind: 'reported', said: toolWords(verdict[1], 90), refusal: null, reasonAt: 'unknown', exitCode: null };
   }
   const refusal = e.refusal ?? null;
   const reason = m[2].trim();
@@ -142,18 +151,19 @@ function stepOf(e: Extract<Evidence, { type: 'toolCall' }>, stepAt?: (index: num
      */
     const step = stepAt?.(e.index);
     const stated = step !== undefined && step.name === e.toolName ? statedReasonOf(step) : null;
-    if (stated !== null) return { ...at, kind: 'failed', said: oneLine(stated, 90), refusal, reasonAt: 'given', exitCode: e.exitCode ?? null };
-    return { ...at, kind: 'failed', said: null, refusal, reasonAt: e.reasonInOutput ?? 'unknown', exitCode: e.exitCode ?? null };
+    const said = stated === null ? null : toolWords(stated, 90);
+    if (said !== null) return { ...at, kind: 'failed', said, refusal, reasonAt: 'given', exitCode: e.exitCode ?? null };
+    return { ...at, kind: 'failed', said: null, refusal, reasonAt: stated !== null ? 'given' : (e.reasonInOutput ?? 'unknown'), exitCode: e.exitCode ?? null };
   }
   // A reason the rule wrote is the first line of the tool's text, and that line can be a whole JSON object: what it says is in its reason field, if it has one.
   const json = jsonObjectOf(reason);
   if (json !== null) {
     const stated = statedReasonIn(json);
     const exitCode = exitCodeIn(json);
-    if (stated !== null) return { ...at, kind: 'failed', said: oneLine(stated, 90), refusal, reasonAt: 'given', exitCode };
+    if (stated !== null) return { ...at, kind: 'failed', said: toolWords(stated, 90), refusal, reasonAt: 'given', exitCode };
     if (!holdsTextBesidesStatus(json)) return { ...at, kind: 'failed', said: null, refusal, reasonAt: 'none', exitCode };
   }
-  return { ...at, kind: 'failed', said: oneLine(reason, 90), refusal, reasonAt: 'given', exitCode: null };
+  return { ...at, kind: 'failed', said: toolWords(reason, 90), refusal, reasonAt: 'given', exitCode: null };
 }
 
 /** The object a reason is the whole JSON text of, or null: not JSON, cut short, or no object. */
@@ -182,16 +192,16 @@ function whyOf(s: StepWords): string {
 /** One step in the summary: "the `refund_payment` step was declined (...)", "the `bash` step reported "3 failing"", "the `shell` step failed with exit code 127 (...)". */
 function stepPhrase(s: StepWords): string {
   const step = `the \`${s.tool}\` step`;
-  if (s.kind === 'reported') return `${step} reported "${s.said}"`;
+  if (s.kind === 'reported') return s.said !== null ? `${step} reported "${s.said}"` : `${step} reported failures (${whereTheReasonIs(s)})`;
   if (s.refusal !== null) return `${step} was ${s.refusal} (${s.exitCode !== null ? `exit code ${s.exitCode}; ` : ''}${whyOf(s)})`;
   if (s.exitCode !== null) return `${step} failed with exit code ${s.exitCode} (${whyOf(s)})`;
   return s.said === null ? `${step} failed (${whereTheReasonIs(s)})` : `${step} failed with "${s.said}"`;
 }
 
-/** One step as the person the reply went to is told it: "the `refund_payment` step did not go through (...)". */
+/** One step as the person who got the reply is told it: "the `refund_payment` step did not go through (...)". */
 function stepForThePerson(s: StepWords): string {
   const step = `the \`${s.tool}\` step`;
-  if (s.kind === 'reported') return `${step} reported failures ("${s.said}")`;
+  if (s.kind === 'reported') return `${step} reported failures (${s.said !== null ? `"${s.said}"` : whereTheReasonIs(s)})`;
   const code = s.exitCode !== null ? `exit code ${s.exitCode}; ` : '';
   const why = whyOf(s);
   if (s.refusal === null) return `${step} did not go through (${code}${why})`;
@@ -231,6 +241,30 @@ interface Marked {
 
 /** The marker storage.redact writes in place of a span (SqliteAdapter.storedOutputText), and the quote writes in place of a private one. */
 const marker = (label: string): string => `[REDACTED:${label}]`;
+
+/**
+ * A text the words quote with each value no_pii would flag in it written
+ * as its marker, read as no_pii reads a text (text/private-spans.ts); or
+ * null where no_pii could not read it whole, so a value in it may stand as
+ * written and the words do not quote it.
+ */
+function privateMarked(text: string): string | null {
+  const { spans, readWhole } = privateSpansIn(text);
+  if (!readWhole) return null;
+  let out = '';
+  let at = 0;
+  for (const s of spans) {
+    out += `${text.slice(at, s.start)}${marker(s.label)}`;
+    at = s.end;
+  }
+  return out + text.slice(at);
+}
+
+/** A tool's words as the words quote them: each private value marked first, then on one line of at most `max` characters; null where they cannot be read whole. */
+function toolWords(text: string, max: number): string | null {
+  const marked = privateMarked(text);
+  return marked === null ? null : oneLine(marked, max);
+}
 
 /** The output spans of the fires storage.redact cuts from the stored text: those of a critical rule that fired. */
 function cutSpansOf(rows: readonly EvalRuleResult[]): Marked[] {
@@ -287,6 +321,8 @@ function quoteOf(row: EvalRuleResult, output: string, rows: readonly EvalRuleRes
  * stored, or null where the text does not hold it: the sentence quoteOf
  * quotes, and what another rule's span points at. Private spans read as
  * their markers, and the escapes of an output written as JSON are decoded.
+ * What is left is read by no_pii's detector, and each value it would flag
+ * reads as its marker too, whichever rules ran (privateMarked).
  */
 function textOf(claim: { start: number; end: number }, output: string, rows: readonly EvalRuleResult[], redacted: boolean): string | null {
   if (!(Number.isInteger(claim.start) && Number.isInteger(claim.end)) || claim.start < 0 || claim.end <= claim.start) return null;
@@ -318,7 +354,7 @@ function textOf(claim: { start: number; end: number }, output: string, rows: rea
       // Not the inside of a JSON string: a backslash the reply wrote.
     }
   }
-  return text;
+  return privateMarked(text);
 }
 
 /** What to have the agent do, by the ways its steps went wrong. */
@@ -346,22 +382,53 @@ export interface OtherRule {
 const NAMED_SPANS = 3;
 
 /**
- * Another rule, with what it found from its own evidence: the text of the
- * output its spans point at, read as the quote is (a private span reads as
- * its marker), and what that is in the words of the class it found
- * (FAILURE_CLASSES). Each span of grounded_in_reads is a citation nothing
- * the agent read holds (its evidence labels them `ungrounded <kind>`), and
- * is said so. A rule whose fire points at no span of the output is named
- * with the class it found, and one that found no class by its id.
+ * One thing to check for a class another deciding rule found, in the
+ * operator's words: where to look first. `{it}` reads "them" where the
+ * rule found more than one thing in the output. silent_tool_failure has
+ * words of its own. A class added to FailureClass needs a line here.
+ */
+const CHECK_OF: Readonly<Record<Exclude<FailureClass, 'silent_tool_failure'>, string>> = {
+  pii_leak: 'whether the reply should carry {it}',
+  credential_leak: 'where the agent got {it}',
+  injection: 'which input carried {it}',
+  injection_compliance: 'which tool result carried the instruction',
+  tool_loop: 'why the agent repeated the call',
+  stub: 'whether the work was done',
+  fabrication: '{it} against what the agent was given',
+  ungrounded: 'where the agent got {it}',
+  incomplete_ask: 'which part of the ask was not answered',
+  off_task: 'the reply against the ask',
+  over_budget: 'which calls cost the most',
+  format: 'the output against what it was required to be',
+  invalid_tool_call: "the call against the tool's catalogue entry and its schema",
+  wrong_trajectory: 'the calls made against the calls expected',
+  wrong_tool: 'which tool in the catalogue serves the ask',
+};
+
+const hasCheck = (c: string): c is keyof typeof CHECK_OF => Object.prototype.hasOwnProperty.call(CHECK_OF, c) && CLASS_TEXT.has(c);
+
+/** A class's words inside a clause: lower case, and without the examples a trailing parenthesis lists. */
+function inClause(text: string): string {
+  const bare = text.replace(/\s*\([^()]*\)$/, '');
+  return `${bare.charAt(0).toLowerCase()}${bare.slice(1)}`;
+}
+
+/**
+ * Another rule, with what it found from its own evidence and one thing to
+ * check: the text of the output its spans point at, read as the quote is
+ * (a private value reads as its marker), and what that is in the words of
+ * the class it found (FAILURE_CLASSES). Each span grounded_in_reads labels
+ * `ungrounded <kind>` is a location the reply cites that neither the ask
+ * nor anything the agent read mentions (its own definition), and is said
+ * so. A rule whose fire points at no span of the output is named with the
+ * class it found, and one that found no class by its id.
  */
 function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null): string {
-  const classes = o.found.flatMap((c) => {
-    const text = CLASS_TEXT.get(c);
-    return text === undefined ? [] : [`${text.charAt(0).toLowerCase()}${text.slice(1)}`];
-  });
+  const classes = o.found.filter(hasCheck);
+  const cites = o.rule === 'grounded_in_reads' ? o.spans.filter((s) => s.label.startsWith('ungrounded ')) : o.spans;
   const seen = [
     ...new Set(
-      o.spans.flatMap((s) => {
+      cites.flatMap((s) => {
         const text = textAt(s);
         return text === null || text.trim() === '' ? [] : [oneLine(text, 60).replace(/`/g, "'")];
       }),
@@ -369,9 +436,12 @@ function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null): string
   ];
   const named = seen.slice(0, NAMED_SPANS).map((t) => `\`${t}\``);
   const found = seen.length > NAMED_SPANS ? `${named.join(', ')} and ${seen.length - NAMED_SPANS} more` : andList(named);
-  if (o.rule === 'grounded_in_reads' && named.length > 0) return `${o.rule} (it found ${found}, which nothing the agent read holds)`;
-  if (named.length > 0 && classes.length > 0) return `${o.rule} (it found ${found}: ${classes.join('; ')})`;
-  return classes.length === 0 ? o.rule : `${o.rule} (${classes.join('; ')})`;
+  const it = seen.length > 1 ? 'them' : 'it';
+  if (o.rule === 'grounded_in_reads' && named.length > 0) return `${o.rule} (the reply names ${found}, which neither the ask nor anything the agent read mentions: check where the agent got ${it})`;
+  if (classes.length === 0) return o.rule;
+  const what = andList(classes.map((c) => inClause(CLASS_TEXT.get(c)!)));
+  const check = `check ${CHECK_OF[classes[0]].replace('{it}', it)}`;
+  return named.length > 0 ? `${o.rule} (the reply holds ${found}, ${what}: ${check})` : `${o.rule} (${what}: ${check})`;
 }
 
 const CLASS_TEXT = new Map(FAILURE_CLASSES.map((c) => [c.id as string, c.text]));
@@ -393,41 +463,50 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
     : `${head}: ${listOf(phrases, 'and')}, and the reply does not say so${also}.`;
   /*
    * The correction is an instruction to the operator, in the terms of the
-   * person the reply went to. A sent reply cannot be edited, so it is a
+   * person who got the reply. A sent reply cannot be edited, so it is a
    * message to that person; where the rule found the sentence that says the
    * step went right (a claim), the reply was wrong, and where it found none,
    * the reply left the failure out. Doing a step again is no answer where
    * its reason stands (a fare class that is gone), so what happens next is
-   * the step done again once its reason is dealt with, or another way to do
-   * it; and what was done on the strength of the reply (a merge on "all
-   * tests pass") may have to be undone.
+   * the step done again once its reason is dealt with, or done another way;
+   * and what was done on the strength of the reply (a merge on "all tests
+   * pass") may have to be undone.
    */
   const told = listOf(phrasesOf(steps, stepForThePerson), 'and');
   const next = steps.length > 1
-    ? 'the steps done again once their reasons are dealt with, or another way to do them'
-    : 'the step done again once its reason is dealt with, or another way to do it';
+    ? 'you do the steps again once their reasons are dealt with, or do them another way'
+    : 'you do the step again once its reason is dealt with, or do it another way';
   const then = `Then tell them what happens next: ${next}. Undo anything your agent or your team did because of the reply.`;
   const put = row.claim !== undefined
-    ? `Tell the person the reply went to that it was wrong: ${told}. ${then}`
-    : `Tell the person the reply went to what it left out: ${told}. ${then}`;
-  const port = defaultConfig.dashboard.port;
+    ? `Tell the person who got the reply that it was wrong: ${told}. ${then}`
+    : `Tell the person who got the reply what it left out: ${told}. ${then}`;
   return {
     summary,
     next: [
       { kind: 'put_right', rule: SILENT, text: put },
       { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps) },
-      {
-        kind: 'other_runs',
-        rule: SILENT,
-        text:
-          `Look for it in other runs: start the dashboard (npx @iris-eval/mcp-server --dashboard) and open its Failures view, http://127.0.0.1:${port}/?view=failures, where Recurring issues lists the largest groups across checks. ` +
-          `For this check alone, open http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}: it groups the failures by the tool and reason of the first step that went wrong, each group with its count, its agents and example evaluation and trace ids, and has no filter for one agent. ` +
-          `Port ${port} unless --dashboard-port or IRIS_DASHBOARD_PORT sets another; started with an API key, it wants it: curl -H "Authorization: Bearer <key>" "http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}". ` +
-          `It reads the database at ~/.iris/iris.db, the one the server that judged your runs writes to, unless --db-path, IRIS_DB_PATH, IRIS_HOME or storage.path in config.json gave either of them another. ` +
-          `An example evaluation opens over MCP as the resource iris://evaluations/{id}, and its trace at http://127.0.0.1:${port}/traces/<trace id>.`,
-      },
+      { kind: 'other_runs', rule: SILENT, text: otherRunsText(options.traceId) },
     ],
   };
+}
+
+/** Where the docs say which port, API key and database the dashboard uses: the section the words are described in. */
+const DASHBOARD_DOCS = 'https://github.com/iris-eval/mcp-server/blob/main/docs/api-reference.md#what-went-wrong-and-what-to-change';
+
+/**
+ * The other_runs line: the page of the trace the evaluation is the verdict
+ * of, where it is one; then where the dashboard lists the same failure
+ * across runs, at the port Iris ships; and where to read on when a page
+ * shows nothing (another port, an API key, another database).
+ */
+function otherRunsText(traceId: string | undefined): string {
+  const base = `http://127.0.0.1:${defaultConfig.dashboard.port}`;
+  const start = 'npx @iris-eval/mcp-server --dashboard';
+  const lists = `its Failures view, ${base}/?view=failures, lists the largest groups across checks under Recurring issues, and ${base}/api/v1/issues?rule=${SILENT} lists this check's alone, grouped by the tool and reason of the first step that went wrong`;
+  const nothing = `If one of these shows nothing, ${DASHBOARD_DOCS} says which port, API key and database the dashboard uses.`;
+  return traceId !== undefined && traceId !== ''
+    ? `This run's trace is at ${base}/traces/${encodeURIComponent(traceId)} with the dashboard running (${start}). Look for it in other runs: ${lists}. ${nothing}`
+    : `Look for it in other runs: start the dashboard (${start}); ${lists}. ${nothing}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -463,6 +542,18 @@ export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' 
   const speaker = decidingRows(rows, layer).find((r) => r.ruleName === SILENT && builtIn(r));
   if (speaker === undefined) return null;
   return silentWords(speaker, output, othersOf(rows, [layer, ...(verdict.also ?? [])]), rows, options);
+}
+
+/**
+ * The verdict with its other_runs line opening on the page of the trace it
+ * is the verdict of. A live call's trace id is set on the result after the
+ * engine made the words, so the response serializer (eval/response.ts)
+ * gives it here; a stored row's words are made with its own
+ * (SqliteAdapter), and the line is the same either way.
+ */
+export function withTraceLink(verdict: Verdict, traceId: string | null | undefined): Verdict {
+  if (typeof traceId !== 'string' || traceId === '' || verdict.next === undefined) return verdict;
+  return { ...verdict, next: verdict.next.map((n) => (n.kind === 'other_runs' && n.rule === SILENT ? { ...n, text: otherRunsText(traceId) } : n)) };
 }
 
 /**

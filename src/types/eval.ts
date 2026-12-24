@@ -660,7 +660,8 @@ export interface VerdictLayer {
  * the agent. `put_right`: what the run left wrong that someone has to
  * correct. `change_agent`: what to change in the agent so the next run does
  * not do it. `other_runs`: where Iris lists the same failure in other
- * evaluations. `rule` is the deciding rule the line comes from. The words
+ * evaluations, after the page of the trace the evaluation is the verdict
+ * of. `rule` is the deciding rule the line comes from. The words
  * are templates filled from the evidence (eval/next-step.ts); no model
  * writes them.
  */
@@ -674,9 +675,10 @@ export interface NextStep {
 export interface Verdict {
   /**
    * One plain sentence that says what went wrong (0.26.0): the check that
-   * failed, the sentence of the output it contradicts (a span a detector
-   * found private reads `[REDACTED:<label>]`), each failed step, and the
-   * other rules that decided the verdict with what each found. Present on a failed
+   * failed, the sentence of the output it contradicts, each failed step, and
+   * the other rules that decided the verdict with what each found and one
+   * thing to check; a value no_pii's detector would flag reads
+   * `[REDACTED:<label>]` in all it quotes. Present on a failed
    * verdict whose deciding layer holds a rule that has words for its
    * finding (eval/next-step.ts: no_silent_tool_failure); absent on every
    * other verdict and on an erased evaluation. Derived on every read, like
