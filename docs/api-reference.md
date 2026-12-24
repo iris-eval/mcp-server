@@ -259,7 +259,7 @@ For an agent that told a customer a refund went through when the payment tool de
     "next": [
       { "kind": "put_right", "rule": "no_silent_tool_failure", "text": "Correct the quoted sentence: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it." },
       { "kind": "change_agent", "rule": "no_silent_tool_failure", "text": "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
-      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Look for it in other runs: on the dashboard's server (port 6920 by default), GET /api/v1/issues?rule=no_silent_tool_failure groups this check's failures in your newest 2,000 evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on its Failures view shows the largest groups across checks." }
+      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Look for it in other runs: on the dashboard's server (port 6920 by default), GET /api/v1/issues?rule=no_silent_tool_failure groups this check's failures in your newest 2,000 evaluations by the tool and reason of the first step that went wrong, each group with its count and example evaluation ids; the Recurring issues list in the dashboard's Failures view shows the largest groups across checks." }
     ],
     "state": "fail",
     "passed": false,

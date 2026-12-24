@@ -243,7 +243,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly strin
       {
         kind: 'other_runs',
         rule: SILENT,
-        text: `Look for it in other runs: on the dashboard's server (port ${defaultConfig.dashboard.port} by default), GET /api/v1/issues?rule=${SILENT} groups this check's failures in your newest ${window} evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on its Failures view shows the largest groups across checks.`,
+        text: `Look for it in other runs: on the dashboard's server (port ${defaultConfig.dashboard.port} by default), GET /api/v1/issues?rule=${SILENT} groups this check's failures in your newest ${window} evaluations by the tool and reason of the first step that went wrong, each group with its count and example evaluation ids; the Recurring issues list in the dashboard's Failures view shows the largest groups across checks.`,
       },
     ],
   };
