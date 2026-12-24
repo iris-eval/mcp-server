@@ -8,15 +8,15 @@
  * message names the file, why, and what to do. A start held past one
  * statement's wait stopped with a bare "database is locked".
  *
- * The lock is held on a thread of its own, as another process holds it:
- * this thread waits in SQLite's busy handler and cannot let it go.
+ * The lock is held by another process: this thread waits in SQLite's busy
+ * handler, so it could not let go of a lock it held itself.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { spawn } from 'node:child_process';
 import { BUSY_TIMEOUT_MS, DatabaseHeldError, SqliteAdapter, START_LOCK_WAIT_MS } from '../../../src/storage/sqlite-adapter.js';
 import { isBusyError } from '../../../src/storage/driver.js';
 import { fatalLine } from '../../../src/cli/upgrade-notice.js';
@@ -27,7 +27,7 @@ import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 vi.setConfig({ testTimeout: 60_000 });
 
 const dirs: string[] = [];
-/** Each thread holding a lock, until it lets go: a test that failed early leaves one holding the file. */
+/** Each process holding a lock, until it exits: a test that failed early leaves one holding the file. */
 const holding: Array<Promise<unknown>> = [];
 afterAll(async () => {
   await Promise.allSettled(holding.splice(0));
@@ -46,38 +46,45 @@ async function storeFile(): Promise<{ path: string; driver: 'native' | 'node' }>
   return { path, driver };
 }
 
-/** The write lock taken on a thread of its own and held for `ms`; resolves once it is held, with when it was let go. */
+/**
+ * The write lock taken by another process and held for `ms`; resolves once
+ * it is held, with when it was let go. A process, not a thread: on macOS a
+ * thread's connection here did not hold the store's connection back.
+ */
 async function holdTheLock(path: string, driver: 'native' | 'node', ms: number): Promise<{ letGo: Promise<number> }> {
-  const worker = new Worker(
-    `
-    const { parentPort, workerData } = require('node:worker_threads');
-    const db = workerData.driver === 'native'
-      ? new (require(workerData.betterSqlite3))(workerData.path, { timeout: 0 })
-      : new (require('node:sqlite').DatabaseSync)(workerData.path, { timeout: 0 });
+  const script = `
+    const [path, driver, ms, betterSqlite3] = process.argv.slice(1);
+    const db = driver === 'native' ? new (require(betterSqlite3))(path, { timeout: 0 }) : new (require('node:sqlite').DatabaseSync)(path, { timeout: 0 });
     db.exec('BEGIN IMMEDIATE');
-    parentPort.postMessage('held');
+    process.stdout.write('held\\n');
     setTimeout(() => {
+      const at = performance.timeOrigin + performance.now();
       db.exec('ROLLBACK');
       db.close();
-      parentPort.postMessage(performance.timeOrigin + performance.now());
-    }, workerData.ms);
-    `,
-    { eval: true, workerData: { driver, path, ms, betterSqlite3: createRequire(import.meta.url).resolve('better-sqlite3') } },
-  );
-  const letGo = new Promise<number>((resolve, reject) => {
-    worker.on('message', (m) => {
-      if (typeof m === 'number') {
-        resolve(m);
-        void worker.terminate();
-      }
+      process.stdout.write('let go ' + at + '\\n');
+    }, Number(ms));
+  `;
+  const betterSqlite3 = createRequire(import.meta.url).resolve('better-sqlite3');
+  const child = spawn(process.execPath, ['--no-warnings', '-e', script, path, driver, String(ms), betterSqlite3], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, IRIS_NO_AUTO_LAUNCH: '1' } });
+  let out = '';
+  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  holding.push(exited);
+  const held = new Promise<void>((resolve, reject) => {
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      if (out.startsWith('held\n')) resolve();
     });
-    worker.once('error', reject);
+    child.once('error', reject);
+    void exited.then((code) => reject(new Error(`the holder exited ${code} before it held the lock: ${out}`)));
   });
-  holding.push(letGo);
-  await new Promise<void>((resolve, reject) => {
-    worker.once('message', (m) => (m === 'held' ? resolve() : reject(new Error(String(m)))));
-    worker.once('error', reject);
+  const letGo = exited.then((code) => {
+    const at = /^let go (\d+(?:\.\d+)?)$/m.exec(out);
+    if (code !== 0 || at === null) throw new Error(`the holder exited ${code}: ${out}`);
+    return Number(at[1]);
   });
+  // A failed test that stops waiting on it does not leave the rejection unhandled.
+  letGo.catch(() => undefined);
+  await held;
   return { letGo };
 }
 
