@@ -23,7 +23,7 @@
  * `jobs:` at two-space indent, as tests/macos-gate.test.ts reads them.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, RELEASE, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
@@ -481,15 +481,20 @@ describe('release-rehearsal.yml: its gate, and the jobs that wait for it', () =>
  * that run the job, and so must every repository path their code names in a
  * string; a path the job reads and the gate does not know of is a skip that
  * should have been a run.
+ *
+ * It reads what a pull request's checkout holds, the files git tracks. A
+ * build's output (`dist/`) and every other file the repository ignores are not
+ * in that checkout, so a tree built locally gets the answer CI gets.
  */
 const TOP = new Set(tracked.map((f) => f.split('/')[0]));
 const CODE = /\.(m?[jt]sx?|cjs|py)$/;
+const inCheckout = new Set(tracked);
 
-/** The file a relative import names, as the resolver finds it, or null. */
+/** The file a relative import names, as the resolver finds it in a checkout, or null. */
 function resolveFrom(from: string, spec: string): string | null {
   const base = posix.normalize(posix.join(posix.dirname(from), spec));
   const tries = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.js$/, '.tsx'), `${base}.ts`, `${base}.mjs`, `${base}.js`, `${base}/index.ts`, `${base}/index.js`];
-  return tries.find((t) => isFile(t)) ?? null;
+  return tries.find((t) => inCheckout.has(t) && isFile(t)) ?? null;
 }
 
 /** The files one file imports by a relative path, found once for this file's run. */
@@ -632,6 +637,34 @@ describe('the drift guard: what each gated job reads runs it', () => {
       for (const f of files) for (const p of pathsNamedIn(f)) if (!runsFor(id, p) && !READ_BUT_NOT_RUN[id]?.[p]) missed.push(`${id}: ${f} names ${p}`);
     }
     expect(missed).toEqual([]);
+  });
+
+  it('reads a checkout, not a local build: a file the repository ignores is not followed, whatever it names', () => {
+    // scripts/ci/seed-gate-dataset.mjs imports ../../dist/storage/*.js: CI's test job has no dist/, a tree built
+    // locally does, and dist/eval/ names docs/api/reference.md, which runs no gate-action job. A folder of its own
+    // here, so no build output is touched and no path in it was read before this test.
+    const dir = `dist/change-gate-plant-${process.pid}-${Date.now()}`;
+    const hadDist = existsSync(join(root, 'dist'));
+    mkdirSync(join(root, dir), { recursive: true });
+    try {
+      writeFileSync(join(root, dir, 'entry.mjs'), "import { reference } from './built.js';\nexport default reference;\n");
+      writeFileSync(join(root, dir, 'built.js'), "export const reference = 'docs/api/reference.md';\n");
+      expect(isFile(`${dir}/built.js`)).toBe(true);
+      expect(inCheckout.has(`${dir}/built.js`)).toBe(false);
+      expect(runsFor('gate-action', 'docs/api/reference.md')).toBe(false);
+      const closure = [...importClosure([`${dir}/entry.mjs`])];
+      expect(closure).toEqual([`${dir}/entry.mjs`]);
+      expect(closure.flatMap(pathsNamedIn)).toEqual([]);
+    } finally {
+      rmSync(join(root, dir), { recursive: true, force: true });
+      if (!hadDist) {
+        try {
+          rmdirSync(join(root, 'dist'));
+        } catch {
+          // Not empty: a build written meanwhile stays.
+        }
+      }
+    }
   });
 
   it('each listed exception is still named by its job', () => {
