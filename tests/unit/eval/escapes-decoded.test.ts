@@ -644,9 +644,9 @@ describe('one answer from the two readings', () => {
     expect(reports.evidence).toHaveLength(1);
   });
 
-  it('a pass over part of either reading is a pass over part', () => {
-    const r = evaluateRuleAsRead(probe((t) => (t.includes('beta') ? pass({ passedOnPart: 'part' }) : pass())), { output: OUT });
-    expect(r.passedOnPart).toBe('part');
+  it('a pass over part of either reading is a pass over part, with the limit that left the rest', () => {
+    const r = evaluateRuleAsRead(probe((t) => (t.includes('beta') ? pass({ passedOnPart: { reason: 'part', stoppedBy: 'evaluation_time' } }) : pass())), { output: OUT });
+    expect(r.passedOnPart).toEqual({ reason: 'part', stoppedBy: 'evaluation_time' });
   });
 
   it('a decoded reading the rule could not finish leaves it unanswered; one with nothing to judge does not', () => {

@@ -132,7 +132,9 @@ describe('on a host that starts each match seconds late', () => {
     expect(rows).toHaveLength(9);
     // The first match started, late; the others were not started, and none is said to have been out of time.
     expect(rows.filter((row) => row.passed && !row.skipped)).toHaveLength(1);
-    expect(rows.filter((row) => row.skipReason === `Regex evaluation skipped: ${HOST_TOO_BUSY}, so the pattern was not run. The rule did not judge this output.`)).toHaveLength(8);
+    const notStarted = rows.filter((row) => row.skipReason === `Regex evaluation skipped: ${HOST_TOO_BUSY}, so the pattern was not run. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`);
+    expect(notStarted).toHaveLength(8);
+    for (const row of notStarted) expect(row).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'start_waits' });
     expect(result.content[0]?.text).toContain('3 of the new verdicts were reached with schema or pattern checks left undone for want of time');
     expect(result.content[0]?.text).toContain("and the 5 s one request may wait for a busy host to start its patterns' matches");
 

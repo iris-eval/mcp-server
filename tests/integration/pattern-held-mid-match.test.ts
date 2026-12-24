@@ -260,7 +260,14 @@ describe('a probe whose match the host holds up past its deadline', () => {
 
   it("leaves valid_tool_arguments saying the host was too busy, not that the schema is at fault, and the next evaluation checks the calls", () => {
     const run = () => validToolArguments.evaluate({ output: 'done', tools: [{ name: 'find', inputSchema: schemaOf(honest) }], toolCalls: [{ tool_name: 'find', input: { name: 'Ada 1' }, output: 'ok' }] } as never);
-    expect(held(run, PAST_DEADLINE_MS)).toMatchObject({ skipped: true, skipReason: 'no call could be checked: find (a pattern in the inputSchema was not probed: the host was too busy to start a match)', configInvalid: false });
+    expect(held(run, PAST_DEADLINE_MS)).toMatchObject({
+      skipped: true,
+      skipClass: 'defeated',
+      skipReason: 'no call could be checked: find (a pattern in the inputSchema was not probed: the host was too busy to run its probe, which was stopped at its deadline)',
+      configInvalid: false,
+      budgetExceeded: true,
+      stoppedBy: 'host',
+    });
     expect(run()).toMatchObject({ passed: false });
   }, 60_000);
 });

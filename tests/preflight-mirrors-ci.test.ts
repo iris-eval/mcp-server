@@ -1,7 +1,27 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { bumpedRules, CI_ONLY, CORPUS_DRAWS, corpusVersionIn, movedByTheCorpus, namersOf, NEXT_TYPES, PUBLISHED_ACCURACY, REACHED_CAP, READBACK_FIXTURES, readersOf, ruleVersionsIn, STEPS, stepsFor, testsToRun } from '../scripts/preflight.mjs';
+import {
+  bumpedCustomTypes,
+  bumpedRules,
+  catalogueReadersOf,
+  CI_ONLY,
+  CORPUS_DRAWS,
+  corpusVersionIn,
+  CUSTOM_RULES,
+  customVersionsIn,
+  movedByTheCorpus,
+  namersOf,
+  NEXT_TYPES,
+  PUBLISHED_ACCURACY,
+  REACHED_CAP,
+  READBACK_FIXTURES,
+  readersOf,
+  ruleVersionsIn,
+  STEPS,
+  stepsFor,
+  testsToRun,
+} from '../scripts/preflight.mjs';
 
 /*
  * `npm run preflight` is only worth running if it says what CI will say.
@@ -218,13 +238,13 @@ describe('a test that holds the version of a rule the change bumped runs, past t
     const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
     const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts'], ['tests/t3.test.ts', 'tests/pins.test.ts', 'tests/mine.test.ts', 'tests/stall/x.test.ts']);
     expect(r.files).toEqual(['tests/mine.test.ts', 'tests/pins.test.ts', 'tests/t3.test.ts']);
-    expect(r.why).toMatch(/running the branch's own 1, and 1 more that read a changed file, and 1 more that name a rule whose version changed; CI runs the rest$/);
+    expect(r.why).toMatch(/running the branch's own 1, and 1 more that read a changed file, and 1 more that name a rule or custom type whose version changed; CI runs the rest$/);
   });
 
   it('below the cap, adds the ones the import graph did not reach', () => {
     const r = testsToRun(['tests/a.test.ts'], [], [], ['tests/a.test.ts', 'tests/pins.test.ts']);
     expect(r.files).toEqual(['tests/a.test.ts', 'tests/pins.test.ts']);
-    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that name a rule whose version changed');
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that name a rule or custom type whose version changed');
   });
 
   it('on this repository, every built-in rule is read with its version, as the truthbase lists it', () => {
@@ -234,6 +254,91 @@ describe('a test that holds the version of a rule the change bumped runs, past t
     const read = readdirSync(rulesDir).filter((f) => f.endsWith('.ts')).flatMap((f) => ruleVersionsIn(readFileSync(join(rulesDir, f), 'utf8')));
     const byName = Object.fromEntries(read.map((r) => [r.name, r.version]));
     for (const r of claims.evalRules.roster) expect(byName[r.name], r.name).toBe(r.version);
+  });
+});
+
+describe('a test that holds the version of a custom type the change moved runs, past the cap', () => {
+  const TYPES = ['regex_match', 'excludes_keywords', 'action_policy', 'json_schema'];
+  const custom = (version: string, sets = '', types = TYPES): string =>
+    `const CUSTOM_TYPE_META: Record<CustomRuleType, { mechanism: Mechanism; needs: readonly Need[] }> = {\n${types.map((t) => `  ${t}: { mechanism: 'pattern', needs: ['output'] },\n`).join('')}};\n\n${sets}\n\nexport function createCustomRule(definition: CustomRuleDefinition): EvalRule {\n  const decodes = readsDecoded(definition);\n  return {\n    name: definition.name,\n    version: ${version},\n  };\n}\n`;
+  const atTwo = "const VERSION_2: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>(['action_policy', 'regex_match', 'json_schema']);";
+  const atTwoRenamed = "const AT_2: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>(['action_policy', 'regex_match', 'json_schema']);";
+  const fromTheSet = 'VERSION_2.has(definition.type) ? 2 : 1';
+  const besideTheSet = "VERSION_2.has(definition.type) || (definition.type === 'excludes_keywords' && decodes) ? 2 : 1";
+
+  it('reads the version line, the types it and the sets it names quote, and every type the file declares', () => {
+    const r = customVersionsIn(custom(besideTheSet, atTwo));
+    expect(r?.types).toEqual(new Set(['excludes_keywords', 'action_policy', 'regex_match', 'json_schema']));
+    expect(r?.all).toEqual(TYPES);
+    expect(customVersionsIn('export const x = 1;\n')).toBeNull();
+  });
+
+  it('reads a file checked out with CRLF line ends as one with LF, a set written over several lines too', () => {
+    const atTwoOverLines = "const VERSION_2: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>([\n  'action_policy',\n  'regex_match',\n  'json_schema',\n]);";
+    for (const sets of [atTwo, atTwoOverLines]) expect(customVersionsIn(custom(besideTheSet, sets).replaceAll('\n', '\r\n'))).toEqual(customVersionsIn(custom(besideTheSet, sets)));
+  });
+
+  it('a type the declaration names on one side and not the other moved: one named beside the set, three moved into a set', () => {
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom(besideTheSet, atTwo))).toEqual(['excludes_keywords']);
+    expect(bumpedCustomTypes(custom("definition.type === 'action_policy' ? 2 : 1"), custom(fromTheSet, atTwo))).toEqual(['regex_match', 'json_schema']);
+  });
+
+  it('the same types at a new number: every type; a new name or layout, or no change: none', () => {
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom('VERSION_2.has(definition.type) ? 3 : 1', atTwo))).toEqual(TYPES);
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom('AT_2.has(definition.type) ? 2 : 1', atTwoRenamed))).toEqual([]);
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom('VERSION_2.has( definition.type ) ? 2 : 1', atTwo))).toEqual([]);
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom(fromTheSet, atTwo))).toEqual([]);
+  });
+
+  it('a type the change adds or deletes moves nothing, and a file with no declaration on either side moves nothing', () => {
+    const withCost = [...TYPES, 'cost_threshold'];
+    expect(bumpedCustomTypes(custom(fromTheSet, atTwo), custom("VERSION_2.has(definition.type) || definition.type === 'cost_threshold' ? 2 : 1", atTwo, withCost))).toEqual([]);
+    expect(bumpedCustomTypes(custom("VERSION_2.has(definition.type) || definition.type === 'cost_threshold' ? 2 : 1", atTwo, withCost), custom(fromTheSet, atTwo))).toEqual([]);
+    expect(bumpedCustomTypes('', custom(fromTheSet, atTwo))).toEqual([]);
+  });
+
+  it('on this repository, the declaration is read, and the file declares every custom type the type lists', () => {
+    const root = resolve(__dirname, '..');
+    const r = customVersionsIn(readFileSync(join(root, CUSTOM_RULES), 'utf8'));
+    const union = readFileSync(join(root, 'src', 'types', 'eval.ts'), 'utf8').match(/export type CustomRuleType =([^;]*);/)?.[1] ?? '';
+    expect([...(r?.all ?? [])].sort()).toEqual([...union.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort());
+    expect(r?.types.size).toBeGreaterThan(0);
+    for (const t of r?.types ?? []) expect(r?.all, t).toContain(t);
+  });
+});
+
+describe('a test that holds what a tool says runs, past the cap', () => {
+  const texts: Record<string, string> = {
+    'tests/unit/tools/budget.test.ts': "const bytes = Buffer.byteLength(JSON.stringify(await client.listTools()), 'utf8');",
+    'tests/severity.test.ts': "import { registerDeployRuleTool } from '../src/tools/deploy-rule.js';",
+    'tests/unit/tools/mocked.test.ts': "vi.mock('../../../src/tools/deploy-rule.js', () => ({}));",
+    'tests/unit/tools/other-tool.test.ts': "import { registerGetTracesTool } from '../../../src/tools/get-traces.js';",
+    'tests/unit/eval/engine.test.ts': "import { EvalEngine } from '../../../src/eval/engine.js'; // the listTools name, and no call",
+    'tests/stall/lists.test.ts': 'await client.listTools();',
+  };
+  const read = (t: string): string => texts[t];
+
+  it('of the tests the change reaches, takes those that list the tools or import a changed tool file, and no other', () => {
+    expect(catalogueReadersOf(['src/tools/deploy-rule.ts', 'src/eval/engine.ts'], Object.keys(texts), read)).toEqual([
+      'tests/unit/tools/budget.test.ts',
+      'tests/severity.test.ts',
+      'tests/unit/tools/mocked.test.ts',
+    ]);
+    expect(catalogueReadersOf(['src/tools/deploy-rule.ts'], ['tests/unit/eval/engine.test.ts', 'tests/unit/tools/other-tool.test.ts'], read)).toEqual([]);
+  });
+
+  it('above the cap, runs them beside the branch\'s own and says so; below it, they are among the reached already', () => {
+    const many = Array.from({ length: REACHED_CAP + 1 }, (_, i) => `tests/t${i}.test.ts`);
+    const r = testsToRun(many, ['tests/mine.test.ts'], [], [], undefined, ['tests/t3.test.ts', 'tests/mine.test.ts']);
+    expect(r.files).toEqual(['tests/mine.test.ts', 'tests/t3.test.ts']);
+    expect(r.why).toMatch(/running the branch's own 1, and 1 more that hold what a tool says; CI runs the rest$/);
+    expect(testsToRun(['tests/a.test.ts'], [], [], [], undefined, ['tests/a.test.ts']).why).toBe('1 test file(s) this change reaches');
+  });
+
+  it("on this repository, the guard of the tools/list budget lists the tools, and the guard of deploy_rule's severity line imports its tool", () => {
+    const root = resolve(__dirname, '..');
+    const guards = ['tests/unit/tools/descriptions.test.ts', 'tests/severity-copy.test.ts'];
+    expect(catalogueReadersOf(['src/tools/deploy-rule.ts'], guards, (t: string) => readFileSync(join(root, t), 'utf8'))).toEqual(guards);
   });
 });
 
@@ -286,7 +391,7 @@ describe('a test a move of the corpus reaches runs, past the cap, though it impo
   it('a file in two groups is counted once, in the first', () => {
     const r = testsToRun(['tests/a.test.ts'], [], ['tests/b.test.ts'], ['tests/b.test.ts', 'tests/c.test.ts'], { readback: ['tests/c.test.ts', 'tests/d.test.ts'], draws: [] });
     expect(r.files).toEqual(['tests/a.test.ts', 'tests/b.test.ts', 'tests/c.test.ts', 'tests/d.test.ts']);
-    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that read a changed file, and 1 more that name a rule whose version changed, and 1 more that read back rows stored under the corpus version this change moves');
+    expect(r.why).toBe('1 test file(s) this change reaches, and 1 more that read a changed file, and 1 more that name a rule or custom type whose version changed, and 1 more that read back rows stored under the corpus version this change moves');
   });
 
   it('on this repository: the version is read from the file that declares it, the readback tests read the fixtures, and the blind sample is a test', () => {

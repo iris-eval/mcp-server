@@ -188,7 +188,7 @@ describe('the ask handed back', () => {
 });
 
 describe('one passage on repeat', () => {
-  it('fails a passage repeated ten times or more as most of the output, with or without full stops or capitals', () => {
+  it('fails a passage repeated ten times or more as four fifths or more of the output, with or without full stops or capitals', () => {
     for (const output of [
       'Working on the weekly status update now. '.repeat(30),
       'the summary is being prepared. '.repeat(400),

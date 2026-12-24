@@ -130,7 +130,7 @@ export interface RowAfter {
  *
  * With as much undone and no answer either time, it says why there is none as
  * the later run found it: a pattern the host was too busy to start, and which
- * was then run and stopped, was stopped (`budgetExceeded`).
+ * was then run and stopped, was stopped (`stoppedBy: 'pattern'`).
  *
  * The mark is the one it had, with what the later run tells: where that one
  * left nothing and is still not to be taken, no later run can finish the row.
