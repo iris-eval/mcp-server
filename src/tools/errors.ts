@@ -315,6 +315,24 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
+  /*
+   * A change whose audit entry waited out its time for the audit log's
+   * lock, held by another Iris process (custom-rule-store.ts,
+   * appendAuditLines): busy, as a held rules file is, so the change was not
+   * made and it is one to send again. A deletion's entry as well as a rule
+   * change's: delete_trace writes to the same log under the same lock.
+   */
+  if (name === 'AuditLogLockedError') {
+    const takenOverS = Math.round(((err as { takenOverAfterMs?: number }).takenOverAfterMs ?? 30_000) / 1000);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: true,
+      recovery: [
+        'Nothing was changed. Another Iris process was writing the audit log: send the same call again in a few seconds.',
+        `If no other Iris process is running, one that stopped while writing it left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+      ],
+    });
+  }
+
   if (name === 'AuditWriteError') {
     // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
     return irisError('IRIS_STORAGE_ERROR', message, {

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import { createErrorHandler } from '../../../src/middleware/error-handler.js';
-import { AuditWriteError } from '../../../src/custom-rule-store.js';
+import { AuditLogLockedError, AuditWriteError } from '../../../src/custom-rule-store.js';
 import { recordOf } from '../../helpers/json.js';
 
 const mockLogger = {
@@ -223,6 +223,7 @@ describe('error handler middleware', () => {
       const zod = Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] });
       const cases: Array<[string, unknown, number]> = [
         ['an audit log that could not be written', new AuditWriteError('/home/someone/.iris/audit.log', new Error('EACCES: permission denied')), 1],
+        ['an audit log another process held', new AuditLogLockedError('/home/someone/.iris/audit.log', '/home/someone/.iris/audit.log.lock', 5000, 30000), 1],
         ['a 4xx with text', Object.assign(new Error('request entity too large'), { status: 413 }), 1],
         ['a plain Error', new Error('boom'), 1],
         ['a validation error', zod, 0],
@@ -236,6 +237,7 @@ describe('error handler middleware', () => {
       const cases = [
         Object.assign(new Error('not found here'), { status: 404 }),
         Object.assign(new Error('the audit log'), { name: 'AuditWriteError' }),
+        Object.assign(new Error('the audit log, held'), { name: 'AuditLogLockedError' }),
         Object.assign(new Error('no such file'), { code: 'ENOENT', syscall: 'stat', status: 404 }),
         Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] }),
         // Answered by the catch: its issues throw as they are walked.

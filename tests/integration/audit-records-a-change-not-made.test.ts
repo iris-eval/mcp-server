@@ -9,6 +9,11 @@
  * the same action says so, naming the first by its ts, and the reader reads
  * it into the first as `notMade`.
  *
+ * Every write to the log holds its lock (`audit.log.lock`), so another
+ * Iris process that writes to it in the middle of an append, a cut one
+ * included, waits and writes after it: run here from a process of its own
+ * (tests/fixtures/audit-append-once.ts).
+ *
  * Each change here is made while one write fails in turn: the audit entry's
  * (refused, nothing written), the rules file's (refused, recorded as not
  * made), and the rules file's and then the log's (refused, and the reply
@@ -19,12 +24,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'node:http';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { appendAuditEntry, AuditWriteError, ChangeNotMadeError, createCustomRuleStore, type CustomRuleStore } from '../../src/custom-rule-store.js';
+import { appendAuditEntry, AuditLogLockedError, AuditWriteError, ChangeNotMadeError, createCustomRuleStore, type CustomRuleStore } from '../../src/custom-rule-store.js';
 import { readAuditLog } from '../../src/audit-log-reader.js';
 import { createIrisServer } from '../../src/server.js';
 import { createDashboardServer } from '../../src/dashboard/server.js';
@@ -38,6 +44,7 @@ import type { AuditLogEntry } from '../../src/types/custom-rule.js';
 import type { IrisConfig } from '../../src/types/config.js';
 import type { CustomRuleDefinition } from '../../src/types/eval.js';
 import { textOf, type ToolResult } from '../helpers/mcp-results.js';
+import { holdHere } from '../helpers/held-rules-file.js';
 
 /** The writes made to fail. Reset before each test. */
 const fault = vi.hoisted(() => ({
@@ -58,14 +65,21 @@ const fault = vi.hoisted(() => ({
   cutsLogAt: undefined as ((bytes: Buffer) => number) | undefined,
   /** The audit log cannot be cut back to a size (EPERM), by its handle or by its path. */
   cannotCut: false,
-  /** Run once when the cut write fails, before it throws: another process's append, in the moment between. */
+  /** Run once when the cut write fails, before it throws: another process's write, in the moment between. */
   between: undefined as (() => void) | undefined,
+  /** Run once at the next write to the audit log, before it: another process's write, once this one has read the log's last byte. */
+  beforeWrite: undefined as (() => void) | undefined,
+  /** Run once when the rename onto `renameOnto` fails, before it throws. */
+  atRename: undefined as (() => void) | undefined,
+  /** The line a lock file at this path is given cannot be written (ENOSPC), as on a disk too full for it. */
+  lockLineOf: undefined as string | undefined,
   /** The audit log, for `shutsLog`, the cuts and `cannotCut`. */
   log: '',
 }));
 
-/** The handles open on the audit log. */
+/** The handles open on the audit log, and on the lock file whose line cannot be written. */
 const logHandles = vi.hoisted(() => new Set<number>());
+const lockHandles = vi.hoisted(() => new Set<number>());
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -77,6 +91,9 @@ vi.mock('node:fs', async (importOriginal) => {
       if (fault.renameOnto !== undefined && String(to) === fault.renameOnto) {
         if (fault.shutsLog) fault.openOf = fault.log;
         if (fault.cutsLogAt !== undefined) fault.cutAt = fault.cutsLogAt;
+        const atRename = fault.atRename;
+        fault.atRename = undefined;
+        atRename?.();
         throw enospc('rename', String(to));
       }
       fs.renameSync(from, to);
@@ -85,13 +102,21 @@ vi.mock('node:fs', async (importOriginal) => {
       if (fault.openOf !== undefined && String(args[0]) === fault.openOf) throw enospc('open', String(args[0]));
       const fd = fs.openSync(...args);
       if (String(args[0]) === fault.log) logHandles.add(fd);
+      if (String(args[0]) === fault.lockLineOf) lockHandles.add(fd);
       return fd;
     },
     closeSync: (fd: number): void => {
       logHandles.delete(fd);
+      lockHandles.delete(fd);
       fs.closeSync(fd);
     },
-    writeSync: ((fd: number, buffer: NodeJS.ArrayBufferView, offset?: number, length?: number) => {
+    writeSync: ((fd: number, buffer: NodeJS.ArrayBufferView | string, offset?: number, length?: number) => {
+      if (lockHandles.has(fd)) throw enospc('write', String(fault.lockLineOf));
+      if (logHandles.has(fd) && fault.beforeWrite !== undefined) {
+        const beforeWrite = fault.beforeWrite;
+        fault.beforeWrite = undefined;
+        beforeWrite();
+      }
       if (!logHandles.has(fd) || fault.cutAt === undefined || !Buffer.isBuffer(buffer)) return (fs.writeSync as (...a: unknown[]) => number)(fd, buffer, offset, length);
       const at = offset ?? 0;
       const want = length ?? buffer.length - at;
@@ -157,7 +182,78 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const HEALED = { renameOnto: undefined, shutsLog: false, openOf: undefined, cutAt: undefined, takes: undefined, cutsLogAt: undefined, cannotCut: false, between: undefined };
+const HEALED = {
+  renameOnto: undefined,
+  shutsLog: false,
+  openOf: undefined,
+  cutAt: undefined,
+  takes: undefined,
+  cutsLogAt: undefined,
+  cannotCut: false,
+  between: undefined,
+  beforeWrite: undefined,
+  atRename: undefined,
+  lockLineOf: undefined,
+};
+
+const FIXTURE = resolve(import.meta.dirname, '../fixtures/audit-append-once.ts');
+
+/** How long this process goes on holding the log's lock once the other is waiting for it. */
+const HELD_MS = 300;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** What the other process says it did: its entry, where it wrote one, and how long its write took. */
+interface OtherSaid {
+  ok: boolean;
+  ms: number;
+  entry?: AuditLogEntry;
+  name?: string;
+}
+
+/**
+ * Another Iris process's write to the log (tests/fixtures/audit-append-once.ts),
+ * started at a moment of this process's append, while it holds the log's
+ * lock. `start` returns once that process is waiting to write and has
+ * waited HELD_MS more; `said` is its answer once it has written.
+ */
+function anotherProcess(what: 'trace' | 'deploy' | 'cut', name = ''): { start: () => void; said: () => Promise<OtherSaid> } {
+  let said: Promise<OtherSaid> | undefined;
+  const start = (): void => {
+    const ready = join(dir, `ready-${what}`);
+    const child = spawn(process.execPath, ['--import', 'tsx', FIXTURE, what, ready, auditPath, rulesPath, name], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+    });
+    said = new Promise((done, failed) => {
+      child.once('error', failed);
+      child.once('close', () => {
+        const last = out.trim().split('\n').pop() ?? '';
+        try {
+          done(JSON.parse(last) as OtherSaid);
+        } catch {
+          failed(new Error(`the other process said: ${out}`));
+        }
+      });
+    });
+    const until = Date.now() + 20_000;
+    while (!existsSync(ready)) {
+      if (Date.now() > until) throw new Error('the other process did not start');
+      sleepSync(15);
+    }
+    sleepSync(HELD_MS);
+  };
+  return {
+    start,
+    said: () => {
+      if (said === undefined) throw new Error('the other process was not started');
+      return said;
+    },
+  };
+}
 
 function heal(): void {
   Object.assign(fault, HEALED);
@@ -418,19 +514,162 @@ describe('the store: a change recorded and not made is recorded as not made', ()
     });
   }
 
-  it('another process that appends between a cut write and its cut-back: its entry is kept, and the cut one is not listed', () => {
+  /*
+   * A replace of one rule writes a line for each of its entries. Where the
+   * disk fills after the first of them and the log cannot be cut back (a
+   * file the system lets Iris only append to), the delete entry written
+   * whole stays and is read: the case the docs name. The cut deploy entry
+   * is not read.
+   */
+  it('a replace whose log fills after its delete entry, where the log cannot be cut back: refused, the rule still there, and its delete entry listed', () => {
     const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
     store.list(LOCAL_TENANT);
     const then = before();
-    // Newer than every entry before it, as the reader lists them newest first.
-    const other: AuditLogEntry = { ts: new Date(Date.now() + 1000).toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId: 'e'.repeat(32) };
-    fault.cutAt = (bytes) => bytes.length - 1;
-    fault.between = () => appendAuditEntry(other, auditPath);
-    expect(() => store.setEnabled(LOCAL_TENANT, storedId, false)).toThrow(AuditWriteError);
+    fault.cutAt = (bytes) => bytes.indexOf(0x0a) + 1;
+    fault.cannotCut = true;
+    expect(() => CHANGES['deploy in place of a deployed rule']!(store)).toThrow(AuditWriteError);
     heal();
     expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
-    expect(listedSince(then)).toEqual([other]);
+    expect(listedSince(then).map((e) => [e.action, e.ruleId, e.notMade])).toEqual([['rule.delete', storedId, undefined]]);
   });
+
+  describe('another process that writes to the log in the middle of an append', () => {
+    it('a toggle cut just before its newline: the other waits, and writes its entry whole after the cut-back', async () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      const other = anotherProcess('trace');
+      fault.cutAt = (bytes) => bytes.length - 1;
+      fault.between = other.start;
+      expect(() => store.setEnabled(LOCAL_TENANT, storedId, false)).toThrow(AuditWriteError);
+      heal();
+      const said = await other.said();
+      expect(said).toMatchObject({ ok: true });
+      expect(said.ms).toBeGreaterThanOrEqual(HELD_MS - 50);
+      expect(readFileSync(auditPath, 'utf-8')).toBe(`${then.log}${JSON.stringify(said.entry)}\n`);
+      expect(listedSince(then)).toEqual([said.entry]);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    }, 30_000);
+
+    it('a replace cut after its delete entry: the other waits, the replace leaves neither entry, and the other\'s is listed', async () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      const other = anotherProcess('trace');
+      fault.cutAt = (bytes) => bytes.indexOf(0x0a) + 1;
+      fault.between = other.start;
+      expect(() => CHANGES['deploy in place of a deployed rule']!(store)).toThrow(AuditWriteError);
+      heal();
+      const said = await other.said();
+      expect(said).toMatchObject({ ok: true });
+      expect(said.ms).toBeGreaterThanOrEqual(HELD_MS - 50);
+      expect(readFileSync(auditPath, 'utf-8')).toBe(`${then.log}${JSON.stringify(said.entry)}\n`);
+      expect(listedSince(then)).toEqual([said.entry]);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    }, 30_000);
+
+    it("a trace deletion's entry cut just before its newline: a rule the other deploys meanwhile is in the file and in the log", async () => {
+      const then = before();
+      const other = anotherProcess('deploy', 'other');
+      fault.cutAt = (bytes) => bytes.length - 1;
+      fault.between = other.start;
+      const entry: AuditLogEntry = { ts: new Date().toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId: 'd'.repeat(32) };
+      expect(() => appendAuditEntry(entry, auditPath)).toThrow(AuditWriteError);
+      heal();
+      const said = await other.said();
+      expect(said).toMatchObject({ ok: true });
+      expect(said.ms).toBeGreaterThanOrEqual(HELD_MS - 50);
+      expect(readFileSync(auditPath, 'utf-8').startsWith(then.log)).toBe(true);
+      expect(expectLogMatchesFile(then).map((e) => [e.action, e.ruleName])).toEqual([['rule.deploy', 'other']]);
+      expect([...heldByFile().keys()]).toHaveLength(then.held.size + 1);
+    }, 30_000);
+
+    it('a toggle whose write the other tries to join, with a cut write of its own in a log that cannot be cut back: the toggle is whole and listed', async () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      const other = anotherProcess('cut');
+      fault.beforeWrite = other.start;
+      store.setEnabled(LOCAL_TENANT, storedId, false);
+      const said = await other.said();
+      expect(said).toMatchObject({ ok: false, name: 'AuditWriteError' });
+      expect(said.ms).toBeGreaterThanOrEqual(HELD_MS - 50);
+      expect(expectLogMatchesFile(then).map((e) => [e.action, e.ruleId])).toEqual([['rule.toggle', storedId]]);
+      // The other's cut line is last, and the next append ends it.
+      store.deploy(LOCAL_TENANT, input('later'));
+      expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['stored', 'later']);
+    }, 30_000);
+  });
+
+  it('a lock file whose line the disk cannot take: the change refused as the log could not be written, and no lock left to keep the next one out', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    fault.lockLineOf = `${auditPath}.lock`;
+    expect(() => store.deploy(LOCAL_TENANT, input('fresh'))).toThrow(AuditWriteError);
+    heal();
+    expect(existsSync(`${auditPath}.lock`)).toBe(false);
+    expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    store.deploy(LOCAL_TENANT, input('later'));
+    expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['later']);
+  });
+
+  it("the rules file's lock, the same: the change refused with the disk's error, and no lock left", () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    fault.lockLineOf = `${rulesPath}.lock`;
+    expect(() => store.deploy(LOCAL_TENANT, input('fresh'))).toThrow(/ENOSPC/);
+    heal();
+    expect(existsSync(`${rulesPath}.lock`)).toBe(false);
+    expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+    store.deploy(LOCAL_TENANT, input('later'));
+    expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['later']);
+  });
+
+  it('a line saying a change was not made, when another process holds the log for the whole wait: the error says the log holds the entry with no outcome, and why', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    let release: (() => void) | undefined;
+    fault.renameOnto = rulesPath;
+    fault.atRename = () => {
+      release = holdHere(auditPath);
+    };
+    let thrown: unknown;
+    try {
+      store.setEnabled(LOCAL_TENANT, storedId, false);
+    } catch (err) {
+      thrown = err;
+    } finally {
+      release?.();
+    }
+    heal();
+    expect(thrown).toBeInstanceOf(ChangeNotMadeError);
+    expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(false);
+    expect((thrown as Error).message).toBe(
+      "The rules file could not be written (ENOSPC), so the change was not made. The audit log could not record that it was not made (another Iris process held it for 5 seconds): it holds the change's entry with no entry saying so, and the rules file is the record of what changed.",
+    );
+    expect((thrown as ChangeNotMadeError).detail).toContain('stayed locked for 5 seconds');
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    expect(linesSince(then).map((l) => l.action)).toEqual(['rule.toggle']);
+    expectEntriesWithNoOutcome(then);
+  }, 20_000);
+
+  it('a change whose entry waits out the lock another process holds: refused as one to send again, with nothing written', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    const release = holdHere(auditPath);
+    try {
+      expect(() => store.deploy(LOCAL_TENANT, input('fresh'))).toThrow(AuditLogLockedError);
+    } finally {
+      release();
+    }
+    expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+  }, 20_000);
 
   it('a line saying a change was not made, cut by a disk that fills just before its newline: cut back, so the log and the error agree that it could not be recorded', () => {
     const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });

@@ -59,8 +59,14 @@ export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   };
 }
 
-/** Seconds a client refused for a held rules file is told to wait, as the store's own gate tells it (store-ready.ts). */
+/** Seconds a client refused for a held rules file or audit log is told to wait, as the store's own gate tells it (store-ready.ts). */
 const LOCKED_RETRY_AFTER_S = 5;
+
+/** The file each lock error's name says another process held, in the words of its reply. */
+const HELD_FILE = new Map<unknown, string>([
+  ['RulesFileLockedError', 'The rules file is being changed'],
+  ['AuditLogLockedError', 'The audit log is being written'],
+]);
 
 /** The status and body that answer `err`, and any header beside them, with its line in the log. */
 function replyTo(err: unknown, log: Log): { status: number; body: object; headers?: Record<string, string> } {
@@ -91,18 +97,20 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
   }
 
   /*
-   * A rule change that waited out its time for the rules file's lock, held
-   * by another Iris process (custom-rule-store.ts): busy, not broken, so 503
-   * and one to send again. Said in words, as the audit refusal is: the
-   * error's own message names the file's path.
+   * A rule change that waited out its time for the rules file's lock, or
+   * for the audit log's, held by another Iris process
+   * (custom-rule-store.ts): busy, not broken, so 503 and one to send again.
+   * Said in words, as the audit refusal is: the error's own message names
+   * the file's path.
    */
-  if (name === 'RulesFileLockedError') {
+  const held = HELD_FILE.get(name);
+  if (held !== undefined) {
     log(`Request error: ${text}`, { status: 503 });
     return {
       status: 503,
       headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
       body: {
-        error: 'The rules file is being changed by another Iris process and stayed locked, so the change was not made. Nothing was changed. Send it again in a few seconds.',
+        error: `${held} by another Iris process and stayed locked, so the change was not made. Nothing was changed. Send it again in a few seconds.`,
         code: 'IRIS_STORAGE_ERROR',
         retryable: true,
       },

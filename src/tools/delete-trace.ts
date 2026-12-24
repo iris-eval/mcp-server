@@ -73,6 +73,9 @@ export function registerDeleteTraceTool(
        * deletion that cannot be recorded is refused (AuditWriteError), so
        * the evidence against an agent cannot be removed without a line
        * saying it was. The entry used to be written afterwards, best effort.
+       * Where another process held the audit log's lock throughout, it is
+       * refused as one to send again (AuditLogLockedError), with no entry
+       * and the trace kept.
        */
       if (!(await traceIsStored(storage, LOCAL_TENANT, args.trace_id))) {
         return respond(deleteTraceOutputSchema, { deleted: false, trace_id: args.trace_id });

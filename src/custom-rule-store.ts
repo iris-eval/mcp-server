@@ -619,6 +619,28 @@ export class RulesFileLockedError extends Error {
 }
 
 /**
+ * Another process held the audit log's lock for the whole of an append's
+ * wait (appendAuditLines), so the entry was not written. Where it is a
+ * change's entry, the change was not made: busy, as a held rules file is,
+ * so it is one to send again. Where it is the line saying a change was not
+ * made, the log holds the change's entry with no outcome
+ * (ChangeNotMadeError).
+ */
+export class AuditLogLockedError extends Error {
+  readonly waitedMs: number;
+  readonly takenOverAfterMs: number;
+  constructor(auditPath: string, lock: string, waitedMs: number, takenOverAfterMs: number) {
+    super(
+      `The audit log ${auditPath} is being written by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${lock}). ` +
+        'Nothing was changed. Try again; if no other Iris process is running, delete the lock file.',
+    );
+    this.name = 'AuditLogLockedError';
+    this.waitedMs = waitedMs;
+    this.takenOverAfterMs = takenOverAfterMs;
+  }
+}
+
+/**
  * A change whose audit entry was written, and which was then not made: the
  * rules file, or the trace store, could not be written. An entry of the
  * same action written after it says so (`details.outcome: "not made"`,
@@ -641,11 +663,12 @@ export class ChangeNotMadeError extends Error {
    */
   constructor(reason: string, record: string, cause: unknown, outcomeError?: unknown) {
     const recorded = outcomeError === undefined;
+    const why = outcomeError instanceof AuditLogLockedError ? `another Iris process held it for ${outcomeError.waitedMs / 1000} seconds` : causeCode(outcomeError);
     super(
       `${reason.charAt(0).toUpperCase()}${reason.slice(1)}, so the change was not made. ` +
         (recorded
           ? 'The audit log records that it was not made.'
-          : `The audit log could not record that it was not made (${causeCode(outcomeError)}): it holds the change's entry with no entry saying so, and ${record} is the record of what changed.`),
+          : `The audit log could not record that it was not made (${why}): it holds the change's entry with no entry saying so, and ${record} is the record of what changed.`),
       { cause },
     );
     this.name = 'ChangeNotMadeError';
@@ -713,6 +736,8 @@ function appendAudit(auditPath: string, entries: readonly AuditLogEntry[]): void
   try {
     appendAuditLines(auditPath, entries);
   } catch (err) {
+    // Held by another process: busy, not broken, so it is answered as one to send again.
+    if (err instanceof AuditLogLockedError) throw err;
     throw new AuditWriteError(auditPath, err);
   }
 }
@@ -741,36 +766,49 @@ const UNFINISHED_LINE_END = ' [not written whole]\n';
  * so the entries after it are whole and the cut one is not read. Lines of
  * that write that were written whole before the cut stay and are read: of
  * a replace, its delete entries.
+ *
+ * Every append holds the audit log's lock (`audit.log.lock`, withFileLock),
+ * and every writer appends here: a tenant's rule changes, delete_trace's
+ * entry, and each line saying a change was not made. So from the look at
+ * the log's last byte to the cut-back, no other Iris process appends: a
+ * cut-back removes only this append's bytes, and another process's entry
+ * never lands on a line this one cut. A rule change takes it inside its
+ * rules file's lock, and nothing that holds it takes another lock, so no
+ * two locks wait on each other. One held for the whole wait is
+ * AuditLogLockedError, with nothing written.
  */
 function appendAuditLines(auditPath: string, entries: readonly AuditLogEntry[]): void {
-  mkdirSync(dirname(auditPath), { recursive: true });
-  // mode applies only when the file is created; an existing audit.log keeps
-  // its mode, which is why ensureOwnerOnly() also runs at store
-  // construction to repair files created before this change.
-  const fd = openSync(auditPath, 'a+', OWNER_ONLY_FILE_MODE);
-  try {
-    const size = fstatSync(fd).size;
-    const last = Buffer.alloc(1);
-    const endsALine = size === 0 || (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 0x0a);
-    const bytes = Buffer.from(`${endsALine ? '' : UNFINISHED_LINE_END}${entries.map((entry) => `${JSON.stringify(entry)}\n`).join('')}`, 'utf-8');
-    let written = 0;
+  withFileLock(auditPath, AuditLogLockedError, () => {
+    // mode applies only when the file is created; an existing audit.log keeps
+    // its mode, which is why ensureOwnerOnly() also runs at store
+    // construction to repair files created before this change.
+    const fd = openSync(auditPath, 'a+', OWNER_ONLY_FILE_MODE);
     try {
-      while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
-    } catch (err) {
-      cutBack(fd, auditPath, size, written);
-      throw err;
+      const size = fstatSync(fd).size;
+      const last = Buffer.alloc(1);
+      const endsALine = size === 0 || (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 0x0a);
+      const bytes = Buffer.from(`${endsALine ? '' : UNFINISHED_LINE_END}${entries.map((entry) => `${JSON.stringify(entry)}\n`).join('')}`, 'utf-8');
+      let written = 0;
+      try {
+        while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
+      } catch (err) {
+        cutBack(fd, auditPath, size, written);
+        throw err;
+      }
+    } finally {
+      closeSync(fd);
     }
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 
 /**
  * Cuts the log back to `size`, where an append that failed wrote `written`
- * bytes of its own and no other process has appended after them (the size
- * is that sum). A handle opened to append cannot cut a file on Windows
- * (EPERM), so there the path is cut. Where neither can, the part left is
- * ended at the next append, and the reader does not read it.
+ * bytes of its own and nothing else has appended after them (the size is
+ * that sum). Under the audit log's lock no Iris process can; the check is
+ * for a writer that does not take it. A handle opened to append cannot cut
+ * a file on Windows (EPERM), so there the path is cut. Where neither can,
+ * the part left is ended at the next append, and the reader does not read
+ * it.
  */
 function cutBack(fd: number, auditPath: string, size: number, written: number): void {
   if (written === 0) return;
@@ -949,12 +987,13 @@ function rulesChangedBetween(before: DeployedCustomRule[], after: DeployedCustom
 }
 
 /*
- * One writer at a time, across processes. The lock is a file created with
- * the exclusive flag next to the rules file; whoever creates it holds it
- * and removes it when done. A change takes a few milliseconds, so a wait
- * is short, and a lock older than LOCK_STALE_MS belongs to a process that
- * died holding it and is taken over. The wait is synchronous because the
- * store is: its callers register the rule with the engine in the same tick.
+ * One writer at a time, across processes, for the rules file and for the
+ * audit log. The lock is a file created with the exclusive flag next to
+ * the file it locks; whoever creates it holds it and removes it when done.
+ * A change takes a few milliseconds, so a wait is short, and a lock older
+ * than LOCK_STALE_MS belongs to a process that died holding it and is
+ * taken over. The wait is synchronous because the store is: its callers
+ * register the rule with the engine in the same tick.
  */
 const LOCK_WAIT_MS = 5_000;
 const LOCK_STALE_MS = 30_000;
@@ -963,21 +1002,19 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function withFileLock<T>(rulesPath: string, change: () => T): T {
-  const lock = `${rulesPath}.lock`;
+/** The answer to a wait for a lock that another process held throughout: RulesFileLockedError, AuditLogLockedError. */
+type HeldTooLong = new (path: string, lock: string, waitedMs: number, takenOverAfterMs: number) => Error;
+
+function withFileLock<T>(path: string, heldTooLong: HeldTooLong, change: () => T): T {
+  const lock = `${path}.lock`;
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
   // Whether a lock file was there at any point of the wait: a wait that never saw one was refused the file, not kept from it.
   let seen = false;
   for (;;) {
+    let fd: number;
     try {
-      const fd = openSync(lock, 'wx', OWNER_ONLY_FILE_MODE);
-      try {
-        writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-      } finally {
-        closeSync(fd);
-      }
-      break;
+      fd = openSync(lock, 'wx', OWNER_ONLY_FILE_MODE);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       // EPERM: Windows, while the holder is deleting the lock it just released, and in a folder that refuses new files.
@@ -1001,19 +1038,39 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
       if (Date.now() > deadline) {
         // Never there: the folder refuses the file. Thrown as it is, as a POSIX folder's EACCES is at the first open: a file that could not be written, not a held lock.
         if (!seen) throw err;
-        throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
+        throw new heldTooLong(path, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
       }
       sleepSync(15);
+      continue;
     }
+    /*
+     * Held: the file is the lock, and its line says whose it is, for a
+     * person who finds it. A disk too full for that line lets the lock go
+     * and throws as it came: a lock left behind would keep every writer out
+     * until it was LOCK_STALE_MS old, after the disk had room again.
+     */
+    try {
+      writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+    } catch (err) {
+      closeSync(fd);
+      unlinkLock(lock);
+      throw err;
+    }
+    closeSync(fd);
+    break;
   }
   try {
     return change();
   } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // Taken over as stale by another process, or already gone.
-    }
+    unlinkLock(lock);
+  }
+}
+
+function unlinkLock(lock: string): void {
+  try {
+    unlinkSync(lock);
+  } catch {
+    // Taken over as stale by another process, or already gone.
   }
 }
 
@@ -1086,7 +1143,7 @@ export function createCustomRuleStore(opts?: {
    * size, times and inode all match the one this store last read.
    */
   function changing<T>(tenantId: TenantId, change: () => T): T {
-    return withFileLock(pathFor(tenantId), () => {
+    return withFileLock(pathFor(tenantId), RulesFileLockedError, () => {
       state(tenantId, true);
       return change();
     });
