@@ -296,6 +296,25 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
+  /*
+   * A rule change that waited out its time for the rules file's lock, held by
+   * another Iris process (custom-rule-store.ts). The store was busy, as a
+   * database another writer holds is, so it is IRIS_STORAGE_ERROR and
+   * retryable as SQLite's busy answer is below. Not IRIS_REQUEST_TIME_SPENT:
+   * that says the request's own time for its checks was spent, and its
+   * recovery is to send the call on its own.
+   */
+  if (name === 'RulesFileLockedError') {
+    const takenOverS = Math.round(((err as { takenOverAfterMs?: number }).takenOverAfterMs ?? 30_000) / 1000);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: true,
+      recovery: [
+        'Nothing was changed. Another Iris process was changing the rules file: send the same call again in a few seconds.',
+        `If no other Iris process is running, one that stopped during a change left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+      ],
+    });
+  }
+
   if (name === 'AuditWriteError') {
     // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
     return irisError('IRIS_STORAGE_ERROR', message, {

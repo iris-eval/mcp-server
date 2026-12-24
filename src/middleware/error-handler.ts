@@ -46,7 +46,8 @@ export function createErrorHandler(logger: Logger): ErrorRequestHandler {
       logger.error(line, meta);
     };
     try {
-      const { status, body } = replyTo(err, log);
+      const { status, body, headers } = replyTo(err, log);
+      if (headers !== undefined) res.set(headers);
       res.status(status).json(body);
     } catch (thrown) {
       // After part of the response was written there is no answer to give: Express's own handler ends the connection, as it always did.
@@ -58,8 +59,11 @@ export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   };
 }
 
-/** The status and body that answer `err`, with its line in the log. */
-function replyTo(err: unknown, log: Log): { status: number; body: object } {
+/** Seconds a client refused for a held rules file is told to wait, as the store's own gate tells it (store-ready.ts). */
+const LOCKED_RETRY_AFTER_S = 5;
+
+/** The status and body that answer `err`, and any header beside them, with its line in the log. */
+function replyTo(err: unknown, log: Log): { status: number; body: object; headers?: Record<string, string> } {
   const name = fieldOf(err, 'name');
 
   // Handle Zod validation errors: at most 20 issues, and how many there were (utils/validation-errors.ts).
@@ -82,6 +86,25 @@ function replyTo(err: unknown, log: Log): { status: number; body: object } {
       body: {
         error: 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
         code: 'IRIS_STORAGE_ERROR',
+      },
+    };
+  }
+
+  /*
+   * A rule change that waited out its time for the rules file's lock, held
+   * by another Iris process (custom-rule-store.ts): busy, not broken, so 503
+   * and one to send again. Said in words, as the audit refusal is: the
+   * error's own message names the file's path.
+   */
+  if (name === 'RulesFileLockedError') {
+    log(`Request error: ${text}`, { status: 503 });
+    return {
+      status: 503,
+      headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
+      body: {
+        error: 'The rules file is being changed by another Iris process and stayed locked, so the change was not made. Nothing was changed. Send it again in a few seconds.',
+        code: 'IRIS_STORAGE_ERROR',
+        retryable: true,
       },
     };
   }
