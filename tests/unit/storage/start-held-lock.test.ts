@@ -8,8 +8,12 @@
  * message names the file, why, and what to do. A start held past one
  * statement's wait stopped with a bare "database is locked".
  *
- * The lock is held by another process: this thread waits in SQLite's busy
- * handler, so it could not let go of a lock it held itself.
+ * The lock is held by another process, as the writers it stands for hold
+ * it: this thread waits in SQLite's busy handler, so it could not let go of
+ * a lock it held itself. It is held until the start has been refused, not
+ * for a set time. One statement's wait is BUSY_TIMEOUT_MS of the busy
+ * handler's sleeps, and where those sleeps run long it lasts longer: on a
+ * macOS runner it outlasted a 7 s hold, so the start came up inside it.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,14 +27,19 @@ import { fatalLine } from '../../../src/cli/upgrade-notice.js';
 import { COMMAND } from '../../../src/identity.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 
-// Each start waits out at least one statement's 5 s.
+// Each start waits out at least one statement's 5 s, longer where the machine's sleeps run over.
 vi.setConfig({ testTimeout: 60_000 });
 
 const dirs: string[] = [];
-/** Each process holding a lock, until it exits: a test that failed early leaves one holding the file. */
-const holding: Array<Promise<unknown>> = [];
+/** Each process holding a lock: a test that failed before it let one go leaves it holding the file, and it is let go here. */
+const holding: Array<{ letGo: () => void; exited: Promise<unknown> }> = [];
+/** How long a holder holds the lock if nothing lets it go sooner. */
+const LONGEST_HOLD_MS = 45_000;
 afterAll(async () => {
-  await Promise.allSettled(holding.splice(0));
+  for (const h of holding.splice(0)) {
+    h.letGo();
+    await h.exited;
+  }
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
@@ -47,28 +56,34 @@ async function storeFile(): Promise<{ path: string; driver: 'native' | 'node' }>
 }
 
 /**
- * The write lock taken by another process and held for `ms`; resolves once
- * it is held, with when it was let go. A process, not a thread: on macOS a
- * thread's connection here did not hold the store's connection back.
+ * The write lock taken by another process and held until `letGo()` (or,
+ * as a backstop, LONGEST_HOLD_MS); resolves once it is held. `released` is
+ * the moment just before it let go.
  */
-async function holdTheLock(path: string, driver: 'native' | 'node', ms: number): Promise<{ letGo: Promise<number> }> {
+async function holdTheLock(path: string, driver: 'native' | 'node'): Promise<{ letGo: () => void; released: Promise<number> }> {
   const script = `
-    const [path, driver, ms, betterSqlite3] = process.argv.slice(1);
+    const [path, driver, longest, betterSqlite3] = process.argv.slice(1);
     const db = driver === 'native' ? new (require(betterSqlite3))(path, { timeout: 0 }) : new (require('node:sqlite').DatabaseSync)(path, { timeout: 0 });
     db.exec('BEGIN IMMEDIATE');
     process.stdout.write('held\\n');
-    setTimeout(() => {
+    const letGo = () => {
       const at = performance.timeOrigin + performance.now();
       db.exec('ROLLBACK');
       db.close();
       process.stdout.write('let go ' + at + '\\n');
-    }, Number(ms));
+      process.exit(0);
+    };
+    process.stdin.once('data', letGo);
+    setTimeout(letGo, Number(longest));
   `;
   const betterSqlite3 = createRequire(import.meta.url).resolve('better-sqlite3');
-  const child = spawn(process.execPath, ['--no-warnings', '-e', script, path, driver, String(ms), betterSqlite3], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, IRIS_NO_AUTO_LAUNCH: '1' } });
+  const child = spawn(process.execPath, ['--no-warnings', '-e', script, path, driver, String(LONGEST_HOLD_MS), betterSqlite3], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, IRIS_NO_AUTO_LAUNCH: '1' } });
   let out = '';
   const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
-  holding.push(exited);
+  const letGo = (): void => {
+    if (child.exitCode === null && !child.stdin.writableEnded) child.stdin.end('go\n');
+  };
+  holding.push({ letGo, exited });
   const held = new Promise<void>((resolve, reject) => {
     child.stdout.on('data', (chunk: Buffer) => {
       out += chunk.toString();
@@ -77,15 +92,15 @@ async function holdTheLock(path: string, driver: 'native' | 'node', ms: number):
     child.once('error', reject);
     void exited.then((code) => reject(new Error(`the holder exited ${code} before it held the lock: ${out}`)));
   });
-  const letGo = exited.then((code) => {
+  const released = exited.then((code) => {
     const at = /^let go (\d+(?:\.\d+)?)$/m.exec(out);
     if (code !== 0 || at === null) throw new Error(`the holder exited ${code}: ${out}`);
     return Number(at[1]);
   });
   // A failed test that stops waiting on it does not leave the rejection unhandled.
-  letGo.catch(() => undefined);
+  released.catch(() => undefined);
   await held;
-  return { letGo };
+  return { letGo, released };
 }
 
 const now = () => performance.timeOrigin + performance.now();
@@ -93,37 +108,47 @@ const now = () => performance.timeOrigin + performance.now();
 describe('a start on a file whose write lock another connection holds', () => {
   it('waits for the lock past one statement\'s wait, says so in the log, and comes up once it is let go', async () => {
     const { path, driver } = await storeFile();
-    const holdMs = BUSY_TIMEOUT_MS + 1_500;
-    const { letGo } = await holdTheLock(path, driver, holdMs);
+    const holder = await holdTheLock(path, driver);
     const lines: string[] = [];
-    const store = new SqliteAdapter(path, { backup: false, log: (level, line) => lines.push(`${level}: ${line}`) });
+    // The lock is let go once the start says it is waiting: after a refusal, however long the busy handler took to give one.
+    const store = new SqliteAdapter(path, {
+      backup: false,
+      log: (level, line) => {
+        lines.push(`${level}: ${line}`);
+        if (line.includes('is locked by another connection')) holder.letGo();
+      },
+    });
     const began = now();
     try {
       await store.initialize();
       const up = now();
-      const released = await letGo;
+      const released = await holder.released;
       expect(lines.filter((l) => l.includes('is locked by another connection'))).toEqual([
         `warn: ${path} is locked by another connection writing it; the start waits for it, at most ${START_LOCK_WAIT_MS / 1000} s.`,
       ]);
-      // Up after the lock was let go, and within a pause and a statement of it.
+      // Refused once, after one statement's wait; up after the lock was let go, within a pause and a try of it.
+      expect(released - began).toBeGreaterThanOrEqual(BUSY_TIMEOUT_MS - 100);
       expect(up).toBeGreaterThanOrEqual(released);
-      expect(up - began).toBeLessThan(holdMs + 3_000);
+      expect(up - released).toBeLessThan(3_000);
       await store.insertTrace(LOCAL_TENANT, { trace_id: 'after', agent_name: 'bot', output: 'stored once the lock was let go', timestamp: '2026-12-24T00:00:00.000Z' });
       expect((await store.getTrace(LOCAL_TENANT, 'after'))?.trace_id).toBe('after');
     } finally {
+      holder.letGo();
       await store.close();
     }
   });
 
   it('held for all of its wait, stops with a message that names the file, the cause and what to do, still a busy answer', async () => {
     const { path, driver } = await storeFile();
-    const { letGo } = await holdTheLock(path, driver, BUSY_TIMEOUT_MS + 2_000);
-    // A wait shorter than one statement's: one refusal ends it.
+    const holder = await holdTheLock(path, driver);
+    // A wait shorter than one statement's: one refusal ends it. The lock is held until the start has stopped.
     const store = new SqliteAdapter(path, { backup: false, startLockWaitMs: 1 });
     const err = await store.initialize().then(
       () => undefined,
       (e: unknown) => e,
     );
+    holder.letGo();
+    await holder.released;
     expect(err).toBeInstanceOf(DatabaseHeldError);
     expect(isBusyError(err)).toBe(true);
     const line = fatalLine(err);
@@ -131,8 +156,7 @@ describe('a start on a file whose write lock another connection holds', () => {
     expect(line).toMatch(/ for \d+ s, so this process did not start \(database is locked\)\. /);
     expect(line).toContain('Start it again once that writer is done, or stop the writer.');
     expect(isBusyError((err as Error).cause)).toBe(true);
-    // The handle was let go: once the lock is, a start on the file comes up.
-    await letGo;
+    // The handle was let go: with the lock free, a start on the file comes up.
     const again = new SqliteAdapter(path, { backup: false });
     await again.initialize();
     await again.close();
