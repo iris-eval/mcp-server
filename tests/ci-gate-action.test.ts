@@ -359,6 +359,18 @@ describe('the receipt opens with the state of your own rules', () => {
     expect(r.markdown.indexOf('| 1 (case')).toBeLessThan(r.markdown.indexOf('**Iris 9.9.9**'));
     expect(r.markdown).toContain('**1 rule of yours fired, and it does not fail this job:**');
     expect(r.markdown).not.toMatch(/\| — \||\|—\|/);
+    // Two of yours that failed it: each named, before the table.
+    const both = JSON.stringify({ trace_id: 'm2', line: 4, evaluation_id: 'e2', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table', 'no_secrets'] }, tripped: 'any' });
+    const two = await receipt({ read: read({ inFile: 2, custom: [{ name: 'no_drop_table', severity: 'high' }, { name: 'no_secrets', severity: 'critical' }] }), lines: [tripped, both], exitCode: 1 });
+    expect(two.markdown).toContain('**Your rule `no_drop_table` (severity `high`) failed lines 1 (case `sql-reset`) and 4 of `traces.ndjson`, and this job failed because of it.**');
+    expect(two.markdown).toContain('**Your rule `no_secrets` (severity `critical`) failed line 4 of `traces.ndjson`, and this job failed because of it.**');
+    expect(titleOf(two.markdown)).toBe('### Iris gate: failed, 2 of 2 traces · your rules: 2 failed this job');
+    expect(two.markdown.indexOf('no_secrets` (severity')).toBeLessThan(two.markdown.indexOf('| Line in'));
+    // Twenty rows, then how many more.
+    const many = await receipt({ read: read({ inFile: 1, custom: [{ name: 'no_drop_table', severity: 'high' }] }), lines: Array.from({ length: 23 }, (_, i) => JSON.stringify({ trace_id: `m${i}`, line: i + 1, evaluation_id: `e${i}`, passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' })), exitCode: 1, homeInput: '' });
+    expect(many.markdown).toContain('| 20 | failed');
+    expect(many.markdown).not.toContain('| 21 | failed');
+    expect(many.markdown).toContain('| and 3 more | | | |');
   });
 
   it('a version that does not say what it read: the version input, the iris-home input, and the ls step that works today', async () => {
