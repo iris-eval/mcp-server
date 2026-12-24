@@ -39,7 +39,8 @@ let launchLog = '';
 async function launch(entry: string, home: string, apiKey: string): Promise<{ child: ChildProcess; url: string } | undefined> {
   const port = await freePort();
   const child: ChildProcess = spawn(process.execPath, [entry, '--dashboard', '--dashboard-port', String(port), '--api-key', apiKey], {
-    env: { ...process.env, IRIS_HOME: home, IRIS_NO_AUTO_LAUNCH: '1', IRIS_URL: '', IRIS_API_KEY: '' },
+    // IRIS_DB_PATH too: one exported in the shell would take the server's database out of this home and onto that file.
+    env: { ...process.env, IRIS_HOME: home, IRIS_DB_PATH: join(home, 'iris.db'), IRIS_NO_AUTO_LAUNCH: '1', IRIS_URL: '', IRIS_API_KEY: '' },
     // stdin stays open: the MCP transport is stdio, and it ends the process when stdin closes.
     stdio: ['pipe', 'ignore', 'pipe'],
   });

@@ -79,7 +79,9 @@ class Provider:
 
 def _launch(node: str, home: str, api_key: str) -> tuple[subprocess.Popen[bytes], str, Any]:
     port = free_port()
-    env = {**os.environ, "IRIS_HOME": home, "IRIS_NO_AUTO_LAUNCH": "1"}
+    # IRIS_DB_PATH too: a shell that exports it would otherwise point this server at that database, add the
+    # tests' traces to it, and let its start-up retention sweep delete the traces in it older than 30 days.
+    env = {**os.environ, "IRIS_HOME": home, "IRIS_DB_PATH": str(Path(home) / "iris.db"), "IRIS_NO_AUTO_LAUNCH": "1"}
     env.pop("IRIS_URL", None)
     env.pop("IRIS_API_KEY", None)
     log = open(Path(home) / "server.log", "a", encoding="utf-8")  # noqa: SIM115 - closed by the caller

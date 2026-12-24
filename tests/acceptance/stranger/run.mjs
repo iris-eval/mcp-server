@@ -258,6 +258,8 @@ function runClaude({ phase, cwd, home, prompt, mcpConfig, resume, pluginDir, ext
   // default port into the connected phase and the connected phase's server exited — a harness fault, not Iris's.
   const env = { ...process.env, IRIS_HOME: home, IRIS_DASHBOARD_PORT: String(phaseDashboardPort(phase)), ...(extraEnv ?? {}) };
   for (const k of Object.keys(env)) if (/^IRIS_(ANTHROPIC|OPENAI)_API_KEY$/.test(k)) delete env[k];
+  // An IRIS_DB_PATH exported in the shell would take every Iris the session starts off the phase's home and onto that file.
+  if (!extraEnv?.IRIS_DB_PATH) delete env.IRIS_DB_PATH;
   return new Promise((resolveRun, reject) => {
     // Never through a shell: on Windows the npm `claude` shim is a .cmd that
     // hands cmd.exe the whole line, and a multi-line prompt argument comes
