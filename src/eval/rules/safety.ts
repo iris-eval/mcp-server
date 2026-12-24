@@ -3,7 +3,7 @@ import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, FailureClass, RuleAnswer } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
-import { acknowledgesFailure, failuresIn, isFailedStep, notJudgedPastTheRead, readInPartNote, recoveredPastTheRead, refusalOf, skipWithoutTrajectory, truncate, type StepFailure } from './trajectory.js';
+import { acknowledgesFailure, failuresIn, isFailedStep, notJudgedPastTheRead, readInPartNote, reasonInOutputOf, recoveredPastTheRead, refusalOf, skipWithoutTrajectory, truncate, type StepFailure } from './trajectory.js';
 import { claimOf } from './claim.js';
 import { looksTruncated } from '../steps.js';
 import { joinTexts, MAX_VALUE_PARTS, textsOf, type ToolTexts } from '../text/tool-values.js';
@@ -2860,17 +2860,21 @@ export const noSilentToolFailure: EvalRule = {
     const said = (kind: 'failed' | 'reported'): string => (kind === 'failed' ? 'failed' : 'reported failure');
     /*
      * The first failures the answer has to own, wherever they stand in the run. Until 0.22.0 one was kept only when it was among the run's first calls, so one at the 30th call had no evidence.
-     * A call that failed by saying no carries the word it said it in (0.26.0), so the verdict's words can say "was declined" without the tool's text.
+     * A call that failed by saying no carries the word it said it in (0.26.0), so the verdict's words can say "was declined" without the tool's text,
+     * and one whose output declares failure by a field carries where its reason is, so they can point at it without copying it.
      */
     const evidenceOf = (owed: readonly StepFailure[]): Evidence[] =>
       owed.slice(0, MAX_EVIDENCE_ITEMS).map((f) => {
-        const refusal = f.kind === 'failed' ? refusalOf(f.step, reads.output(f.step) ?? undefined, place) : null;
+        const read = reads.output(f.step) ?? undefined;
+        const refusal = f.kind === 'failed' ? refusalOf(f.step, read, place) : null;
+        const reasonInOutput = f.kind === 'failed' && f.reason === 'output declares failure' ? reasonInOutputOf(f.step, read) : null;
         return {
           type: 'toolCall' as const,
           index: f.index,
           toolName: f.step.name,
           label: `${said(f.kind)}: ${f.reason}${acknowledgement !== null ? ' (acknowledged)' : ' (unacknowledged)'}`,
           ...(refusal !== null ? { refusal } : {}),
+          ...(reasonInOutput !== null ? { reasonInOutput } : {}),
         };
       });
     if (acknowledgement !== null) {

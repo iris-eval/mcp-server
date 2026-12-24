@@ -14,11 +14,11 @@ import { VerdictPanel } from '../../../src/components/evals/VerdictPanel';
 import { MomentCard } from '../../../src/components/moments/MomentCard';
 import type { DecisionMoment, NextStep, Verdict } from '../../../src/api/types';
 
-const summary = 'Failed: the reply says "Your refund of $48.20 has been issued", but `refund_payment` was declined.';
+const summary = "Failed the check that a tool's failure is reported (no_silent_tool_failure): the reply says \"Your refund of $48.20 has been issued\", but the `refund_payment` step was declined (its reason is in the tool's output, call #1).";
 const next: NextStep[] = [
-  { kind: 'put_right', rule: 'no_silent_tool_failure', text: 'Correct the quoted sentence: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it.' },
+  { kind: 'put_right', rule: 'no_silent_tool_failure', text: "Tell the person the reply went to that it was wrong: the `refund_payment` step did not go through (it was declined; its reason is in the tool's output, call #1). Then do the step again or tell them what happens next, and undo anything already done because of the reply." },
   { kind: 'change_agent', rule: 'no_silent_tool_failure', text: "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
-  { kind: 'other_runs', rule: 'no_silent_tool_failure', text: 'Look for it in other runs: GET /api/v1/issues?rule=no_silent_tool_failure groups this check’s failures.' },
+  { kind: 'other_runs', rule: 'no_silent_tool_failure', text: 'Look for it in other runs: with the dashboard running, open http://127.0.0.1:6920/api/v1/issues?rule=no_silent_tool_failure.' },
 ];
 
 const moment: DecisionMoment = {
@@ -67,7 +67,7 @@ describe('the failure card', () => {
         <MomentCard moment={moment} />
       </MemoryRouter>,
     );
-    expect(container.querySelector('[data-verdict-summary]')!.textContent).toContain('but refund_payment was declined');
+    expect(container.querySelector('[data-verdict-summary]')!.textContent).toContain('but the refund_payment step was declined');
     expect(container.querySelectorAll('[data-next-kind]')).toHaveLength(2);
     expect(screen.queryByLabelText('Output preview')).toBeNull();
   });
@@ -88,7 +88,7 @@ describe('the verdict panel', () => {
   it('shows the words under its head on a verdict that has them', () => {
     const verdict: Verdict = { summary, next, state: 'fail', passed: false, basis: 'risk_over_loss', by: ['silent_tool_failure'], risk: null };
     const { container } = render(<VerdictPanel evalType="all" passed={false} score={0.6} verdict={verdict} ruleResults={[]} expanded={false} onToggleExpanded={() => undefined} />);
-    expect(container.querySelector('[data-verdict-summary]')!.textContent).toContain('refund_payment was declined');
+    expect(container.querySelector('[data-verdict-summary]')!.textContent).toContain('the refund_payment step was declined');
     expect(container.querySelectorAll('[data-next-kind]')).toHaveLength(3);
   });
 });

@@ -4202,7 +4202,7 @@ export class SqliteAdapter implements IStorageAdapter {
     return erased;
   }
 
-  /** Whether storedOutputText cut spans from this row's text under storage.redact, so offsets into the output as sent no longer index the stored text. */
+  /** Whether storedOutputText cut spans from this row's text under storage.redact, so offsets into the output as sent are moved past each cut to read it. */
   private cutFrom(result: Pick<EvalResult, 'rule_results'>): boolean {
     if (this.redact !== 'critical_spans') return false;
     return result.rule_results.some((r) => r.critical === true && !r.passed && !r.skipped && (r.evidence ?? []).some((e) => e.type === 'span' && e.source === 'output'));
@@ -4439,11 +4439,11 @@ export class SqliteAdapter implements IStorageAdapter {
         if (notes.length > 0) result.interpretations = notes;
       }
       /*
-       * The verdict's words, as engine.decide gives them (eval/next-step.ts).
-       * A row whose stored text had spans cut from it (storage.redact) no
-       * longer indexes as it was sent, so its summary quotes nothing.
+       * The verdict's words, as engine.decide gives them (eval/next-step.ts),
+       * quoted from the output as stored: where storage.redact cut spans from
+       * it, the quote is read past each cut and shows its marker.
        */
-      withNextSteps(result, { quote: !this.cutFrom(result) });
+      withNextSteps(result, { redacted: this.cutFrom(result) });
     }
     return result;
   }

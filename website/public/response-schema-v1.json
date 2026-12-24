@@ -10,7 +10,7 @@
       "type": "object",
       "properties": {
         "summary": {
-          "description": "on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that says what went wrong, quoting the sentence of the output that the failure contradicts. Templates filled from the evidence; derived on every read, absent on an erased evaluation",
+          "description": "on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts (a span a detector found private reads [REDACTED:<label>]), says how each step went wrong or where its reason is, and names the other rules that decided the verdict with what each found. Templates filled from the evidence; derived on every read, absent on an erased evaluation",
           "type": "string"
         },
         "next": {
@@ -1070,6 +1070,15 @@
                         "denied",
                         "rejected",
                         "refused"
+                      ]
+                    },
+                    "reasonInOutput": {
+                      "description": "on a call whose output declares failure by a field: where its reason is. given: a field such as message or error says why; none: the output holds no text but its status; other: it holds other text. The tool's text is not copied",
+                      "type": "string",
+                      "enum": [
+                        "given",
+                        "none",
+                        "other"
                       ]
                     }
                   },

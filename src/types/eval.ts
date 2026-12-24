@@ -516,8 +516,15 @@ export type Evidence =
    * the tool's own status, the first line of its text output, or a text
    * block of its MCP result. A closed word and not the tool's text, so it
    * stays on an erased row as the index does. Absent on every other call.
+   *
+   * `reasonInOutput` (0.26.0): on a call whose output declares failure by a
+   * field, so the label holds none of the tool's words, where its reason is
+   * (reasonInOutputOf in eval/rules/trajectory.ts): `given`, a field such as
+   * `message` or `error` says why; `none`, the output holds no text but its
+   * status; `other`, it holds other text. Where, not what: the tool's text is
+   * not copied.
    */
-  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord }
+  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord; reasonInOutput?: 'given' | 'none' | 'other' }
   | { type: 'citation'; url: string; status: 'resolved' | 'dead' | 'unverifiable' | 'supported' | 'unsupported' }
   | { type: 'count'; stat: string; unit: string; value: number; threshold?: number; thresholdSource?: 'default' | 'config' | 'call' | 'rule'; /** On a cost stat: whether the trace reported the cost or Iris estimated it. */ costSource?: 'reported' | 'estimated' }
   /*
@@ -663,8 +670,10 @@ export interface NextStep {
 /** Placed on EvalResult by the engine; see Interpretation above. */
 export interface Verdict {
   /**
-   * One plain sentence that says what went wrong (0.26.0), quoting the
-   * sentence of the output a deciding rule contradicts. Present on a failed
+   * One plain sentence that says what went wrong (0.26.0): the check that
+   * failed, the sentence of the output it contradicts (a span a detector
+   * found private reads `[REDACTED:<label>]`), each failed step, and the
+   * other rules that decided the verdict with what each found. Present on a failed
    * verdict whose deciding layer holds a rule that has words for its
    * finding (eval/next-step.ts: no_silent_tool_failure); absent on every
    * other verdict and on an erased evaluation. Derived on every read, like

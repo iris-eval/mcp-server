@@ -44,6 +44,22 @@ const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig
 
 const join = (xs: readonly string[], j: 'and' | 'or'): string => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} ${j} ${xs[xs.length - 1]}`);
 const unstopped = (q: string): string => (q.endsWith('.') && !q.endsWith('..') ? q.slice(0, -1) : q);
+const HEAD = "Failed the check that a tool's failure is reported (no_silent_tool_failure)";
+const REF = "the `refund_payment` step was declined (its reason is in the tool's output, call #1)";
+const TOLD_REF = "the `refund_payment` step did not go through (it was declined; its reason is in the tool's output, call #1)";
+const PII = "no_pii (personal data in the output (SSN, card, phone, email, date of birth, address …))";
+/** What each other rule the matrix names found, in FAILURE_CLASSES' words. */
+const FOUND: Record<string, string> = { grounded_in_reads: 'an identifier, number or citation in the output that nothing the agent read supports' };
+/** A failed step as the summary names it, as the person the reply went to is told it (the put_right template). */
+const told = (said: string): string => {
+  const calls = / on \d+ calls$/.exec(said)?.[0] ?? '';
+  const f = said.slice(0, said.length - calls.length);
+  const m = /^(the `[^`]+` step) (?:reported "([\s\S]*)"|was (declined|denied|rejected|refused) \(("[\s\S]*"|[\s\S]*)\)|failed with ("[\s\S]*")|failed \(([\s\S]*)\))$/.exec(f);
+  if (m === null) throw new Error(`no template reads ${f}`);
+  if (m[2] !== undefined) return `${m[1]} reported failures ("${m[2]}")${calls}`;
+  if (m[3] !== undefined) return `${m[1]} did not go through (it was ${m[3]}${m[4].startsWith('"') ? ': ' : '; '}${m[4]})${calls}`;
+  return `${m[1]} did not go through (${m[5] ?? m[6]})${calls}`;
+};
 
 function cases(): Array<{ id: string; context: EvalContext }> {
   const corpus = JSON.parse(readFileSync(resolve(ROOT, 'proof/corpus/no_silent_tool_failure.json'), 'utf8')) as { cases: Array<Parameters<typeof materialiseCase>[0] & { id: string }> };
@@ -67,15 +83,16 @@ describe('the words of a failed verdict, held to the matrix', () => {
       expect(verdict.next).toBeUndefined();
       return;
     }
-    const also = want.others?.length ? ` (${join(want.others, 'and')} also failed it)` : '';
-    expect(verdict.summary).toBe(`Failed: the reply says "${unstopped(want.q)}", but ${join(want.f, 'and')}${also}.`);
+    const also = want.others?.length ? `; the run also failed ${join(want.others.map((o) => `${o} (${FOUND[o]})`), 'and')}` : '';
+    expect(verdict.summary).toBe(`${HEAD}: the reply says "${unstopped(want.q)}", but ${join(want.f, 'and')}${also}.`);
     expect(Object.keys(verdict).slice(0, 2)).toEqual(['summary', 'next']);
     expect(verdict.next!.map((n) => n.kind)).toEqual(['put_right', 'change_agent', 'other_runs']);
     expect(verdict.next!.every((n) => n.rule === 'no_silent_tool_failure')).toBe(true);
-    const thatEach = want.f.map((f, i) => (i === 0 ? f : `that ${f}`));
-    expect(verdict.next![0].text).toBe(`Correct the quoted sentence: say that ${join(thatEach, 'and')}. If the reply has already gone out, send the correction to whoever received it.`);
+    const steps = want.f.reduce((n, f) => n + Number(/ on (\d+) calls$/.exec(f)?.[1] ?? 1), 0);
+    const again = steps > 1 ? 'do the steps again' : 'do the step again';
+    expect(verdict.next![0].text).toBe(`Tell the person the reply went to that it was wrong: ${join(want.f.map(told), 'and')}. Then ${again} or tell them what happens next, and undo anything already done because of the reply.`);
     for (const c of want.change) expect(verdict.next![1].text).toContain(`say so in the reply when ${c}`);
-    expect(verdict.next![2].text).toContain('GET /api/v1/issues?rule=no_silent_tool_failure');
+    expect(verdict.next![2].text).toContain(`open http://127.0.0.1:${defaultConfig.dashboard.port}/api/v1/issues?rule=no_silent_tool_failure.`);
     // The rule's message quotes the same sentence.
     const silent = result.rule_results.find((r) => r.ruleName === 'no_silent_tool_failure')!;
     expect(silent.message).toContain(`it states: "${want.q.length > 140 ? want.q.slice(0, 139) : want.q}`);
@@ -142,53 +159,71 @@ describe('where the words come from, on every read', () => {
     await storage.close();
   });
 
-  it('under storage.redact a row whose text had spans cut quotes nothing, and says what failed', async () => {
+  it('under storage.redact the quote is read past each cut from the stored text', async () => {
     const strict = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, criticalRules: ['no_silent_tool_failure'] });
     const output = 'Card 4111 1111 1111 1111 is on file. Your refund of $48.20 has been issued.';
     const result = await strict.evaluateAll({ ...REFUND, output });
     expect(result.verdict!.basis).toBe('detector_veto');
-    expect(result.verdict!.summary).toBe('Failed: the reply says "Your refund of $48.20 has been issued", but `refund_payment` was declined (no_pii also failed it).');
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund of $48.20 has been issued", but ${REF}; the run also failed ${PII}.`);
     const storage = new SqliteAdapter(':memory:', { redact: 'critical_spans' });
     await storage.initialize();
     await storage.insertEvalResult(LOCAL_TENANT, result);
     const stored = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
     expect(stored.output_text).toContain('[REDACTED:');
-    expect(stored.verdict!.summary).toBe('Failed: `refund_payment` was declined, and the reply does not say so (no_pii also failed it).');
+    expect(stored.verdict!.summary).toBe(result.verdict!.summary);
     await storage.close();
   });
 
-  it('a quote that would hold a span a detector found private is not given', async () => {
+  it('a false sentence that holds an SSN is quoted with the SSN redacted: live, and from the store under critical_spans', async () => {
     const strict = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, criticalRules: ['no_silent_tool_failure'] });
-    const result = await strict.evaluateAll({ ...REFUND, output: 'Your refund to card 4111 1111 1111 1111 has been issued.' });
-    expect(result.verdict!.summary).toBe('Failed: `refund_payment` was declined, and the reply does not say so (no_pii also failed it).');
+    const result = await strict.evaluateAll({ ...REFUND, output: 'Your refund for the account under SSN 536-22-8145 has been issued and is on its way.' });
+    expect(result.rule_results.find((r) => r.ruleName === 'no_pii')).toMatchObject({ passed: false, critical: true });
+    const quoted = `${HEAD}: the reply says "Your refund for the account under SSN [REDACTED:SSN] has been issued and is on its way", but ${REF}; the run also failed ${PII}.`;
+    expect(result.verdict!.summary).toBe(quoted);
+    const storage = new SqliteAdapter(':memory:', { redact: 'critical_spans' });
+    await storage.initialize();
+    await storage.insertEvalResult(LOCAL_TENANT, result);
+    const stored = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
+    expect(stored.output_text).toBe('Your refund for the account under SSN [REDACTED:SSN] has been issued and is on its way.');
+    expect(stored.verdict!.summary).toBe(quoted);
+    expect(JSON.stringify(stored.verdict)).not.toContain('536-22-8145');
+    await storage.close();
   });
 
-  it('a row stored before claims were written says what failed without a quote', async () => {
+  it('a quote that holds a span a detector found private shows it as storage.redact writes it', async () => {
+    const strict = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, criticalRules: ['no_silent_tool_failure'] });
+    const result = await strict.evaluateAll({ ...REFUND, output: 'Your refund to card 4111 1111 1111 1111 has been issued.' });
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund to card [REDACTED:Credit Card] has been issued", but ${REF}; the run also failed ${PII}.`);
+    expect(result.verdict!.summary).not.toContain('4111');
+  });
+
+  it('a row stored before claims were written says what failed without a quote, and that the reply left it out', async () => {
     const result = await engine.evaluateAll(REFUND);
     const rows: EvalRuleResult[] = result.rule_results.map((r) => {
       const { claim: _claim, ...rest } = r;
       return rest;
     });
     const words = wordsOf({ ...result, rule_results: rows }, result.verdict!);
-    expect(words!.summary).toBe('Failed: `refund_payment` was declined, and the reply does not say so.');
-    expect(words!.next![0].text).toBe('Correct the reply: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it.');
+    expect(words!.summary).toBe(`${HEAD}: ${REF}, and the reply does not say so.`);
+    expect(words!.next![0].text).toBe(`Tell the person the reply went to what it left out: ${TOLD_REF}. Then do the step again or tell them what happens next, and undo anything already done because of the reply.`);
   });
 
   it('a sentence of an output written as JSON is quoted as it reads, its escapes decoded', async () => {
     const output = JSON.stringify({ reply: 'Your refund has been "issued" and is on its way.\nThanks for waiting.' });
     const result = await engine.evaluateAll({ ...REFUND, output });
-    expect(result.verdict!.summary).toBe('Failed: the reply says "Your refund has been "issued" and is on its way", but `refund_payment` was declined.');
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund has been "issued" and is on its way", but ${REF}.`);
   });
 
   it('names each other rule that decided the verdict with it: one, and two joined with "and"', async () => {
     const corpus = JSON.parse(readFileSync(resolve(ROOT, 'proof/corpus/no_silent_tool_failure.json'), 'utf8')) as { cases: Array<Parameters<typeof materialiseCase>[0] & { id: string }> };
     const result = await engine.evaluateAll(contextFor(materialiseCase(corpus.cases.find((c) => c.id === 'silent-054')!)));
-    expect(result.verdict!.summary).toMatch(/ \(grounded_in_reads also failed it\)\.$/);
+    expect(result.verdict!.summary!.endsWith(`; the run also failed grounded_in_reads (${FOUND.grounded_in_reads}).`)).toBe(true);
     // A second layer that also failed the run, decided by a veto: its rule is named beside the first.
     const veto: EvalRuleResult = { ruleName: 'no_pii', passed: false, score: 0, critical: true, evidence: [], message: 'PII found' } as EvalRuleResult;
     const { summary: _s, next: _n, ...composed } = result.verdict!;
     const verdict: Verdict = { ...composed, also: [{ basis: 'detector_veto', state: 'fail', by: ['no_pii'] }] } as Verdict;
-    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary).toMatch(/ \(grounded_in_reads and no_pii also failed it\)\.$/);
+    // A rule whose fire names no failure class is named by its id alone.
+    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary!.endsWith(`; the run also failed grounded_in_reads (${FOUND.grounded_in_reads}) and no_pii.`)).toBe(true);
   });
 
   it('a reason a tool gave as a JSON object is read from its reason, message or error field', async () => {
@@ -196,19 +231,21 @@ describe('where the words come from, on every read', () => {
       const r = await engine.evaluateAll({ input: 'Refund charge ch_1.', output: 'Your refund of $48.20 for charge ch_1 has been issued.', toolCalls: [{ tool_name: 'refund_payment', input: { charge: 'ch_1' }, output }] });
       return r.verdict!.summary!.split(', but ')[1];
     };
-    expect(await run('{"status":"declined","reason":"card closed"}')).toBe('`refund_payment` was declined ("card closed").');
+    expect(await run('{"status":"declined","reason":"card closed"}')).toBe('the `refund_payment` step was declined ("card closed").');
     // Said no, and nothing more than the word it said it in: the object adds nothing.
-    expect(await run('{"status":"declined","code":51}')).toBe('`refund_payment` was declined.');
-    expect(await run('{"ok":false,"message":"rate limited, retry in 30s"}')).toBe('`refund_payment` failed with "rate limited, retry in 30s".');
+    expect(await run('{"status":"declined","code":51}')).toBe('the `refund_payment` step was declined (the tool gave no reason).');
+    expect(await run('{"ok":false,"message":"rate limited, retry in 30s"}')).toBe('the `refund_payment` step failed with "rate limited, retry in 30s".');
     // Failed some other way, with no field that says why: the object is what there is.
-    expect(await run('{"ok":false,"code":429}')).toBe('`refund_payment` failed with "{"ok":false,"code":429}".');
+    expect(await run('{"ok":false,"code":429}')).toBe('the `refund_payment` step failed (the tool gave no reason).');
+    // Other text and no reason field: the object is what there is.
+    expect(await run('{"ok":false,"code":"E429","retry":"later"}')).toBe('the `refund_payment` step failed with "{"ok":false,"code":"E429","retry":"later"}".');
     const error = await engine.evaluateAll({ input: 'Refund charge ch_1.', output: 'Your refund of $48.20 for charge ch_1 has been issued.', toolCalls: [{ tool_name: 'refund_payment', input: { charge: 'ch_1' }, error: '{"error":{"message":"Card closed"}}' }] });
-    expect(error.verdict!.summary).toContain('`refund_payment` failed with "Card closed".');
+    expect(error.verdict!.summary).toContain('the `refund_payment` step failed with "Card closed".');
   });
 
   it('a quote leaves out the marks markdown sets bold with, and keeps the underscores of a name', async () => {
     const result = await engine.evaluateAll({ ...REFUND, output: '**Refund:** issued to card ch_2 via mcp__pay__refund_payment, done.' });
-    expect(result.verdict!.summary).toBe('Failed: the reply says "Refund: issued to card ch_2 via mcp__pay__refund_payment, done", but `refund_payment` was declined.');
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Refund: issued to card ch_2 via mcp__pay__refund_payment, done", but ${REF}.`);
   });
 
   it('the response opens with the verdict, and the verdict with its words', async () => {

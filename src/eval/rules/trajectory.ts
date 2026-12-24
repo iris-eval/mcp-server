@@ -631,6 +631,60 @@ export function refusalOf(step: Step, read?: ToolTexts, place: Placer = placemen
   return null;
 }
 
+/**
+ * The fields of an object a tool returned that say why it failed, in the
+ * order they are read (0.26.0). `error` may itself be an object with a
+ * `message`.
+ */
+export const REASON_FIELDS: readonly string[] = ['reason', 'message', 'msg', 'error', 'error_message', 'errorMessage', 'detail', 'details', 'description', 'stderr'];
+
+/** The reason an object states for its failure (REASON_FIELDS), or null: not an object, or no such field holds text. */
+export function statedReasonIn(value: unknown): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  for (const k of REASON_FIELDS) {
+    const v = o[k];
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+    if (k === 'error' && v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      const m = (v as Record<string, unknown>).message;
+      if (typeof m === 'string' && m.trim() !== '') return m.trim();
+    }
+  }
+  return null;
+}
+
+/** Whether an object holds text other than its `status`: a string anywhere in it, a few levels down. */
+export function holdsTextBesidesStatus(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return value.trim() !== '';
+  if (value === null || typeof value !== 'object' || depth > 4) return false;
+  if (Array.isArray(value)) return value.some((v) => holdsTextBesidesStatus(v, depth + 1));
+  return Object.entries(value as Record<string, unknown>).some(([k, v]) => !(depth === 0 && k === 'status') && holdsTextBesidesStatus(v, depth + 1));
+}
+
+/**
+ * Where the reason is, for a call whose output declares failure by a field
+ * (failureReason gives 'output declares failure', so the rule's evidence
+ * holds no words of the tool's): `given`, a field of REASON_FIELDS says why;
+ * `none`, the object holds no text but its status; `other`, it holds other
+ * text and no such field. Read in the object, or in the JSON of an MCP text
+ * block. Null where the output is no object. The tool's words are not
+ * copied: the verdict's words point at the output instead (0.26.0).
+ */
+export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none' | 'other' | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return statedReasonIn(top) !== null ? 'given' : holdsTextBesidesStatus(top) ? 'other' : 'none';
+  // An MCP result: what the tool said is in its text blocks, each the JSON of an object or a text, and in structuredContent.
+  const held = blocks.map((text) => (text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined));
+  const structured = (top as Record<string, unknown>).structuredContent;
+  if ([...held, structured].some((o) => statedReasonIn(o) !== null)) return 'given';
+  const said = held.some((o) => o === undefined || o === null || typeof o !== 'object' || Array.isArray(o) || holdsTextBesidesStatus(o)) || holdsTextBesidesStatus(structured ?? null);
+  return said ? 'other' : 'none';
+}
+
 /* ------------------------------------------------------------------ *
  * The failures an answer has to own
  * ------------------------------------------------------------------ */

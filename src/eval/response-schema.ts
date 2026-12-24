@@ -58,6 +58,10 @@ export const evidenceSchema = z.discriminatedUnion('type', [
       .enum(['declined', 'denied', 'rejected', 'refused'])
       .optional()
       .describe('on a call that failed because the tool said no: the word it said it in, from its own status, the first line of its text output, or a text block of its MCP result'),
+    reasonInOutput: z
+      .enum(['given', 'none', 'other'])
+      .optional()
+      .describe("on a call whose output declares failure by a field: where its reason is. given: a field such as message or error says why; none: the output holds no text but its status; other: it holds other text. The tool's text is not copied"),
   }),
   z.looseObject({ type: z.literal('citation'), url: z.string(), status: z.enum(['resolved', 'dead', 'unverifiable', 'supported', 'unsupported']) }),
   z.looseObject({ type: z.literal('count'), stat: z.string(), unit: z.string(), value: z.number(), threshold: z.number().optional(), thresholdSource: z.enum(['default', 'config', 'call', 'rule']).optional(), costSource: z.enum(['reported', 'estimated']).optional() }),
@@ -212,7 +216,7 @@ export const verdictSchema = z.looseObject({
   summary: z
     .string()
     .optional()
-    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that says what went wrong, quoting the sentence of the output that the failure contradicts. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
+    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts (a span a detector found private reads [REDACTED:<label>]), says how each step went wrong or where its reason is, and names the other rules that decided the verdict with what each found. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
   next: z.array(nextStepSchema).optional().describe('on the same verdicts as summary: what to do about it, from the deciding rules only'),
   state: z.enum(['pass', 'fail', 'unknown']),
   passed: z.boolean(),
