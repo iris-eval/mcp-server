@@ -114,18 +114,27 @@ export function parseRead(said) {
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** A rule name inside backticks: only the characters a rule name is made of, so nothing read from a file can break the Markdown. */
 const code = (v) => `\`${String(v).replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 80) || 'unnamed'}\``;
-/** Text the person wrote (a case key) or a check's message, inside backticks: no backtick, no line break, no table bar, at most `max` characters. */
-const said = (v, max = 200) => {
-  const t = String(v).replace(/[`\r\n]+/g, ' ').replace(/\|/g, '\\|').trim();
-  return `\`${t.length > max ? `${t.slice(0, max - 1)}…` : t}\``;
+/**
+ * Text the person wrote (a case key) or a check's message, as written, in a code span: a fence one backtick longer than
+ * any run of backticks inside it, so a backtick in the text is shown and cannot end the span. Line breaks become spaces
+ * (a code span reads them so), and in a table cell a bar is escaped, which GitHub reads as a bar inside the span.
+ * At most `max` characters.
+ */
+const said = (v, max = 200, inTable = false) => {
+  let t = String(v).replace(/[\r\n]+/g, ' ').trim();
+  if (t.length > max) t = `${t.slice(0, max - 1)}…`;
+  if (inTable) t = t.replace(/\|/g, '\\|');
+  const fence = '`'.repeat(Math.max(0, ...(t.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+  const pad = t.startsWith('`') || t.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${t}${pad}${fence}`;
 };
 /** A path inside the home by its name there; any other by its whole path. */
 const inHome = (path, homeDir) => (homeDir && path.startsWith(homeDir) ? path.slice(homeDir.length).replace(/^[\\/]/, '') : path);
 /** Where a trace is in the file the person holds: its line, and the case key they set, if any. */
-const at = (r) => `${typeof r.line === 'number' ? r.line : '?'}${typeof r.case_key === 'string' ? ` (case ${said(r.case_key, 60)})` : ''}`;
+const at = (r, inTable = false) => `${typeof r.line === 'number' ? r.line : '?'}${typeof r.case_key === 'string' ? ` (case ${said(r.case_key, 200, inTable)})` : ''}`;
 /** "line 3", "lines 1, 2 and 3", up to ten, then how many more. */
 const lines = (rs) => {
-  const shown = rs.slice(0, 10).map(at);
+  const shown = rs.slice(0, 10).map((r) => at(r));
   const more = rs.length > 10 ? ` and ${rs.length - 10} more` : '';
   const joined = shown.length === 1 ? shown[0] : more ? shown.join(', ') : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
   return `${rs.length === 1 ? 'line' : 'lines'} ${joined}${more}`;
@@ -260,7 +269,7 @@ function failingTable(rows, read, file, failsJob, kept) {
             : by.length === 1
               ? 'the rule marks no place in the output'
               : 'these rules mark no place in the output';
-    out.push(`| ${at(r)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
+    out.push(`| ${at(r, true)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
   }
   if (rows.length > 20) out.push(`| and ${rows.length - 20} more |${kept ? ' |' : ''} | | |`);
   out.push('');

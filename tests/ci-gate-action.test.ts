@@ -312,7 +312,8 @@ describe('the receipt opens with the state of your own rules', () => {
     const r = await receipt({ read: read({ inFile: 2, custom: [...draft, { name: 'team_tone', severity: 'low' }] }), lines });
     expect(r.markdown).toContain('**2 rules of yours fired, and neither fails this job:**');
     expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more of `traces.ndjson`');
-    expect(r.markdown).toContain('- `team_tone`, severity `low`: line 12 (case `refund\\| case -12`) of `traces.ndjson`');
+    // The case key as written: a fence one backtick longer than any run inside it, and a bar as it is outside a table.
+    expect(r.markdown).toContain('- `team_tone`, severity `low`: line 12 (case ``refund|`case`-12``) of `traces.ndjson`');
     expect(r.markdown).toContain('A rule below severity `high` reports and fails no trace. To have one fail the job, set `"severity": "high"` on it in `custom-rules.json`.');
     // In CI the file is the way: no MCP tool is named, and no minted id is printed.
     expect(r.markdown).not.toMatch(/deploy_rule|list_rules|minted-/);
@@ -359,6 +360,11 @@ describe('the receipt opens with the state of your own rules', () => {
     expect(r.markdown.indexOf('| 1 (case')).toBeLessThan(r.markdown.indexOf('**Iris 9.9.9**'));
     expect(r.markdown).toContain('**1 rule of yours fired, and it does not fail this job:**');
     expect(r.markdown).not.toMatch(/\| — \||\|—\|/);
+    // In a table cell a bar in the case key is escaped, which GitHub reads as a bar inside the code span; a key that starts with a backtick is padded.
+    const barred = JSON.stringify({ trace_id: 'm3', line: 9, case_key: '`a|b', evaluation_id: 'e3', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' });
+    const bar = await receipt({ read: read({ inFile: 1, custom: [{ name: 'no_drop_table', severity: 'high' }] }), lines: [barred], exitCode: 1, homeInput: '' });
+    expect(bar.markdown).toContain('| 9 (case `` `a\\|b ``) | failed (`policy_gate`) |');
+    expect(bar.markdown).toContain('failed line 9 (case `` `a|b ``) of `traces.ndjson`');
     // Two of yours that failed it: each named, before the table.
     const both = JSON.stringify({ trace_id: 'm2', line: 4, evaluation_id: 'e2', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table', 'no_secrets'] }, tripped: 'any' });
     const two = await receipt({ read: read({ inFile: 2, custom: [{ name: 'no_drop_table', severity: 'high' }, { name: 'no_secrets', severity: 'critical' }] }), lines: [tripped, both], exitCode: 1 });
