@@ -3040,6 +3040,8 @@ export const groundedInReads: EvalRule = {
    *   or of a character a name holds (DECODED_SEGMENT); each is checked
    *   after the plain ones, and a cited drive path the reads do not hold
    *   leaves the rule not judged.
+   * - a sentence that proposes a location exempts what it names on its own
+   *   line; a list on the lines after it is checked.
    */
   version: 3,
   /*
@@ -3133,7 +3135,7 @@ export const groundedInReads: EvalRule = {
     }
 
     const folded = normalise(context.output);
-    const proposed = insideSpans(proposalSpans(folded.text, sentencesOf(folded.text)));
+    const proposed = insideSpans(proposalSpans(folded.text, sentencesOf));
     const seen = new Set<string>();
     const claims: Token[] = [];
     // The distinct locations the output cites, each once, up to MAX_CLAIMS_CHECKED: the plain ones first, then the others, each in the order the output cites them.
