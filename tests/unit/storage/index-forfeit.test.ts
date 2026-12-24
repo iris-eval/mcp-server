@@ -163,8 +163,12 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
    */
   const firstWrite = {
     'stores a trace with a span': { write: async () => expect(await call({ op: 'insertTrace', trace: trace(SPANS, 'the child stores a refund with a span', true) })).toBeNull(), left: [MARKED, OTHER, SPANS] },
+    'adds a span to a stored trace': { write: async () => expect(await call({ op: 'insertSpan', span: { span_id: 's-added', trace_id: OTHER, name: 'tool', kind: 'TOOL', status_code: 'OK', start_time: now(), attributes: { result: 'a span added later' } } })).toBeNull(), left: [MARKED, OTHER] },
+    'updates a trace’s metadata': { write: async () => expect(await call({ op: 'updateMetadata', traceId: OTHER, metadata: { reviewer: 'ops' } })).toBe(true), left: [MARKED, OTHER] },
     'deletes a trace': { write: async () => expect(await call({ op: 'deleteTrace', traceId: MARKED })).toBe(true), left: [OTHER] },
     sweeps: { write: async () => expect(await call({ op: 'sweep' })).toBe(2), left: [] },
+    'purges its tenant': { write: async () => expect(await call({ op: 'purge' })).toEqual({ traces: 2, evalResults: 0 }), left: [] },
+    'purges every tenant (--purge)': { write: async () => expect(await call({ op: 'purgeEveryTenant' })).toEqual({ traces: 2, evalResults: 0, tenants: 1 }), left: [] },
   } as const;
 
   it.each(Object.keys(firstWrite) as Array<keyof typeof firstWrite>)(

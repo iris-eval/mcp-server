@@ -13,17 +13,19 @@
  */
 import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
-import type { Trace } from '../../src/types/trace.js';
+import type { Span, Trace } from '../../src/types/trace.js';
 
 type Message = {
   id: number;
-  op: 'start' | 'insertTrace' | 'deleteTrace' | 'sweep' | 'search' | 'idle' | 'log' | 'close';
+  op: 'start' | 'insertTrace' | 'insertSpan' | 'updateMetadata' | 'deleteTrace' | 'sweep' | 'purge' | 'purgeEveryTenant' | 'search' | 'idle' | 'log' | 'close';
   path?: string;
   driver?: 'node' | 'native';
   fts5?: boolean;
   stepDelayMs?: number;
   trace?: Trace;
+  span?: Span;
   traceId?: string;
+  metadata?: Record<string, unknown>;
   search?: string;
   days?: number;
 };
@@ -47,8 +49,12 @@ async function run(m: Message): Promise<unknown> {
   }
   const s = store as SqliteAdapter;
   if (m.op === 'insertTrace') return s.insertTrace(LOCAL_TENANT, m.trace as Trace);
+  if (m.op === 'insertSpan') return s.insertSpan(LOCAL_TENANT, m.span as Span);
+  if (m.op === 'updateMetadata') return s.updateTraceMetadata(LOCAL_TENANT, m.traceId as string, m.metadata ?? {});
   if (m.op === 'deleteTrace') return s.deleteTrace(LOCAL_TENANT, m.traceId as string);
   if (m.op === 'sweep') return s.deleteTracesOlderThan(LOCAL_TENANT, m.days ?? 0);
+  if (m.op === 'purge') return s.purge(LOCAL_TENANT);
+  if (m.op === 'purgeEveryTenant') return s.purgeEveryTenant();
   if (m.op === 'search') return (await s.queryTraces(LOCAL_TENANT, { search: m.search as string })).traces.map((t) => t.trace_id);
   if (m.op === 'idle') return s.whenIdle();
   if (m.op === 'log') return log;
