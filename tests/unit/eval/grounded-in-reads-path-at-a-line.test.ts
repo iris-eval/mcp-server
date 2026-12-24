@@ -13,9 +13,9 @@
  *     location;
  *   - `C:\Users\dev\app\x.ts` is the path /Users/dev/app/x.ts on drive C:
  *     its trailing segments ground a citation, and the reads' ground it; a
- *     drive path in nothing read leaves the output not judged rather than
- *     reported, since an answer names a file by its drive path where the run
- *     wrote or read it outside the calls it carries;
+ *     drive path in nothing read leaves the output not judged, since an
+ *     answer names a file by its drive path where the run wrote or read it
+ *     outside the calls it carries;
  *   - `docs/my%20guide.md` is found where a listing shows `docs/my guide.md`
  *     or the folder's `my guide.md`, and `my%20guide.md` where it shows
  *     `my guide.md`; an escape that stands for no character of a name leaves

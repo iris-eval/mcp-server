@@ -3013,7 +3013,7 @@ export const groundedInReads: EvalRule = {
    *   path from its root and a path through its percent escapes of a space
    *   or of a character a name holds (DECODED_SEGMENT); each is checked
    *   after the plain ones, and a cited drive path the reads do not hold
-   *   leaves the rule not judged rather than reported.
+   *   leaves the rule not judged.
    */
   version: 3,
   /*
