@@ -251,6 +251,9 @@ describe('a check that could not judge, made critical, leaves the verdict unknow
     const output = JSON.stringify({ text: 'x'.repeat(MAX_TOOL_INPUT_BYTES + 1_000) });
     const result = await engine().evaluateAll({ input: ASK, output }, [shape]);
     expect(row(result, 'answer_shape')).toMatchObject({ skipped: true, skipClass: 'defeated' });
+    // Named as the output, in characters, and a cap on what it reads: no budgetExceeded.
+    expect(row(result, 'answer_shape')?.skipReason).toBe(`the output could not be checked: it is ${output.length} characters as JSON; the limit for checking is ${MAX_TOOL_INPUT_BYTES}`);
+    expect(row(result, 'answer_shape')).not.toHaveProperty('budgetExceeded');
     expect(result.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['answer_shape'] });
   });
 

@@ -161,7 +161,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       'Reads each trace in the source run and re-runs the deterministic rules on the stored execution, writing the verdicts into a NEW run stamped as a re-evaluation of the source. No verdict is overwritten, and one that was finished is not scored again while it is current. ' +
       'A trace whose latest verdict is current is skipped and counted: one reached under the rules, the settings and the labels in force, by the same minor version of Iris. After a change of any of them, one call scores the run again. ' +
       'One call may spend 2 s on schemas and patterns and wait 5 s for a busy host, so a long or costly run can end with verdicts left unfinished: `unfinished` is how many. While it is above 0, call again with the same run (and the same into): that call scores those traces and no other, and writes each new verdict into the run the unfinished one is in, the source run itself for a trace scored as it was logged. Once it is 0, another call does no work. ' +
-      'A trace that had the whole 2 s to itself and still ran out of it, or whose pattern was stopped at its 100 ms twice, is not finishable: summary counts it, and no later call scores it again while it is current. ' +
+      'A trace that had the whole 2 s to itself and still ran out of it, or whose pattern was stopped at its 100 ms twice, or not run twice because such stops had opened the breaker, is not finishable: summary counts it, and no later call scores it again while it is current. ' +
       'Pass the two run ids to compare_runs afterwards and the difference is attributable to the rules and the settings, because the executions are identical. ' +
       'Deterministic, local, no model call, nothing spent.',
     whenNot:

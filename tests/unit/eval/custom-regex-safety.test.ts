@@ -140,7 +140,7 @@ describe('custom regex safety', () => {
       expect(result.message).toContain('fail closed');
     });
 
-    it('at three of Windows\' clock steps (46.875 ms), the stop is the host\'s: not judged, and no budgetExceeded', () => {
+    it('at three of Windows\' clock steps (46.875 ms), the stop is the host\'s: not judged, not backtracking, and it carries budgetExceeded all the same, so consumers fail closed', () => {
       const rule = createCustomRule({
         name: 'policy',
         type: 'regex_no_match',
@@ -151,7 +151,9 @@ describe('custom regex safety', () => {
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
       expect(expectAnsweredAsRead(result, stops[0])).toBe('held up');
       expect(result.skipReason).toContain('ran no more than 47 ms of the 100 ms');
-      expect(result.message).not.toContain('fail closed');
+      expect(result).toMatchObject({ budgetExceeded: true, stoppedBy: 'host' });
+      expect(result.message).toContain('fail closed');
+      expect(result.message).not.toMatch(/superlinear|backtrack/);
     });
 
     it('a budget skip is NOT configInvalid — it depends on the input', () => {

@@ -32,8 +32,9 @@ import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import isSafeRegex from 'safe-regex2';
 import { finishesWithin, TimeAllowance } from './deadline.js';
 import { MAX_PATTERN_LENGTH, NO_TIME_TO_PROBE, PROBE_NOT_RUN, probePattern } from './rules/regex-budget.js';
-import { HOST_TOO_BUSY_TO_MATCH } from './start-waits.js';
+import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from './start-waits.js';
 import { regexSandboxRunning } from './rules/regex-sandbox.js';
+import type { StoppedBy } from '../types/eval.js';
 
 /** Bytes of serialised schema. Bounds every walk and every compile after it. */
 export const MAX_TOOL_SCHEMA_BYTES = 32_768;
@@ -140,8 +141,11 @@ export function schemaTimeForEvaluation(request?: TimeAllowance): TimeAllowance 
   return new TimeAllowance(RUN_CHECKING_BUDGET_MS, request, request === undefined ? {} : { uncountedMs: UNCOUNTED_PER_EVALUATION_MS });
 }
 
-/** `outOfTime` where the run's time was spent before the schema was read, which says nothing of the schema: it is not cached, and no definition is at fault. */
-export type SchemaRejection = { ok: false; reason: string; outOfTime?: true };
+/**
+ * `outOfTime` where the run's time was spent before the schema was read, or its probe was not run, which says nothing of the schema: it is not cached, and no definition is at fault.
+ * `stoppedBy` beside it names the limit (types/eval.ts, StoppedBy), which the rule that needed the schema carries with `budgetExceeded`.
+ */
+export type SchemaRejection = { ok: false; reason: string; outOfTime?: true; stoppedBy?: StoppedBy };
 export type SchemaAcceptance = { ok: true; validate: ValidateFunction };
 export type CompiledSchema = SchemaAcceptance | SchemaRejection;
 
@@ -388,21 +392,30 @@ export function compileToolSchemas(schemas: readonly unknown[], time: TimeAllowa
       const took = Math.max(0, performance.now() - started - waited.ms);
       time.charge(took);
       // Compiled, refused or due a longer turn, it is kept, and the next evaluation of the same schemas starts from there; of one whose probe the sandbox did not run, nothing is.
-      if (answer !== NOT_RUN) time.keep(took);
+      if (!notRun(answer)) time.keep(took);
     }
     answers[at] = answer;
     // One that did not compile in its turn has another; one whose probe the sandbox did not run, or was not started for, does not (NOT_RUN).
-    return answer.ok || answer.outOfTime !== true || answer === NOT_RUN;
+    return answer.ok || answer.outOfTime !== true || notRun(answer);
   });
-  if (!answers.includes(NO_TIME_LEFT) && !answers.includes(NOT_RUN)) return answers;
+  if (!answers.some((answer) => answer === NO_TIME_LEFT || notRun(answer))) return answers;
   // A probe the sandbox did not run with time left, and with some left to wait for its worker, met a match that threw there: it was not left undone for want of time.
   const spent = time.countedLeftMs < 1;
   const waited = time.startWaits.spent;
-  const left = answers.filter((answer) => answer === NO_TIME_LEFT || (answer === NOT_RUN && (spent || waited))).length;
+  const left = answers.filter((answer) => answer === NO_TIME_LEFT || answer === NOT_RUN_HELD || (answer === NOT_RUN && (spent || waited))).length;
   if (left > 0) time.leftUndone(left);
-  const reason = outOfTime(time);
-  const notRun = spent ? reason : waited ? NOT_PROBED_HOST_BUSY : NOT_PROBED;
-  return answers.map((answer) => (answer === NO_TIME_LEFT ? { ...NO_TIME_LEFT, reason } : answer === NOT_RUN ? { ...NO_TIME_LEFT, reason: notRun } : answer));
+  // Each answer names the limit that left the schema not compiled, as a rule's pattern does (custom.ts): the time, or, where time was left, the host that held a probe up or the start waits that one spent, the waits spent on starts, or the sandbox.
+  const forTime: SchemaRejection = { ...NO_TIME_LEFT, reason: outOfTime(time), stoppedBy: timeLimitOf(time) };
+  const afterHeld = waited && time.startWaits.afterAHeldUpMatch;
+  const notProbed: SchemaRejection = spent
+    ? forTime
+    : afterHeld
+      ? { ...NO_TIME_LEFT, reason: NOT_PROBED_AFTER_HELD_UP, stoppedBy: 'host' }
+      : waited
+        ? { ...NO_TIME_LEFT, reason: NOT_PROBED_HOST_BUSY, stoppedBy: 'start_waits' }
+        : { ...NO_TIME_LEFT, reason: NOT_PROBED, stoppedBy: 'sandbox_error' };
+  const heldProbe: SchemaRejection = spent ? forTime : { ...NO_TIME_LEFT, reason: NOT_PROBED_HELD_UP, stoppedBy: 'host' };
+  return answers.map((answer) => (answer === NO_TIME_LEFT ? forTime : answer === NOT_RUN ? notProbed : answer === NOT_RUN_HELD ? heldProbe : answer));
 }
 
 /**
@@ -438,14 +451,23 @@ const NO_TIME_LEFT: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTim
  * nothing is kept: the next run that needs the schema compiles it.
  */
 const NOT_RUN: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
-/** Why, where time was left: the match threw in the worker. */
-const NOT_PROBED = 'a pattern in the inputSchema was not probed: the sandbox did not run its match';
+/** The same, where the host held a probe's match up past its deadline (regex-budget.ts, probePattern): that spent the start waits, and says so. */
+const NOT_RUN_HELD: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
+const notRun = (answer: CompiledSchema | undefined): boolean => answer === NOT_RUN || answer === NOT_RUN_HELD;
+/** Why, where time was left: the probe's match threw in the worker (regex-sandbox.ts, status 3). */
+const NOT_PROBED = "a pattern in the inputSchema was not probed: its probe's match threw in the sandbox";
 /** Or the matches had waited for the worker as long as they may (start-waits.ts). */
 const NOT_PROBED_HOST_BUSY = `a pattern in the inputSchema was not probed: ${HOST_TOO_BUSY_TO_MATCH}`;
+/** Or a match before it in the request was held up and stopped, which spent those waits (start-waits.ts, heldUp). */
+const NOT_PROBED_AFTER_HELD_UP = `a pattern in the inputSchema was not probed: ${AFTER_A_HELD_UP_MATCH}`;
+/** Or its own probe's match was: the host held it up past its deadline. */
+const NOT_PROBED_HELD_UP = 'a pattern in the inputSchema was not probed: the host was too busy to run its probe, which was stopped at its deadline';
 /** Why work `time` was to pay for was not done: the request's time is spent, or else the evaluation's. */
 export const outOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : OUT_OF_TIME);
 /** Why a rule's pattern was not matched for want of time: the request's time is spent, or else the evaluation's (custom.ts, runSandboxed). */
 export const patternOutOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : PATTERN_OUT_OF_TIME);
+/** The limit that ran out where work `time` was to pay for was not done, as `outOfTime` names it (types/eval.ts, StoppedBy). */
+export const timeLimitOf = (time: TimeAllowance): StoppedBy => (time.spentBy === ONE_REQUEST ? 'request_time' : 'evaluation_time');
 
 /** A schema as text and what the cache files it under, or why it is not looked up. */
 function writtenOut(schema: unknown): { key: string; text: string } | SchemaRejection {
@@ -558,8 +580,9 @@ function compileWithin(key: string, text: string, turnMs: number, time: TimeAllo
      * budget of what its matches run, and a refusal is cached so a resent catalogue costs nothing.
      */
     /*
-     * The matcher not running, stopped by a pattern before this one or given
-     * up by the sandbox on a match its worker did not start, it is started
+     * The matcher not running, not yet started, stopped by a pattern before
+     * this one or given up by the sandbox on a match its worker did not
+     * start, it is started
      * again only on time counted against the run, as for a rule's pattern
      * (custom.ts, runSandboxed): never on the milliseconds each evaluation
      * has of its own, or each of a request's traces would wait in turn for a
@@ -567,6 +590,7 @@ function compileWithin(key: string, text: string, turnMs: number, time: TimeAllo
      */
     if (!regexSandboxRunning() && time.countedLeftMs < 1) return NOT_RUN;
     let mark = performance.now();
+    const heldBefore = time.startWaits.afterAHeldUpMatch;
     const verdict = probePattern(pattern, 'u', left, time.startWaits, (charged) => {
       // Each match's wall time beyond what it is charged was the wait for the worker: the turn's clock moves past it.
       const now = performance.now();
@@ -582,7 +606,8 @@ function compileWithin(key: string, text: string, turnMs: number, time: TimeAllo
      * run that needs it compiles it, on a quiet host in the turn it would
      * have had.
      */
-    if (verdict === PROBE_NOT_RUN) return NOT_RUN;
+    // One the host held up past its deadline marks the waits so (regex-budget.ts, probePattern).
+    if (verdict === PROBE_NOT_RUN) return !heldBefore && time.startWaits.afterAHeldUpMatch ? NOT_RUN_HELD : NOT_RUN;
     if (verdict === NO_TIME_TO_PROBE) return notInTime(key, turnMs);
     if (verdict !== null) {
       return remember(key, { ok: false, reason: `a pattern in the inputSchema showed superlinear backtracking: ${truncatePattern(pattern)}` });
@@ -668,6 +693,8 @@ export interface ArgumentCheck {
   reason?: string;
   /** For 'unchecked': the time for it ran out, its own or the evaluation's. Nothing about the call or the schema. */
   outOfTime?: true;
+  /** For 'unchecked' for want of time or of the sandbox: the limit, which the rule carries with `budgetExceeded` (SchemaRejection). */
+  stoppedBy?: StoppedBy;
 }
 
 /**
@@ -683,11 +710,14 @@ export interface ArgumentCheck {
  * turns with each other: with all of it, two costly rules left a third, that
  * would have failed the output, no time to say so.
  */
-export function checkArguments(compiled: CompiledSchema, input: unknown, time?: TimeAllowance): ArgumentCheck {
-  if (time === undefined) return checkCalls([{ compiled, input }])[0]!;
-  const answer = checkCalls([{ compiled, input }], new TimeAllowance(time.leftMs / 2, time))[0]!;
+export function checkArguments(compiled: CompiledSchema, input: unknown, time?: TimeAllowance, what: string = CALL_ARGUMENTS): ArgumentCheck {
+  if (time === undefined) return checkCalls([{ compiled, input, what }])[0]!;
+  const answer = checkCalls([{ compiled, input, what }], new TimeAllowance(time.leftMs / 2, time))[0]!;
   return answer.reason === OUT_OF_TIME && time.leftMs >= 1 ? { ...answer, reason: SHARE_SPENT } : answer;
 }
+
+/** What a value too large to check is called in the reason: a call's arguments, unless the caller names it (a json_schema rule's output). */
+const CALL_ARGUMENTS = 'the call arguments are';
 
 /**
  * Check each call's arguments against its compiled schema, inside the time
@@ -705,11 +735,11 @@ export function checkArguments(compiled: CompiledSchema, input: unknown, time?: 
  * CALL_CHECKING_BUDGET_MS to itself is left unchecked; once the time is
  * spent, so are the ones still waiting.
  */
-export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
+export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown; what?: string }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
   /** A call not reached: why is known once the turns are over (outOfTime). */
   const waiting: ArgumentCheck = { state: 'unchecked', reason: OUT_OF_TIME, outOfTime: true };
   const answers: ArgumentCheck[] = calls.map(({ compiled }) =>
-    compiled.ok ? waiting : compiled.outOfTime === true ? { state: 'unchecked', reason: compiled.reason, outOfTime: true } : { state: 'unchecked', reason: compiled.reason },
+    compiled.ok ? waiting : compiled.outOfTime === true ? { state: 'unchecked', reason: compiled.reason, outOfTime: true, stoppedBy: compiled.stoppedBy } : { state: 'unchecked', reason: compiled.reason },
   );
   const settled = calls.map(({ compiled }) => !compiled.ok);
   const order = time.spend(() => shortestFirst(calls));
@@ -717,7 +747,7 @@ export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; inpu
   const from = (n: number): void => {
     for (const at of order.slice(n)) {
       if (settled[at]) continue;
-      answers[at] = checkOne(calls[at]!.compiled, calls[at]!.input);
+      answers[at] = checkOne(calls[at]!.compiled, calls[at]!.input, calls[at]!.what);
       settled[at] = true;
     }
   };
@@ -727,7 +757,7 @@ export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; inpu
     time.spend(() => finishesWithin(ms, () => from(n)));
     if (settled[at]) return true;
     if (ms >= CALL_CHECKING_BUDGET_MS) {
-      answers[at] = { state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true };
+      answers[at] = { state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true, stoppedBy: 'schema_check' };
       time.leftUndone();
     }
     return false;
@@ -737,8 +767,8 @@ export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; inpu
   const notCompiled = calls.filter(({ compiled }) => !compiled.ok && compiled.outOfTime === true && compiled.reason !== NOT_PROBED).length;
   if (notReached + notCompiled > 0) time.leftUndone(notReached + notCompiled);
   if (notReached === 0) return answers;
-  const reason = outOfTime(time);
-  return answers.map((answer) => (answer === waiting ? { ...waiting, reason } : answer));
+  const notChecked: ArgumentCheck = { ...waiting, reason: outOfTime(time), stoppedBy: timeLimitOf(time) };
+  return answers.map((answer) => (answer === waiting ? notChecked : answer));
 }
 
 /** The places of the calls, those with the shortest arguments first. */
@@ -753,7 +783,7 @@ function shortestFirst(calls: ReadonlyArray<{ input: unknown }>): number[] {
   return calls.map((_, at) => at).sort((a, b) => length[a]! - length[b]! || a - b);
 }
 
-function checkOne(compiled: CompiledSchema, input: unknown): ArgumentCheck {
+function checkOne(compiled: CompiledSchema, input: unknown, what: string = CALL_ARGUMENTS): ArgumentCheck {
   if (!compiled.ok) return { state: 'unchecked', reason: compiled.reason };
 
   let size: number;
@@ -763,7 +793,8 @@ function checkOne(compiled: CompiledSchema, input: unknown): ArgumentCheck {
     return { state: 'unchecked', reason: 'the call arguments are not serialisable' };
   }
   if (size > MAX_TOOL_INPUT_BYTES) {
-    return { state: 'unchecked', reason: `the call arguments are ${size} bytes; the limit for checking is ${MAX_TOOL_INPUT_BYTES}` };
+    // Counted in characters of the value written as JSON, as the limit is.
+    return { state: 'unchecked', reason: `${what} ${size} characters as JSON; the limit for checking is ${MAX_TOOL_INPUT_BYTES}` };
   }
 
   /*
