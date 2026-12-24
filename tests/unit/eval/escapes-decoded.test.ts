@@ -396,6 +396,9 @@ describe('the levels read, and past them', () => {
         expect(row.skipClass).toBe('defeated');
         expect(row.evidenceIncomplete).toBe(true);
         expect(row.message).toMatch(/more than 4 levels deep/);
+        // What was not read is a cap on the reading, not a limit on time, the host or the sandbox: neither flag is set.
+        expect(row.budgetExceeded, output).toBeUndefined();
+        expect(row.stoppedBy, output).toBeUndefined();
         expect(result.critical_skipped).toContain(name);
         expect(result.passed).toBe(false);
       }
