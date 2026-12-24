@@ -193,10 +193,11 @@ describe('--purge', () => {
    * A file that kept a search index, purged with the index turned off: the
    * start retires the index for an erase in steps after it, and --purge
    * exits before that is done. The purge drops it in its own transaction.
-   * Where the CLI's SQLite has no FTS5 (Node's built-in before 22.16), it
-   * can neither drop nor empty the index, and refuses.
+   * Where the CLI's SQLite has no FTS5 (Node's built-in before 22.16), the
+   * start sets the index aside for an erase after it, and the purge, made
+   * before that erase begins, empties it in its own transaction.
    */
-  it('leaves no word of a deleted trace in a search index the file kept before the index was turned off, or refuses where it cannot erase it', async () => {
+  it('leaves no word of a deleted trace in a search index the file kept before the index was turned off, with or without FTS5', async () => {
     const dbPath = join(home, 'iris.db');
     const MARK = 'zq7xwacmeonly4417';
     const TAIL = 'acmeonly4417';
@@ -224,16 +225,11 @@ describe('--purge', () => {
 
     const { code, stderr } = await runCli(['--purge'], { IRIS_SEARCH_INDEX: 'off' });
 
-    if (driverHasFts5(CELL_DRIVER)) {
-      expect(code, stderr).toBe(0);
-      expect(stderr).toContain('purged 2 trace(s) and 0 evaluation(s)');
-      expect(retired()).toBe(0);
-      expect(onDisk()).toBe(false);
-    } else {
-      expect(code, stderr).toBe(1);
-      expect(stderr).toContain('purge failed: this database holds a full-text search index, and this SQLite has no FTS5 to erase it with, so nothing was deleted');
-      expect(onDisk()).toBe(true);
-    }
+    expect(code, stderr).toBe(0);
+    expect(stderr).toContain('purged 2 trace(s) and 0 evaluation(s)');
+    // With FTS5 the retired index is dropped; without it, the index is emptied where it is.
+    if (driverHasFts5(CELL_DRIVER)) expect(retired()).toBe(0);
+    expect(onDisk()).toBe(false);
   }, 60_000);
 
   it('exits 0 with zero counts on an empty database', async () => {

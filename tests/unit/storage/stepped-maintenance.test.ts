@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { openDriver, type Driver } from '../../../src/storage/driver.js';
-import { deleteOwingMerge, deletesKept, eraseRetiredStep, levelMergeStep, mergeOwedStep, nextStepSize, retiredRemain, segmentsByLevel, sweepEraseMode, ERASE_OWED_TABLE, SEARCH_FILTER_INDEX, STEP_TARGET_MS } from '../../../src/storage/search-index.js';
+import { deleteOwingMerge, deletesKept, eraseRetiredStep, forfeitIndex, levelMergeStep, mergeOwedStep, nextStepSize, retiredRemain, segmentsByLevel, sweepEraseMode, ERASE_OWED_TABLE, SEARCH_FILTER_INDEX, STEP_TARGET_MS } from '../../../src/storage/search-index.js';
 import { LOCAL_TENANT, asTenantId, type TenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
@@ -449,9 +449,11 @@ describe('every connection that writes zeroes what it frees', () => {
 
 describe('an index retired at the start is erased in steps (#695)', () => {
   /**
-   * A file whose index a start without FTS5 left without its triggers, with
-   * one trace deleted by hand meanwhile: its words are then only in the old
-   * index's pages, which the rebuild must erase.
+   * A file whose index lost its triggers and kept its words, with one trace
+   * deleted meanwhile: its words are then in the old index's pages alone,
+   * which the rebuild must erase. A start without FTS5 left a file so until
+   * the release that erases a forfeited index; here the triggers are
+   * dropped by hand, as that start did.
    */
   async function retiredFile(word: string): Promise<string> {
     const path = tempDb();
@@ -463,10 +465,15 @@ describe('an index retired at the start is erased in steps (#695)', () => {
       { trace_id: 'cjk', agent_name: 'a', output: '退款已经批准了', timestamp: recent() },
     ]);
     await closed(s);
-    const degraded = await started(path, { fts5: false });
-    expect(await degraded.deleteTrace(LOCAL_TENANT, 'gone')).toBe(true);
-    await degraded.checkpoint();
-    await closed(degraded);
+    const db = openDriver(path, { driver: SEARCH_DRIVER });
+    try {
+      db.pragma('secure_delete = ON');
+      db.transaction(() => forfeitIndex(db)).immediate();
+      expect(db.prepare("DELETE FROM traces WHERE trace_id = 'gone'").run().changes).toBe(1);
+      db.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      db.close();
+    }
     expect(onDisk(path, word)).toBe(true);
     return path;
   }
