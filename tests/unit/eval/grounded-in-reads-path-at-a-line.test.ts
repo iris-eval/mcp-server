@@ -83,6 +83,10 @@ describe('grounded_in_reads reads a location cited at a line as the location', (
     expect(scanTokens('ab.ts:12.md')[0]).toMatchObject({ cls: 'filename', text: 'ab.ts:12.md', plain: true });
   });
 
+  it('a read that ends in a run read whole ends in the whole run: `localhost:3000` begins no `localhost.md`', () => {
+    expectInvented(run('See localhost.md', [{ tool_name: 'bash', input: { command: 'npm start' }, output: 'listening on localhost:3000' }]), 'localhost.md');
+  });
+
   it.each(['It listens on localhost:3000', 'It ran at 12:30:45', 'It is at localhost:3000/api/x.ts', 'The ratio is 3:1', 'Use std::vector<int> here', 'The key is a:1'])(
     'no location in "%s"',
     (output) => {
@@ -127,6 +131,10 @@ describe('grounded_in_reads reads a path through its percent escapes of a space 
     ['a listing that writes it with the escape', listing('docs/my%20guide.md')],
   ])('a real one is found by %s', (_name, reads) => {
     expectFound(run('See docs/my%20guide.md', reads));
+  });
+
+  it('a word of one letter in a name is not looked for, since no read holds one', () => {
+    expectFound(run('See docs/plan%20a%20draft.md', listing('docs/plan a draft.md')));
   });
 
   it('a filename written with escapes is found where a listing shows its words, and an invented one fails', () => {
