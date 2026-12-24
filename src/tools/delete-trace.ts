@@ -91,11 +91,13 @@ export function registerDeleteTraceTool(
         deleted = await storage.deleteTrace(LOCAL_TENANT, args.trace_id);
       } catch (err) {
         if ((await traceIsStored(storage, LOCAL_TENANT, args.trace_id).catch(() => undefined)) !== true) throw err;
-        const recorded = appendNotMade([entry], `the trace could not be deleted from the store (${causeCode(err)})`, auditPath);
-        throw new ChangeNotMadeError('The trace store', err, recorded);
+        const reason = `the trace could not be deleted from the store (${causeCode(err)})`;
+        throw new ChangeNotMadeError(reason, 'the trace store', err, appendNotMade([entry], reason, auditPath));
       }
-      if (!deleted && !appendNotMade([entry], 'no trace had this id when it was deleted: another call deleted it first', auditPath)) {
-        throw new ChangeNotMadeError('The trace store', new Error('no trace had this id when it was deleted: another call deleted it first'), false);
+      if (!deleted) {
+        const reason = 'no trace had this id when it was deleted: another call deleted it first';
+        const outcomeError = appendNotMade([entry], reason, auditPath);
+        if (outcomeError !== undefined) throw new ChangeNotMadeError(reason, 'the trace store', new Error(reason), outcomeError);
       }
       return respond(deleteTraceOutputSchema, { deleted, trace_id: args.trace_id });
     }),

@@ -115,7 +115,9 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    * take that either. In words, for the same reason as above.
    */
   if (name === 'ChangeNotMadeError') {
-    log(`Request error: ${text}`, { status: 503 });
+    // The message names each cause by its code; the server log has them as they came, paths included (custom-rule-store.ts).
+    const detail = fieldOf(err, 'detail');
+    log(`Request error: ${text}${typeof detail === 'string' ? ` (${detail})` : ''}`, { status: 503 });
     return {
       status: 503,
       body: {

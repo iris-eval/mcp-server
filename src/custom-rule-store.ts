@@ -28,7 +28,7 @@
  * rule another process had added since. The write itself is a rename, so a
  * crashed write leaves the old file whole.
  */
-import { mkdirSync, readFileSync, existsSync, statSync, lstatSync, openSync, readSync, writeSync, closeSync, unlinkSync, fstatSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, statSync, lstatSync, openSync, readSync, writeSync, closeSync, unlinkSync, fstatSync, ftruncateSync, truncateSync } from 'node:fs';
 import { writeAtomic, ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from './utils/write-atomic.js';
 import { irisHome } from './utils/iris-home.js';
 import { NOT_MADE } from './audit-outcome.js';
@@ -625,19 +625,33 @@ export class RulesFileLockedError extends Error {
  * `details.of` its `ts`), unless the log could not take that either: then
  * `outcomeRecorded` is false, and the log holds the change's entry with no
  * outcome.
+ *
+ * The message names each cause by its code, as the entry's reason does: it
+ * is the agent's answer, and an error's own message can carry a path, which
+ * names the OS user. `detail` has the causes as they came, for the server
+ * log.
  */
 export class ChangeNotMadeError extends Error {
   readonly outcomeRecorded: boolean;
-  constructor(what: string, cause: unknown, outcomeRecorded: boolean) {
+  readonly detail: string;
+  /**
+   * @param reason why it was not made, as the entry saying so gives it (`the rules file could not be written (ENOSPC)`)
+   * @param record what holds what is there now (`the rules file`)
+   * @param outcomeError why the log could not take the entry saying so; none where it did
+   */
+  constructor(reason: string, record: string, cause: unknown, outcomeError?: unknown) {
+    const recorded = outcomeError === undefined;
     super(
-      `${what} could not be written, so the change was not made: ${cause instanceof Error ? cause.message : String(cause)}. ` +
-        (outcomeRecorded
+      `${reason.charAt(0).toUpperCase()}${reason.slice(1)}, so the change was not made. ` +
+        (recorded
           ? 'The audit log records that it was not made.'
-          : `The audit log could not record that it was not made: it holds the change's entry with no entry saying so, and ${what.toLowerCase()} is the record of what changed.`),
+          : `The audit log could not record that it was not made (${causeCode(outcomeError)}): it holds the change's entry with no entry saying so, and ${record} is the record of what changed.`),
       { cause },
     );
     this.name = 'ChangeNotMadeError';
-    this.outcomeRecorded = outcomeRecorded;
+    this.outcomeRecorded = recorded;
+    const said = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+    this.detail = recorded ? `cause: ${said(cause)}` : `cause: ${said(cause)}; the audit log: ${said(outcomeError)}`;
   }
 }
 
@@ -651,16 +665,17 @@ export class ChangeNotMadeError extends Error {
  * the change it records, so a change that cannot be recorded is not made.
  */
 export function appendAuditEntry(entry: AuditLogEntry, auditPath: string = defaultAuditPath()): void {
-  appendAudit(auditPath, entry);
+  appendAudit(auditPath, [entry]);
 }
 
 /**
  * Records that each of these entries' changes was not made, in an entry of
  * the same action naming it by its `ts`. `reason` is the cause by its code,
  * never a path: the log is read by the agent and on the dashboard, and an
- * absolute path names the OS user. Whether the log took them.
+ * absolute path names the OS user. Undefined where the log took them, and
+ * otherwise why it did not.
  */
-export function appendNotMade(entries: readonly AuditLogEntry[], reason: string, auditPath: string = defaultAuditPath()): boolean {
+export function appendNotMade(entries: readonly AuditLogEntry[], reason: string, auditPath: string = defaultAuditPath()): unknown {
   const ts = new Date().toISOString();
   try {
     appendAuditLines(
@@ -676,9 +691,9 @@ export function appendNotMade(entries: readonly AuditLogEntry[], reason: string,
         details: { outcome: NOT_MADE, of: entry.ts, reason },
       })),
     );
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (err) {
+    return err;
   }
 }
 
@@ -694,19 +709,38 @@ export function causeCode(err: unknown): string {
  * and the audit log is the only place that says who changed the rules a
  * verdict was produced under. A failed write now refuses the change.
  */
-function appendAudit(auditPath: string, entry: AuditLogEntry): void {
+function appendAudit(auditPath: string, entries: readonly AuditLogEntry[]): void {
   try {
-    appendAuditLines(auditPath, [entry]);
+    appendAuditLines(auditPath, entries);
   } catch (err) {
     throw new AuditWriteError(auditPath, err);
   }
 }
 
 /**
- * Appends entries, each on a line of its own. A write that failed part way
- * (a disk that filled) leaves the log ending mid-line, and the next entry
- * would join that line: the reader drops a line it cannot parse, so the
- * entry after a failure would be lost with it. The line is ended first.
+ * What ends a line an append did not finish, where the next append finds
+ * the log ending mid-line. Every append ends its last line, and a change
+ * is made only once its entries are written, so such a line is part of a
+ * change that was not made. Ended with this, it is not JSON, whatever part
+ * of an entry it holds: the reader skips it, as it skips any line it cannot
+ * parse, and never lists it as a change. Ended with a newline alone, an
+ * entry cut just before its own newline would be read as made.
+ */
+const UNFINISHED_LINE_END = ' [not written whole]\n';
+
+/**
+ * Appends a change's entries in one write, each on a line of its own, so
+ * they land together or not at all: a replace's delete entries and its
+ * deploy entry cannot be split by a disk that fills between them.
+ *
+ * A write that fails part way (a disk that filled) is cut back to the size
+ * the log had, which needs no free space, and the failure is thrown as it
+ * came: a refused change leaves no part of its entries. Where the log
+ * cannot be cut back, or the process stopped mid-write, the log ends
+ * mid-line, and the next append ends that line first (UNFINISHED_LINE_END),
+ * so the entries after it are whole and the cut one is not read. Lines of
+ * that write that were written whole before the cut stay and are read: of
+ * a replace, its delete entries.
  */
 function appendAuditLines(auditPath: string, entries: readonly AuditLogEntry[]): void {
   mkdirSync(dirname(auditPath), { recursive: true });
@@ -718,11 +752,37 @@ function appendAuditLines(auditPath: string, entries: readonly AuditLogEntry[]):
     const size = fstatSync(fd).size;
     const last = Buffer.alloc(1);
     const endsALine = size === 0 || (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 0x0a);
-    const text = `${endsALine ? '' : '\n'}${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
-    const bytes = Buffer.from(text, 'utf-8');
-    for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at, bytes.length - at);
+    const bytes = Buffer.from(`${endsALine ? '' : UNFINISHED_LINE_END}${entries.map((entry) => `${JSON.stringify(entry)}\n`).join('')}`, 'utf-8');
+    let written = 0;
+    try {
+      while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
+    } catch (err) {
+      cutBack(fd, auditPath, size, written);
+      throw err;
+    }
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * Cuts the log back to `size`, where an append that failed wrote `written`
+ * bytes of its own and no other process has appended after them (the size
+ * is that sum). A handle opened to append cannot cut a file on Windows
+ * (EPERM), so there the path is cut. Where neither can, the part left is
+ * ended at the next append, and the reader does not read it.
+ */
+function cutBack(fd: number, auditPath: string, size: number, written: number): void {
+  if (written === 0) return;
+  try {
+    if (fstatSync(fd).size !== size + written) return;
+    try {
+      ftruncateSync(fd, size);
+    } catch {
+      truncateSync(auditPath, size);
+    }
+  } catch {
+    // Left as it is: see UNFINISHED_LINE_END.
   }
 }
 
@@ -1048,7 +1108,7 @@ export function createCustomRuleStore(opts?: {
     if (idx === -1) return false;
     const removed = quarantined[idx];
     const at = new Date().toISOString();
-    const rows = [auditQuarantinedDelete(tenantId, id, removed, user, at)];
+    const rows = record(tenantId, [quarantinedDeleteEntry(tenantId, id, removed, user, at)]);
     quarantined.splice(idx, 1);
     try {
       persistChange(tenantId, rows);
@@ -1061,8 +1121,8 @@ export function createCustomRuleStore(opts?: {
   }
 
   /** The audit row of a rule's delete, written before it goes, with the hash of what it was. */
-  function auditDelete(tenantId: TenantId, removed: DeployedCustomRule, user: string, at: string): AuditLogEntry {
-    return record(tenantId, {
+  function deleteEntry(tenantId: TenantId, removed: DeployedCustomRule, user: string, at: string): AuditLogEntry {
+    return {
       ts: at,
       tenantId,
       action: 'rule.delete',
@@ -1070,14 +1130,14 @@ export function createCustomRuleStore(opts?: {
       ruleId: removed.id,
       ruleName: removed.name,
       details: { severity: removed.severity, contentSha256: contentOf(removed) },
-    });
+    };
   }
 
   /** The same for an entry in quarantine: the row says it was in quarantine. */
-  function auditQuarantinedDelete(tenantId: TenantId, id: string, removed: unknown, user: string, at: string): AuditLogEntry {
+  function quarantinedDeleteEntry(tenantId: TenantId, id: string, removed: unknown, user: string, at: string): AuditLogEntry {
     const name = textField(removed, 'name');
     const severity = textField(removed, 'severity');
-    return record(tenantId, {
+    return {
       ts: at,
       tenantId,
       action: 'rule.delete',
@@ -1085,7 +1145,7 @@ export function createCustomRuleStore(opts?: {
       ruleId: id,
       ...(name !== undefined ? { ruleName: name } : {}),
       details: { quarantined: true, ...(severity !== undefined ? { severity } : {}), contentSha256: contentOf(removed as Pick<DeployedCustomRule, 'definition' | 'severity'>) },
-    });
+    };
   }
 
   /*
@@ -1104,11 +1164,15 @@ export function createCustomRuleStore(opts?: {
     }
   }
 
-  /** A change's audit entry, written before the change: one that cannot be written refuses it (AuditWriteError). */
-  function record(tenantId: TenantId, entry: AuditLogEntry): AuditLogEntry {
+  /**
+   * A change's audit entries, written before the change in one append: a
+   * change whose entries cannot all be written is refused (AuditWriteError)
+   * with none of them in the log.
+   */
+  function record(tenantId: TenantId, entries: AuditLogEntry[]): AuditLogEntry[] {
     refuseUnreadable(tenantId);
-    appendAudit(auditPath, entry);
-    return entry;
+    appendAudit(auditPath, entries);
+    return entries;
   }
 
   /**
@@ -1122,8 +1186,8 @@ export function createCustomRuleStore(opts?: {
       persist(tenantId);
     } catch (err) {
       if (!(err instanceof RulesFileNotWritten)) throw err;
-      const recorded = appendNotMade(rows, `the rules file could not be written (${causeCode(err.cause)})`, auditPath);
-      throw new ChangeNotMadeError('The rules file', err.cause, recorded);
+      const reason = `the rules file could not be written (${causeCode(err.cause)})`;
+      throw new ChangeNotMadeError(reason, 'the rules file', err.cause, appendNotMade(rows, reason, auditPath));
     }
   }
 
@@ -1231,7 +1295,7 @@ export function createCustomRuleStore(opts?: {
             const ofTheName = (r: DeployedCustomRule): boolean => r.name === rule.name;
             for (let at = rules.findIndex(ofTheName); at !== -1; at = rules.findIndex(ofTheName)) {
               const removed = rules[at];
-              rows.push(auditDelete(tenantId, removed, user, now));
+              rows.push(deleteEntry(tenantId, removed, user, now));
               rules.splice(at, 1);
               undo.push(() => rules.splice(at, 0, removed));
               replaced.push({ id: removed.id, evalType: removed.evalType, severity: removed.severity });
@@ -1240,14 +1304,14 @@ export function createCustomRuleStore(opts?: {
             for (let at = quarantined.findIndex(entryOfTheName); at !== -1; at = quarantined.findIndex(entryOfTheName)) {
               const removed = quarantined[at];
               const { id: removedId, evalType = 'unknown', severity = 'unknown' } = namedQuarantined([removed])[0];
-              rows.push(auditQuarantinedDelete(tenantId, removedId, removed, user, now));
+              rows.push(quarantinedDeleteEntry(tenantId, removedId, removed, user, now));
               quarantined.splice(at, 1);
               undo.push(() => quarantined.splice(at, 0, removed));
               replaced.push({ id: removedId, evalType, severity, quarantined: true });
             }
           }
-          // Recorded first, with what the rule IS: a deploy that cannot be recorded is not made.
-          rows.push(record(tenantId, {
+          // Recorded first, with what the rule IS, in one append with the deletes: a deploy that cannot be recorded whole is not made.
+          rows.push({
             ts: now,
             tenantId,
             action: 'rule.deploy',
@@ -1260,7 +1324,8 @@ export function createCustomRuleStore(opts?: {
               ...(input.sourceMomentId ? { sourceMomentId: input.sourceMomentId } : {}),
               ...(replaced.length > 0 ? { replaces: replaced.map((old) => old.id) } : {}),
             },
-          }));
+          });
+          record(tenantId, rows);
           rules.push(validated);
           undo.push(() => rules.pop());
           persistChange(tenantId, rows);
@@ -1283,7 +1348,7 @@ export function createCustomRuleStore(opts?: {
         const removed = rules[idx];
         const at = new Date().toISOString();
         // Recorded first, with the hash of what is being removed, so the entry still says what the rule was once it is gone.
-        const rows = [auditDelete(tenantId, removed, user, at)];
+        const rows = record(tenantId, [deleteEntry(tenantId, removed, user, at)]);
         rules.splice(idx, 1);
         try {
           persistChange(tenantId, rows);
@@ -1307,8 +1372,8 @@ export function createCustomRuleStore(opts?: {
         if (!rule) return undefined;
         if (rule.enabled === enabled) return rule;
         const at = new Date().toISOString();
-        const rows = [
-          record(tenantId, {
+        const rows = record(tenantId, [
+          {
             ts: at,
             tenantId,
             action: 'rule.toggle',
@@ -1316,8 +1381,8 @@ export function createCustomRuleStore(opts?: {
             ruleId: id,
             ruleName: rule.name,
             details: { enabled, severity: rule.severity, contentSha256: contentOf(rule) },
-          }),
-        ];
+          },
+        ]);
         const was = { enabled: rule.enabled, updatedAt: rule.updatedAt };
         rule.enabled = enabled;
         rule.updatedAt = at;

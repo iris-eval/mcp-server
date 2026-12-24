@@ -328,7 +328,9 @@ export function toIrisError(err: unknown): IrisError {
     const busy = isSqliteBusy((err as { cause?: unknown }).cause);
     return irisError('IRIS_STORAGE_ERROR', message, {
       retryable: busy,
-      recovery: [busy ? `${said} Retry the same call in a few seconds.` : `${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`],
+      recovery: busy
+        ? [`${said} Retry the same call in a few seconds.`]
+        : [`${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`, 'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.'],
     });
   }
 

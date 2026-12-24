@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { AuditWriteError, ChangeNotMadeError, createCustomRuleStore, type CustomRuleStore } from '../../src/custom-rule-store.js';
+import { appendAuditEntry, AuditWriteError, ChangeNotMadeError, createCustomRuleStore, type CustomRuleStore } from '../../src/custom-rule-store.js';
 import { readAuditLog } from '../../src/audit-log-reader.js';
 import { createIrisServer } from '../../src/server.js';
 import { createDashboardServer } from '../../src/dashboard/server.js';
@@ -46,25 +46,77 @@ const fault = vi.hoisted(() => ({
   shutsLog: false,
   /** Opens of this path fail with ENOSPC. */
   openOf: undefined as string | undefined,
-  /** The audit log, for `shutsLog`. */
+  /**
+   * The disk fills at the next write to the audit log: it takes the bytes
+   * this gives for that write's buffer, and then no more (ENOSPC), as a disk
+   * that fills mid-write does, with the short write POSIX allows first.
+   */
+  cutAt: undefined as ((bytes: Buffer) => number) | undefined,
+  /** What the disk still takes, once a cut has begun. */
+  takes: undefined as number | undefined,
+  /** With `renameOnto`: the cut begins at the log's next write, once the rename has failed. */
+  cutsLogAt: undefined as ((bytes: Buffer) => number) | undefined,
+  /** The audit log cannot be cut back to a size (EPERM), by its handle or by its path. */
+  cannotCut: false,
+  /** Run once when the cut write fails, before it throws: another process's append, in the moment between. */
+  between: undefined as (() => void) | undefined,
+  /** The audit log, for `shutsLog`, the cuts and `cannotCut`. */
   log: '',
 }));
+
+/** The handles open on the audit log. */
+const logHandles = vi.hoisted(() => new Set<number>());
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
   const enospc = (syscall: string, path: string): Error => Object.assign(new Error(`ENOSPC: no space left on device, ${syscall} '${path}'`), { code: 'ENOSPC', errno: -28, syscall, path });
+  const eperm = (syscall: string): Error => Object.assign(new Error(`EPERM: operation not permitted, ${syscall}`), { code: 'EPERM', errno: -1, syscall });
   return {
     ...fs,
     renameSync: (from: import('node:fs').PathLike, to: import('node:fs').PathLike): void => {
       if (fault.renameOnto !== undefined && String(to) === fault.renameOnto) {
         if (fault.shutsLog) fault.openOf = fault.log;
+        if (fault.cutsLogAt !== undefined) fault.cutAt = fault.cutsLogAt;
         throw enospc('rename', String(to));
       }
       fs.renameSync(from, to);
     },
     openSync: (...args: Parameters<typeof fs.openSync>): number => {
       if (fault.openOf !== undefined && String(args[0]) === fault.openOf) throw enospc('open', String(args[0]));
-      return fs.openSync(...args);
+      const fd = fs.openSync(...args);
+      if (String(args[0]) === fault.log) logHandles.add(fd);
+      return fd;
+    },
+    closeSync: (fd: number): void => {
+      logHandles.delete(fd);
+      fs.closeSync(fd);
+    },
+    writeSync: ((fd: number, buffer: NodeJS.ArrayBufferView, offset?: number, length?: number) => {
+      if (!logHandles.has(fd) || fault.cutAt === undefined || !Buffer.isBuffer(buffer)) return (fs.writeSync as (...a: unknown[]) => number)(fd, buffer, offset, length);
+      const at = offset ?? 0;
+      const want = length ?? buffer.length - at;
+      fault.takes ??= fault.cutAt(buffer.subarray(at, at + want));
+      const n = Math.min(want, fault.takes);
+      if (n === 0) {
+        const between = fault.between;
+        if (between !== undefined) {
+          const { cutAt } = fault;
+          Object.assign(fault, { between: undefined, cutAt: undefined });
+          between();
+          fault.cutAt = cutAt;
+        }
+        throw enospc('write', fault.log);
+      }
+      fault.takes -= n;
+      return fs.writeSync(fd, buffer, at, n);
+    }) as typeof fs.writeSync,
+    ftruncateSync: (fd: number, len?: number): void => {
+      if (fault.cannotCut && logHandles.has(fd)) throw eperm('ftruncate');
+      fs.ftruncateSync(fd, len);
+    },
+    truncateSync: (path: import('node:fs').PathLike, len?: number): void => {
+      if (fault.cannotCut && String(path) === fault.log) throw eperm(`open '${String(path)}'`);
+      fs.truncateSync(path, len);
     },
   };
 });
@@ -97,16 +149,18 @@ beforeEach(() => {
   auditPath = join(dir, 'audit.log');
   writeFileSync(rulesPath, JSON.stringify({ version: 1, rules: [QUARANTINED] }));
   storedId = createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('stored')).id;
-  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined, log: auditPath });
+  Object.assign(fault, { ...HEALED, log: auditPath });
 });
 
 afterEach(() => {
-  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined });
+  Object.assign(fault, HEALED);
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+const HEALED = { renameOnto: undefined, shutsLog: false, openOf: undefined, cutAt: undefined, takes: undefined, cutsLogAt: undefined, cannotCut: false, between: undefined };
+
 function heal(): void {
-  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined });
+  Object.assign(fault, HEALED);
 }
 
 /** What the rules file holds: each entry's id, the hash of what it is, and whether it is on. */
@@ -257,7 +311,9 @@ describe('the store: a change recorded and not made is recorded as not made', ()
       heal();
       expect(thrown).toBeInstanceOf(ChangeNotMadeError);
       expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(true);
-      expect((thrown as Error).message).toMatch(/^The rules file could not be written, so the change was not made: ENOSPC.*The audit log records that it was not made\./);
+      expect((thrown as Error).message).toBe('The rules file could not be written (ENOSPC), so the change was not made. The audit log records that it was not made.');
+      // The answer names the cause by its code; the server log's detail has it as it came, with the file's path.
+      expect((thrown as ChangeNotMadeError).detail).toContain(rulesPath);
       expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
       expectRecordedNotMade(then);
       // What the store holds is the file: once the write works again, the same change through it is made and recorded.
@@ -281,19 +337,119 @@ describe('the store: a change recorded and not made is recorded as not made', ()
       heal();
       expect(thrown).toBeInstanceOf(ChangeNotMadeError);
       expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(false);
-      expect((thrown as Error).message).toMatch(/The audit log could not record that it was not made: it holds the change's entry with no entry saying so, and the rules file is the record of what changed\./);
+      expect((thrown as Error).message).toBe(
+        "The rules file could not be written (ENOSPC), so the change was not made. The audit log could not record that it was not made (ENOSPC): it holds the change's entry with no entry saying so, and the rules file is the record of what changed.",
+      );
+      expect((thrown as ChangeNotMadeError).detail).toContain(rulesPath);
+      expect((thrown as ChangeNotMadeError).detail).toContain(auditPath);
       expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
       expectEntriesWithNoOutcome(then);
     });
   }
 
-  it('a log that ends part way through a line: the next entry is written on a line of its own, and read', () => {
+  it('a log that ends part way through a line: the line is ended so it is not read, and the next entry is on a line of its own, and read', () => {
     appendFileSync(auditPath, '{"ts":"2026-12-02T00:00:00.000Z","action":"rule.de');
     const then = before();
     createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('after-a-torn-line'));
     const now = readFileSync(auditPath, 'utf-8');
-    expect(now.slice(then.log.length).startsWith('\n{')).toBe(true);
-    expect(readAuditLog({ filePath: auditPath, limit: 1000 }).entries[0]).toMatchObject({ action: 'rule.deploy', ruleName: 'after-a-torn-line' });
+    expect(now.slice(then.log.length).startsWith(' [not written whole]\n{')).toBe(true);
+    expect(listedSince(then).map((e) => e.ruleName)).toEqual(['after-a-torn-line']);
+  });
+
+  it('a log whose last line is a whole entry with no newline, as a write stopped just short of it leaves: that entry is not listed, before or after the next change', () => {
+    const stopped = { ts: '2026-12-02T00:00:00.000Z', tenantId: LOCAL_TENANT, action: 'rule.deploy', user: 'local', ruleId: 'rule-stopped', ruleName: 'stopped', details: { severity: 'high' } };
+    const then = before();
+    appendFileSync(auditPath, JSON.stringify(stopped));
+    expect(readAuditLog({ filePath: auditPath, limit: 1000 }).total).toBe(then.listed);
+    createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('after-it'));
+    expect(readFileSync(auditPath, 'utf-8').slice(then.log.length).startsWith(`${JSON.stringify(stopped)} [not written whole]\n{`)).toBe(true);
+    expect(listedSince(then).map((e) => e.ruleName)).toEqual(['after-it']);
+  });
+
+  it('a replace whose log takes its delete entry and then fills: refused, with neither entry in the log, and the rule still there', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    fault.cutAt = (bytes) => bytes.indexOf(0x0a) + 1;
+    expect(() => CHANGES['deploy in place of a deployed rule']!(store)).toThrow(AuditWriteError);
+    heal();
+    expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    store.deploy(LOCAL_TENANT, input('later'));
+    expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['later']);
+  });
+
+  for (const [change, make] of Object.entries(CHANGES)) {
+    it(`${change}, when the disk fills just before the last newline of its entries: refused, and the log cut back to what it held`, () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      fault.cutAt = (bytes) => bytes.length - 1;
+      expect(() => make(store)).toThrow(AuditWriteError);
+      heal();
+      expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+      store.deploy(LOCAL_TENANT, input('later'));
+      expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['later']);
+    });
+
+    /*
+     * A change of one entry. A replace writes a line for each of its
+     * entries: where the disk fills after the first of them and the log
+     * then cannot be cut back either, the lines written whole are read. The
+     * cut-back (the test above) is what keeps them out.
+     */
+    if (change.startsWith('deploy in place')) continue;
+    it(`${change}, the same, where the log cannot be cut back: refused, and its entry is not listed, then or after the next change`, () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      fault.cutAt = (bytes) => bytes.length - 1;
+      fault.cannotCut = true;
+      expect(() => make(store)).toThrow(AuditWriteError);
+      heal();
+      const cut = readFileSync(auditPath, 'utf-8').slice(then.log.length);
+      expect(cut.length).toBeGreaterThan(0);
+      expect(cut.endsWith('\n')).toBe(false);
+      expect(readAuditLog({ filePath: auditPath, limit: 1000 }).total).toBe(then.listed);
+      store.deploy(LOCAL_TENANT, input('later'));
+      expect(readFileSync(auditPath, 'utf-8').slice(then.log.length).startsWith(`${cut} [not written whole]\n`)).toBe(true);
+      expect(expectLogMatchesFile(then).map((e) => e.ruleName)).toEqual(['later']);
+    });
+  }
+
+  it('another process that appends between a cut write and its cut-back: its entry is kept, and the cut one is not listed', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    // Newer than every entry before it, as the reader lists them newest first.
+    const other: AuditLogEntry = { ts: new Date(Date.now() + 1000).toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId: 'e'.repeat(32) };
+    fault.cutAt = (bytes) => bytes.length - 1;
+    fault.between = () => appendAuditEntry(other, auditPath);
+    expect(() => store.setEnabled(LOCAL_TENANT, storedId, false)).toThrow(AuditWriteError);
+    heal();
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    expect(listedSince(then)).toEqual([other]);
+  });
+
+  it('a line saying a change was not made, cut by a disk that fills just before its newline: cut back, so the log and the error agree that it could not be recorded', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    fault.renameOnto = rulesPath;
+    fault.cutsLogAt = (bytes) => bytes.length - 1;
+    let thrown: unknown;
+    try {
+      store.setEnabled(LOCAL_TENANT, storedId, false);
+    } catch (err) {
+      thrown = err;
+    }
+    heal();
+    expect(thrown).toBeInstanceOf(ChangeNotMadeError);
+    expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(false);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    expect(linesSince(then).map((l) => l.action)).toEqual(['rule.toggle']);
+    expectEntriesWithNoOutcome(then);
   });
 
   it('a rules file that cannot be read: a change is refused before its entry is written', () => {
@@ -394,8 +550,13 @@ describe('over the MCP tools: a change recorded and not made is recorded as not 
         const error = refusal(await client.callTool(call()));
         heal();
         expect(error).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
-        expect(error.message).toMatch(/^The rules file could not be written, so the change was not made: ENOSPC.*\. The audit log records that it was not made\.$/);
-        expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, and the audit log says so\./);
+        expect(error.message).toBe('The rules file could not be written (ENOSPC), so the change was not made. The audit log records that it was not made.');
+        expect(error.recovery).toEqual([
+          'Nothing was changed, and the audit log says so. Make the Iris home writable (it exists, is yours, and has free space), then retry.',
+          'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.',
+        ]);
+        // No path reaches the agent: a path under the home names the OS user.
+        expect(JSON.stringify(error)).not.toContain(dir);
         expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
         expectRecordedNotMade(then);
       } finally {
@@ -412,6 +573,7 @@ describe('over the MCP tools: a change recorded and not made is recorded as not 
         heal();
         expect(error.code).toBe('IRIS_STORAGE_ERROR');
         expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made\./);
+        expect(JSON.stringify(error)).not.toContain(dir);
         expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
         expectEntriesWithNoOutcome(then);
       } finally {
@@ -435,7 +597,7 @@ describe('over the MCP tools: a change recorded and not made is recorded as not 
         vi.spyOn(storage, 'deleteTrace').mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
         const error = refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
         expect(error).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
-        expect(error.message).toBe('The trace store could not be written, so the change was not made: database is locked. The audit log records that it was not made.');
+        expect(error.message).toBe('The trace could not be deleted from the store (SQLITE_BUSY), so the change was not made. The audit log records that it was not made.');
         expect(error.recovery).toEqual(['Nothing was changed, and the audit log says so. Retry the same call in a few seconds.']);
         expect(await storage.getTrace(LOCAL_TENANT, traceId)).not.toBeNull();
         const lines = linesSince(then);
@@ -490,7 +652,10 @@ describe('over the MCP tools: a change recorded and not made is recorded as not 
         });
         const error = refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
         heal();
-        expect(error.message).toMatch(/The audit log could not record that it was not made: it holds the change's entry with no entry saying so, and the trace store is the record of what changed\./);
+        expect(error.message).toBe(
+          "The trace could not be deleted from the store (SQLITE_BUSY), so the change was not made. The audit log could not record that it was not made (ENOSPC): it holds the change's entry with no entry saying so, and the trace store is the record of what changed.",
+        );
+        expect(JSON.stringify(error)).not.toContain(dir);
         expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, but the audit log holds the change's entry/);
         expect(await storage.getTrace(LOCAL_TENANT, traceId)).not.toBeNull();
         expect(linesSince(then).map((l) => l.details)).toEqual([undefined]);
@@ -510,16 +675,18 @@ describe("over the dashboard's routes: a change recorded and not made is recorde
     DELETE: () => ({ path: `/${storedId}`, init: { method: 'DELETE' } }),
   };
 
-  async function serve(): Promise<{ base: string; close: () => Promise<void> }> {
+  async function serve(): Promise<{ base: string; logged: string[]; close: () => Promise<void> }> {
     const storage = new SqliteAdapter(':memory:');
     await storage.initialize();
     const config: IrisConfig = { ...defaultConfig, dashboard: { ...defaultConfig.dashboard, host: '127.0.0.1', port: 0 } };
     const engine = new EvalEngine(config.eval.defaultThreshold, config.eval.ruleThresholds, config.eval);
-    const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+    const logged: string[] = [];
+    const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: (line: string) => void logged.push(line) };
     const server: Server = createDashboardServer(storage, config, quiet, { evalEngine: engine, customRuleStore: createCustomRuleStore({ pathFor: () => rulesPath, auditPath }) }).start();
     await new Promise((r) => server.once('listening', r));
     return {
       base: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`,
+      logged,
       close: async () => {
         await new Promise((r) => server.close(r));
         await storage.close();
@@ -529,7 +696,7 @@ describe("over the dashboard's routes: a change recorded and not made is recorde
 
   for (const [door, request] of Object.entries(REQUESTS)) {
     it(`${door}, when the rules file cannot be written: 503, the file as it was, and a line saying it was not made, which the audit route reads in`, async () => {
-      const { base, close } = await serve();
+      const { base, logged, close } = await serve();
       try {
         const then = before();
         const { path, init } = request();
@@ -542,13 +709,15 @@ describe("over the dashboard's routes: a change recorded and not made is recorde
         expectRecordedNotMade(then);
         const audit = (await (await fetch(`${base}/audit?limit=1000`)).json()) as { entries: AuditLogEntry[] };
         expect(audit.entries.filter((e) => e.notMade !== undefined).length).toBe(linesSince(then).length / 2);
+        // The body says the server log names the file and the cause: it does.
+        expect(logged.join('\n')).toContain(`ENOSPC: no space left on device, rename '${rulesPath}'`);
       } finally {
         await close();
       }
     });
 
     it(`${door}, when the rules file and then the line saying so cannot be written: 503, and the body says the log holds the entry with no outcome`, async () => {
-      const { base, close } = await serve();
+      const { base, logged, close } = await serve();
       try {
         const then = before();
         const { path, init } = request();
@@ -562,6 +731,9 @@ describe("over the dashboard's routes: a change recorded and not made is recorde
         });
         expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
         expectEntriesWithNoOutcome(then);
+        // The files and the causes, as the body says.
+        expect(logged.join('\n')).toContain(`ENOSPC: no space left on device, rename '${rulesPath}'`);
+        expect(logged.join('\n')).toContain(`ENOSPC: no space left on device, open '${auditPath}'`);
       } finally {
         await close();
       }

@@ -95,7 +95,15 @@ export function readAuditLog(opts?: {
    */
   const open = new Map<string, AuditLogEntry[]>();
   const keyOf = (entry: AuditLogEntry, ts: string): string => JSON.stringify([entry.tenantId ?? 'local', entry.action, entry.ruleId ?? null, entry.traceId ?? null, ts]);
-  for (const line of raw.split(/\r?\n/)) {
+  /*
+   * Every append ends its last line, and a change is made only once its
+   * entries are written. A last line with no newline is an append that did
+   * not finish, or one still being written: its change was not made, or
+   * not yet, so it is not listed, though it may hold a whole entry.
+   */
+  const lines = raw.split(/\r?\n/);
+  lines.pop();
+  for (const line of lines) {
     if (!line.trim()) continue;
     let parsed: ReturnType<typeof EntrySchema.safeParse>;
     try {
