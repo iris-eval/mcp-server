@@ -262,6 +262,8 @@ describe('the custom rule types whose answer on a busy host changed in 0.25.0', 
     const versions = Object.fromEntries(
       (['regex_match', 'regex_no_match', 'json_schema', 'action_policy', 'min_length', 'max_length', 'contains_keywords', 'excludes_keywords', 'cost_threshold'] as const).map((type) => [type, createCustomRule({ name: type, type, config: {} }).version]),
     );
-    expect(versions).toEqual({ regex_match: 2, regex_no_match: 2, json_schema: 2, action_policy: 2, min_length: 1, max_length: 1, contains_keywords: 1, excludes_keywords: 1, cost_threshold: 1 });
+    // excludes_keywords is at 2 where it reads the output with its JSON escapes decoded, its default, and at 1 read as sent.
+    expect(versions).toEqual({ regex_match: 2, regex_no_match: 2, json_schema: 2, action_policy: 2, min_length: 1, max_length: 1, contains_keywords: 1, excludes_keywords: 2, cost_threshold: 1 });
+    expect(createCustomRule({ name: 'excludes_keywords', type: 'excludes_keywords', config: { read: 'as_sent' } }).version).toBe(1);
   });
 });
