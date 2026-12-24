@@ -19,7 +19,6 @@ import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { LOCK_REST_MS, LOCK_SHARE_MS, SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import type { Driver } from '../../../src/storage/driver.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
@@ -37,14 +36,20 @@ const WAITS_AT_MOST_MS = 2_500;
 
 const dirs: string[] = [];
 const open: SqliteAdapter[] = [];
+/** Each watcher's process: a test that failed before it stopped one leaves it with the file open, and it is stopped here. */
+const watching: Array<{ end: () => void; exited: Promise<unknown> }> = [];
 afterEach(async () => {
   for (const s of open.splice(0)) await s.close().catch(() => undefined);
 });
-afterAll(() => {
+afterAll(async () => {
+  for (const w of watching.splice(0)) {
+    w.end();
+    await w.exited.catch(() => undefined);
+  }
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-/** One clock for this thread, the watcher's thread and the fixture's process: the wall clock, to the fraction of a millisecond. */
+/** One clock for this process, the watcher's and the fixture's: the wall clock, to the fraction of a millisecond. */
 const now = () => performance.timeOrigin + performance.now();
 const dbOf = (s: SqliteAdapter) => (s as unknown as { db: Driver }).db;
 
@@ -91,41 +96,53 @@ async function building(path: string): Promise<{ store: SqliteAdapter; began: nu
 }
 
 /**
- * A connection on a thread of its own that tries the write lock without
+ * A connection in another process that tries the write lock without
  * waiting, every few milliseconds, until stopped: each try's time and
- * whether the lock was free.
+ * whether the lock was free. A process, not a thread: on macOS a thread's
+ * connection did not see the store's lock.
  */
 async function lockWatcher(path: string): Promise<{ stop: () => Promise<Array<[number, boolean]>> }> {
-  const stopFlag = new SharedArrayBuffer(4);
-  const worker = new Worker(
-    `
-    const { parentPort, workerData } = require('node:worker_threads');
-    const db = workerData.driver === 'native'
-      ? new (require(workerData.betterSqlite3))(workerData.path, { timeout: 0 })
-      : new (require('node:sqlite').DatabaseSync)(workerData.path, { timeout: 0 });
-    const stop = new Int32Array(workerData.stop);
+  const script = `
+    const [path, driver, betterSqlite3] = process.argv.slice(1);
+    const db = driver === 'native' ? new (require(betterSqlite3))(path, { timeout: 0 }) : new (require('node:sqlite').DatabaseSync)(path, { timeout: 0 });
     const tries = [];
-    parentPort.postMessage('up');
-    while (Atomics.load(stop, 0) === 0) {
+    let stopped = false;
+    process.stdin.on('data', () => (stopped = true));
+    process.stdin.on('end', () => (stopped = true));
+    const tick = () => {
+      if (stopped) {
+        db.close();
+        process.stdout.write(JSON.stringify(tries) + '\\n');
+        return;
+      }
       let free = false;
       try { db.exec('BEGIN IMMEDIATE'); free = true; db.exec('ROLLBACK'); } catch {}
       tries.push([performance.timeOrigin + performance.now(), free]);
-      Atomics.wait(stop, 0, 0, 2);
-    }
-    db.close();
-    parentPort.postMessage(tries);
-    `,
-    { eval: true, workerData: { driver: SEARCH_DRIVER, path, stop: stopFlag, betterSqlite3: createRequire(import.meta.url).resolve('better-sqlite3') } },
-  );
-  await new Promise((r) => worker.once('message', r));
+      setTimeout(tick, 2);
+    };
+    process.stdout.write('up\\n');
+    tick();
+  `;
+  const betterSqlite3 = createRequire(import.meta.url).resolve('better-sqlite3');
+  const child = spawn(process.execPath, ['--no-warnings', '-e', script, path, SEARCH_DRIVER, betterSqlite3], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, IRIS_NO_AUTO_LAUNCH: '1' } });
+  let out = '';
+  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  const exited = new Promise<number | null>((done, fail) => {
+    child.once('exit', done);
+    child.once('error', fail);
+  });
+  watching.push({ end: () => child.stdin.end(), exited });
+  for (const began = Date.now(); !out.startsWith('up\n'); ) {
+    if (child.exitCode !== null) throw new Error(`the watcher exited ${child.exitCode}: ${out}`);
+    if (Date.now() - began > 30_000) throw new Error(`the watcher did not start: ${out}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
   return {
     stop: async () => {
-      const tries = new Promise<Array<[number, boolean]>>((r) => worker.once('message', r));
-      Atomics.store(new Int32Array(stopFlag), 0, 1);
-      Atomics.notify(new Int32Array(stopFlag), 0);
-      const out = await tries;
-      await worker.terminate();
-      return out;
+      child.stdin.end('stop\n');
+      const code = await exited;
+      if (code !== 0) throw new Error(`the watcher exited ${code}: ${out.slice(0, 200)}`);
+      return JSON.parse(out.slice('up\n'.length)) as Array<[number, boolean]>;
     },
   };
 }
