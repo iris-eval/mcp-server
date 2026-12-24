@@ -36,11 +36,12 @@
 import { trimTrailingSlashes } from '../../utils/trim.js';
 
 /**
- * Longest run of token characters read as a location without question. A
- * longer run may be data rather than a citation (a blob, a minified line).
- * It is read on both sides all the same: one the reads hold grounds as any
- * claim does, and one they do not hold leaves the rule not judged rather
- * than reported, since it may not be a location at all (Token.long).
+ * Longest location, the marks around it trimmed, read as a location without
+ * question. A longer one may be data rather than a citation (a blob, a
+ * minified line). It is read on both sides all the same: one the reads hold
+ * grounds as any claim does, and one they do not hold leaves the rule not
+ * judged rather than reported, since it may not be a location at all
+ * (Token.long).
  */
 export const MAX_TOKEN_CHARS = 128;
 /**
@@ -49,6 +50,15 @@ export const MAX_TOKEN_CHARS = 128;
  * at most 7, whatever its depth, which bounds the expansion.
  */
 export const MAX_SUFFIX_SEGMENTS = 7;
+/**
+ * The deepest path among the plain locations (Token.plain): those of
+ * MAX_TOKEN_CHARS characters or fewer as written, the marks around them
+ * included, and of this many segments or fewer. A rule that checks a
+ * bounded number of locations checks the plain ones first, so the long and
+ * the deep, which a listing can supply by the thousand, do not take their
+ * places.
+ */
+export const PLAIN_PATH_SEGMENTS = 8;
 /** Shortest tail prefix that may ground a claim. Three characters ground almost anything. */
 export const TAIL_PREFIX_MIN = 4;
 
@@ -119,8 +129,10 @@ export interface Token {
   cls: TokenClass;
   /** Path segments, lowercased, when it is a path. */
   segments: readonly string[];
-  /** Longer than MAX_TOKEN_CHARS as written: possibly data rather than a location. */
+  /** Longer than MAX_TOKEN_CHARS, its marks trimmed: possibly data rather than a location. */
   long: boolean;
+  /** Of MAX_TOKEN_CHARS characters or fewer as written, marks included, and, a path, of PLAIN_PATH_SEGMENTS segments or fewer. */
+  plain: boolean;
   /** Offsets into the string the scanner was given. */
   start: number;
   end: number;
@@ -221,10 +233,6 @@ export function scanTokens(text: string): Token[] {
     while (i < text.length && TOKEN_CHAR.has(text[i])) i += 1;
     let start = runStart;
     let end = i;
-    // A run longer than the cap may be a blob or a minified line. It is read
-    // on BOTH sides, as every run is, so a reading cannot manufacture a
-    // finding, and marked, so the claim side does not report one (Token.long).
-    const long = end - start > MAX_TOKEN_CHARS;
     while (start < end && LEAD_TRIM.has(text[start])) start += 1;
     while (end > start && TAIL_TRIM.has(text[end - 1])) end -= 1;
     // A trailing dot goes only when the remainder still looks structured, so
@@ -237,7 +245,12 @@ export function scanTokens(text: string): Token[] {
     if (end - start < 2) continue;
     const raw = text.slice(start, end);
     const { cls, exact, segments } = classify(raw);
-    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, long, start, end });
+    // A location longer than the cap may be a blob or a minified line. It is
+    // read on BOTH sides, as every one is, so a reading cannot manufacture a
+    // finding, and marked, so the claim side does not report one (Token.long).
+    const long = end - start > MAX_TOKEN_CHARS;
+    const plain = i - runStart <= MAX_TOKEN_CHARS && (cls !== 'path' || segments.length <= PLAIN_PATH_SEGMENTS);
+    tokens.push({ text: raw, exact, folded: fold(exact), cls, segments, long, plain, start, end });
   }
   return tokens;
 }

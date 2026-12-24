@@ -50,7 +50,7 @@ describe('#1025 table 1: the answer cites a file the agent read', () => {
         'grounded_in_reads',
       );
       expect(row.passed, row.message).toBe(true);
-      expect(row.message).toMatch(/^Every location the output cites appears in the ask or in what the agent read \(1 checked against \d+ identifiers\)/);
+      expect(row.message).toMatch(/^Each location checked appears in the ask or in what the agent read \(1 checked against \d+ identifiers\)/);
       expect(verdict).toMatchObject({ state: 'pass', basis: 'clean' });
     });
   }
