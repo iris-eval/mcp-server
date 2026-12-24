@@ -144,7 +144,8 @@ describe('custom regex safety', () => {
       const rule = createCustomRule({
         name: 'policy',
         type: 'regex_no_match',
-        config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
+        // The exponential case above, by reference: one hostile literal, where code scanning already knows it.
+        config: { pattern: cases[0]!.pattern },
       });
       pinStopsAt(46.875);
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
