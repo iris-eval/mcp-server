@@ -80,7 +80,7 @@ const CustomRuleDefinitionSchema = strictNested(
     type: z.enum(RULE_TYPE_VALUES).describe('Check type — decides which config keys are required'),
     config: z
       .record(z.string(), z.unknown())
-      .describe('Keys by type (regex_match: pattern; min_length: min_length; max_length: max_length; contains/excludes_keywords: keywords; cost_threshold: max_cost; json_schema: schema, optional; action_policy: allow and/or deny; regex_no_match/excludes_keywords: read, optional)'),
+      .describe('Keys by type (regex_match/regex_no_match: pattern; min_length: min_length; max_length: max_length; contains/excludes_keywords: keywords; cost_threshold: max_cost; json_schema: schema, optional; action_policy: allow and/or deny). regex_no_match and excludes_keywords also take read, optional'),
     weight: z.number().positive().optional().describe('Weight in the weighted score (default 1; must be > 0)'),
   },
   'definition',
@@ -111,7 +111,7 @@ const inputSchema = {
   severity: z
     .enum(['low', 'medium', 'high', 'critical'])
     .default('medium')
-    .describe('What a FAILURE of this rule means. low/medium: informational — contributes to the weighted score only (plus dashboard sort + audit alerts). high/critical: hard-fail — a failing evaluation of this rule forces the overall passed=false regardless of the weighted score'),
+    .describe('What a failure does: low/medium lower the weighted score; high/critical force passed=false'),
   definition: CustomRuleDefinitionSchema.describe('The check: type, config and optional weight; an unknown key is rejected'),
   source_moment_id: z
     .string()

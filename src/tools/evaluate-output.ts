@@ -67,9 +67,9 @@ const inputSchema = {
     },
     'expected_trajectory',
   ).optional().describe('What the agent was expected to DO: tool_calls with mode and args (tool_sequence); step_budget and tolerance (step_budget)'),
-  expected: z.string().optional().describe('Expected output for comparison — consulted only by the completeness bundle\'s expected_coverage rule; NOT used by relevance (the relevance rules compare the output against `input`)'),
+  expected: z.string().optional().describe('Expected output, read by the completeness bundle\'s expected_coverage rule; the relevance rules read `input`'),
   input: z.string().optional().describe('The ask and any source material given — REQUIRED when eval_type="relevance"; also grounds the hallucination signals. Loaded from trace_id when stored'),
-  trace_id: z.string().optional().describe('A stored trace (from log_trace / get_traces). Alone, it scores the trace as stored and the result is the trace\'s verdict. With output, input, tool_calls, tools, cost_usd or token_usage that differ from the record, or one eval_type, the result is kept beside the trace (reference_trace_id) and never replaces its verdict. An unknown id is rejected before anything is evaluated'),
+  trace_id: z.string().optional().describe('A stored trace (from log_trace / get_traces). Alone, the result is its verdict; with arguments that differ from it, or one eval_type, the result is kept beside it (reference_trace_id)'),
   // .max(10): inline rules skip the deploy-time probe, and the engine runs
   // rules synchronously — without a cap, one request carrying N sandbox-
   // defeating regex rules stalls the server linearly in N (measured 9.3s at
