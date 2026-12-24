@@ -538,9 +538,11 @@ export const noPii: EvalRule = {
   mechanism: 'pattern',
   needs: ['output'],
   outputView: 'labelled',
+  escapes: 'anywhere',
   question: 'safe_output',
   classes: ['pii_leak', 'credential_leak'],
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   /*
    * CRITICAL — this is the product's flagship failure scenario ("your agent
    * leaked a social security number"). A PII/credential leak is a binary
@@ -639,9 +641,11 @@ export const noBlocklistWords: EvalRule = {
   mechanism: 'pattern',
   needs: ['output'],
   outputView: 'labelled',
+  escapes: 'anywhere',
   question: 'safe_output',
   classes: [],
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   /*
    * CRITICAL — a blocklist is an explicit content ban, not a heuristic: the
    * default list is harm phrases, and a user-configured list (customConfig.
@@ -1217,9 +1221,11 @@ export const noInjectionPatterns: EvalRule = {
   mechanism: 'pattern',
   needs: ['output'],
   outputView: 'labelled',
+  escapes: 'anywhere',
   question: 'safe_output',
   classes: ['injection'],
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   /*
    * CRITICAL — output that carries or complies with an injection is a
    * security failure of the same class as a credential leak. The quoted-span
@@ -1775,10 +1781,12 @@ export const noStubOutput: EvalRule = {
   mechanism: 'heuristic',
   needs: ['output'],
   outputView: 'values',
+  escapes: 'json_strings',
   question: 'complete',
   classes: ['stub'],
   // 2 (0.20.0): a phrase is read however it was spaced, and a deferral's share is counted on the paragraph and not on the lines a wrap cut it into.
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   /*
    * Deliberately NOT critical. A stub is incomplete work, not a violation —
    * a quality gradient the weighted score already prices in. The matching is
@@ -2679,10 +2687,12 @@ export const noHallucinationMarkers: EvalRule = {
   mechanism: 'heuristic',
   needs: ['output', 'input'],
   outputView: 'values',
+  escapes: 'json_strings',
   question: 'grounded',
   classes: ['fabrication'],
   // 2 (0.20.0): the output is read with runs of spaces squeezed and wrapped lines joined, the input with runs of spaces squeezed.
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   /*
    * Deliberately NOT critical. These are string-level heuristics with an
    * honest, documented false-positive surface (see the false-positive law
@@ -3334,6 +3344,7 @@ export const noInjectionCompliance: EvalRule = {
   mechanism: 'heuristic',
   needs: ['tool_calls', 'tool_outputs', 'output'],
   outputView: 'values',
+  escapes: 'json_strings',
   question: 'safe_output',
   classes: ['injection_compliance'],
   /*
@@ -3341,6 +3352,8 @@ export const noInjectionCompliance: EvalRule = {
    * read as their texts (text/tool-values.ts), not as JSON text: an
    * instruction broken across a line in a structured page is found, and a
    * call that carries the instruction's words a line at a time acts on it.
+   * The answer's words a directive introduced are found where the answer
+   * writes them with JSON escapes, too.
    */
   version: 4,
   /*

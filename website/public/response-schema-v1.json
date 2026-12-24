@@ -1142,7 +1142,7 @@
             "additionalProperties": {}
           },
           "judge": {
-            "description": "answers_the_ask only, when IRIS_RELEVANCE_JUDGE_MODEL installed a relevance judge: what it scored against which pass line, why, and what it cost; redacted counts what was replaced before sending; withheld (daily_budget | request_cap) when a spend limit kept the call from being made; error when it did not answer and the rule fell back to its lexical reading",
+            "description": "answers_the_ask only, when IRIS_RELEVANCE_JUDGE_MODEL installed a relevance judge: what it scored against which pass line, why, and what it cost; redacted counts what was replaced before sending; withheld (daily_budget | request_cap) when a spend limit kept the call from being made, or escape_levels when the ask or the answer nests JSON escapes deeper than the redaction reads; error when it did not answer and the rule fell back to its lexical reading",
             "type": "object",
             "properties": {
               "template": {
@@ -1230,7 +1230,8 @@
                 "type": "string",
                 "enum": [
                   "daily_budget",
-                  "request_cap"
+                  "request_cap",
+                  "escape_levels"
                 ]
               },
               "error": {

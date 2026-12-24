@@ -85,9 +85,10 @@ describe('rule metadata — the registry declares everything, in registered voca
       expect(rule.kind, type).toBe('policy');
       expect(MECHANISMS, type).toContain(rule.mechanism);
       expect(rule.needs!.length, type).toBeGreaterThan(0);
-      // A custom type whose meaning has changed carries the change in its version: action_policy, and the three
-      // whose answer on a busy host changed in 0.25.0 (pattern-held-at-evaluation.test.ts).
-      expect(rule.version, type).toBe(['action_policy', 'regex_match', 'regex_no_match', 'json_schema'].includes(type) ? 2 : 1);
+      // A custom type whose meaning has changed carries the change in its version: action_policy, the three
+      // whose answer on a busy host changed in 0.25.0 (pattern-held-at-evaluation.test.ts), and excludes_keywords,
+      // which reads JSON escapes decoded from 0.25.0 (custom-deny-escapes.test.ts).
+      expect(rule.version, type).toBe(['action_policy', 'regex_match', 'regex_no_match', 'json_schema', 'excludes_keywords'].includes(type) ? 2 : 1);
     }
     expect(createCustomRule({ name: 'c', type: 'cost_threshold', config: {} }).needs).toEqual(['cost']);
   });
