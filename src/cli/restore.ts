@@ -2,10 +2,13 @@
  * `iris-eval restore <file>` and `iris-eval restore --list` (0.26.0).
  *
  * Restore replaces the configured database with a backup, keeps a copy of
- * what it replaced, and refuses while any other process has the database
- * open (storage/restore.ts says how each step is made safe). `--list` shows
- * what there is to restore: the backups `iris-eval backup` wrote, and the
- * copies Iris took itself before an upgrade and before a restore.
+ * what it replaced, and refuses while an Iris server, or another program
+ * reading the file through SQLite, has it open (storage/restore.ts says how
+ * each step is made safe). `--list` shows what there is to restore: the
+ * backups `iris-eval backup` wrote of this database, and the copies Iris
+ * took itself before an upgrade and before a restore; then what a stopped
+ * restore, copy or backup left, and the other databases' backups in
+ * `backups/`, each under its own heading.
  *
  * Exit codes: 0 restored (or listed), 1 refused or failed, 2 usage.
  */
@@ -14,7 +17,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Writable } from 'node:stream';
 import { loadConfig } from '../config/index.js';
-import { backupsDir, listBackups, listUserBackups, mib } from '../storage/backup.js';
+import { backupsDir, listBackups, listLeftovers, listOtherBackups, listUserBackups, mib } from '../storage/backup.js';
 import { restoreDatabase, type RestoreOptions } from '../storage/restore.js';
 import { holds } from './backup.js';
 import { irisHome } from '../utils/iris-home.js';
@@ -30,7 +33,8 @@ first, beside it (<db>.<release>-before-restore.<time>.bak), so a restore is
 undone by restoring that copy. Every tenant in the file is replaced.
 
 Close the MCP clients that run Iris and stop any other Iris process first:
-restore refuses while another process has the database open.
+restore refuses while an Iris server, or another program reading the database
+through SQLite, has it open.
 
 A file an older Iris wrote is restored as it is, and the next start migrates it,
 copying it first; a file a newer Iris migrated past this release is refused.
@@ -59,18 +63,39 @@ function sizeOf(path: string): string {
   }
 }
 
-/** The backups and copies there are to restore, newest first, each labelled. */
+type Row = { takenAt: Date; path: string; what: string };
+const newestFirst = (rows: Row[]): Row[] => rows.sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.path.localeCompare(a.path));
+const block = (rows: Row[]): string => rows.map((r) => `${r.takenAt.toISOString()}  ${sizeOf(r.path).padStart(9)}  ${r.what}\n    ${r.path}`).join('\n');
+
+/** The backups and copies there are to restore, newest first, each labelled; then what a stopped one left, and the other databases' backups. */
 function listText(dbPath: string): string {
-  const rows = [
+  const copies = listBackups(dbPath);
+  const rows = newestFirst([
     ...listUserBackups(dbPath).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'your backup' })),
-    ...listBackups(dbPath).map((b) => ({
-      takenAt: b.takenAt,
-      path: b.path,
-      what: b.kind === 'upgrade' ? `taken before an upgrade from Iris ${b.from} to ${b.to}` : `taken before a restore (schema of Iris ${b.from})`,
+    ...copies
+      .filter((b) => b.complete)
+      .map((b) => ({
+        takenAt: b.takenAt,
+        path: b.path,
+        what: b.kind === 'upgrade' ? `taken before an upgrade from Iris ${b.from} to ${b.to}` : `taken before a restore (schema of Iris ${b.from})`,
+      })),
+  ]);
+  const left = newestFirst([
+    ...listLeftovers(dbPath).map((l) => ({
+      takenAt: l.at,
+      path: l.path,
+      what: l.kind === 'staged' ? "a stopped restore's copy of its backup (the next restore or start deletes it)" : 'an unfinished copy (the next restore or start deletes it)',
     })),
-  ].sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.path.localeCompare(a.path));
-  if (rows.length === 0) return `No backups of ${dbPath} in ${backupsDir()}, and no copies of it beside it.\n`;
-  return `${rows.map((r) => `${r.takenAt.toISOString()}  ${sizeOf(r.path).padStart(9)}  ${r.what}\n    ${r.path}`).join('\n')}\nRestore one with ${COMMAND} restore <path>.\n`;
+    ...copies.filter((b) => !b.complete).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished copy (retention.days or --purge deletes it)' })),
+    ...listUserBackups(dbPath, { partial: true })
+      .filter((b) => b.partial)
+      .map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished backup (the next backup deletes it)' })),
+  ]);
+  const others = newestFirst(listOtherBackups(dbPath).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'not of this database' })));
+  let out = rows.length === 0 ? `No backups of ${dbPath} in ${backupsDir()}, and no copies of it beside it.\n` : `${block(rows)}\nRestore one with ${COMMAND} restore <path>.\n`;
+  if (left.length > 0) out += `\nLeft part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):\n${block(left)}\n`;
+  if (others.length > 0) out += `\nAlso in ${backupsDir()}, the backups of another database, or of this one when it was at another path:\n${block(others)}\n`;
+  return out;
 }
 
 export async function runRestore(argv: string[], io: RestoreCliIo, deps: Omit<RestoreOptions, 'retentionDays'> = {}): Promise<number> {

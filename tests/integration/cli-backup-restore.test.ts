@@ -3,13 +3,14 @@
  * entry point, each process in its own scratch IRIS_HOME: the verbs
  * dispatch before the server's flags, a backup in the default place comes
  * back with restore, restore refuses while a server has the database open,
- * and `--purge` deletes every copy that holds stored text, the person's own
- * backups by name.
+ * `--purge` deletes every copy of the database that holds stored text, the
+ * person's own backups by name, and two databases with one file name in one
+ * Iris home each reach only their own backups.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
 import { openDriver } from '../../src/storage/driver.js';
@@ -54,8 +55,8 @@ function run(args: string[]): Promise<{ code: number | null; stdout: string; std
   });
 }
 
-async function store(ids: string[]): Promise<void> {
-  const s = new SqliteAdapter(db);
+async function store(ids: string[], path = db): Promise<void> {
+  const s = new SqliteAdapter(path);
   await s.initialize();
   for (const id of ids) await s.insertTrace(LOCAL_TENANT, { trace_id: id, agent_name: 'agent', output: `the output of ${id}`, timestamp: new Date().toISOString() } as Trace);
   await s.close();
@@ -157,7 +158,7 @@ describe('iris-eval backup and restore', () => {
     const upgrade = backupPath(db, '0.19.0', '0.20.0', at);
     const before = restoreCopyPath(db, '0.24.0', at);
     const staged = `${db}.restoring-${stamp(at)}-0a1b2c3d`;
-    for (const p of [upgrade, before, staged]) writeFileSync(p, 'x');
+    for (const p of [upgrade, before, staged, `${staged}-journal`]) writeFileSync(p, 'x');
     expect((await run(['backup'])).code).toBe(0);
     const mine = join(home, 'backups', readdirSync(join(home, 'backups'))[0]);
     const elsewhere = join(home, 'elsewhere.db');
@@ -166,10 +167,45 @@ describe('iris-eval backup and restore', () => {
     const { code, stderr } = await run(['--purge']);
     expect(code, stderr).toBe(0);
     expect(stderr).toContain('1 copy(ies) of it taken before an upgrade deleted');
-    expect(stderr).toContain('2 copy(ies) of it taken before a restore deleted');
+    expect(stderr).toContain('1 copy(ies) of it taken before a restore deleted');
+    expect(stderr).toContain('1 file(s) a stopped restore or copy left beside it deleted');
     expect(stderr).toContain(`1 backup(s) of it deleted: ${mine}`);
-    for (const p of [upgrade, before, staged, mine]) expect(existsSync(p), p).toBe(false);
-    // A file the person named is theirs: --purge clears the Iris home, not the disk.
+    expect(stderr).toContain('Deployed rules, audit log and preferences were kept, and so is any backup you wrote to a file you named.');
+    for (const p of [upgrade, before, staged, `${staged}-journal`, mine]) expect(existsSync(p), p).toBe(false);
+    // A file the person named is theirs, and the purge says it is kept.
     expect(existsSync(elsewhere)).toBe(true);
   }, 90_000);
+
+  it('of two databases named iris.db in one Iris home, --purge and restore --list on each reach only its own backups', async () => {
+    const project = join(home, 'project-a', 'iris.db');
+    mkdirSync(dirname(project));
+    await store(['main-1']);
+    await store(['proj-1'], project);
+    expect((await run(['backup'])).code).toBe(0);
+    expect((await run(['backup', '--db-path', project])).code).toBe(0);
+    const folder = join(home, 'backups');
+    const names = readdirSync(folder);
+    expect(names).toHaveLength(2);
+    const mainBackup = join(folder, names.find((n) => /^iris-backup-\d{8}T\d{6}Z\.db$/.test(n))!);
+    const projectBackup = join(folder, names.find((n) => /^iris-[0-9a-f]{8}-backup-\d{8}T\d{6}Z\.db$/.test(n))!);
+
+    const list = await run(['restore', '--list', '--db-path', project]);
+    expect(list.code, list.stderr).toBe(0);
+    const [own, others] = list.stdout.split('\nAlso in ');
+    expect(own).toContain(projectBackup);
+    expect(own).not.toContain(mainBackup);
+    expect(others).toContain(mainBackup);
+
+    const purged = await run(['--purge', '--db-path', project]);
+    expect(purged.code, purged.stderr).toBe(0);
+    expect(purged.stderr).toContain(`1 backup(s) of it deleted: ${projectBackup}`);
+    expect(purged.stderr).toContain(`1 backup(s) in ${folder} of another database, or of this one when it was at another path, were kept`);
+    expect([existsSync(mainBackup), existsSync(projectBackup)]).toEqual([true, false]);
+    expect(traceIds()).toEqual(['main-1']);
+
+    const purgedMain = await run(['--purge']);
+    expect(purgedMain.code, purgedMain.stderr).toBe(0);
+    expect(purgedMain.stderr).toContain(`1 backup(s) of it deleted: ${mainBackup}`);
+    expect(existsSync(mainBackup)).toBe(false);
+  }, 120_000);
 });

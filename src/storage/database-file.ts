@@ -4,7 +4,7 @@
  * it holds (for the sentence each command prints), and whether SQLite finds
  * it whole.
  */
-import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import type { Driver } from './driver.js';
 import { inspectMigrations, type MigrationPlan } from './migrations/index.js';
@@ -89,8 +89,8 @@ export function integrityProblem(db: Driver): string | undefined {
   return lines.length > 3 ? `${shown}; and ${lines.length - 3} more` : shown;
 }
 
-/** The file behind a path as this process names it, whether or not it exists yet. */
-function realPathOf(path: string): string {
+/** The file behind a path as this process names it, whether or not it exists yet: its full real path, in lower case where the file system ignores case. */
+export function realPathOf(path: string): string {
   const full = resolve(path);
   let real: string;
   try {
@@ -106,8 +106,31 @@ function realPathOf(path: string): string {
   return process.platform === 'win32' || process.platform === 'darwin' ? real.toLowerCase() : real;
 }
 
-/** Whether `path` names the database at `dbPath` or one of the files SQLite keeps beside it. */
+/** A file's identity, its volume and its file id, when it exists and the file system gives one. */
+function identityOf(path: string): string | undefined {
+  try {
+    const s = statSync(path, { bigint: true });
+    // A file system with no stable file ids reports 0 for every file: no identity, and the paths decide.
+    return s.ino === 0n ? undefined : `${s.dev}:${s.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `path` names the database at `dbPath` or one of the files SQLite
+ * keeps beside it: by real path, for a file that does not exist yet, and by
+ * the file itself, for one that does. A hard link, a symbolic link, a path
+ * through this machine's own network share (\\localhost\C$\...) or a bind
+ * mount names the same file by a path no real-path comparison matches
+ * (measured on Windows: a hard link and a \\localhost\C$ path each gave the
+ * database's volume and file id exactly).
+ */
 export function isTheDatabase(path: string, dbPath: string): boolean {
   const p = realPathOf(path);
-  return ['', '-wal', '-shm', '-journal'].some((suffix) => realPathOf(`${dbPath}${suffix}`) === p);
+  const id = identityOf(path);
+  return ['', '-wal', '-shm', '-journal'].some((suffix) => {
+    const other = `${dbPath}${suffix}`;
+    return realPathOf(other) === p || (id !== undefined && identityOf(other) === id);
+  });
 }

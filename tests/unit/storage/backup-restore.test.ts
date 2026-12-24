@@ -9,17 +9,18 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { DatabaseHeldError, nodeSqliteAvailable, openDriver, type OpenOptions } from '../../../src/storage/driver.js';
-import { backupPath, backupsDir, listBackups, listRestoreLeftovers, listUserBackups, pruneBackups, restoreCopyPath, userBackupPath, writeBackup } from '../../../src/storage/backup.js';
+import { backupDatabaseWith, backupPath, backupsDir, databaseTag, deleteUserBackups, listBackups, listLeftovers, listOtherBackups, listUserBackups, pruneBackups, restoreCopyPath, stamp, userBackupPath, writeBackup } from '../../../src/storage/backup.js';
+import { isTheDatabase } from '../../../src/storage/database-file.js';
 import { heldSentence, restoreDatabase, RestoreRefusedError } from '../../../src/storage/restore.js';
 import { runRetentionSweep } from '../../../src/retention.js';
 import { runBackup } from '../../../src/cli/backup.js';
@@ -35,9 +36,18 @@ const FIXTURE_019 = join(repoRoot, 'tests', 'fixtures', 'db', 'iris-0.19.0.db');
 const DRIVERS = nodeSqliteAvailable() ? (['native', 'node'] as const) : (['native'] as const);
 const POSIX = process.platform !== 'win32';
 type NodeSqliteModule = ReturnType<NonNullable<OpenOptions['loadNode']>>;
+/** The scratch home's backups folder, named here: a test checks a path the code computes against it before writing there. */
+const HOME_BACKUPS = join(process.env.IRIS_HOME!, 'backups');
+/** A path on this machine's own network share (\\localhost\C$\...), on Windows; reachable when the admin share is on. */
+const uncOf = (path: string) => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
+const UNC_REACHABLE = !POSIX && existsSync(uncOf(tmpdir()));
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
+// A backup in the default place goes where backupsDir() says: checked before every test, so one pointed anywhere but the scratch home fails here, before anything is written.
+beforeEach(() => {
+  expect(backupsDir()).toBe(HOME_BACKUPS);
+});
 afterEach(async () => {
   for (const c of children.splice(0)) {
     if (c.exitCode === null && c.signalCode === null) {
@@ -47,7 +57,7 @@ afterEach(async () => {
   }
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   // The scratch home's folder, named here and not read from backupsDir(): a mutant of backupsDir() must not point this at the working tree.
-  rmSync(join(process.env.IRIS_HOME!, 'backups'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  rmSync(HOME_BACKUPS, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function tempDir(): string {
@@ -108,6 +118,14 @@ function damagedStore(path: string): string {
   const fd = openSync(path, 'r+');
   writeSync(fd, Buffer.alloc(4096, 0xff), 0, 4096, (root - 1) * 4096);
   closeSync(fd);
+  return path;
+}
+
+/** A whole SQLite file at `path`: what a finished copy is, to the lists and the newest-three count. */
+function wholeCopy(path: string): string {
+  const db = new Database(path);
+  db.exec('CREATE TABLE t (x TEXT)');
+  db.close();
   return path;
 }
 
@@ -292,7 +310,7 @@ describe('restoreDatabase refuses, and changes nothing', () => {
     expect(leftovers(dir)).toEqual([]);
   }, 60_000);
 
-  it("on a node:sqlite with no backup() (Node 22.13 to 22.15), before any work, with what to run instead", async () => {
+  it("on a node:sqlite with no backup() (Node 22.13 to 22.15 and 23.0 to 23.7), before any work, with what to run instead", async () => {
     if (!nodeSqliteAvailable()) return;
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['old-1']);
@@ -300,7 +318,7 @@ describe('restoreDatabase refuses, and changes nothing', () => {
     const before = sha256(live);
     const real = createRequire(import.meta.url)('node:sqlite') as NodeSqliteModule;
     const loadNode = () => ({ ...real, backup: undefined }) as NodeSqliteModule;
-    const sentence = /Node's built-in SQLite on Node [\d.]+ has no backup function \(it came in Node 22\.16 and 23\.8\), and a restore writes through it\. Run it on Node 22\.16 or later, or with the native driver \(unset IRIS_SQLITE_DRIVER, or install better-sqlite3\)\./;
+    const sentence = /Node's built-in SQLite on Node [\d.]+ has no backup function \(it came in Node 22\.16 and 23\.8\), and a restore writes through it\. Run it on Node 22\.16 or a later 22, Node 23\.8 or later, or with the native driver \(unset IRIS_SQLITE_DRIVER, or install better-sqlite3\)\./;
 
     const db = openDriver(backup, { fileMustExist: true, readOnly: true, driver: 'node', loadNode });
     try {
@@ -362,7 +380,7 @@ describe('restoreDatabase', () => {
     expect(steps).toBe(3);
     expect(traceIds(live)).toEqual(['old-1']);
     expect(check(live)).toBe('ok');
-    expect(listRestoreLeftovers(live)).toEqual([]);
+    expect(listLeftovers(live)).toEqual([]);
   }, 60_000);
 
   it('killed in the middle of the write, with pages in the log, the database reads back as it was; the next restore runs', async () => {
@@ -381,11 +399,45 @@ describe('restoreDatabase', () => {
     expect(traceIds(live)).toEqual(['old-1', 'old-2']);
     expect(check(live, 'quick_check')).toBe('ok');
     // The killed restore left its staged copy: the next restore, an hour on, deletes it; --purge deletes it at once.
-    expect(listRestoreLeftovers(live)).toHaveLength(1);
+    expect(listLeftovers(live).map((l) => l.kind)).toEqual(['staged']);
     await restoreDatabase(live, backup, { now: new Date(Date.now() + 2 * 3_600_000) });
     expect(traceIds(live)).toHaveLength(8000);
-    expect(listRestoreLeftovers(live)).toEqual([]);
+    expect(listLeftovers(live)).toEqual([]);
   }, 120_000);
+
+  it('killed just after its write commits, the database reads back as the backup, and its staged copy is listed as left', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1', 'old-2']);
+    const backup = await store(join(dir, 'backup.db'), []);
+    addRows(backup, range('new', 400));
+    const r = fixture('restore-then-die.ts', live, backup, 'committed');
+    await r.exit;
+    expect(r.out()).not.toContain('finished');
+    expect(traceIds(live)).toEqual(range('new', 400));
+    expect(check(live, 'quick_check')).toBe('ok');
+    expect(listLeftovers(live).map((l) => l.kind)).toEqual(['staged']);
+  }, 60_000);
+
+  it('two restores killed as they begin the copy of what they replace, then one that finishes: the copies kept are the newest three whole ones', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const backup = await store(join(dir, 'backup.db'), ['new-1']);
+    const t = (d: number) => new Date(Date.UTC(2026, 10, d, 12));
+    const good = [1, 2, 3].map((d) => wholeCopy(restoreCopyPath(live, '0.24.0', t(d))));
+    for (let i = 0; i < 2; i++) {
+      const r = fixture('restore-then-die.ts', live, backup, 'keep');
+      await r.exit;
+      expect(r.out()).not.toContain('finished');
+    }
+    // Each left its copy under a temporary name: listed as left, never as a copy to restore.
+    expect(listLeftovers(live).map((l) => l.kind).sort()).toEqual(['copy', 'copy', 'staged', 'staged']);
+    expect(listBackups(live).map((b) => b.path)).toEqual([good[2], good[1], good[0]]);
+    expect(traceIds(live)).toEqual(['old-1']);
+
+    const done = await restoreDatabase(live, backup);
+    expect(listBackups(live).map((b) => b.path)).toEqual([done.keptAt, good[2], good[1]]);
+    expect(existsSync(good[0])).toBe(false);
+  }, 90_000);
 
   it('a process that takes the write lock between the probe and the write is caught: nothing is replaced, and the sentence says so', async () => {
     const dir = tempDir();
@@ -549,15 +601,77 @@ describe('writeBackup', () => {
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['a']);
     const at = new Date('2026-12-23T10:00:00.000Z');
+    // Before anything is written there: the folder the code computes is the scratch home's.
+    expect(backupsDir()).toBe(HOME_BACKUPS);
     const first = await writeBackup(live, undefined, { now: at });
     const second = await writeBackup(live, undefined, { now: at });
-    expect(backupsDir()).toBe(join(process.env.IRIS_HOME!, 'backups'));
     expect(first.path).toBe(userBackupPath(live, at));
-    expect(first.path).toBe(join(backupsDir(), 'iris-backup-20261223T100000Z.db'));
+    // Not the default database: its name carries the tag of its path.
+    expect(first.path).toBe(join(HOME_BACKUPS, `iris-${databaseTag(live)}-backup-20261223T100000Z.db`));
     expect(second.path).toBe(userBackupPath(live, at, 1));
     expect(listUserBackups(live).map((b) => b.path).sort()).toEqual([first.path, second.path].sort());
     expect(readdirSync(process.cwd()).filter((n) => n.includes('-backup-'))).toEqual([]);
     expect(traceIds(first.path)).toEqual(['a']);
+  }, 60_000);
+
+  it('refuses a directory as the file to write', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const folder = join(dir, 'folder');
+    mkdirSync(folder);
+    await expect(writeBackup(live, folder, { force: true })).rejects.toThrow(`${folder} is a directory. Name a file to write the backup to.`);
+    expect(readdirSync(folder)).toEqual([]);
+    expect(leftovers(dir)).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(POSIX)('on Windows, refuses a name ending in a dot or a space, which Explorer cannot rename or delete', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    for (const target of [`${join(dir, 'copy.db')}.`, `${join(dir, 'copy.db')} `]) {
+      await expect(writeBackup(live, target)).rejects.toThrow(`${target} ends in a dot or a space, a name Windows Explorer cannot rename or delete. Name another file.`);
+    }
+    expect(readdirSync(dir).filter((n) => n.startsWith('copy'))).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(POSIX)('on Windows, a target another program holds open is left as it was, and the sentence says so', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const target = await store(join(dir, 'held.db'), ['theirs']);
+    const held = new Database(target);
+    held.prepare('SELECT COUNT(*) FROM traces').get();
+    try {
+      await expect(writeBackup(live, target, { force: true })).rejects.toThrow(
+        /^the backup could not be given the name .*held\.db \((EPERM|EACCES|EBUSY)\): another program may have a file of that name open\. Close it, or name another file\.$/,
+      );
+    } finally {
+      held.close();
+    }
+    expect(traceIds(target)).toEqual(['theirs']);
+    expect(leftovers(dir)).toEqual([]);
+  }, 60_000);
+
+  it('deletes what a stopped backup to the same place left an hour ago or more, with its journal, says so, and leaves a younger one', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const hoursAgo = new Date(Date.now() - 2 * 3_600_000);
+    const target = join(dir, 'mine.db');
+    const old = `${target}.partial-0a1b2c3d4e5f`;
+    const young = `${target}.partial-0a1b2c3d4e60`;
+    for (const p of [old, `${old}-journal`, young]) writeFileSync(p, 'x');
+    utimesSync(old, hoursAgo, hoursAgo);
+    const named = await writeBackup(live, target);
+    expect(named.cleaned).toEqual([old]);
+    expect([existsSync(old), existsSync(`${old}-journal`), existsSync(young)]).toEqual([false, false, true]);
+
+    const stopped = `${userBackupPath(live, hoursAgo)}.partial-0a1b2c3d4e5f`;
+    expect(dirname(stopped)).toBe(HOME_BACKUPS);
+    mkdirSync(HOME_BACKUPS, { recursive: true });
+    writeFileSync(stopped, 'x');
+    utimesSync(stopped, hoursAgo, hoursAgo);
+    const c = capture();
+    expect(await runBackup(['--db-path', live], c.io)).toBe(0);
+    expect(c.stdout()).toContain(`Deleted 1 file(s) a stopped backup left there: ${stopped}.`);
+    expect(existsSync(stopped)).toBe(false);
   }, 60_000);
 
   it.skipIf(!POSIX)('owner-only: the backups folder 700, a backup, the copy a restore keeps and the restored database 600', async () => {
@@ -575,6 +689,99 @@ describe('writeBackup', () => {
   }, 60_000);
 });
 
+describe('the database named by another path', () => {
+  it('a hard link to it is refused as the backup to restore and as the file to back up to, and nothing changes', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const link = join(dir, 'hard.db');
+    linkSync(live, link);
+    const before = sha256(live);
+    expect(isTheDatabase(link, live)).toBe(true);
+    expect(isTheDatabase(join(dir, 'other.db'), live)).toBe(false);
+    await expect(restoreDatabase(live, link)).rejects.toThrow(`${link} is the database itself. Name a backup to restore. Nothing was changed.`);
+    await expect(writeBackup(live, link, { force: true })).rejects.toThrow(`${link} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+    expect(sha256(live)).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(['hard.db', 'iris.db']);
+  }, 60_000);
+
+  it.skipIf(POSIX)('on Windows, named with `..` and in another case, it is refused', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    for (const other of [`${dir}\\sub\\..\\iris.db`, live.toUpperCase()]) {
+      await expect(restoreDatabase(live, other)).rejects.toThrow('is the database itself');
+      await expect(writeBackup(live, other, { force: true })).rejects.toThrow('is the database itself');
+    }
+    expect(sha256(live)).toBe(before);
+  }, 60_000);
+
+  it.skipIf(!UNC_REACHABLE)('on Windows, named through this machine\'s own network share (\\\\localhost\\C$), it is refused', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    const unc = uncOf(live);
+    expect(isTheDatabase(unc, live)).toBe(true);
+    await expect(restoreDatabase(live, unc)).rejects.toThrow(`${unc} is the database itself`);
+    await expect(writeBackup(live, unc, { force: true })).rejects.toThrow(`${unc} is the database itself`);
+    expect(sha256(live)).toBe(before);
+    expect(leftovers(dir)).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(!POSIX)('on Linux and macOS, a symbolic link to it, or through a link to its folder, is refused', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['old-1']);
+    const before = sha256(live);
+    const link = join(dir, 'link.db');
+    symlinkSync(live, link);
+    const folder = join(tempDir(), 'folder');
+    symlinkSync(dir, folder);
+    for (const other of [link, join(folder, 'iris.db')]) {
+      await expect(restoreDatabase(live, other)).rejects.toThrow('is the database itself');
+      await expect(writeBackup(live, other, { force: true })).rejects.toThrow('is the database itself');
+    }
+    expect(sha256(live)).toBe(before);
+  }, 60_000);
+});
+
+describe('two databases named iris.db, one Iris home', () => {
+  it('each lists, purges and is cleaned of only its own backups; the default database keeps the plain name', async () => {
+    const main = join(process.env.IRIS_HOME!, 'iris.db');
+    const project = join(tempDir(), 'project-a', 'iris.db');
+    mkdirSync(dirname(project));
+    try {
+      await store(main, ['main-1']);
+      await store(project, ['proj-1']);
+      const at = new Date('2026-12-23T10:00:00.000Z');
+      expect(dirname(userBackupPath(main, at))).toBe(HOME_BACKUPS);
+      const m = await writeBackup(main, undefined, { now: at });
+      const p = await writeBackup(project, undefined, { now: at });
+      expect(databaseTag(main)).toBeUndefined();
+      expect(databaseTag(project)).toMatch(/^[0-9a-f]{8}$/);
+      // Named by another path to the same file, the database has the same tag.
+      expect(databaseTag(join(dirname(project), '..', 'project-a', 'iris.db'))).toBe(databaseTag(project));
+      expect(m.path).toBe(join(HOME_BACKUPS, 'iris-backup-20261223T100000Z.db'));
+      expect(p.path).toBe(join(HOME_BACKUPS, `iris-${databaseTag(project)}-backup-20261223T100000Z.db`));
+      expect(listUserBackups(main).map((b) => b.path)).toEqual([m.path]);
+      expect(listUserBackups(project).map((b) => b.path)).toEqual([p.path]);
+      expect(listOtherBackups(main).map((b) => b.path)).toEqual([p.path]);
+      expect(listOtherBackups(project).map((b) => b.path)).toEqual([m.path]);
+
+      const c = capture();
+      expect(await runRestore(['--db-path', project, '--list'], c.io)).toBe(0);
+      const [own, others] = c.stdout().split('\nAlso in ');
+      expect(own).toContain(p.path);
+      expect(own).not.toContain(m.path);
+      expect(others).toContain(m.path);
+
+      expect(deleteUserBackups(project)).toEqual([p.path]);
+      expect(existsSync(m.path)).toBe(true);
+      expect(deleteUserBackups(main)).toEqual([m.path]);
+    } finally {
+      for (const suffix of ['', '-wal', '-shm']) rmSync(`${main}${suffix}`, { force: true });
+    }
+  }, 60_000);
+});
+
 describe('the copies Iris keeps, and the backups the person wrote', () => {
   it('keeps the newest three of each kind, so restores cannot push out the copy taken before an upgrade', () => {
     const dir = tempDir();
@@ -583,11 +790,85 @@ describe('the copies Iris keeps, and the backups the person wrote', () => {
     const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s));
     const upgrade = [0, 1, 2].map((s) => backupPath(live, '0.19.0', '0.20.0', t(s)));
     const restore = [3, 4, 5, 6].map((s) => restoreCopyPath(live, '0.25.0', t(s)));
-    for (const p of [...upgrade, ...restore]) writeFileSync(p, 'x');
+    for (const p of [...upgrade, ...restore]) wholeCopy(p);
     expect(pruneBackups(live)).toEqual([restore[0]]);
     expect(listBackups(live).map((b) => b.kind)).toEqual(['restore', 'restore', 'restore', 'upgrade', 'upgrade', 'upgrade']);
     expect(listBackups(live)[3]).toMatchObject({ kind: 'upgrade', from: '0.19.0', to: '0.20.0' });
     expect(listBackups(live)[0]).toMatchObject({ kind: 'restore', from: '0.25.0' });
+  });
+
+  it('the copy before a migration is written under a temporary name and renamed once whole, leaving nothing else beside the database', async () => {
+    const dir = tempDir();
+    const live = join(dir, 'iris.db');
+    const db = openDriver(live);
+    let target = '';
+    try {
+      db.exec("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('a')");
+      const result = await backupDatabaseWith(db, live, { from: '0.19.0', to: '0.20.0' }, async (sql) => {
+        target = vacuumTarget(sql);
+        db.exec(sql);
+      });
+      expect(result.taken).toBe(true);
+      expect(target).toBe(`${(result as { path: string }).path}${target.slice(target.indexOf('.partial-'))}`);
+      expect(target).toMatch(/\.bak\.partial-[0-9a-f]{12}$/);
+    } finally {
+      db.close();
+    }
+    expect(listBackups(live).map((b) => b.complete)).toEqual([true]);
+    expect(listLeftovers(live)).toEqual([]);
+    expect(leftovers(dir)).toEqual([]);
+  }, 60_000);
+
+  it('a copy that is not whole, as a release before 0.26.0 could leave under its final name, is never one of the three kept', () => {
+    const dir = tempDir();
+    const live = join(dir, 'iris.db');
+    writeFileSync(live, '');
+    const t = (d: number) => new Date(Date.UTC(2026, 10, d, 12));
+    const whole = [1, 2, 3].map((d) => wholeCopy(restoreCopyPath(live, '0.24.0', t(d))));
+    // Newer, and not whole: one empty, one SQLite was still writing (its rollback journal beside it).
+    const empty = restoreCopyPath(live, '0.24.0', t(4));
+    writeFileSync(empty, '');
+    const unfinished = wholeCopy(restoreCopyPath(live, '0.24.0', t(5)));
+    writeFileSync(`${unfinished}-journal`, 'x');
+    expect(pruneBackups(live)).toEqual([]);
+    expect(listBackups(live).map((b) => [b.path, b.complete])).toEqual([[unfinished, false], [empty, false], [whole[2], true], [whole[1], true], [whole[0], true]]);
+    expect(pruneBackups(live, { keep: 0 }).sort()).toEqual([...whole, empty, unfinished].sort());
+    expect(existsSync(`${unfinished}-journal`)).toBe(false);
+  });
+
+  it('a start deletes what a stopped restore or copy left beside the database an hour ago or more, with its journal, and leaves a younger one', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    const staged = `${live}.restoring-${stamp(old)}-0a1b2c3d`;
+    const keep = `${restoreCopyPath(live, '0.24.0', old)}.partial-0a1b2c3d4e5f`;
+    const upgrade = `${backupPath(live, '0.19.0', '0.20.0', old)}.partial-0a1b2c3d4e5f`;
+    const young = `${live}.restoring-${stamp(new Date())}-0a1b2c3e`;
+    for (const p of [staged, `${staged}-journal`, keep, upgrade, young]) writeFileSync(p, 'x');
+    // Oldest first, and by name within one time.
+    expect(listLeftovers(live).map((l) => [l.path, l.kind])).toEqual([
+      [upgrade, 'copy'],
+      [keep, 'copy'],
+      [staged, 'staged'],
+      [young, 'staged'],
+    ]);
+    const s = new SqliteAdapter(live);
+    await s.initialize();
+    await s.close();
+    for (const p of [staged, `${staged}-journal`, keep, upgrade]) expect(existsSync(p), p).toBe(false);
+    expect(existsSync(young)).toBe(true);
+  }, 60_000);
+
+  it('the retention sweep deletes what a stopped restore or copy left an hour ago or more', async () => {
+    const dir = tempDir();
+    const live = join(dir, 'iris.db');
+    const staged = `${live}.restoring-${stamp(new Date(Date.now() - 2 * 3_600_000))}-0a1b2c3d`;
+    writeFileSync(staged, 'x');
+    const lines: string[] = [];
+    const storage = { deleteTracesOlderThan: async () => 0, deleteEvalResultsOlderThan: async () => 0, keptPastRetention: async () => null, checkpoint: async () => undefined } as never;
+    await runRetentionSweep(storage, { ...defaultConfig, storage: { ...defaultConfig.storage, path: live } }, { info: (l) => lines.push(l), warn: (l) => lines.push(l) });
+    expect(existsSync(staged)).toBe(false);
+    expect(lines).toContain('Retention cleanup: deleted 1 file(s) a stopped restore or copy left beside the database');
   });
 
   it('the retention sweep deletes copies of both kinds past the window, and leaves the backups the person wrote', async () => {
@@ -597,6 +878,7 @@ describe('the copies Iris keeps, and the backups the person wrote', () => {
     const copies = [backupPath(live, '0.19.0', '0.20.0', old), restoreCopyPath(live, '0.24.0', old)];
     for (const p of copies) writeFileSync(p, 'x');
     const mine = userBackupPath(live, old);
+    expect(dirname(mine)).toBe(HOME_BACKUPS);
     mkdirSync(dirname(mine), { recursive: true });
     writeFileSync(mine, 'x');
 
@@ -675,19 +957,34 @@ describe('the commands, in process', () => {
     expect(c.stderr()).toContain(`1 traces and 0 evaluations in it are older than retention.days (${defaultConfig.retention.days}), and the next server start deletes them.`);
   }, 60_000);
 
-  it('restore --list lists the backups and both kinds of copy, newest first, each labelled', async () => {
+  it('restore --list lists the backups and both kinds of copy, newest first, each labelled; then what a stopped one left, and the backups of other databases', async () => {
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['a']);
     const t = (d: number) => new Date(Date.UTC(2026, 11, d, 12));
-    mkdirSync(backupsDir(), { recursive: true });
-    writeFileSync(userBackupPath(live, t(3)), 'x');
-    writeFileSync(backupPath(live, '0.24.0', '0.25.0', t(1)), 'x');
-    writeFileSync(restoreCopyPath(live, '0.25.0', t(2)), 'x');
+    const mine = userBackupPath(live, t(3));
+    const stopped = `${userBackupPath(live, t(5))}.partial-0a1b2c3d4e5f`;
+    const theirs = userBackupPath(join(dir, 'other', 'iris.db'), t(4));
+    // Paths the code computes, checked to be in the scratch home before anything is written there.
+    expect([mine, stopped, theirs].map((p) => dirname(p))).toEqual([HOME_BACKUPS, HOME_BACKUPS, HOME_BACKUPS]);
+    mkdirSync(HOME_BACKUPS, { recursive: true });
+    for (const p of [mine, stopped, theirs]) writeFileSync(p, 'x');
+    wholeCopy(backupPath(live, '0.24.0', '0.25.0', t(1)));
+    wholeCopy(restoreCopyPath(live, '0.25.0', t(2)));
+    const staged = `${live}.restoring-${stamp(t(6))}-0a1b2c3d`;
+    writeFileSync(staged, 'x');
     const c = capture();
     expect(await runRestore(['--db-path', live, '--list'], c.io)).toBe(0);
-    const labels = c.stdout().split('\n').filter((l) => /^\d{4}-/.test(l)).map((l) => l.replace(/^\S+\s+\S+ MB\s+/, ''));
-    expect(labels).toEqual(['your backup', 'taken before a restore (schema of Iris 0.25.0)', 'taken before an upgrade from Iris 0.24.0 to 0.25.0']);
-    expect(c.stdout()).toContain(userBackupPath(live, t(3)));
+    const [own, left, others] = c.stdout().split('\n\n');
+    const labels = (s: string) => s.split('\n').filter((l) => /^\d{4}-/.test(l)).map((l) => l.replace(/^\S+\s+\S+ MB\s+/, ''));
+    expect(labels(own)).toEqual(['your backup', 'taken before a restore (schema of Iris 0.25.0)', 'taken before an upgrade from Iris 0.24.0 to 0.25.0']);
+    expect(own).toContain(mine);
+    expect(left.split('\n')[0]).toBe('Left part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):');
+    expect(labels(left)).toEqual(["a stopped restore's copy of its backup (the next restore or start deletes it)", 'an unfinished backup (the next backup deletes it)']);
+    expect(left).toContain(staged);
+    expect(left).toContain(stopped);
+    expect(others.split('\n')[0]).toBe(`Also in ${HOME_BACKUPS}, the backups of another database, or of this one when it was at another path:`);
+    expect(labels(others)).toEqual(['not of this database']);
+    expect(others).toContain(theirs);
   }, 60_000);
 
   it('usage: restore needs one file, --list takes none, and --help exits 0', async () => {

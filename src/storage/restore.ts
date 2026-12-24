@@ -15,14 +15,19 @@
  *      bytes checked are the bytes written; a hand-copied file's free pages
  *      do not come along; the backup itself is only ever read.
  *   4. The database locked exclusively (OpenOptions.exclusive): refused at
- *      once when any other connection has it open, every server an MCP
- *      client started included. Under the lock, a copy of it, the writes
- *      still in its log included: `<db>.<release>-before-restore.<time>.bak`.
+ *      once while another connection holds a lock on it. Every Iris server
+ *      holds one from its start, idle or writing, and so does any program
+ *      reading or writing the file through SQLite (36 of 36 holders refused,
+ *      measured). A plain file handle, or a connection that has not read the
+ *      file yet, holds none and is not refused: it reads the restored file
+ *      when it does read. Under the lock, a copy of the database, the writes
+ *      still in its log included, written under a temporary name and renamed
+ *      once whole: `<db>.<release>-before-restore.<time>.bak`.
  *   5. The lock let go, and the staged copy written into the database with
  *      SQLite's online backup API (Driver.backupInto): one transaction
  *      through the database's own log, so it holds the old database or the
- *      new one and never a mix (killed at five points, measured), and the
- *      file keeps its identity. A rename would not: on Windows it fails
+ *      new one and never a mix (the tests kill it in the middle of the
+ *      write and just after it commits), and the file keeps its identity. A rename would not: on Windows it fails
  *      while a process has the file open, and on POSIX a process that opened
  *      it keeps writing to the old file through the log's name, which is how
  *      SQLite files get corrupted.
@@ -41,7 +46,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { DatabaseHeldError, openDriver, type BackupStep, type Driver, type OpenOptions } from './driver.js';
 import { inspectMigrations, type MigrationPlan } from './migrations/index.js';
-import { copyDatabase, deleteRestoreLeftovers, noRoom, pruneBackups, removeCopy, restoreCopyPath, stamp, usedBytes, type CopyOptions } from './backup.js';
+import { copyDatabase, copyDatabaseAs, deleteLeftovers, LEFTOVER_AGE_MS, noRoom, pruneBackups, removeCopy, restoreCopyPath, stamp, usedBytes, type CopyOptions } from './backup.js';
 import { assertIrisDatabase, describeDatabase, hasSqliteHeader, integrityProblem, isTheDatabase, type DatabaseSummary } from './database-file.js';
 import { BUSY_TIMEOUT_MS, NOT_THE_BASELINE_RUN } from './sqlite-adapter.js';
 import { ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from '../utils/write-atomic.js';
@@ -81,6 +86,10 @@ export interface RestoreOptions {
   writeStep?: BackupStep;
   /** Tests: runs the VACUUM INTO that stages the backup (CopyOptions.exec). */
   exec?: CopyOptions['exec'];
+  /** Tests: runs the VACUUM INTO that writes the copy of what is replaced (CopyOptions.exec). */
+  keepExec?: CopyOptions['exec'];
+  /** Tests: runs once the write has committed, before it is read back. */
+  afterWrite?: () => void | Promise<void>;
 }
 
 export interface RestoreReport {
@@ -101,8 +110,8 @@ export interface RestoreReport {
 /** The sentence for a database another connection has open. */
 export function heldSentence(dbPath: string): string {
   return (
-    `${dbPath} is open in another process: an Iris server (an MCP client's, or the dashboard's) or another ${COMMAND} command. ` +
-    'Close the MCP clients that run Iris and stop any other Iris process, then run restore again. Nothing was changed.'
+    `${dbPath} is open in another process: an Iris server (an MCP client's, or the dashboard's), another ${COMMAND} command, or another program reading it through SQLite. ` +
+    'Close the MCP clients that run Iris and stop any other Iris process or program using the file, then run restore again. Nothing was changed.'
   );
 }
 
@@ -295,7 +304,8 @@ export async function restoreDatabase(dbPath: string, source: string, options: R
           if (!existsSync(keptAt) || n >= 100) break;
         }
         try {
-          await copyDatabase(lock, keptAt!, { freeBytes: () => undefined });
+          // Under a temporary name until it is whole: a restore killed here leaves no copy the lists or the newest three count.
+          await copyDatabaseAs(lock, keptAt!, { freeBytes: () => undefined, ...(options.keepExec ? { exec: options.keepExec } : {}) });
         } catch (err) {
           keptAt = undefined;
           refuse(`${dbPath} could not be copied before it was replaced (${message(err)}). Nothing was changed.`);
@@ -325,6 +335,7 @@ export async function restoreDatabase(dbPath: string, source: string, options: R
     throw new RestoreRefusedError(`Nothing was replaced: ${message(err)}. SQLite rolls an unfinished write back. If an Iris process started meanwhile, close it and run restore again.${copy}`);
   }
   from.close();
+  await options.afterWrite?.();
 
   /* 6. Read back, on disk, and anyone who opened it meanwhile. */
   const undo = keptAt ? ` The database it replaced is at ${keptAt}; run ${COMMAND} restore on it to put it back.` : '';
@@ -353,9 +364,9 @@ export async function restoreDatabase(dbPath: string, source: string, options: R
     if (err instanceof DatabaseHeldError) openedMeanwhile = true;
   }
 
-  /* 7. Tidy: this restore's staged copy, and any a killed restore left more than an hour ago (one running now is younger). */
+  /* 7. Tidy: this restore's staged copy, and what a stopped restore or copy left more than an hour ago (one running now is younger). */
   removeQuietly(staged);
-  deleteRestoreLeftovers(dbPath, { olderThan: new Date(at.getTime() - 3_600_000) });
+  deleteLeftovers(dbPath, { olderThan: new Date(at.getTime() - LEFTOVER_AGE_MS) });
   ensureOwnerOnly(dbPath, `${dbPath}-wal`, `${dbPath}-shm`);
   pruneBackups(dbPath);
   return { dbPath, source, restored, ...(replaced ? { replaced } : {}), ...(keptAt ? { keptAt } : {}), ...(pastRetention ? { pastRetention } : {}), openedMeanwhile };

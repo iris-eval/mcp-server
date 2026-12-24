@@ -449,7 +449,7 @@ type NodeDatabase = {
 };
 type NodeSqliteModule = {
   DatabaseSync: new (path: string, options?: Record<string, unknown>) => NodeDatabase;
-  /** Node 22.16 and 23.8 on; absent on the Node 22.13 to 22.15 that node:sqlite first ran on. */
+  /** Node 22.16 and 23.8 on; absent on Node 22.13 to 22.15 and 23.0 to 23.7 (Node's docs: added in v22.16.0 and v23.8.0). */
   backup?: (source: NodeDatabase, path: string, options?: { rate?: number; progress?: (p: { totalPages: number; remainingPages: number }) => void }) => Promise<number>;
 };
 
@@ -470,12 +470,13 @@ function nodeDriver(mod: NodeSqliteModule, path: string, options: OpenOptions, r
     // DatabaseSync has no "must exist" switch and open() creates the file; refuse here, as the native driver does.
     throw new Error(`SQLite database file does not exist: ${path}`);
   }
-  // node:sqlite's backup() came in Node 22.16 and 23.8; NODE_SQLITE_MIN is 22.13, so a supported Node can be without it.
+  // node:sqlite's backup() came in Node 22.16 and 23.8; NODE_SQLITE_MIN is 22.13, so a supported Node (22.13 to 22.15, 23.0 to 23.7)
+  // can be without it. This reads the function's presence, not the version.
   const cannotBackup =
     typeof mod.backup === 'function'
       ? undefined
       : `Node's built-in SQLite on Node ${process.versions.node} has no backup function (it came in Node 22.16 and 23.8), and a restore writes through it. ` +
-        `Run it on Node 22.16 or later, or with the native driver (unset ${DRIVER_VAR}, or install better-sqlite3).`;
+        `Run it on Node 22.16 or a later 22, Node 23.8 or later, or with the native driver (unset ${DRIVER_VAR}, or install better-sqlite3).`;
   // No extension loading — a plugin-shaped .so is not something a trace store should ever load.
   const db = new mod.DatabaseSync(path, { allowExtension: false, ...(options.readOnly ? { readOnly: true } : {}) });
   // First, before the schema check below prepares anything (OpenOptions.exclusive says why).

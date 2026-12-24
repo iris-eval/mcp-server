@@ -34,9 +34,21 @@
  * A backup (`iris-eval backup`) is the person's own copy: by default in
  * `backups/` under the Iris home (owner-only, like the home), never beside
  * the database, and never in the directory the command ran from, where one
- * `git add .` would publish every trace. The retention sweep leaves those
- * alone; `--purge`, whose promise is that no stored text is left in the
- * Iris home, deletes them and names each.
+ * `git add .` would publish every trace. Its name carries the database's
+ * stem and, for any database but the default `<IRIS_HOME>/iris.db`, a tag
+ * from the database's real path (databaseTag), so the backups of two
+ * databases with one file name stay apart: `--list`, `--purge` and the
+ * cleanups each reach only their own database's. The retention sweep leaves
+ * backups alone; `--purge` deletes the database's backups in `backups/`
+ * and names each; a backup written to a file the person named is theirs.
+ *
+ * Every copy is written under a temporary name, `<name>.partial-<hex>`, and
+ * renamed once it is whole, so a copy stopped part-way is never listed,
+ * never restored, and never one of the newest three kept. What a stopped
+ * copy or restore leaves beside the database (listLeftovers) is deleted
+ * once it is an hour old, by the next start, restore or retention sweep,
+ * and at once by `--purge`; what a stopped backup leaves, by the next
+ * backup to the same place, and by `--purge` in `backups/`.
  *
  * Every copy is written by copyDatabase: `VACUUM INTO` an owner-only file
  * created empty first. Measured against the online backup API, which copies
@@ -48,12 +60,12 @@
  * write and finished only once the writer stopped.
  */
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { openDriver, type Driver, type OpenOptions } from './driver.js';
 import { OWNER_ONLY_FILE_MODE } from '../utils/write-atomic.js';
 import { irisHome } from '../utils/iris-home.js';
-import { assertIrisDatabase, describeDatabase, hasSqliteHeader, integrityProblem, isTheDatabase, type DatabaseSummary } from './database-file.js';
+import { assertIrisDatabase, describeDatabase, hasSqliteHeader, integrityProblem, isTheDatabase, realPathOf, type DatabaseSummary } from './database-file.js';
 import { IRIS_HOME_DIR_MODE } from '../config/index.js';
 
 /** How many copies of each kind are kept per database. */
@@ -63,7 +75,7 @@ export const BACKUPS_KEPT = 3;
 const FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
 
 /** A copy Iris took itself, beside the database. */
-export type BackupFile =
+export type BackupFile = (
   | {
       kind: 'upgrade';
       path: string;
@@ -80,7 +92,11 @@ export type BackupFile =
       /** The release that last migrated the file the restore replaced (`unknown` when none was recorded). */
       from: string;
       takenAt: Date;
-    };
+    }
+) & {
+  /** SQLite's header, and no rollback journal beside it: false for a copy a release before 0.26.0 was still writing under its final name when it stopped. */
+  complete: boolean;
+};
 
 export type BackupResult = { taken: true; path: string; bytes: number } | { taken: false; reason: string };
 
@@ -110,53 +126,66 @@ export function restoreCopyPath(dbPath: string, from: string, at: Date, n = 0): 
 const NAME = /^(.+?)-to-(.+)\.(\d{8}T\d{6}Z)(?:-\d+)?\.bak$/;
 const RESTORE_NAME = /^(.+?)-before-restore\.(\d{8}T\d{6}Z)(?:-\d+)?\.bak$/;
 
-/** The copies taken of `dbPath`, before an upgrade and before a restore, newest first. */
-export function listBackups(dbPath: string): BackupFile[] {
-  const dir = dirname(dbPath);
-  const prefix = `${basename(dbPath)}.`;
+/** Windows and macOS name files without regard to case by default. */
+const FOLDS_CASE = process.platform === 'win32' || process.platform === 'darwin';
+const fold = (name: string) => (FOLDS_CASE ? name.toLowerCase() : name);
+
+/** The names in `dir` that begin `prefix`, each with the rest of its name; none when `dir` cannot be read. */
+function namesBeginning(dir: string, prefix: string): Array<{ name: string; rest: string }> {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
     return [];
   }
+  return names.filter((name) => fold(name).startsWith(fold(prefix))).map((name) => ({ name, rest: name.slice(prefix.length) }));
+}
+
+/** Whether a copy is whole: SQLite's header, and no rollback journal beside it (SQLite was still writing it when it stopped). */
+function isWhole(path: string): boolean {
+  try {
+    return hasSqliteHeader(path) && !existsSync(`${path}-journal`);
+  } catch {
+    return false;
+  }
+}
+
+/** The copies taken of `dbPath`, before an upgrade and before a restore, newest first. */
+export function listBackups(dbPath: string): BackupFile[] {
+  const dir = dirname(dbPath);
   const out: BackupFile[] = [];
-  for (const name of names) {
-    if (!name.startsWith(prefix)) continue;
-    const rest = name.slice(prefix.length);
+  for (const { name, rest } of namesBeginning(dir, `${basename(dbPath)}.`)) {
+    const path = join(dir, name);
     const r = RESTORE_NAME.exec(rest);
     if (r) {
       const takenAt = fromStamp(r[2]);
-      if (!Number.isNaN(takenAt.getTime())) out.push({ kind: 'restore', path: join(dir, name), from: r[1], takenAt });
+      if (!Number.isNaN(takenAt.getTime())) out.push({ kind: 'restore', path, from: r[1], takenAt, complete: isWhole(path) });
       continue;
     }
     const m = NAME.exec(rest);
     if (!m) continue;
     const takenAt = fromStamp(m[3]);
     if (Number.isNaN(takenAt.getTime())) continue;
-    out.push({ kind: 'upgrade', path: join(dir, name), from: m[1], to: m[2], takenAt });
+    out.push({ kind: 'upgrade', path, from: m[1], to: m[2], takenAt, complete: isWhole(path) });
   }
   return out.sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.path.localeCompare(a.path));
 }
 
 /**
- * Delete copies of `dbPath`: all but the newest `keep` of each kind, and,
- * when `olderThan` is given, every one taken before it. Returns the paths
- * removed.
+ * Delete copies of `dbPath`: all but the newest `keep` whole copies of each
+ * kind, and, when `olderThan` is given, every one taken before it. A copy
+ * that is not whole is never one of the copies kept, so copies stopped
+ * part-way cannot push out good ones. Returns the paths removed.
  */
 export function pruneBackups(dbPath: string, options: { keep?: number; olderThan?: Date } = {}): string[] {
   const keep = options.keep ?? BACKUPS_KEPT;
   const removed: string[] = [];
   const seen = { upgrade: 0, restore: 0 };
   for (const b of listBackups(dbPath)) {
-    const i = seen[b.kind]++;
-    if (i < keep && !(options.olderThan && b.takenAt < options.olderThan)) continue;
-    try {
-      unlinkSync(b.path);
-      removed.push(b.path);
-    } catch {
-      // Held open by another process or already gone: the next prune tries again.
-    }
+    const beyond = b.complete ? seen[b.kind]++ >= keep : keep === 0;
+    if (!beyond && !(options.olderThan && b.takenAt < options.olderThan)) continue;
+    // Held open by another process: the next prune tries again.
+    if (removeCopy(b.path)) removed.push(b.path);
   }
   return removed;
 }
@@ -174,84 +203,130 @@ function stemOf(dbPath: string): string {
   return name.toLowerCase().endsWith('.db') ? name.slice(0, -3) : name;
 }
 
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * The tag a backup's name carries for a database other than the default
+ * one, `<IRIS_HOME>/iris.db`: the first 8 hex digits of the SHA-256 of its
+ * real path. Two databases named iris.db in two folders get two tags, so
+ * `--list` and `--purge` on one never reach the other's backups. A key
+ * stored inside the database would follow the file when it moves, but a
+ * copy of the file made by hand would carry it too, and `--purge` on the
+ * copy would then delete the original's backups; the path cannot be shared
+ * that way. The default database has no tag, so its backups keep the plain
+ * name (iris-backup-<time>.db), and an Iris home moved whole to another
+ * folder or machine keeps them its own.
+ */
+export function databaseTag(dbPath: string): string | undefined {
+  const real = realPathOf(dbPath);
+  if (real === realPathOf(join(irisHome(), 'iris.db'))) return undefined;
+  return createHash('sha256').update(real).digest('hex').slice(0, 8);
+}
+
+/** What a backup of `dbPath` is named for: `iris` for the default database, `<stem>-<tag>` for any other. */
+function backupStem(dbPath: string): string {
+  const tag = databaseTag(dbPath);
+  return tag === undefined ? stemOf(dbPath) : `${stemOf(dbPath)}-${tag}`;
+}
 
 /** The default name of a backup of `dbPath` taken at `at`, in backupsDir(). */
 export function userBackupPath(dbPath: string, at: Date, n = 0): string {
-  return join(backupsDir(), `${stemOf(dbPath)}-backup-${stamp(at)}${n > 0 ? `-${n}` : ''}.db`);
+  return join(backupsDir(), `${backupStem(dbPath)}-backup-${stamp(at)}${n > 0 ? `-${n}` : ''}.db`);
 }
 
-/** The backups of `dbPath` in backupsDir() under their default names, newest first; `partial` adds the files a backup that never finished left there. */
-export function listUserBackups(dbPath: string, options: { partial?: boolean } = {}): Array<{ path: string; takenAt: Date }> {
+/** A file in backupsDir() named the way `iris-eval backup` names one. */
+export interface UserBackup {
+  path: string;
+  takenAt: Date;
+  /** What a backup that never finished left there (`<name>.partial-<hex>`). */
+  partial: boolean;
+}
+
+const USER_BACKUP_NAME = /^(.+)-backup-(\d{8}T\d{6}Z)(?:-\d+)?\.db(\.partial-[0-9a-f]+)?$/;
+
+/** Every file in backupsDir() named the way `iris-eval backup` names one, with the stem it was named for, newest first. */
+function backupsInDir(): Array<UserBackup & { stem: string }> {
   const dir = backupsDir();
-  const pattern = new RegExp(`^${escapeRegExp(stemOf(dbPath))}-backup-(\\d{8}T\\d{6}Z)(?:-\\d+)?\\.db${options.partial ? '(?:\\.partial-[0-9a-f]+)?' : ''}$`);
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: Array<{ path: string; takenAt: Date }> = [];
-  for (const name of names) {
-    const m = pattern.exec(name);
+  const out: Array<UserBackup & { stem: string }> = [];
+  for (const { name } of namesBeginning(dir, '')) {
+    const m = USER_BACKUP_NAME.exec(name);
     if (!m) continue;
-    const takenAt = fromStamp(m[1]);
-    if (!Number.isNaN(takenAt.getTime())) out.push({ path: join(dir, name), takenAt });
+    const takenAt = fromStamp(m[2]);
+    if (!Number.isNaN(takenAt.getTime())) out.push({ path: join(dir, name), takenAt, partial: m[3] !== undefined, stem: fold(m[1]) });
   }
   return out.sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.path.localeCompare(a.path));
 }
 
-/**
- * The copies a restore stages beside the database (`<db>.restoring-<time>-<hex>`)
- * that a killed restore left behind, oldest first; `olderThan` keeps the ones
- * a restore running now may still be using.
- */
-export function listRestoreLeftovers(dbPath: string, options: { olderThan?: Date } = {}): string[] {
-  const dir = dirname(dbPath);
-  const pattern = new RegExp(`^${escapeRegExp(basename(dbPath))}\\.restoring-(\\d{8}T\\d{6}Z)-[0-9a-f]+$`);
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: Array<{ path: string; at: Date }> = [];
-  for (const name of names) {
-    const m = pattern.exec(name);
-    if (!m) continue;
-    const at = fromStamp(m[1]);
-    if (!Number.isNaN(at.getTime()) && !(options.olderThan && at >= options.olderThan)) out.push({ path: join(dir, name), at });
-  }
-  return out.sort((a, b) => a.at.getTime() - b.at.getTime()).map((l) => l.path);
+/** The backups of `dbPath` in backupsDir() under their default names, newest first; `partial` adds the files a backup that never finished left there. */
+export function listUserBackups(dbPath: string, options: { partial?: boolean } = {}): UserBackup[] {
+  const stem = fold(backupStem(dbPath));
+  return backupsInDir().filter((b) => b.stem === stem && (options.partial === true || !b.partial));
 }
 
-/** Delete the files listRestoreLeftovers names. Returns the paths removed. */
-export function deleteRestoreLeftovers(dbPath: string, options: { olderThan?: Date } = {}): string[] {
-  const removed: string[] = [];
-  for (const path of listRestoreLeftovers(dbPath, options)) {
-    try {
-      unlinkSync(path);
-      removed.push(path);
-    } catch {
-      // Open in a restore still running: it removes the file itself.
-    }
+/** The finished backups in backupsDir() that are not of `dbPath`: another database's, or this one's from when it was at another path. */
+export function listOtherBackups(dbPath: string): UserBackup[] {
+  const stem = fold(backupStem(dbPath));
+  return backupsInDir().filter((b) => b.stem !== stem && !b.partial);
+}
+
+/** What a stopped restore or copy left beside a database. */
+export interface Leftover {
+  path: string;
+  at: Date;
+  /** `staged`: a restore's copy of the backup it was restoring (`<db>.restoring-<time>-<hex>`); `copy`: a copy before an upgrade or a restore that never finished (`<copy>.bak.partial-<hex>`). */
+  kind: 'staged' | 'copy';
+}
+
+/** How long what a stopped restore, copy or backup left is kept for the process that may still be writing it: each takes seconds to minutes (measured: about 0.6 s a backup on 87 MB). */
+export const LEFTOVER_AGE_MS = 3_600_000;
+
+const STAGED_NAME = /^restoring-(\d{8}T\d{6}Z)-[0-9a-f]+$/;
+const PARTIAL_COPY_NAME = /^.+?\.(\d{8}T\d{6}Z)(?:-\d+)?\.bak\.partial-[0-9a-f]+$/;
+
+/** What a stopped restore or copy left beside `dbPath`, oldest first; `olderThan` keeps the ones a process running now may still be writing. */
+export function listLeftovers(dbPath: string, options: { olderThan?: Date } = {}): Leftover[] {
+  const dir = dirname(dbPath);
+  const out: Leftover[] = [];
+  for (const { name, rest } of namesBeginning(dir, `${basename(dbPath)}.`)) {
+    const staged = STAGED_NAME.exec(rest);
+    const m = staged ?? PARTIAL_COPY_NAME.exec(rest);
+    if (!m) continue;
+    const at = fromStamp(m[1]);
+    if (Number.isNaN(at.getTime()) || (options.olderThan && at >= options.olderThan)) continue;
+    out.push({ path: join(dir, name), at, kind: staged ? 'staged' : 'copy' });
   }
-  return removed;
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime() || a.path.localeCompare(b.path));
+}
+
+/** Delete what listLeftovers names, with what SQLite left beside each. Returns the paths removed. */
+export function deleteLeftovers(dbPath: string, options: { olderThan?: Date } = {}): string[] {
+  // One still open in a restore that is running is left: it removes the file itself.
+  return listLeftovers(dbPath, options)
+    .filter((l) => removeCopy(l.path))
+    .map((l) => l.path);
 }
 
 /** `--purge`: delete every backup of `dbPath` in backupsDir(), and what an unfinished one left. Returns the paths removed. */
 export function deleteUserBackups(dbPath: string): string[] {
-  const removed: string[] = [];
-  for (const b of listUserBackups(dbPath, { partial: true })) {
-    try {
-      unlinkSync(b.path);
-      removed.push(b.path);
-    } catch {
-      // Held open by another process: the next purge tries again.
-    }
-  }
-  return removed;
+  // Held open by another process: the next purge tries again.
+  return listUserBackups(dbPath, { partial: true })
+    .filter((b) => removeCopy(b.path))
+    .map((b) => b.path);
 }
+
+/** What a stopped backup to `path` left beside it (`<path>.partial-<hex>`). */
+function partialsOf(path: string): string[] {
+  const dir = dirname(path);
+  return namesBeginning(dir, `${basename(path)}.partial-`)
+    .filter(({ rest }) => /^[0-9a-f]+$/.test(rest))
+    .map(({ name }) => join(dir, name));
+}
+
+const modifiedBefore = (path: string, ms: number): boolean => {
+  try {
+    return statSync(path).mtimeMs < ms;
+  } catch {
+    return false;
+  }
+};
 
 /* ---- Writing a copy ---- */
 
@@ -325,17 +400,50 @@ export async function copyDatabase(db: Driver, dest: string, options: CopyOption
   return needed;
 }
 
-/** Delete a copy and anything SQLite made beside it (a copy in WAL mode, opened to be checked, gets a -wal and a -shm). */
-export function removeCopy(path: string): void {
-  for (const p of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+/**
+ * Delete a copy and anything SQLite made beside it: a -journal beside a copy
+ * stopped part-way, and a -wal and -shm beside one in WAL mode that was
+ * opened. Returns whether the copy itself was there and is gone; one another
+ * process holds open (Windows refuses the delete) keeps its sidecars.
+ */
+export function removeCopy(path: string): boolean {
+  let removed = true;
+  try {
+    unlinkSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    removed = false;
+  }
+  for (const p of [`${path}-wal`, `${path}-shm`, `${path}-journal`]) {
     try {
       unlinkSync(p);
     } catch {
-      // Nothing was written, or it is already gone.
+      // Not there.
     }
   }
+  return removed;
 }
 const removeQuietly = removeCopy;
+
+/** The temporary name a copy is written under before it is renamed to `path`. */
+const partialName = (path: string) => `${path}.partial-${randomBytes(6).toString('hex')}`;
+
+/**
+ * copyDatabase into a temporary name beside `dest`, renamed to `dest` once
+ * it is written: a copy stopped part-way is never under the name the lists
+ * and the newest-three count read (listBackups).
+ */
+export async function copyDatabaseAs(db: Driver, dest: string, options: CopyOptions = {}): Promise<number> {
+  const partial = partialName(dest);
+  const needed = await copyDatabase(db, partial, options);
+  try {
+    renameRetrying(partial, dest);
+  } catch (err) {
+    removeCopy(partial);
+    throw new Error(`${partial} could not be renamed to ${dest} (${errorText(err)})`);
+  }
+  return needed;
+}
 
 /** The first free name `name(n)` gives, created empty: a second copy in the same second gets `-1`. */
 function claimName(name: (n: number) => string): string {
@@ -364,9 +472,10 @@ export function backupDatabase(db: Driver, dbPath: string, options: BackupOption
   const planned = planMigrationCopy(db, dbPath, options);
   if (!('path' in planned)) return planned;
   try {
-    db.exec(vacuumInto(planned.path));
+    db.exec(vacuumInto(planned.partial));
+    renameRetrying(planned.partial, planned.path);
   } catch (err) {
-    return copyFailed(planned.path, err);
+    return copyFailed(planned.partial, err);
   }
   pruneBackups(dbPath);
   return { taken: true, path: planned.path, bytes: planned.needed };
@@ -383,30 +492,29 @@ export async function backupDatabaseWith(db: Driver, dbPath: string, options: Ba
   const planned = planMigrationCopy(db, dbPath, options);
   if (!('path' in planned)) return planned;
   try {
-    await exec(vacuumInto(planned.path));
+    await exec(vacuumInto(planned.partial));
+    renameRetrying(planned.partial, planned.path);
   } catch (err) {
-    return copyFailed(planned.path, err);
+    return copyFailed(planned.partial, err);
   }
   pruneBackups(dbPath);
   return { taken: true, path: planned.path, bytes: planned.needed };
 }
 
-/** The copy's path, created empty and owner-only, and the bytes it will take; or why there will be none. */
-function planMigrationCopy(db: Driver, dbPath: string, options: BackupOptions): { path: string; needed: number } | { taken: false; reason: string } {
+/** The copy's name, the temporary name it is written under (created empty and owner-only), and the bytes it will take; or why there will be none. */
+function planMigrationCopy(db: Driver, dbPath: string, options: BackupOptions): { path: string; partial: string; needed: number } | { taken: false; reason: string } {
   const needed = usedBytes(db);
   const full = noRoom(dirname(dbPath), needed, 0, options.freeBytes);
   if (full !== undefined) return { taken: false, reason: full.replace('this needs', 'the copy needs') };
   const at = options.now ?? new Date();
-  for (let n = 0; ; n++) {
-    const path = backupPath(dbPath, options.from ?? 'unknown', options.to, at, n);
-    try {
-      createEmpty(path);
-      return { path, needed };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST' && n < 100) continue;
-      return { taken: false, reason: `${path} could not be created (${errorText(err)})` };
-    }
+  const path = claimName((n) => backupPath(dbPath, options.from ?? 'unknown', options.to, at, n));
+  const partial = partialName(path);
+  try {
+    createEmpty(partial);
+  } catch (err) {
+    return { taken: false, reason: `${partial} could not be created (${errorText(err)})` };
   }
+  return { path, partial, needed };
 }
 
 function copyFailed(path: string, err: unknown): BackupResult {
@@ -439,6 +547,8 @@ export interface WrittenBackup {
   path: string;
   bytes: number;
   summary: DatabaseSummary;
+  /** What a stopped backup to the same place left, an hour old or more, deleted before this one was written. */
+  cleaned: string[];
 }
 
 const TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -456,20 +566,32 @@ function renameRetrying(from: string, to: string): void {
   }
 }
 
+const isDirectory = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Write a backup of the database at `dbPath` to `target` (a path, or
  * undefined for a new name in backupsDir()). The file is written as
  * `<target>.partial-<hex>`, checked with SQLite's integrity_check, synced,
  * then renamed into place, so a backup that fails or is killed never leaves
- * a file under the target's name. Applies no migration: a backup is of the
- * file as it is. Safe while servers use the database: VACUUM INTO is one
- * read transaction, and writers carry on.
+ * a file under the target's name; what a killed one left is deleted by the
+ * next backup to the same place once it is an hour old. Applies no
+ * migration: a backup is of the file as it is. Safe while servers use the
+ * database: VACUUM INTO is one read transaction, and writers carry on.
  */
 export async function writeBackup(dbPath: string, target: string | undefined, options: WriteBackupOptions = {}): Promise<WrittenBackup> {
   if (!existsSync(dbPath)) throw new BackupRefusedError(`there is no database at ${dbPath}, so there is nothing to back up.`);
   if (!hasSqliteHeader(dbPath)) throw new BackupRefusedError(`${dbPath} is not a SQLite database, so there is nothing to back up.`);
-  if (target !== undefined && isTheDatabase(target, dbPath)) {
-    throw new BackupRefusedError(`${target} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+  if (target !== undefined) {
+    // Windows keeps a trailing dot or space only in the call that creates the file: Explorer could then neither rename nor delete it (measured).
+    if (process.platform === 'win32' && /[. ]$/.test(target)) throw new BackupRefusedError(`${target} ends in a dot or a space, a name Windows Explorer cannot rename or delete. Name another file.`);
+    if (isTheDatabase(target, dbPath)) throw new BackupRefusedError(`${target} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
+    if (isDirectory(target)) throw new BackupRefusedError(`${target} is a directory. Name a file to write the backup to.`);
   }
   if (target === undefined) {
     // Owner-only, like the Iris home (IRIS_HOME_DIR_MODE): what goes in it is every trace, verbatim. A folder that exists keeps the mode its owner gave it.
@@ -479,12 +601,18 @@ export async function writeBackup(dbPath: string, target: string | undefined, op
       throw new BackupRefusedError(`${backupsDir()} could not be created (${errorText(err)}). Name a file to write the backup to instead.`);
     }
   }
-  const path = target ?? claimName((n) => userBackupPath(dbPath, options.now ?? new Date(), n));
+  const now = options.now ?? new Date();
+  const path = target ?? claimName((n) => userBackupPath(dbPath, now, n));
   if (!options.force && existsSync(path)) throw new BackupRefusedError(`${path} already exists. Name another file, or pass --force to replace it.`);
   if (!existsSync(dirname(path))) throw new BackupRefusedError(`the directory ${dirname(path)} does not exist.`);
 
+  // What a stopped backup to the same place left, by its last write: one a backup is writing now is younger than this.
+  const stale = now.getTime() - LEFTOVER_AGE_MS;
+  const unfinished = target === undefined ? listUserBackups(dbPath, { partial: true }).filter((b) => b.partial).map((b) => b.path) : partialsOf(path);
+  const cleaned = unfinished.filter((p) => modifiedBefore(p, stale) && removeCopy(p));
+
   const db = openDriver(dbPath, { fileMustExist: true, timeout: 5000, ...options.open });
-  const partial = `${path}.partial-${randomBytes(6).toString('hex')}`;
+  const partial = partialName(path);
   let summary!: DatabaseSummary;
   try {
     assertIrisDatabase(db, dbPath);
@@ -512,11 +640,16 @@ export async function writeBackup(dbPath: string, target: string | undefined, op
       closeSync(fd);
     }
     if (!options.force && existsSync(path)) throw new BackupRefusedError(`${path} appeared while the backup was written. Name another file, or pass --force to replace it.`);
-    renameRetrying(partial, path);
+    try {
+      renameRetrying(partial, path);
+    } catch (err) {
+      // Measured on Windows: a file another program holds open cannot be replaced.
+      throw new BackupRefusedError(`the backup could not be given the name ${path} (${errorText(err)}): another program may have a file of that name open. Close it, or name another file.`);
+    }
   } catch (err) {
     removeQuietly(partial);
     throw err;
   }
   // The size of the file written, not the estimate the room check used.
-  return { path, bytes: statSync(path).size, summary };
+  return { path, bytes: statSync(path).size, summary, cleaned };
 }

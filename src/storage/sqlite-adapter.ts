@@ -66,7 +66,7 @@ import type { TenantId } from '../types/tenant.js';
 import { TenantContextRequiredError } from '../types/tenant.js';
 import { randomBytes } from 'node:crypto';
 import { runMigrations, migrationState, inspectMigrations, assertCompatible, DOWNGRADING_URL, type MigrationState, type MigrationPlan } from './migrations/index.js';
-import { backupDatabase, backupDatabaseWith, type BackupResult } from './backup.js';
+import { backupDatabase, backupDatabaseWith, deleteLeftovers, LEFTOVER_AGE_MS, type BackupResult } from './backup.js';
 import { PKG_VERSION } from '../config/defaults.js';
 import { Checkpointer, AUTOCHECKPOINT_PAGES, TAIL_CHECKPOINT_PAGES, STEP_TRUNCATE_PAGES } from './checkpointer.js';
 import { readPathsMissing, DROP_REPLACED, READ_PATH_INDEX_NAMES } from './read-paths.js';
@@ -830,6 +830,8 @@ export class SqliteAdapter implements IStorageAdapter {
      */
     if (this.dbPath !== ':memory:') {
       ensureOwnerOnly(this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`);
+      // What a stopped restore or copy left beside the file an hour ago or more (backup.ts, listLeftovers): a copy of every trace it held, which nothing else lists.
+      deleteLeftovers(this.dbPath, { olderThan: new Date(Date.now() - LEFTOVER_AGE_MS) });
     }
     /*
      * A file that already holds data and has migrations pending is copied

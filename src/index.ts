@@ -31,7 +31,7 @@ import { createLiveKeyRing } from './security/live-key-ring.js';
 import { registerPlugins } from './eval/plugins.js';
 import { irisHome } from './utils/iris-home.js';
 import { requestSizeLimitBytes } from './utils/size-limit.js';
-import { deleteRestoreLeftovers, deleteUserBackups, listBackups, pruneBackups } from './storage/backup.js';
+import { backupsDir, deleteLeftovers, deleteUserBackups, listBackups, listOtherBackups, pruneBackups } from './storage/backup.js';
 import { announceUpgrade, fatalLine } from './cli/upgrade-notice.js';
 import {
   seedDemoData,
@@ -222,9 +222,9 @@ Options:
                            database, compact the file and truncate the write-ahead log so the
                            deleted text does not linger on disk, then exit. Deployed rules, the
                            audit log and preferences are kept; the copies of the database taken
-                           before an upgrade or a restore, and the backups \`${COMMAND} backup\`
-                           wrote to the backups folder in your Iris home, are deleted too. Not
-                           reversible. Stop any running
+                           before an upgrade or a restore, and the backups of it \`${COMMAND} backup\`
+                           wrote to the backups folder in your Iris home, are deleted too. A backup
+                           you wrote to a file you named is kept. Not reversible. Stop any running
                            Iris server first — the file is compacted in place.
   --version                Print the version and exit
   -h, --help               Show this help message
@@ -467,23 +467,30 @@ async function runPurge(): Promise<void> {
   announceUpgrade(storage.upgradeReport?.());
   try {
     const { traces, evalResults } = await storage.purge(LOCAL_TENANT);
-    // The copies taken before a migration or a restore hold the same traces, and so do the backups in the Iris home (storage/backup.ts).
-    const memory = config.storage.path === ':memory:';
-    const kinds = new Map(listBackups(config.storage.path).map((b) => [b.path, b.kind]));
-    const copies = memory ? [] : pruneBackups(config.storage.path, { keep: 0 });
+    // The copies taken before a migration or a restore hold the same traces, and so do this database's backups in the Iris home (storage/backup.ts).
+    const dbPath = config.storage.path;
+    const memory = dbPath === ':memory:';
+    const kinds = new Map(listBackups(dbPath).map((b) => [b.path, b.kind]));
+    const copies = memory ? [] : pruneBackups(dbPath, { keep: 0 });
     const beforeUpgrade = copies.filter((p) => kinds.get(p) === 'upgrade').length;
-    // A restore that was killed leaves its staged copy beside the database: every trace of the backup it was restoring.
-    const beforeRestore = copies.length - beforeUpgrade + (memory ? 0 : deleteRestoreLeftovers(config.storage.path).length);
-    const userBackups = memory ? [] : deleteUserBackups(config.storage.path);
+    const beforeRestore = copies.length - beforeUpgrade;
+    // What a stopped restore or copy left beside the database: a restore's staged copy holds every trace of the backup it was restoring.
+    const leftovers = memory ? [] : deleteLeftovers(dbPath);
+    const userBackups = memory ? [] : deleteUserBackups(dbPath);
+    // Another database's backups are its own (storage/backup.ts, databaseTag): kept, and counted so none is left unsaid.
+    const others = memory ? [] : listOtherBackups(dbPath);
     const deleted = [
       ...(beforeUpgrade > 0 ? [`${beforeUpgrade} copy(ies) of it taken before an upgrade deleted`] : []),
       ...(beforeRestore > 0 ? [`${beforeRestore} copy(ies) of it taken before a restore deleted`] : []),
+      ...(leftovers.length > 0 ? [`${leftovers.length} file(s) a stopped restore or copy left beside it deleted`] : []),
       ...(userBackups.length > 0 ? [`${userBackups.length} backup(s) of it deleted: ${userBackups.join(', ')}`] : []),
     ];
     process.stderr.write(
-      `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${config.storage.path}" ` +
+      `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${dbPath}" ` +
         `(database compacted, write-ahead log truncated${deleted.map((d) => `; ${d}`).join('')}). ` +
-        'Deployed rules, audit log and preferences were kept.\n',
+        'Deployed rules, audit log and preferences were kept, and so is any backup you wrote to a file you named.' +
+        (others.length > 0 ? ` ${others.length} backup(s) in ${backupsDir()} of another database, or of this one when it was at another path, were kept: ${COMMAND} restore --list names them.` : '') +
+        '\n',
     );
   } finally {
     await storage.close();

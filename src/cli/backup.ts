@@ -102,6 +102,7 @@ export async function runBackup(argv: string[], io: BackupCliIo, deps: Pick<Writ
     io.stdout.write(
       `${COMMAND} backup: wrote ${written.path} (${mib(written.bytes)}): ${holds(written.summary)}, checked with SQLite's integrity_check.\n` +
         (target === undefined ? `It is in ${backupsDir()}, on the same disk as the database: a copy on another disk or machine is what protects against losing this one.\n` : '') +
+        (written.cleaned.length > 0 ? `Deleted ${written.cleaned.length} file(s) a stopped backup left there: ${written.cleaned.join(', ')}.\n` : '') +
         `Not in it: config.json, custom-rules.json (deployed rules), audit.log and preferences.json in ${irisHome()}. Copy them yourself to move a whole install.\n`,
     );
     return 0;
