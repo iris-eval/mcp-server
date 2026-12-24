@@ -1,15 +1,18 @@
 /*
- * A rule change where the rules file's folder refuses new files, so the
- * lock file (custom-rule-store.ts, withFileLock) cannot be made.
+ * A rule change where the lock file beside the rules file
+ * (custom-rule-store.ts, withFileLock) cannot be made, or is not a file.
  *
- * On Linux and macOS the folder's EACCES refuses the change at once. On
- * Windows the same refusal comes as EPERM, which is also what a lock being
- * deleted by the process that held it gives there, so the change waits out
- * the lock's time (5 s) for a lock file, then is refused as the file that
- * could not be written: the same error, and the same answer over MCP and on
- * the dashboard, as the EACCES. A folder that refuses new files for a
- * moment ends in a change made as usual. A lock file left by a process that
- * died, and that this process may not remove, is waited out as a held lock.
+ * On Linux and macOS a folder that refuses new files answers EACCES, and the
+ * change is refused at once. On Windows the same refusal comes as EPERM,
+ * which is also what a lock being deleted by the process that held it gives
+ * there, so the change waits out the lock's time (5 s) for a lock file, then
+ * is refused as the file that could not be written: the same error, and the
+ * same answer over MCP and on the dashboard, as the EACCES. A folder that
+ * refuses new files for a moment ends in a change made as usual. A lock file
+ * left by a process that died, and that this process may not remove, is
+ * waited out as a held lock. So is a link to nothing at the lock's path,
+ * which the exclusive open finds and a stat does not; one left over 30
+ * seconds ago is taken over as a stale lock is.
  *
  * Each change runs in a process of its own (tests/fixtures/deploy-once.ts)
  * with a time limit, so a wait that does not end is killed rather than
@@ -17,7 +20,7 @@
  * folder each made, and take off what they added before deleting it.
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, lutimesSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,6 +33,8 @@ const WINDOWS = process.platform === 'win32';
 const FIXTURE = resolve(import.meta.dirname, '../fixtures/deploy-once.ts');
 /** The time the store waits for the lock (LOCK_WAIT_MS). */
 const LOCK_WAIT_MS = 5_000;
+/** The age at which a lock is taken over as stale (LOCK_STALE_MS). */
+const LOCK_STALE_MS = 30_000;
 
 /** Windows' own tools, by full path: a shell's PATH can put another whoami first. */
 const system32 = (exe: string) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', exe);
@@ -104,8 +109,18 @@ function answerToEacces(lock: string): ReturnType<typeof answersTo> {
   return answersTo(Object.assign(new Error(`EACCES: permission denied, open '${lock}'`), { errno: -13, code: 'EACCES', syscall: 'open', path: lock }));
 }
 
-describe('a rule change where the rules file\'s folder refuses new files', () => {
-  it.skipIf(WINDOWS || process.getuid?.() === 0)('on Linux and macOS (not as root, whom a mode does not stop), it is refused at once as a file that could not be written, and nothing is written', async () => {
+/** A refusal for a held lock, once the wait is out: retryable, nothing written. */
+function expectHeld(r: Outcome): void {
+  expect(r.ok).toBe(false);
+  if (r.ok) return;
+  expect(r.name).toBe('RulesFileLockedError');
+  expect(r.ms).toBeGreaterThanOrEqual(LOCK_WAIT_MS);
+  expect(r.ms).toBeLessThan(LOCK_WAIT_MS + 3_000);
+  expect(r.answers.mcp).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+}
+
+describe.skipIf(WINDOWS)('a rule change on Linux and macOS (skipped on Windows: a folder there refuses with EPERM, and a file symlink takes a privilege; the Windows block below)', () => {
+  it.skipIf(process.getuid?.() === 0)('in a folder that refuses new files, it is refused at once as a file that could not be written, and nothing is written (skipped as root, whom a mode does not stop)', async () => {
     const { dir, rulesPath, auditPath } = usedHome();
     const before = filesNow(rulesPath, auditPath);
     chmodSync(dir, 0o500);
@@ -118,7 +133,35 @@ describe('a rule change where the rules file\'s folder refuses new files', () =>
     expect(filesNow(rulesPath, auditPath)).toEqual(before);
   }, 30_000);
 
-  it.skipIf(!WINDOWS)('on Windows, it is refused once the lock\'s wait is out, as the same file that could not be written, with the same answer, and nothing is written', async () => {
+  it('with a link to nothing at the lock\'s path, it is waited out as a held lock, and nothing is written', async () => {
+    const { dir, rulesPath, auditPath } = usedHome();
+    const lock = lockOf(rulesPath);
+    symlinkSync(join(dir, 'nowhere'), lock);
+    const before = filesNow(rulesPath, auditPath);
+    expectHeld(await deployInAnotherProcess(rulesPath, auditPath, 15_000));
+    expect(filesNow(rulesPath, auditPath)).toEqual(before);
+    expect(lstatSync(lock).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(dir, 'nowhere'))).toBe(false);
+  }, 30_000);
+
+  it('with a link to nothing at the lock\'s path left over 30 seconds ago, it is taken over as a stale lock and the change is made', async () => {
+    const { dir, rulesPath, auditPath } = usedHome();
+    const lock = lockOf(rulesPath);
+    symlinkSync(join(dir, 'nowhere'), lock);
+    const old = new Date(Date.now() - 2 * LOCK_STALE_MS);
+    lutimesSync(lock, old, old);
+    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
+    expect(r).toMatchObject({ ok: true });
+    expect(r.ms).toBeLessThan(LOCK_WAIT_MS);
+    const after = filesNow(rulesPath, auditPath);
+    expect(JSON.parse(after.rules!).rules.map((rule: { name: string }) => rule.name).sort()).toEqual(['no-competitor', 'stored']);
+    expect(() => lstatSync(lock)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    expect(existsSync(join(dir, 'nowhere'))).toBe(false);
+  }, 30_000);
+});
+
+describe.skipIf(!WINDOWS)('a rule change on Windows, with a real ACL set by icacls (skipped on Linux and macOS: a folder there refuses with EACCES at once; the block above)', () => {
+  it('in a folder that refuses new files, it is refused once the lock\'s wait is out, as the same file that could not be written, with the same answer, and nothing is written', async () => {
     const { dir, rulesPath, auditPath } = usedHome();
     const before = filesNow(rulesPath, auditPath);
     deny(dir, 'WD');
@@ -136,7 +179,7 @@ describe('a rule change where the rules file\'s folder refuses new files', () =>
     expect(filesNow(rulesPath, auditPath)).toEqual(before);
   }, 30_000);
 
-  it.skipIf(!WINDOWS)('on Windows, while it refuses new files for a moment, the change waits, then takes the lock and is made as usual', async () => {
+  it('in a folder that refuses new files for a moment, the change waits, then takes the lock and is made as usual', async () => {
     const { dir, rulesPath, auditPath } = usedHome();
     deny(dir, 'WD');
     const account = sid();
@@ -152,24 +195,19 @@ describe('a rule change where the rules file\'s folder refuses new files', () =>
     expect(JSON.parse(after.rules!).rules.map((rule: { name: string }) => rule.name).sort()).toEqual(['no-competitor', 'stored']);
   }, 30_000);
 
-  it.skipIf(!WINDOWS)('on Windows, a lock file a stopped process left, that this process may not remove, is waited out as a held lock, and nothing is written', async () => {
+  it('a lock file a stopped process left, that this process may not remove, is waited out as a held lock, and nothing is written', async () => {
     const { dir, rulesPath, auditPath } = usedHome();
     const lock = lockOf(rulesPath);
     writeFileSync(lock, '1 2026-01-01T00:00:00.000Z\n');
-    const old = new Date(Date.now() - 60_000);
+    const old = new Date(Date.now() - 2 * LOCK_STALE_MS);
     utimesSync(lock, old, old);
     const before = filesNow(rulesPath, auditPath);
-    // Removing a file takes the right to delete it or the folder's right to delete what it holds: both denied. (Node then cannot open the file to read it either.)
+    // Removing a file takes the right to delete it or the folder's right to delete what it holds: both denied. (A read of the file is refused then too, measured: EPERM.)
     deny(lock, 'D');
     deny(dir, 'DC');
     const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
     undeny();
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r.name).toBe('RulesFileLockedError');
-    expect(r.ms).toBeGreaterThanOrEqual(LOCK_WAIT_MS);
-    expect(r.ms).toBeLessThan(LOCK_WAIT_MS + 3_000);
-    expect(r.answers.mcp).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+    expectHeld(r);
     expect(filesNow(rulesPath, auditPath)).toEqual(before);
   }, 30_000);
 });

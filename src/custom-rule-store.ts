@@ -28,7 +28,7 @@
  * rule another process had added since. The write itself is a rename, so a
  * crashed write leaves the old file whole.
  */
-import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, lstatSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
 import { writeAtomic, ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from './utils/write-atomic.js';
 import { irisHome } from './utils/iris-home.js';
 import { join, dirname } from 'node:path';
@@ -841,11 +841,11 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
       if (code !== 'EEXIST' && code !== 'EPERM') throw err;
       let age: number | undefined;
       try {
-        age = Date.now() - statSync(lock).mtimeMs;
+        // The lock file itself (lstat): a link there to nothing is a file the open finds (EEXIST) and a stat does not.
+        age = Date.now() - lstatSync(lock).mtimeMs;
         seen = true;
       } catch {
-        // No lock file: released between the open and the stat, or (EPERM) not made at all.
-        if (code === 'EEXIST') continue;
+        // No lock file: released between the open and the look, or (EPERM) not made at all. Waited on below, as a held lock is.
       }
       if (age !== undefined && age > LOCK_STALE_MS) {
         try {
