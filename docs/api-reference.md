@@ -2202,7 +2202,7 @@ Output must NOT match a regex pattern. Same config and safety checks as `regex_m
 |------------|------|----------|-------------|
 | `pattern` | `string` | Yes | Forbidden regex pattern |
 | `flags` | `string` | No | Regex flags |
-| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused at deploy, and a rule stored or sent with one reads as `"decoded"` does |
 
 ```json
 {
@@ -2285,7 +2285,7 @@ Output must NOT contain any of the specified keywords.
 | Config Key | Type | Required | Description |
 |------------|------|----------|-------------|
 | `keywords` | `string[]` | Yes | List of forbidden keywords |
-| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused at deploy, and a rule stored or sent with one reads as `"decoded"` does |
 
 Scoring: Binary -- 1 if none found, 0 if any found. Case-insensitive matching.
 

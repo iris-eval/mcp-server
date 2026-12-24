@@ -293,9 +293,11 @@ const DefinitionSchema = z
   })
   .superRefine((def, ctx) => {
     const config = def.config ?? {};
-    // How a deny rule reads the output (custom.ts, DECODING_CUSTOM_TYPES): "as_sent", "decoded" or absent, which decodes. Any other value, or the key on a type that does not read it, is refused here and not read as the default.
-    const readIssue = readConfigIssue(def.type, config);
-    if (readIssue !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', 'read'], message: readIssue });
+    // How a deny rule reads the output (custom.ts, DECODING_CUSTOM_TYPES): "as_sent", "decoded" or absent, which decodes. Any other value, or the key on a type that does not read it, is refused at deploy. A stored rule carrying one, as 0.24.0 took any config key, loads and runs with its type's own reading (custom.ts, readConfigIssue says why).
+    if (verdicts?.atRead !== true) {
+      const readIssue = readConfigIssue(def.type, config);
+      if (readIssue !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', 'read'], message: readIssue });
+    }
     switch (def.type) {
       case 'regex_match':
       case 'regex_no_match': {

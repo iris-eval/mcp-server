@@ -80,18 +80,39 @@ export const DECODING_CUSTOM_TYPES: ReadonlySet<CustomRuleType> = new Set<Custom
 /** The values `config.read` takes on a type in DECODING_CUSTOM_TYPES. A rule without it decodes, as "decoded" says. */
 export const CUSTOM_READ_VALUES: readonly CustomRuleRead[] = ['as_sent', 'decoded'];
 
-/** Why a definition's `config.read` is refused, or undefined when it is absent or a value its type takes. Deploy (custom-rule-store.ts) and evaluation share it. */
+/**
+ * Why deploy refuses a definition's `config.read` (custom-rule-store.ts),
+ * or undefined when it is absent or a value its type takes.
+ *
+ * Deploy alone refuses it, so an author sees the refusal. 0.24.0 took any
+ * config key, so a rule stored then, or sent inline, can carry a `read` of
+ * any value on any type, and such a rule runs with its type's own reading
+ * (readsDecoded): a deny type reads the output as sent and decoded, a
+ * stricter reading than 0.24.0's, and every other type reads it as sent, as
+ * in 0.24.0. A rule that ran on 0.24.0 keeps running and gives the same
+ * answer or a stricter one. Refused when it runs, it would answer unknown
+ * at high and critical and lose its weight at low and medium, both weaker
+ * than the fail it gave.
+ */
 export function readConfigIssue(type: CustomRuleType, config: Record<string, unknown>): string | undefined {
   const read = config.read;
   if (read === undefined) return undefined;
-  if (!DECODING_CUSTOM_TYPES.has(type)) return `config.read is a key of regex_no_match and excludes_keywords; a ${type} rule reads the output as sent`;
+  if (!DECODING_CUSTOM_TYPES.has(type)) return `config.read is a key of regex_no_match and excludes_keywords; ${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type} rule reads the output as sent`;
   if (!CUSTOM_READ_VALUES.some((value) => value === read)) return `${type} rule config.read must be "as_sent" or "decoded" when present`;
   return undefined;
 }
 
-/** Whether a definition reads the output with its JSON escapes decoded too. */
+/** Whether a definition reads the output with its JSON escapes decoded too: a deny type, unless its `config.read` is "as_sent". Any other `read` value is not one the type takes, and leaves it its own reading (readConfigIssue). */
 function readsDecoded(definition: CustomRuleDefinition): boolean {
-  return DECODING_CUSTOM_TYPES.has(definition.type) && readConfigIssue(definition.type, definition.config) === undefined && definition.config.read !== 'as_sent';
+  return DECODING_CUSTOM_TYPES.has(definition.type) && definition.config.read !== 'as_sent';
+}
+
+/** How many times `needle` stands in `text`, without overlap. */
+function occurrences(text: string, needle: string): number {
+  if (needle.length === 0) return 0;
+  let count = 0;
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) count += 1;
+  return count;
 }
 
 /** What a deny rule's failure adds where the decoded reading found it, so an author who wrote the rule against the bytes as sent can see why it fired, and what to set. */
@@ -446,8 +467,6 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
     version: VERSION_2.has(definition.type) || (definition.type === 'excludes_keywords' && decodes) ? 2 : 1,
     ...(decodes ? { escapes: 'json_strings' as const } : {}),
     evaluate(context: EvalContext): RuleAnswer {
-      const readIssue = readConfigIssue(definition.type, definition.config);
-      if (readIssue !== undefined) return configError(definition, readIssue);
       switch (definition.type) {
         case 'regex_match': {
           const validated = validateRegex(definition);
@@ -463,7 +482,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const run = runSandboxed(definition, validated.pattern, validated.flags, context);
           if ('ruleName' in run) return run;
           const passed = !run.matched;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Forbidden pattern not found' : `Forbidden pattern found in output${context.escapesDecoded === true ? IN_THE_DECODED_READING : ''}` };
+          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Forbidden pattern not found' : `Forbidden pattern found in output${context.escapesDecoded !== undefined ? IN_THE_DECODED_READING : ''}` };
         }
         case 'min_length': {
           const min = readNumericConfig(definition.config, 'min_length');
@@ -499,8 +518,33 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           }
           const lower = context.output.toLowerCase();
           const found = keywords.filter((k) => lower.includes(k.toLowerCase()));
-          const passed = found.length === 0;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'No excluded keywords found' : `Found excluded keywords: ${found.join(', ')}${context.escapesDecoded === true ? IN_THE_DECODED_READING : ''}` };
+          const decoded = context.escapesDecoded;
+          if (decoded === undefined || found.length === 0) {
+            const passed = found.length === 0;
+            return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'No excluded keywords found' : `Found excluded keywords: ${found.join(', ')}` };
+          }
+          /*
+           * The decoded text, read beside the same text as written. Every
+           * keyword either reading holds is named, and those the decoded text
+           * alone holds are named as found there, each with a count as its
+           * evidence: so where both readings fire, this reading says more and
+           * is the one that speaks (engine.ts, eitherReading).
+           */
+          const written = decoded.written.toLowerCase();
+          const asWritten = keywords.filter((k) => written.includes(k.toLowerCase()));
+          const decodedAlone = found.filter((k) => !asWritten.includes(k));
+          const all = keywords.filter((k) => found.includes(k) || asWritten.includes(k));
+          if (decodedAlone.length === 0) return { ruleName: definition.name, passed: false, score: 0, message: `Found excluded keywords: ${all.join(', ')}` };
+          return {
+            ruleName: definition.name,
+            passed: false,
+            score: 0,
+            message:
+              asWritten.length === 0
+                ? `Found excluded keywords: ${all.join(', ')}${IN_THE_DECODED_READING}`
+                : `Found excluded keywords: ${all.join(', ')}; ${decodedAlone.join(', ')}${IN_THE_DECODED_READING}`,
+            evidence: decodedAlone.map((k) => ({ type: 'pattern' as const, name: k, count: occurrences(lower, k.toLowerCase()) })),
+          };
         }
         case 'json_schema': {
           /*

@@ -245,10 +245,11 @@ export interface EvalContext {
   outputRead?: 'values' | 'labelled';
   /**
    * Set by the engine, and not by a caller: `output` is the text the rule
-   * reads with its JSON escapes decoded (EvalRule.escapes). A custom deny
-   * rule says so where it fires there.
+   * reads with its JSON escapes decoded (EvalRule.escapes), and `written` is
+   * the same text as written, which the rule read in this evaluation too. A
+   * custom deny rule names what it found in the decoded text alone.
    */
-  escapesDecoded?: true;
+  escapesDecoded?: { written: string };
   expected?: string;
   /** The trajectory the caller expected. */
   expectedTrajectory?: ExpectedTrajectory;

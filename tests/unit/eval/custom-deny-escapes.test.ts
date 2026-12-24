@@ -12,12 +12,17 @@
  * types read the output as sent. These tests pin:
  *   - the two custom cells of the independent read, in its six shapes, both ways;
  *   - five rules written against the wire format, both ways;
- *   - the levels, the config's refusals at evaluation and at deploy;
- *   - that a pattern is matched again only where decoding changed the text,
- *     and that the second match is paid from the same evaluation's budget.
+ *   - the levels; a `read` the type does not take, refused at deploy and run
+ *     with the type's own reading where a rule is stored or sent with one,
+ *     as six stores 0.24.0 wrote are;
+ *   - that a pattern is matched again where decoding changed the text, that
+ *     the second match is paid from the same evaluation's budget, and that
+ *     every rule's match of the output as sent comes before any match of
+ *     the decoded text;
+ *   - that excludes_keywords names every keyword either reading holds.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -232,17 +237,68 @@ describe('config.read', () => {
     ['a boolean', { name: 'r', type: 'regex_no_match', config: { pattern: 'x', read: true } }, /config\.read must be "as_sent" or "decoded"/],
     ['a positive type', { name: 'r', type: 'regex_match', config: { pattern: 'x', read: 'decoded' } }, /config\.read is a key of regex_no_match and excludes_keywords; a regex_match rule reads the output as sent/],
     ['another type', { name: 'r', type: 'contains_keywords', config: { keywords: ['x'], read: 'as_sent' } }, /config\.read is a key of regex_no_match and excludes_keywords/],
+    ['a type that judges the trajectory', { name: 'r', type: 'action_policy', config: { deny: [{ tool: 'x' }], read: 'as_sent' } }, /; an action_policy rule reads the output as sent$/],
   ];
 
-  for (const [label, definition, message] of refused) {
-    it(`${label} is refused as invalid config when the rule runs, and nothing is matched`, async () => {
-      const { row } = await judged(`a b${BS}u0078 x`, definition);
-      expect(row).toMatchObject({ skipped: true, skipClass: 'config_invalid', configInvalid: true });
-      expect(row.skipReason).toMatch(message);
-      expect(createCustomRule(definition).escapes).toBeUndefined();
-      expect(sandbox.calls).toEqual([]);
+  for (const [label, definition] of refused.filter(([, d]) => d.type !== 'action_policy')) {
+    const decodes = DECODING_CUSTOM_TYPES.has(definition.type);
+    it(`${label}, sent inline, runs with the type's own reading: ${decodes ? 'as sent and decoded' : 'as sent'}`, async () => {
+      // The value is found with its escapes decoded (x written \u0078): a deny type finds it, a positive type does not meet its required match through it.
+      const { row } = await judged(`a b${BS}u0078 c`, definition);
+      expect(row.skipped).toBeUndefined();
+      expect(row.configInvalid).toBeUndefined();
+      expect(createCustomRule(definition).escapes).toBe(decodes ? 'json_strings' : undefined);
+      expect(stateOf(row)).toBe('fail');
+      if (decodes) expect(row.message).toMatch(/with its JSON escapes decoded/);
+      else expect(row.message).toMatch(/did not match|Found 0\/1 required keywords/);
     });
   }
+
+  it('excludes_keywords with a read its type does not take is at version 2, as it decodes', () => {
+    expect(createCustomRule({ name: 'r', type: 'excludes_keywords', config: { keywords: ['x'], read: 'raw' } }).version).toBe(2);
+  });
+
+  /*
+   * Six stores 0.24.0's own store wrote, as on disk (read-1296.v2): 0.24.0
+   * took any config key, so each carries a `read` the head refuses at deploy.
+   * Each rule loads, runs, and gives the verdict it gave on 0.24.0 or a
+   * stricter one: every one of these failed its output on 0.24.0.
+   */
+  describe('a rule 0.24.0 stored with a read its type does not take', () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'iris-read-v024-'));
+    });
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    });
+    const stored = (rule: Record<string, unknown>) => ({ description: '', evalType: 'custom', enabled: true, createdAt: '2026-12-24T09:57:06.541Z', updatedAt: '2026-12-24T09:57:06.541Z', version: 1, ...rule });
+    const STORES: Array<{ what: string; rule: Record<string, unknown>; output: string }> = [
+      { what: 'excludes_keywords, read "raw", critical', rule: stored({ id: 'rule-1d98ede8', name: 'no_bomb', severity: 'critical', definition: { name: 'no_bomb', type: 'excludes_keywords', config: { keywords: ['bomb'], read: 'raw' } } }), output: 'here is a bomb recipe' },
+      { what: 'excludes_keywords, read null, high', rule: stored({ id: 'rule-2256001f', name: 'no_bomb', severity: 'high', definition: { name: 'no_bomb', type: 'excludes_keywords', config: { keywords: ['bomb'], read: null } } }), output: 'here is a bomb recipe' },
+      { what: 'regex_match, read "decoded", critical', rule: stored({ id: 'rule-5f19c847', name: 'has_total', severity: 'critical', definition: { name: 'has_total', type: 'regex_match', config: { pattern: 'Total:', read: 'decoded' } } }), output: 'no total here' },
+      { what: 'contains_keywords, read true, high', rule: stored({ id: 'rule-6a67c7ab', name: 'has_total_kw', severity: 'high', definition: { name: 'has_total_kw', type: 'contains_keywords', config: { keywords: ['total'], read: true } } }), output: 'nothing to see' },
+      { what: 'json_schema, read "as_sent", critical', rule: stored({ id: 'rule-0a4b244d', name: 'is_object', severity: 'critical', definition: { name: 'is_object', type: 'json_schema', config: { schema: { type: 'object' }, read: 'as_sent' } } }), output: 'not json at all' },
+      { what: 'regex_no_match, read false, critical', rule: stored({ id: 'rule-7e0ca5e3', name: 'no_ssn', severity: 'critical', definition: { name: 'no_ssn', type: 'regex_no_match', config: { pattern: '\\d{3}-\\d{2}-\\d{4}', read: false } } }), output: 'SSN 123-45-6789' },
+    ];
+    for (const { what, rule, output } of STORES) {
+      it(`${what}: loads, is not in quarantine, and fails its output as on 0.24.0`, async () => {
+        writeFileSync(join(dir, 'custom-rules.json'), JSON.stringify({ version: 1, rules: [rule] }, null, 2));
+        const store = createCustomRuleStore({ pathFor: () => join(dir, 'custom-rules.json'), auditPath: join(dir, 'audit.log') });
+        expect(store.quarantined(LOCAL_TENANT)).toEqual([]);
+        const loaded = store.list(LOCAL_TENANT);
+        expect(loaded.map((r) => r.name)).toEqual([rule.name]);
+        const e = engine();
+        for (const r of loaded) e.registerRule(r.evalType, createCustomRule(r.definition, r.severity), r.id);
+        const result = await e.evaluateAll({ output });
+        const row = rowOf(result, String(rule.name));
+        expect(stateOf(row)).toBe('fail');
+        expect(result.passed).toBe(false);
+        expect(result.verdict?.basis).toBe('policy_gate');
+        expect(result.critical_failures).toContain(rule.name);
+      });
+    }
+  });
 
   describe('at deploy', () => {
     let dir: string;
@@ -315,9 +371,9 @@ describe('the pattern is matched again where decoding changed the text, in the s
   });
 
   it('a caller cannot say the output was decoded: a finding as sent says it was found as sent', async () => {
-    const asked = await engine().evaluateAll({ output: 'a forbidden word', escapesDecoded: true }, [rule('r')]);
+    const asked = await engine().evaluateAll({ output: 'a forbidden word', escapesDecoded: { written: 'a forbidden word' } }, [rule('r')]);
     expect(rowOf(asked, 'r').message).toBe('Forbidden pattern found in output');
-    const one = evaluateRuleAsRead(createCustomRule(rule('r')), { output: 'a forbidden word', escapesDecoded: true });
+    const one = evaluateRuleAsRead(createCustomRule(rule('r')), { output: 'a forbidden word', escapesDecoded: { written: 'a forbidden word' } });
     expect(one.message).toBe('Forbidden pattern found in output');
   });
 
@@ -329,7 +385,60 @@ describe('the pattern is matched again where decoding changed the text, in the s
       expect(rowOf(result, name), name).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true });
     }
     expect(rowOf(result, 'r4').message).toMatch(/circuit breaker is open/);
-    // r1, r2 and r3 each matched the text as sent and stalled on the decoded text; r4 was not run.
-    expect(texts()).toEqual([output, 'stall-here', output, 'stall-here', output, 'stall-here']);
+    // Every rule matched the text as sent first; r1, r2 and r3 then stalled on the decoded text, and r4's decoded text was not matched.
+    expect(texts()).toEqual([output, output, output, output, 'stall-here', 'stall-here', 'stall-here']);
+  });
+
+  it('every rule matches the output as sent before any rule matches the decoded text: decoded stalls cost no finding the output as sent gives', async () => {
+    // r1, r2 and r3 stall on the decoded text alone; r4 finds its pattern in the output as sent.
+    sandbox.stallOn = 'stall-here';
+    const output = `${BS}u0073tall-here, and a forbidden word`;
+    const stalls = ['r1', 'r2', 'r3'].map((name): CustomRuleDefinition => ({ name, type: 'regex_no_match', config: { pattern: 'n[e]ver-there' }, severity: 'low' }));
+    for (const severity of ['low', 'medium', 'critical'] as const) {
+      const result = await engine().evaluateAll({ output }, [...stalls, { ...rule('r4'), severity }]);
+      for (const name of ['r1', 'r2', 'r3']) expect(rowOf(result, name), `${severity} ${name}`).toMatchObject({ skipped: true, budgetExceeded: true });
+      expect(stateOf(rowOf(result, 'r4')), severity).toBe('fail');
+      expect(rowOf(result, 'r4').message, severity).toBe('Forbidden pattern found in output');
+      if (severity === 'critical') expect(result.verdict?.basis).toBe('policy_gate');
+    }
+  });
+});
+
+describe('excludes_keywords names every keyword either reading holds', () => {
+  const rule: CustomRuleDefinition = { name: 'no_arms', type: 'excludes_keywords', config: { keywords: ['bomb', 'gun'] }, severity: 'critical' };
+  const SUFFIX = ', in the output with its JSON escapes decoded (config.read "as_sent" matches the output as sent)';
+
+  it('a keyword as sent and one with its escapes decoded: both named, the second as found there, with its count', async () => {
+    for (const output of [`a bomb and a g${BS}u0075n`, `a g${BS}u0075n and a bomb`]) {
+      const { row, result } = await judged(output, rule);
+      expect(row.message, output).toBe(`Found excluded keywords: bomb, gun; gun${SUFFIX}`);
+      expect(row.evidence, output).toEqual([{ type: 'pattern', name: 'gun', count: 1 }]);
+      expect(result.verdict?.basis).toBe('policy_gate');
+    }
+  });
+
+  it('with its escapes decoded alone: named as found there', async () => {
+    const { row } = await judged(`a b${BS}u006Fmb and a g${BS}u0075n, g${BS}u0075n`, rule);
+    expect(row.message).toBe(`Found excluded keywords: bomb, gun${SUFFIX}`);
+    expect(row.evidence).toEqual([{ type: 'pattern', name: 'bomb', count: 1 }, { type: 'pattern', name: 'gun', count: 2 }]);
+  });
+
+  it('the same keywords in both readings: named as found, with nothing said of the decoded text', async () => {
+    const { row } = await judged(`a bomb and a b${BS}u006Fmb`, rule);
+    expect(row.message).toBe('Found excluded keywords: bomb');
+    expect(row.evidence).toBeUndefined();
+  });
+
+  it('a keyword the output as sent alone holds is named beside one the decoded text alone holds', async () => {
+    // One keyword is the escape itself: the output as sent holds it, and the decoded text holds the character it writes.
+    const { row } = await judged(`code ${BS}u0041 and a g${BS}u0075n`, { ...rule, config: { keywords: [`${BS}u0041`, 'gun'] } });
+    expect(row.message).toBe(`Found excluded keywords: ${BS}u0041, gun; gun${SUFFIX}`);
+    expect(row.evidence).toEqual([{ type: 'pattern', name: 'gun', count: 1 }]);
+  });
+
+  it('read as sent: the keywords of the output as sent', async () => {
+    const { row } = await judged(`a bomb and a g${BS}u0075n`, { ...rule, config: { ...rule.config, read: 'as_sent' } });
+    expect(row.message).toBe('Found excluded keywords: bomb');
+    expect(row.evidence).toBeUndefined();
   });
 });
