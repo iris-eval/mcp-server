@@ -27,10 +27,11 @@ try {
     const db = openDriver(path, { driver, timeout: BUSY_TIMEOUT_MS });
     try {
       db.prepare("INSERT INTO traces (trace_id, agent_name, output, timestamp) VALUES ('beside', 'bot', 'stored by another process beside the steps', ?)").run(new Date().toISOString());
+      // Through as its insert is: closing the connection is not part of the wait.
+      through = now();
     } finally {
       db.close();
     }
-    through = now();
   } else {
     const store = new SqliteAdapter(path, { driver, backup: false });
     try {

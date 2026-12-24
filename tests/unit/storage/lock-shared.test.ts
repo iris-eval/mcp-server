@@ -11,11 +11,20 @@
  * at a rest.
  *
  * Here an index is built over TRACES traces of 150 words each from a shared
- * vocabulary, for some seconds. A connection in another process looks for
- * the lock free while it runs, and another process stores a trace, or
- * starts a store, beside it.
+ * vocabulary. A connection in another process looks for the lock free while
+ * it runs, and another process stores a trace, or starts a store, beside it.
+ *
+ * Nothing here compares a time with a fixed number. A build needs steps
+ * enough to be judged (two cycles of a share and a rest past the moment
+ * judged from); a build too short for that, on a fast machine, is built
+ * again from a file with twice the traces, up to TRACES_AT_MOST, and the
+ * measurement is skipped, with its numbers, if that is still too short.
+ * The checks compare what was measured in the run: the rests seen against
+ * the steps' length, and the longest stretch without a rest against a share
+ * and the longest step the store took.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { TestContext } from 'vitest';
 import { spawn } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -26,18 +35,18 @@ import type { Driver } from '../../../src/storage/driver.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
 
-// A build of some seconds, and a process started beside it; the file they copy takes some seconds to fill on a loaded runner.
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+// Builds of some seconds, made again on a fast machine, and a process started beside each.
+vi.setConfig({ testTimeout: 180_000 });
+/** The seeding hook's own time: the file takes some seconds to fill on a loaded runner, and more than a hook's default 10 s on one. */
+const SEED_TIMEOUT_MS = 120_000;
 
-/** The traces in the file whose index is built after the start: some seconds of steps, about 5 s on a fast Linux runner. */
+/** The traces in the file the tests copy, and the most a build too short to judge grows it to (doubling). */
 const TRACES = 50_000;
-/**
- * How long the other process may wait for the lock: two shares of it, one
- * for the share it began in and one for steps that run long on a loaded
- * machine. Inside the 5 s it waits (BUSY_TIMEOUT_MS, by SQLite's count), so
- * a write through by this time was let in by a rest, not by its wait's end.
- */
-const WAITS_AT_MOST_MS = 2 * LOCK_SHARE_MS;
+const TRACES_AT_MOST = 200_000;
+/** A share of the lock and a rest. */
+const CYCLE_MS = LOCK_SHARE_MS + LOCK_REST_MS;
+/** The steps a measurement needs past the moment it is judged from: two cycles, so a rest falls due and ends inside them. */
+const JUDGED_OVER_MS = 2 * CYCLE_MS;
 
 const dirs: string[] = [];
 const open: SqliteAdapter[] = [];
@@ -64,40 +73,91 @@ function tempDir(): string {
   return dir;
 }
 
+/** Traces `from` to `to`, each of 150 words from a shared vocabulary of 60,000. */
+function fill(db: Driver, from: number, to: number): void {
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS w (j INTEGER PRIMARY KEY); INSERT OR IGNORE INTO w WITH RECURSIVE r(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM r WHERE j < 150) SELECT j FROM r');
+  db.exec(`
+    WITH RECURSIVE i(k) AS (SELECT ${from} UNION ALL SELECT k + 1 FROM i WHERE k < ${to})
+    INSERT INTO traces (trace_id, agent_name, output, timestamp)
+    SELECT 't' || k, 'bot', 'refund ticket ' || k || ' approved ' || (SELECT group_concat('voc' || ((k * 7919 + j * 104729 + j * j * 31) % 60000), ' ') FROM w), '2026-12-01T00:00:00.000Z' FROM i
+  `);
+}
+
 /** The file every test copies: TRACES traces and no search index, so a start with FTS5 builds one in steps after it. */
 let seeded = '';
 beforeAll(async () => {
   seeded = join(tempDir(), 'iris.db');
   const s = new SqliteAdapter(seeded, { driver: SEARCH_DRIVER, fts5: false, backup: false });
   await s.initialize();
-  dbOf(s).exec('CREATE TEMP TABLE w (j INTEGER PRIMARY KEY); WITH RECURSIVE r(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM r WHERE j < 150) INSERT INTO w SELECT j FROM r');
-  dbOf(s).exec(`
-    WITH RECURSIVE i(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM i WHERE k < ${TRACES})
-    INSERT INTO traces (trace_id, agent_name, output, timestamp)
-    SELECT 't' || k, 'bot', 'refund ticket ' || k || ' approved ' || (SELECT group_concat('voc' || ((k * 7919 + j * 104729 + j * j * 31) % 60000), ' ') FROM w), '2026-12-01T00:00:00.000Z' FROM i
-  `);
+  fill(dbOf(s), 1, TRACES);
   await s.close();
-});
+}, SEED_TIMEOUT_MS);
 
-function copyOfTheFile(): { dir: string; path: string } {
+/** A copy of the file with `traces` traces and no search index. */
+async function copyOfTheFile(traces: number): Promise<{ dir: string; path: string }> {
   const dir = tempDir();
   const path = join(dir, 'iris.db');
   copyFileSync(seeded, path);
+  if (traces > TRACES) {
+    const s = new SqliteAdapter(path, { driver: SEARCH_DRIVER, fts5: false, backup: false });
+    await s.initialize();
+    fill(dbOf(s), TRACES + 1, traces);
+    await s.close();
+  }
   return { dir, path };
 }
 
+/** One call of the store's beforeWriteStep: when it was entered and returned, and whether it rested. The step it lets run follows its return. */
+type StepCall = { entered: number; returned: number; rested: boolean };
+
+/**
+ * The store's beforeWriteStep calls, as the store takes them. A rest sets
+ * the store's sharedSince as it ends (sqlite-adapter.ts, beforeWriteStep),
+ * LOCK_REST_MS or more after the call was entered; nothing else does.
+ */
+function stepsOf(store: SqliteAdapter): StepCall[] {
+  const calls: StepCall[] = [];
+  const inner = store as unknown as { beforeWriteStep: () => Promise<void>; sharedSince: number };
+  const original = inner.beforeWriteStep.bind(store);
+  inner.beforeWriteStep = async () => {
+    const entered = now();
+    const enteredHere = performance.now();
+    await original();
+    calls.push({ entered, returned: now(), rested: inner.sharedSince - enteredHere >= LOCK_REST_MS });
+  };
+  return calls;
+}
+
 /** A store started on the file, building its index after the start and under way; when its steps were seen under way, and when the build was done. */
-async function building(path: string): Promise<{ store: SqliteAdapter; began: number; stepping: number; built: Promise<number> }> {
+async function building(path: string): Promise<{ store: SqliteAdapter; began: number; stepping: number; built: Promise<number>; calls: StepCall[] }> {
   const began = now();
   const store = new SqliteAdapter(path, { driver: SEARCH_DRIVER, backup: false });
   open.push(store);
+  const calls = stepsOf(store);
   await store.initialize();
   const built = store.whenSearchIndexReady().then(() => now());
   for (let status = await store.searchStatus(); (status.indexed ?? 0) === 0; status = await store.searchStatus()) {
     expect(status.state).toBe('building');
     await new Promise((r) => setTimeout(r, 10));
   }
-  return { store, began, stepping: now(), built };
+  return { store, began, stepping: now(), built, calls };
+}
+
+/**
+ * Runs `attempt` on a file of TRACES traces, and again on twice as many
+ * while it reports a build too short to judge, up to TRACES_AT_MOST; then
+ * skips the test with each attempt's numbers. An attempt judges, and
+ * returns true, or returns its numbers.
+ */
+async function judgedOrSkipped(ctx: TestContext, attempt: (traces: number) => Promise<true | Record<string, unknown>>): Promise<void> {
+  const tooShort: Array<Record<string, unknown>> = [];
+  for (let traces = TRACES; traces <= TRACES_AT_MOST; traces *= 2) {
+    const result = await attempt(traces);
+    if (result === true) return;
+    tooShort.push({ traces, ...result });
+    for (const s of open.splice(0)) await s.close().catch(() => undefined);
+  }
+  ctx.skip(`not judged: no build here ran ${JUDGED_OVER_MS} ms of steps past the moment judged from, up to ${TRACES_AT_MOST} traces: ${JSON.stringify(tooShort)}`);
 }
 
 /**
@@ -182,100 +242,130 @@ async function beside(mode: 'insert' | 'start', dir: string, path: string): Prom
   return { go: () => void child.stdin.end('go\n'), result };
 }
 
-/** What a failed assertion reports: the build's time, and the other process's from the build's start. */
-const timings = (began: number, builtAt: number, other: Beside): string =>
-  JSON.stringify({ buildMs: Math.round(builtAt - began), otherBeganAt: Math.round(other.began - began), otherWaitedMs: other.through === null ? null : Math.round(other.through - other.began), error: other.error });
+/** The other process's run against the build and the store's rests, for a failed assertion and a skip. */
+function besideNumbers(began: number, builtAt: number, other: Beside, calls: StepCall[]): Record<string, unknown> {
+  return {
+    buildMs: Math.round(builtAt - began),
+    otherBeganAt: Math.round(other.began - began),
+    otherThroughAt: other.through === null ? null : Math.round(other.through - began),
+    stepsAfterItBeganMs: Math.round(builtAt - other.began),
+    restsAt: calls.filter((c) => c.rested).map((c) => [Math.round(c.entered - began), Math.round(c.returned - began)]),
+    error: other.error,
+  };
+}
 
 describe('background steps share the write lock with another process', () => {
-  it('the lock is free for LOCK_REST_MS after each LOCK_SHARE_MS of steps', async () => {
-    const { path } = copyOfTheFile();
-    const watcher = await lockWatcher(path);
-    const { store, began, stepping, built } = await building(path);
-    const builtAt = await built;
-    // From the steps under way: the lock is free, too, between the start's own writes and the build's opening step, and that is no rest.
-    const tries = (await watcher.stop()).filter(([at]) => at >= stepping && at <= builtAt);
-    // Runs of tries that found the lock free: the free windows, each at least as long as from the try that opened it to the one that closed it.
-    const free: Array<{ from: number; to: number }> = [];
-    let run: { from: number; to: number } | null = null;
-    for (const [at, ok] of tries) {
-      if (ok) run = run === null ? { from: at, to: at } : { from: run.from, to: at };
-      else if (run !== null) {
-        free.push(run);
-        run = null;
+  it('the lock is free for LOCK_REST_MS after each LOCK_SHARE_MS of steps', async (ctx) => {
+    await judgedOrSkipped(ctx, async (traces) => {
+      const { path } = await copyOfTheFile(traces);
+      const watcher = await lockWatcher(path);
+      const { store, began, stepping, built, calls } = await building(path);
+      const builtAt = await built;
+      // From the steps under way: the lock is free, too, between the start's own writes and the build's opening step, and that is no rest.
+      const tries = (await watcher.stop()).filter(([at]) => at >= stepping && at <= builtAt);
+      const stepsMs = builtAt - stepping;
+      if (stepsMs < JUDGED_OVER_MS) return { buildMs: Math.round(builtAt - began), stepsMs: Math.round(stepsMs) };
+
+      // Runs of tries that found the lock free: the free windows, each at least as long as from the try that opened it to the one that closed it.
+      const free: Array<{ from: number; to: number }> = [];
+      let run: { from: number; to: number } | null = null;
+      for (const [at, ok] of tries) {
+        if (ok) run = run === null ? { from: at, to: at } : { from: run.from, to: at };
+        else if (run !== null) {
+          free.push(run);
+          run = null;
+        }
       }
-    }
-    if (run !== null) free.push(run);
-    /*
-     * A rest is a window about LOCK_REST_MS long: from half of it, for a
-     * watcher whose tries a loaded machine spaces out, to twice it. A window
-     * of another length is not counted: the lock is also free, now and then,
-     * where a loaded machine holds back the store's next step.
-     */
-    const rests = free.filter((w) => w.to - w.from >= LOCK_REST_MS / 2 && w.to - w.from <= 2 * LOCK_REST_MS);
-    // The stretches of the build between them.
-    const stretches: number[] = [];
-    let since = stepping;
-    for (const w of rests) {
-      stretches.push(w.from - since);
-      since = w.to;
-    }
-    stretches.push(builtAt - since);
-    const middle = [...stretches].sort((a, b) => a - b)[Math.floor(stretches.length / 2)];
-    const buildMs = builtAt - began;
-    const stepsMs = builtAt - stepping;
-    const cycle = LOCK_SHARE_MS + LOCK_REST_MS;
-    const seen = JSON.stringify({
-      buildMs: Math.round(buildMs),
-      stepsMs: Math.round(stepsMs),
-      tries: tries.length,
-      rests: rests.length,
-      medianWithoutRestMs: Math.round(middle),
-      longestWithoutRestMs: Math.round(Math.max(...stretches)),
-      freeWindowsOver100Ms: free.map((w) => Math.round(w.to - w.from)).filter((ms) => ms >= 100),
+      if (run !== null) free.push(run);
+      /*
+       * A rest is a window about LOCK_REST_MS long: from half of it, for a
+       * watcher whose tries a loaded machine spaces out, to twice it. A
+       * longer window is not counted as one: the lock is also free, now
+       * and then, where a loaded machine holds back the store's next step.
+       */
+      const rests = free.filter((w) => w.to - w.from >= LOCK_REST_MS / 2 && w.to - w.from <= 2 * LOCK_REST_MS);
+      // The stretches of the build without the lock free for half a rest or more: a waiting process gets in at any such window.
+      const stretches: number[] = [];
+      let since = stepping;
+      for (const w of free.filter((x) => x.to - x.from >= LOCK_REST_MS / 2)) {
+        stretches.push(w.from - since);
+        since = w.to;
+      }
+      stretches.push(builtAt - since);
+      const longest = Math.max(...stretches);
+      /*
+       * What a stretch can run past a share, as this run measured it: the
+       * longest the store took from one step's start to the next (a step
+       * runs to its end before a rest, and runs long on a loaded machine),
+       * and twice the longest gap between the watcher's tries, by which it
+       * can see a window open late and close early.
+       */
+      const done = calls.filter((c) => c.entered <= builtAt);
+      let longestStepMs = 0;
+      for (let i = 0; i + 1 < done.length; i++) longestStepMs = Math.max(longestStepMs, done[i + 1].entered - (done[i].rested ? done[i].returned : done[i].entered));
+      let longestTryGapMs = 0;
+      for (let i = 0; i + 1 < tries.length; i++) longestTryGapMs = Math.max(longestTryGapMs, tries[i + 1][0] - tries[i][0]);
+      const seen = JSON.stringify({
+        traces,
+        buildMs: Math.round(builtAt - began),
+        stepsMs: Math.round(stepsMs),
+        tries: tries.length,
+        rests: rests.length,
+        storeRests: done.filter((c) => c.rested).length,
+        longestWithoutRestMs: Math.round(longest),
+        longestStepMs: Math.round(longestStepMs),
+        longestTryGapMs: Math.round(longestTryGapMs),
+        freeWindowsOver100Ms: free.map((w) => Math.round(w.to - w.from)).filter((ms) => ms >= 100),
+      });
+      // A rest after each LOCK_SHARE_MS of steps: at least one, and one in each one and a half cycles of the steps seen.
+      expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(1, Math.floor(stepsMs / (1.5 * CYCLE_MS))));
+      // No stretch without the lock free runs longer than a share and what this run's steps and tries add to it.
+      expect(longest, seen).toBeLessThanOrEqual(LOCK_SHARE_MS + longestStepMs + 2 * longestTryGapMs);
+      expect((await store.searchStatus()).state).toBe('ready');
+      expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(traces);
+      return true;
     });
-    // Long enough to need a rest, and steps after it: a share of the lock, a rest, and half a share more.
-    expect(stepsMs, seen).toBeGreaterThan(cycle + LOCK_SHARE_MS / 2);
-    /*
-     * A rest after each LOCK_SHARE_MS of steps: one in at least every one and
-     * a half cycles of a share and a rest, so as many as the steps seen had
-     * room for, and in the middle stretch less than two cycles without one.
-     * A step runs to its end before a rest, so on a loaded machine, whose
-     * steps can run long, one stretch can be longer: this bounds the rests'
-     * number and the usual stretch, not the longest.
-     */
-    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(1, Math.floor(stepsMs / (1.5 * cycle))));
-    expect(middle, seen).toBeLessThan(2 * cycle);
-    expect((await store.searchStatus()).state).toBe('ready');
-    expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(TRACES);
   });
 
-  it("another process's insert goes through while the index is built, and the build goes on", async () => {
-    const { dir, path } = copyOfTheFile();
-    const other = await beside('insert', dir, path);
-    const { store, began, built } = await building(path);
-    other.go();
-    const result = await other.result;
-    const builtAt = await built;
-    const seen = timings(began, builtAt, result);
-    expect(result.error, seen).toBeNull();
-    // Through within a rest, and before the build was done: it did not wait for the build's end.
-    expect(result.through! - result.began, seen).toBeLessThan(WAITS_AT_MOST_MS);
-    expect(result.through!, seen).toBeLessThan(builtAt);
-    expect((await store.searchStatus()).state).toBe('ready');
-    // The trace it stored is in the store and in the index the build went on to finish.
-    expect((await store.queryTraces(LOCAL_TENANT, { search: 'beside the steps', limit: 5 })).traces.map((t) => t.trace_id)).toEqual(['beside']);
+  it("another process's insert goes through at the store's next rest, and the build goes on", async (ctx) => {
+    await judgedOrSkipped(ctx, async (traces) => {
+      const { dir, path } = await copyOfTheFile(traces);
+      const other = await beside('insert', dir, path);
+      const { store, began, built, calls } = await building(path);
+      other.go();
+      const result = await other.result;
+      const builtAt = await built;
+      const numbers = besideNumbers(began, builtAt, result, calls);
+      const seen = JSON.stringify(numbers);
+      expect(result.error, seen).toBeNull();
+      if (builtAt - result.began < JUDGED_OVER_MS) return numbers;
+      // The store's rests that ended after the insert began: the insert is through by the earliest of them, before the next one starts.
+      const rests = calls.filter((c) => c.rested && c.returned > result.began && c.returned <= builtAt);
+      expect(rests.length, seen).toBeGreaterThanOrEqual(1);
+      expect(result.through!, seen).toBeLessThan(rests.length > 1 ? rests[1].entered : builtAt);
+      expect(result.through!, seen).toBeLessThan(builtAt);
+      expect((await store.searchStatus()).state).toBe('ready');
+      // The trace it stored is in the store and in the index the build went on to finish.
+      expect((await store.queryTraces(LOCAL_TENANT, { search: 'beside the steps', limit: 5 })).traces.map((t) => t.trace_id)).toEqual(['beside']);
+      return true;
+    });
   });
 
-  it("another process's start goes through while the index is built", async () => {
-    const { dir, path } = copyOfTheFile();
-    const other = await beside('start', dir, path);
-    const { began, built } = await building(path);
-    other.go();
-    const result = await other.result;
-    const builtAt = await built;
-    const seen = timings(began, builtAt, result);
-    expect(result.error, seen).toBeNull();
-    expect(result.through! - result.began, seen).toBeLessThan(WAITS_AT_MOST_MS);
-    expect(result.through!, seen).toBeLessThan(builtAt);
+  it("another process's start goes through while the index is built", async (ctx) => {
+    await judgedOrSkipped(ctx, async (traces) => {
+      const { dir, path } = await copyOfTheFile(traces);
+      const other = await beside('start', dir, path);
+      const { began, built, calls } = await building(path);
+      other.go();
+      const result = await other.result;
+      const builtAt = await built;
+      const numbers = besideNumbers(began, builtAt, result, calls);
+      const seen = JSON.stringify(numbers);
+      expect(result.error, seen).toBeNull();
+      if (builtAt - result.began < JUDGED_OVER_MS) return numbers;
+      // Up before the build was done, with two cycles of steps left after it began: it did not wait for the build's end.
+      expect(result.through!, seen).toBeLessThan(builtAt);
+      return true;
+    });
   });
 });
