@@ -104,7 +104,7 @@ export interface SearchWorkerStatus {
 export interface TraceSearchInfo {
   /** Each term as it was searched: `refund`, `"agent said"`, `refund*`. */
   terms: string[];
-  /** `fts5`: the full-text index, ranked by BM25. `scan`: this SQLite has no FTS5, storage.searchIndex is off, or the index is still being built, so the traces were read and ranked by how often the terms occur. */
+  /** `fts5`: the full-text index, ranked by BM25. `scan`: this SQLite has no FTS5, storage.searchIndex is off, the index is still being built, or another process on the file set it aside (until this server's next start), so the traces were read and ranked by how often the terms occur. */
   index: 'fts5' | 'scan';
   /**
    * false when the search stopped at its time budget (storage.searchBudgetMs,
@@ -542,8 +542,8 @@ export interface IStorageAdapter {
    * storage rows and are untouched. Other tenants' rows stay;
    * purgeEveryTenant deletes them all. A search index retired when
    * storage.searchIndex was turned off is dropped whole: it is out of use,
-   * and holds this tenant's words. On a SQLite without FTS5, a file that
-   * holds a search index is refused, and nothing is deleted.
+   * and holds this tenant's words. On a SQLite without FTS5, the index the
+   * file kept or retired is emptied in the same transaction instead.
    */
   purge(tenantId: TenantId): Promise<{ traces: number; evalResults: number }>;
   /**
