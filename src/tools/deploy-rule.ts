@@ -80,7 +80,7 @@ const CustomRuleDefinitionSchema = strictNested(
     type: z.enum(RULE_TYPE_VALUES).describe('Check type — decides which config keys are required'),
     config: z
       .record(z.string(), z.unknown())
-      .describe('Check configuration; required keys depend on type (regex_match/regex_no_match: pattern, flags optional; min_length: min_length; max_length: max_length; contains_keywords/excludes_keywords: keywords; cost_threshold: max_cost; json_schema: schema, optional; action_policy: allow and/or deny). regex_no_match and excludes_keywords also take read, optional: "decoded" (the default) reads the output as sent and with its JSON escapes decoded, "as_sent" as sent'),
+      .describe('Keys by type (regex_match: pattern; min_length: min_length; max_length: max_length; contains/excludes_keywords: keywords; cost_threshold: max_cost; json_schema: schema, optional; action_policy: allow and/or deny; regex_no_match/excludes_keywords: read, optional)'),
     weight: z.number().positive().optional().describe('Weight in the weighted score (default 1; must be > 0)'),
   },
   'definition',
