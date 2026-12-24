@@ -223,7 +223,25 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
   };
 }
 
-/** A pattern the evaluation had no time to match, or to match to its end: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
+/**
+ * Less CPU time than this, of a match stopped at REGEX_MATCH_BUDGET_MS, is a
+ * match the host held up and not one that backtracked: it had less than half
+ * the time it may take. A match that runs its 100 ms reads about that on the
+ * process's clock, which Windows keeps in steps of 15 to 16 ms, so from about
+ * 90 ms there; an honest one held up reads what it ran before the host took
+ * the CPU from it, microseconds for a pattern on an ordinary output, and what
+ * the process's other threads ran across the stop, a step or two on Windows.
+ * Half the time sits three steps from each. The process's clock counts those
+ * other threads, so it can only read more: a stop it misjudges is read as
+ * backtracking, as every stop was before 0.25.0.
+ */
+const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
+
+/** Why a stopped match is not judged, where the host held it up. */
+const heldUpBy = (cpuMs: number): string =>
+  `Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
+
+/** A pattern the evaluation had no time to match, or to match to its end, or that the host held up: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
 function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
   const message = `${why}. The rule did not judge this output.`;
   return {
@@ -256,6 +274,14 @@ function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAn
  * request wait for the worker to start them is not the patterns' to pay, and
  * is held to a total of its own (start-waits.ts): past it, a pattern is not
  * run, and says the host was too busy.
+ *
+ * A match stopped at REGEX_MATCH_BUDGET_MS that ran less than
+ * HELD_UP_UNDER_MS of it on the CPU did not backtrack through its time: the
+ * host held it up. It is not a breach and says the host was too busy, and
+ * the waits are spent, as where the host does not start a match: the
+ * request's later patterns are not run, which bounds what a host that holds
+ * each match up costs a request at one stopped match, as the breaker bounds
+ * what backtracking costs one evaluation.
  */
 function runSandboxed(
   definition: CustomRuleDefinition,
@@ -291,6 +317,11 @@ function runSandboxed(
   if (outcome.kind === 'timeout' && time !== undefined && ms < REGEX_MATCH_BUDGET_MS) {
     time.leftUndone();
     return notMatchedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`);
+  }
+  if (outcome.kind === 'timeout' && outcome.cpuMs < HELD_UP_UNDER_MS) {
+    time?.startWaits.gaveUp();
+    time?.leftUndone();
+    return notMatchedResult(definition, heldUpBy(outcome.cpuMs));
   }
   if (outcome.kind === 'timeout') {
     if (budget) {
@@ -338,6 +369,9 @@ const CUSTOM_TYPE_META: Record<CustomRuleType, { mechanism: Mechanism; needs: re
   action_policy: { mechanism: 'formula', needs: ['tool_calls'] },
 };
 
+/** The custom types at version 2 (createCustomRule says why). */
+const VERSION_2: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>(['action_policy', 'regex_match', 'regex_no_match', 'json_schema']);
+
 /** JSON with object keys in one order, so a definition hashes the same however its keys were written. */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>
@@ -373,8 +407,9 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
     mechanism: meta?.mechanism ?? 'formula',
     needs: meta?.needs ?? ['output'],
     classes: [],
-    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011), and an argument whole where it read the beginning of one. All since the last release, so one step. Every other custom type means what it meant.
-    version: definition.type === 'action_policy' ? 2 : 1,
+    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011), and an argument whole where it read the beginning of one.
+    // regex_match, regex_no_match and json_schema are at 2 from 0.25.0: a match of the pattern, or a probe of one in the schema, that the host held up says the host was too busy, where it said the pattern backtracks (runSandboxed; regex-budget.ts, probePattern). One step for the release. Every other custom type means what it meant.
+    version: VERSION_2.has(definition.type) ? 2 : 1,
     evaluate(context: EvalContext): RuleAnswer {
       switch (definition.type) {
         case 'regex_match': {
