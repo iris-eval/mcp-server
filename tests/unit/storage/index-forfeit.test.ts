@@ -281,7 +281,7 @@ describe.each(killedChildren)('a store on %s, killed between two steps of the er
     }
   }
 
-  it.runIf(runs).each(['without FTS5', 'with FTS5'] as const)('the next start, %s, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { timeout: 120_000 }, async (next) => {
+  async function killedThenStarted(next: 'without FTS5' | 'with FTS5'): Promise<void> {
     keeper = new SqliteAdapter(path, { driver: 'native', backup: false });
     await keeper.initialize();
     await keeper.insertTrace(LOCAL_TENANT, trace(MARKED, `ticket ${MARK}`, true));
@@ -330,5 +330,8 @@ describe.each(killedChildren)('a store on %s, killed between two steps of the er
     if (next === 'without FTS5') expect(indexRows()).toBe(0);
     expect(onDisk(MARK.slice(5))).toEqual([]);
     expect(onDisk(MARKED)).toEqual([]);
-  });
+  }
+
+  it('the next start, without FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { skip: !runs, timeout: 120_000 }, () => killedThenStarted('without FTS5'));
+  it('the next start, with FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { skip: !runs, timeout: 120_000 }, () => killedThenStarted('with FTS5'));
 });

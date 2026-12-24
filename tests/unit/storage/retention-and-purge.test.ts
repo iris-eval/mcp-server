@@ -338,8 +338,7 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
     return log;
   }
 
-  /** Rows in the search index's tables, kept or retired, but each FTS5 table's own settings (`_config`), which a start with FTS5 opens it by. */
-  /** Rows of the index's tables, besides the `_data` records FTS5 keeps in an empty table (EMPTY_FTS5_DATA), which hold no trace's text. */
+  /** Rows in the search index's tables, kept or retired, but each FTS5 table's own settings (`_config`), which a start with FTS5 opens it by, and the `_data` records FTS5 keeps in an empty table (EMPTY_FTS5_DATA), which hold no trace's text. */
   const EMPTY = `(${EMPTY_FTS5_DATA.map(([id, block]) => `(id = ${id} AND block = X'${Buffer.from(block).toString('hex')}')`).join(' OR ')})`;
   const indexRows = () =>
     (db().prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'trace_search%' AND name NOT LIKE '%_config' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'").all() as Array<{ name: string }>).reduce(
@@ -452,6 +451,60 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
     expect(retiredRemain(db())).toBe(false);
     for (const fts of ['trace_search', 'trace_search_cjk']) db().exec(`INSERT INTO ${fts} (${fts}, rank) VALUES ('integrity-check', 1)`);
     expect(db().prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  });
+
+  /*
+   * Until the checkpoint thread is up, a step's commit can checkpoint the
+   * write-ahead log on the store's own connection, on the event loop. The
+   * thread's report that it has started is held here until the erasure has
+   * waited for it, or ended, and the index is counted then: the order is
+   * read off the file, at any speed.
+   */
+  it('a start without FTS5 issues the erasure’s first step only after the checkpoint thread reports it has started', async () => {
+    await fileThatKeptAnIndex();
+    const whole = indexRows();
+    expect(whole).toBeGreaterThan(0);
+    let report: (() => void) | undefined;
+    let holds!: () => void;
+    const held = new Promise<void>((resolve) => (holds = resolve));
+    let waits!: () => void;
+    const waited = new Promise<'waits'>((resolve) => (waits = () => resolve('waits')));
+    type Thread = { emit(event: string | symbol, ...args: unknown[]): boolean };
+    type Store = { ensureCheckpointer(): void; checkpointer?: { whenStarted(): Promise<boolean>; worker: Thread }; forfeitErase?: Promise<void> };
+    await reopen({ driver: keeper, fts5: false }, () => {
+      const store = adapter as unknown as Store;
+      const ensure = store.ensureCheckpointer.bind(adapter);
+      store.ensureCheckpointer = () => {
+        const had = store.checkpointer;
+        ensure();
+        const started = store.checkpointer;
+        if (!started || started === had) return;
+        const emit = started.worker.emit.bind(started.worker);
+        started.worker.emit = (event, ...args) => {
+          if (event !== 'message' || !(args[0] as { ready?: boolean }).ready || report) return emit(event, ...args);
+          report = () => void emit(event, ...args);
+          holds();
+          return true;
+        };
+        const whenStarted = started.whenStarted.bind(started);
+        started.whenStarted = () => {
+          waits();
+          return whenStarted();
+        };
+      };
+    });
+    const erase = (adapter as unknown as Store).forfeitErase;
+    expect(erase).toBeDefined();
+    const first = await Promise.race([waited, erase!.then(() => 'ended' as const)]);
+    await held;
+    const atReport = indexRows();
+    report!();
+    await adapter.whenIdle();
+
+    // Not a row erased while the report was held; anti-theater: the erasure waited for the thread, and ran to the end once the report came.
+    expect(atReport).toBe(whole);
+    expect(first).toBe('waits');
+    expect(indexRows()).toBe(0);
   });
 
   it('the erasure of a forfeited index erases nothing once a start with FTS5 has put the triggers back: what is in the file then is that start’s index', async () => {
