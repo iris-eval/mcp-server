@@ -441,7 +441,8 @@ jobs:
   # and at the oldest Node the package accepts, 22.13.0, whose SQLite has no
   # FTS5 (the built-in gains it at 22.16.0). Each cell asserts that promise
   # for its own driver and Node, and the 22.13.0 cells run the scan fallback
-  # end to end on a real SQLite without FTS5.
+  # end to end on a real SQLite without FTS5, and a purge of a file that holds
+  # an index that SQLite cannot erase, which refuses.
   #
   # On a pull request whose server code reaches neither Windows nor macOS in
   # its own way, the changes job narrows `os` to ubuntu (an empty answer is
@@ -490,7 +491,7 @@ jobs:
       # the 5 s a test is given in CI: erasure.test.ts's Latin and CJK cases at 5,256 and 5,922 ms (run 44384505820),
       # driver.test.ts's matrix-cell case at 16,401 ms (run 44344507195), each passing on the Linux runners of the
       # same commit. On Windows the limit is 30 s, the one a test is given on a busy machine (vitest.config.ts).
-      - run: npx vitest run tests/unit/storage/migration-015.test.ts tests/unit/storage/trace-search.test.ts tests/unit/storage/search-query.test.ts tests/unit/tools/get-traces-search.test.ts tests/unit/storage/stepped-maintenance.test.ts tests/unit/storage/checkpointer.test.ts tests/unit/storage/driver.test.ts tests/unit/storage/erasure.test.ts ${TEST_TIMEOUT:+"$TEST_TIMEOUT"}
+      - run: npx vitest run tests/unit/storage/migration-015.test.ts tests/unit/storage/trace-search.test.ts tests/unit/storage/search-query.test.ts tests/unit/tools/get-traces-search.test.ts tests/unit/storage/stepped-maintenance.test.ts tests/unit/storage/checkpointer.test.ts tests/unit/storage/driver.test.ts tests/unit/storage/erasure.test.ts tests/unit/storage/retention-and-purge.test.ts ${TEST_TIMEOUT:+"$TEST_TIMEOUT"}
         env:
           TEST_TIMEOUT: ${{ runner.os == 'Windows' && '--testTimeout=30000' || '' }}
 

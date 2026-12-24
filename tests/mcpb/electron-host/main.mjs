@@ -56,7 +56,8 @@ async function run() {
   });
   const [entry, ...args] = config.args;
   const child = utilityProcess.fork(join(here, 'host.mjs'), [entry, ...args], {
-    env: { ...process.env, ...config.env, IRIS_HOME: home, IRIS_NO_AUTO_LAUNCH: '1' },
+    // IRIS_DB_PATH too: CI starts this host with electron directly, not under vitest, and one exported in the shell would reach the server.
+    env: { ...process.env, ...config.env, IRIS_HOME: home, IRIS_DB_PATH: join(home, 'iris.db'), IRIS_NO_AUTO_LAUNCH: '1' },
     stdio: 'pipe',
     serviceName: 'iris-mcpb-host',
   });

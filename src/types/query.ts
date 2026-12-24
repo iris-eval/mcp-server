@@ -346,6 +346,14 @@ export interface DashboardSummary {
   top_agents: Array<{ agent_name: string; count: number }>;
 }
 
+/** What IStorageAdapter.purgeEveryTenant removed. */
+export interface PurgeEveryTenantResult {
+  traces: number;
+  evalResults: number;
+  /** How many tenants held a trace, span or evaluation before the purge. */
+  tenants: number;
+}
+
 /** What IStorageAdapter.rewriteFile did. */
 export type FileRewrite =
   | {
@@ -528,10 +536,27 @@ export interface IStorageAdapter {
   /**
    * Delete EVERY trace, span and eval result for the tenant, then compact
    * the database so the deleted text does not linger in free pages or in
-   * the write-ahead log. Returns what was removed. Deployed rules, the
-   * audit log and preferences are not storage rows and are untouched.
+   * the write-ahead log. Returns what was removed. Verdict labels,
+   * datasets, runs and the pinned baseline, and the relevance judge's daily
+   * spend stay; deployed rules, the audit log and preferences are not
+   * storage rows and are untouched. Other tenants' rows stay;
+   * purgeEveryTenant deletes them all. A search index retired when
+   * storage.searchIndex was turned off is dropped whole: it is out of use,
+   * and holds this tenant's words. On a SQLite without FTS5, a file that
+   * holds a search index is refused, and nothing is deleted.
    */
   purge(tenantId: TenantId): Promise<{ traces: number; evalResults: number }>;
+  /**
+   * What `--purge` runs: delete every tenant's traces, spans and eval
+   * results, in one transaction, then compact the database and truncate the
+   * write-ahead log once, as purge does for one tenant. A file can hold more
+   * than one tenant's rows (an embedder writes them through this
+   * interface), and the flag deletes every stored trace in it. `tenants` is
+   * how many tenants held a trace, span or evaluation. Optional, so an
+   * adapter written before it existed is still an IStorageAdapter; the
+   * SQLite store has it.
+   */
+  purgeEveryTenant?(): Promise<PurgeEveryTenantResult>;
   /**
    * Fold the write-ahead log into the main file and truncate it
    * (wal_checkpoint TRUNCATE). Best-effort; called after a retention sweep

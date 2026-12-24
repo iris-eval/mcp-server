@@ -6,7 +6,11 @@
  * breach; and a stopped worker is started again only on the request's own
  * time.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearStops, expectAnsweredAsRead, recordingStops, stops } from '../../helpers/stopped-matches.js';
+
+vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { __setSandboxStartDelayForTests, regexSandboxRunning, sandboxedRegexTest, shutdownRegexSandbox, REGEX_MATCH_BUDGET_MS } from '../../../src/eval/rules/regex-sandbox.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { TimeAllowance } from '../../../src/eval/deadline.js';
@@ -32,6 +36,7 @@ function judge(pattern: string, output: string, schemaTime?: TimeAllowance, rege
 afterEach(() => {
   __setSandboxStartDelayForTests(0);
   shutdownRegexSandbox();
+  clearStops();
 });
 
 describe('the time a rule\'s pattern takes', () => {
@@ -67,15 +72,22 @@ describe('the time a rule\'s pattern takes', () => {
     const time = new TimeAllowance(RUN_CHECKING_BUDGET_MS);
     const breaches = { breaches: 0 };
     const r = judge(SLOW, LONG, time, breaches);
-    expect(r).toMatchObject({ skipped: true, budgetExceeded: true });
-    expect(r.skipReason).toContain('superlinear backtracking');
-    expect(breaches.breaches).toBe(1);
+    expect(stops).toHaveLength(1);
+    // Charged the budget either way: the thread was held for it.
     expect(time.leftMs).toBe(RUN_CHECKING_BUDGET_MS - REGEX_MATCH_BUDGET_MS);
-    expect(time.undone).toBe(0);
+    if (expectAnsweredAsRead(r, stops[0]) === 'backtracked') {
+      expect(breaches.breaches).toBe(1);
+      expect(time.undone).toBe(0);
+    } else {
+      // Where it ran less than half of its 100 ms, the host held it up: not a breach, and left undone.
+      expect(breaches.breaches).toBe(0);
+      expect(time.undone).toBe(1);
+    }
   });
 
   it('with no allowance, a rule called on its own, a match has the whole budget', () => {
-    expect(judge(SLOW, LONG)).toMatchObject({ skipped: true, budgetExceeded: true });
+    expectAnsweredAsRead(judge(SLOW, LONG), stops[0]);
+    expect(stops).toHaveLength(1);
     expect(judge(HONEST, ON_TUESDAY)).toMatchObject({ passed: true });
   });
 

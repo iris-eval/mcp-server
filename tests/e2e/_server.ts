@@ -71,7 +71,8 @@ export async function startServer(options: { args?: string[]; env?: Record<strin
   const home = mkdtempSync(join(tmpdir(), options.prefix ?? 'iris-e2e-server-'));
   const port = await freePort();
   const child = spawn(process.execPath, ['dist/index.js', '--dashboard', '--dashboard-port', String(port), ...(options.args ?? [])], {
-    env: { ...process.env, IRIS_HOME: home, IRIS_NO_AUTO_LAUNCH: '1', ...(options.env ?? {}) },
+    // IRIS_DB_PATH too: playwright.config.ts sets it for its webServer alone, and one exported in the shell would reach this server.
+    env: { ...process.env, IRIS_HOME: home, IRIS_DB_PATH: join(home, 'iris.db'), IRIS_NO_AUTO_LAUNCH: '1', ...(options.env ?? {}) },
     // stdin stays open: the MCP transport on stdio exits on EOF.
     stdio: ['pipe', 'ignore', 'ignore'],
   });

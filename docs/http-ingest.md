@@ -33,8 +33,10 @@ Two things to know before pointing production traffic at it:
   or less (`retention.rewriteAfterSweep`, `retention.rewriteMaxMB`); a batch that arrives
   meanwhile waits for it, up to about 1.5 s at that size on a laptop. The README's
   [Your data on disk](../README.md#your-data-on-disk) says what the rewrite removes and what
-  is left without it. `--purge` removes everything stored and compacts the file. There is no
-  other redaction.
+  is left without it. `--purge` deletes every stored trace, span and evaluation and compacts
+  the file; it keeps deployed rules, the audit log, preferences, labels, datasets and runs
+  ([Your data on disk](../README.md#your-data-on-disk) lists them). There is no other
+  redaction.
 - **Demo mode refuses ingest.** A server started with `--demo` answers `403` here, so
   demo data never mixes with yours — start the real server (`--dashboard`) to store
   your own traces.
