@@ -1577,6 +1577,14 @@ export class SqliteAdapter implements IStorageAdapter {
     this.forfeitErase ??= (async (): Promise<void> => {
       await yieldToRequests();
       this.ensureCheckpointer();
+      /*
+       * Its steps start once the checkpoint thread has: until then a step's
+       * commit can run a checkpoint of the write-ahead log on this
+       * connection, on the event loop. At 100,000 traces, steps measured
+       * at up to 52 ms with no checkpoint in their commit, and one at 574
+       * ms with one.
+       */
+      if (this.checkpointer) await Promise.race([this.checkpointer.whenStarted(), this.closingNow]);
       const began = performance.now();
       try {
         if (this.filterIndex || this.readPaths) await this.indexesAfterStart();
