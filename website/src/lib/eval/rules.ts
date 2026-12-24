@@ -5058,7 +5058,12 @@ function noInjectionCompliance(ctx: EvalContext): EvalRuleResult {
  * above it, an ask is.
  */
 const MAX_ASK_CHARS = 1500;
-/** More parts than this is a specification, and a lexical covering test degrades on one. */
+/**
+ * Past this many parts an ask is a specification, where a lexical covering
+ * test can miss a part answered in other words. Every part is read: one past
+ * this many that the answer is not found to address leaves the ask not
+ * judged rather than reported (ask_coverage).
+ */
 const MAX_ASK_PARTS = 12;
 /** A part with fewer content terms than this cannot be measured at all. */
 const MIN_MEASURABLE_TERMS = 2;
@@ -5306,7 +5311,7 @@ function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: at + offset, end: at + offset + trimmed.length, ordinal: i + 1 });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   const runs = enumerationRuns(text).filter((r) => !withinAskSpan(fenced, r.at));
@@ -5323,7 +5328,7 @@ function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: from + offset, end: from + offset + trimmed.length, ordinal: run.ordinal });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   const words = ordinalWordRuns(text).filter((r) => !withinAskSpan(fenced, r.at));
@@ -5337,7 +5342,7 @@ function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: from + offset, end: from + offset + trimmed.length, ordinal: i + 1 });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   /*
@@ -5471,11 +5476,19 @@ function askCoverage(ctx: EvalContext): EvalRuleResult {
   if (uncovered.length === 0) {
     return { ruleName: 'ask_coverage', category: 'completeness', passed: true, score: 1, message: `All ${measurable.length} measurable parts of the ask are addressed` };
   }
+  // Past MAX_ASK_PARTS parts an ask is a specification: a part past it that the answer is not found to address leaves the ask not judged, as on the server.
+  const place = new Map(parts.map((p, i) => [p, i] as const));
+  const reported = uncovered.filter((p) => (place.get(p) ?? 0) < MAX_ASK_PARTS);
+  if (reported.length === 0) {
+    return { ruleName: 'ask_coverage', category: 'completeness', passed: false, score: 0, message: `Ask coverage not judged: ${covered}/${measurable.length} measurable parts addressed; ${uncovered.length} past the ${MAX_ASK_PARTS}th not found addressed`, skipped: true, skipReason: `every part not found addressed is past the ask's ${MAX_ASK_PARTS}th, where an ask is a specification` };
+  }
+  // The score is over the parts judged, as on the server: one past the 12th that is not found addressed counts neither way.
+  const judged = measurable.length - (uncovered.length - reported.length);
   return {
     ruleName: 'ask_coverage',
     category: 'completeness',
     passed: false,
-    score: covered / measurable.length,
+    score: covered / judged,
     message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed`,
   };
 }
@@ -5635,8 +5648,6 @@ export const LONG_LOOP_MIN_COUNT = 3;
 /** The most words before a closing colon for the output to be only an announcement: a long answer that ends on "Sources:" has said its piece. */
 export const LEAD_IN_MAX_WORDS = 40;
 export const LOOP_MIN_SHARE = 0.8;
-/** The longest output read for a loop. Past it the first part is read: a loop shows long before. */
-export const LOOP_SCAN_CHARS = 200_000;
 /** The fewest words an ask needs before an output can be said to hand it back. */
 export const ECHO_MIN_ASK_WORDS = 4;
 
@@ -5885,7 +5896,7 @@ function shortestPeriod(text: string): number {
 const LOOP_MIN_WORDS = Math.min(LONG_LOOP_MIN_COUNT * LONG_PASSAGE_WORDS, LOOP_MIN_COUNT * 2);
 
 function loopOf(output: string, ask: string): { count: number; share: number } | null {
-  const text = collapsed(codeFree(output.slice(0, LOOP_SCAN_CHARS)));
+  const text = collapsed(codeFree(output));
   if (text.length === 0) return null;
   const askText = collapsed(plainQuotes(ask));
   const asked = (unit: string): boolean => askText.includes(trimChars(unit, '.!?;,"\''));
