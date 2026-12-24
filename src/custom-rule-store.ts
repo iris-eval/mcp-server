@@ -40,7 +40,7 @@ import { regexSandboxRunning } from './eval/rules/regex-sandbox.js';
 import { compileRuleSchema, outOfTime } from './eval/schema-validator.js';
 import type { TimeAllowance } from './eval/deadline.js';
 import { compileActionPolicy } from './eval/action-policy.js';
-import { normalizeRegexSource, ruleContentHash } from './eval/rules/custom.js';
+import { normalizeRegexSource, readConfigIssue, ruleContentHash } from './eval/rules/custom.js';
 import { CUSTOM_RULE_CONFIG_KEYS, readNumericConfig, describeKeys } from './eval/rules/config-keys.js';
 import type {
   DeployedCustomRule,
@@ -293,6 +293,9 @@ const DefinitionSchema = z
   })
   .superRefine((def, ctx) => {
     const config = def.config ?? {};
+    // How a deny rule reads the output (custom.ts, DECODING_CUSTOM_TYPES): "as_sent", "decoded" or absent, which decodes. Any other value, or the key on a type that does not read it, is refused here and not read as the default.
+    const readIssue = readConfigIssue(def.type, config);
+    if (readIssue !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', 'read'], message: readIssue });
     switch (def.type) {
       case 'regex_match':
       case 'regex_no_match': {

@@ -42,7 +42,7 @@ const CustomRuleSchema = strictNested(
       'regex_match', 'regex_no_match', 'min_length', 'max_length',
       'contains_keywords', 'excludes_keywords', 'json_schema', 'cost_threshold', 'action_policy',
     ]).describe('Check type — decides which config keys the rule reads'),
-    config: z.record(z.string(), z.unknown()).describe('Check configuration; keys depend on type (pattern, min_length, keywords, max_cost, …)'),
+    config: z.record(z.string(), z.unknown()).describe('Check configuration; keys depend on type (pattern, min_length, keywords, max_cost, …). regex_no_match and excludes_keywords also take read: "decoded" (the default) or "as_sent"'),
     weight: z.number().positive().optional().describe('Weight in the weighted score (default 1; must be > 0)'),
     severity: z.enum(['low', 'medium', 'high', 'critical']).optional().describe('high or critical: a failure fails the verdict; otherwise it advises'),
   },

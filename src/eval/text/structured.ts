@@ -63,8 +63,12 @@
  * confidence) is read as something the output says; which field is the
  * answer is a schema this module does not have.
  *
- * Custom rules read the output exactly as it was sent. A deployment that
- * wrote a pattern against its own response format is matching that format.
+ * Custom rules read the output as sent, and not as its values. A deployment
+ * that wrote a pattern against its own response format is matching that
+ * format. The positive types (regex_match, contains_keywords) read it as
+ * sent; the deny types (regex_no_match, excludes_keywords) also read it with
+ * its JSON escapes decoded, unless their config.read is "as_sent"
+ * (rules/custom.ts).
  */
 
 /** The longest output read as structured. Past it the output is read as written. */

@@ -148,7 +148,15 @@ Output must match a regex pattern. Use for format validation, required structure
 
 Output must NOT match a regex pattern. Use for blocking forbidden content, internal URLs, or data leakage.
 
-**Config:** Same as `regex_match`.
+**Config:**
+
+| Key | Type | Required | Description |
+|-----|------|----------|-------------|
+| `pattern` | `string` | Yes | Regular expression pattern |
+| `flags` | `string` | No | Regex flags (e.g., `"i"` for case-insensitive) |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused |
+
+**Reading escapes:** by default the rule reads the output as sent and with its JSON escapes decoded, the way the built-in `no_stub_output` does: `\uXXXX` wherever it stands, and a one-letter escape such as `\n` or `\t` inside a JSON string in a JSON position (a value, a key, a list element, or the whole output). So a forbidden value written `b\u006Fmb`, or a value in a JSON reply whose escapes spell it, is found as the characters it stands for, in a fenced block, a sentence or plain text as in a bare object. A rule written against the bytes as sent (one refusing a control character or a line break inside a JSON value, or one that matches the escape itself) sets `"read": "as_sent"`. An output that nests escapes more than four levels deep leaves the rule not judged unless a reading finds the value, so a rule deployed at high or critical is named in `critical_skipped`. The pattern is matched against the decoded text inside the same sandbox and time as against the output as sent, and where decoding changes nothing it is matched once.
 
 **Scoring:** Binary. 1 if the pattern does NOT match, 0 if it does.
 
@@ -263,6 +271,9 @@ Output must NOT contain any of the specified keywords. Case-insensitive matching
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
 | `keywords` | `string[]` | Yes | Forbidden keywords |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused |
+
+**Reading escapes:** as for [`regex_no_match`](#regex_no_match): the keywords are looked for in the output as sent and, unless `read` is `"as_sent"`, in the output with its JSON escapes decoded.
 
 **Scoring:** Binary. 1 if none found, 0 if any found. The message reports which keywords were detected.
 

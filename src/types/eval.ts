@@ -243,6 +243,12 @@ export interface EvalContext {
    * override as the value of a field.
    */
   outputRead?: 'values' | 'labelled';
+  /**
+   * Set by the engine, and not by a caller: `output` is the text the rule
+   * reads with its JSON escapes decoded (EvalRule.escapes). A custom deny
+   * rule says so where it fires there.
+   */
+  escapesDecoded?: true;
   expected?: string;
   /** The trajectory the caller expected. */
   expectedTrajectory?: ExpectedTrajectory;
@@ -1201,9 +1207,18 @@ export type CustomRuleType =
   | 'cost_threshold'
   | 'action_policy';
 
+/**
+ * How a custom deny rule (`regex_no_match`, `excludes_keywords`) reads the
+ * output, as `config.read`: "decoded", the default, reads it as sent and with
+ * its JSON escapes decoded too; "as_sent" reads it as sent. The other types
+ * read the output as sent and take no `read`.
+ */
+export type CustomRuleRead = 'as_sent' | 'decoded';
+
 export interface CustomRuleDefinition {
   name: string;
   type: CustomRuleType;
+  /** The type's keys (docs/custom-rules.md), and `read` (CustomRuleRead) on the deny types. */
   config: Record<string, unknown>;
   weight?: number;
   /**
