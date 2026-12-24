@@ -80,19 +80,25 @@ function listText(dbPath: string): string {
         what: b.kind === 'upgrade' ? `taken before an upgrade from Iris ${b.from} to ${b.to}` : `taken before a restore (schema of Iris ${b.from})`,
       })),
   ]);
-  const left = newestFirst([
+  // What was left beside the database: unfinished copies of it, listed below and not for restoring.
+  const beside = [
     ...listLeftovers(dbPath).map((l) => ({
       takenAt: l.at,
       path: l.path,
       what: `${l.kind === 'staged' ? "a stopped restore's copy of its backup" : 'an unfinished copy'} (the next start, restore or retention sweep deletes it once it is an hour old)`,
     })),
     ...copies.filter((b) => !b.complete).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished copy (the retention sweep deletes it once it is older than retention.days)' })),
+  ];
+  const left = newestFirst([
+    ...beside,
     ...listUserBackups(dbPath, { partial: true })
       .filter((b) => b.partial)
       .map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'an unfinished backup (the next backup of this database to backups/ deletes it once it is an hour old)' })),
   ]);
   const others = newestFirst(listOtherBackups(dbPath).map((b) => ({ takenAt: b.takenAt, path: b.path, what: 'not of this database' })));
-  let out = rows.length === 0 ? `No backups of ${dbPath} in ${backupsDir()}, and no copies of it beside it.\n` : `${block(rows)}\nRestore one with ${COMMAND} restore <path>.\n`;
+  // "No copies beside it" only when there is none: an unfinished one is listed below, under what was left.
+  const none = `No backups of ${dbPath} in ${backupsDir()}${beside.length === 0 ? ', and no copies of it beside it' : ''}.\n`;
+  let out = rows.length === 0 ? none : `${block(rows)}\nRestore one with ${COMMAND} restore <path>.\n`;
   if (left.length > 0) out += `\nLeft part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):\n${block(left)}\n`;
   if (others.length > 0) out += `\nAlso in ${backupsDir()}, the backups of another database, or of this one when it was at another path:\n${block(others)}\n`;
   return out;

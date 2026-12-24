@@ -1065,6 +1065,23 @@ describe('the commands, in process', () => {
     expect(others).toContain(theirs);
   }, 60_000);
 
+  it('restore --list with no backups says there are no copies beside the database only when it found none', async () => {
+    const dir = tempDir();
+    const live = await store(join(dir, 'iris.db'), ['a']);
+    const none = capture();
+    expect(await runRestore(['--db-path', live, '--list'], none.io)).toBe(0);
+    expect(none.stdout()).toBe(`No backups of ${live} in ${HOME_BACKUPS}, and no copies of it beside it.\n`);
+    // One unfinished copy beside it: the line names the backups alone, and the copy is listed under what was left.
+    const partial = `${restoreCopyPath(live, '0.25.0', new Date(Date.UTC(2026, 11, 2, 12)))}.partial-0a1b2c3d4e5f`;
+    writeFileSync(partial, '');
+    const one = capture();
+    expect(await runRestore(['--db-path', live, '--list'], one.io)).toBe(0);
+    const [head, left] = one.stdout().split('\n\n');
+    expect(head).toBe(`No backups of ${live} in ${HOME_BACKUPS}.`);
+    expect(left.split('\n')[0]).toBe('Left part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):');
+    expect(left).toContain(partial);
+  }, 60_000);
+
   it('usage: restore needs one file, --list takes none, and --help exits 0', async () => {
     const restoreCases: Array<[string[], number]> = [[[], 2], [['a.db', 'b.db'], 2], [['--list', 'a.db'], 2], [['--nope'], 2], [['--help'], 0]];
     for (const [argv, code] of restoreCases) expect(await runRestore(argv, capture().io), argv.join(' ')).toBe(code);

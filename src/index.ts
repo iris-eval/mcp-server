@@ -220,14 +220,15 @@ Options:
                            isolated temp home. Exit code 0 = healthy, 1 = a check failed.
   --purge                  Delete EVERY stored trace, span and evaluation from the configured
                            database, compact the file and truncate the write-ahead log so the
-                           deleted text does not linger on disk, then exit. The copies of the
-                           database taken before an upgrade or a restore, and the backups of it
-                           \`${COMMAND} backup\` wrote to the backups folder in your Iris home, are
-                           deleted too; a backup you wrote to a file you named is kept. Kept:
-                           deployed rules, the audit log, preferences, labels with their notes,
-                           datasets, runs and the pinned baseline, and the relevance judge's
-                           daily spend. Not reversible. Stop any running Iris server before you
-                           run it: the file is compacted in place.
+                           deleted text is gone from the database's files, then exit. The copies
+                           of the database taken before an upgrade or a restore, and the backups
+                           of it \`${COMMAND} backup\` wrote to the backups folder in your Iris
+                           home, are deleted too; a backup you wrote to a file you named is kept,
+                           and keeps its copy of the text. Kept: deployed rules, the audit log,
+                           preferences, labels with their notes, datasets, runs and the pinned
+                           baseline, and the relevance judge's daily spend. Not reversible. Stop
+                           any running Iris server before you run it: the file is compacted in
+                           place.
   --version                Print the version and exit
   -h, --help               Show this help message
 
