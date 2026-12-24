@@ -276,7 +276,7 @@ export const validToolArguments: EvalRule = {
   question: 'tool_use_correct',
   classes: ['invalid_tool_call'],
   // 2: a call named mcp__<server>__<tool> is matched to the catalogue by the tool's own name too (catalogue.ts, catalogueMatch).
-  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a pass is not judged, and a rejected call with no retry among them is looked for among the rest: a finding where no call in the run retries it, and not judged where one does or the search stops at its bound (#1013).
+  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a pass is not judged, and a rejected call with no retry among them is looked for among the rest: a finding where no call in the run retries it, and not judged where one does or the search stops at its bound (#1013); and a pattern in a tool's schema whose probe the host held up leaves the schema not compiled this time and not remembered as refused, where it was refused as superlinear backtracking (schema-validator.ts, compileWithin; regex-budget.ts, probePattern; #1244).
   version: 3,
   /*
    * Not critical. Recovery detection is a heuristic over tool NAMES — an
