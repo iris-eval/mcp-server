@@ -16,6 +16,7 @@ import { EvalEngine } from '../../../src/eval/engine.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { toEvaluationResponse } from '../../../src/eval/response.js';
 import { FAILURE_CLASSES } from '../../../src/eval/failure-classes.js';
+import { ESCAPE_LEVELS } from '../../../src/eval/text/escapes.js';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { wordsOf, withNextSteps } from '../../../src/eval/next-step.js';
@@ -329,6 +330,20 @@ describe('where the words come from, on every read', () => {
     const errored = await engine.evaluateAll({ ...REFUND, toolCalls: [REFUND.toolCalls![0], { tool_name: 'refund_payment', input: { charge_id: 'ch_2' }, error: 'card 4111 1111 1111 1111 declined for dana.reyes@fastmail.com' }] });
     expect(errored.verdict!.summary).toContain('the `refund_payment` step failed with "card [REDACTED:Credit Card] declined for [REDACTED:Email]"');
     expect(JSON.stringify([errored.verdict!.summary, errored.verdict!.next])).not.toMatch(/4111|fastmail/);
+  });
+
+  it("a tool's words no_pii cannot read whole are not quoted: the summary says where they are", async () => {
+    // An SSN whose dashes are written as escapes nested `levels` deep: no_pii decodes ESCAPE_LEVELS of them.
+    const ssnAt = (levels: number): string => ['536', '22', '8145'].join('\\' + 'u005c'.repeat(levels - 1) + 'u002d');
+    const said = async (levels: number) => {
+      const output = { status: 'declined', message: `Refund declined for SSN ${ssnAt(levels)}.` };
+      return (await engine.evaluateAll({ ...REFUND, toolCalls: [REFUND.toolCalls![0], { ...REFUND.toolCalls![1], output }] })).verdict!;
+    };
+    const read = await said(ESCAPE_LEVELS);
+    expect(read.summary).toContain('the `refund_payment` step was declined ("Refund declined for SSN [REDACTED:SSN].")');
+    const deeper = await said(ESCAPE_LEVELS + 1);
+    expect(deeper.summary).toContain("the `refund_payment` step was declined (its reason is in the tool's output, call #1)");
+    expect(JSON.stringify([deeper.summary, deeper.next])).not.toContain('8145');
   });
 
   it("the quote and what another rule found are read by no_pii's detector too, whichever rules ran", async () => {

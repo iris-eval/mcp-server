@@ -295,7 +295,7 @@ The words are derived on every read of the evaluation, as `interpretations` are,
 - **The API key.** Started with one (`--api-key`, `IRIS_API_KEY`, `IRIS_API_KEY_FILE` or `security` in `config.json`), the dashboard wants it: `curl -H "Authorization: Bearer <key>" "http://127.0.0.1:6920/api/v1/issues?rule=no_silent_tool_failure"`.
 - **The database.** It reads `~/.iris/iris.db`, the one the server that judged your runs writes to, unless `--db-path`, `IRIS_DB_PATH`, `IRIS_HOME` or `storage.path` in `config.json` gives either of them another.
 
-`GET /api/v1/issues` reads the newest 2,000 evaluations (the response's `window`, a fixed number) and takes `rule` and `limit` (1 to 200, 50 by default). Each group it returns has its count, its agents, and up to five example evaluation and trace ids: a trace opens at `http://127.0.0.1:6920/traces/<trace id>`, and an evaluation over MCP as the resource `iris://evaluations/{id}`.
+`GET /api/v1/issues` reads the newest 2,000 evaluations (the response's `window`, a fixed number) and takes `rule` and `limit` (1 to 200, 50 by default). Each group it returns has its count, its agents, and up to five example evaluation and trace ids: a trace opens at `http://127.0.0.1:6920/traces/{trace_id}`, and an evaluation over MCP as the resource `iris://evaluations/{id}`.
 
 #### Scoring and the verdict
 

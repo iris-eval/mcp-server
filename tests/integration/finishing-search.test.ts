@@ -206,8 +206,10 @@ function busy(random: Random, quiet: number, stops?: string): BusyHost {
 
 const said = ({ id, created_at, run_id, trace_id, eval_cost_usd, eval_tokens, provenance, ...rest }: EvalResult) => {
   const { judgedAt, supersedes, finishes, ...by } = provenance!;
-  void [id, created_at, run_id, trace_id, eval_cost_usd, eval_tokens, judgedAt, supersedes, finishes];
-  return JSON.parse(JSON.stringify({ ...rest, provenance: by })) as unknown;
+  void [id, created_at, run_id, eval_cost_usd, eval_tokens, judgedAt, supersedes, finishes];
+  // The words name the trace by its id (the other_runs line), which is which trace, not what is said of it.
+  const text = JSON.stringify({ ...rest, provenance: by });
+  return JSON.parse(typeof trace_id === 'string' ? text.split(encodeURIComponent(trace_id)).join('<trace id>') : text) as unknown;
 };
 /** The same of a verdict that no call finishes. How it came to be left is no part of it: which of its checks are is, and what each says for itself. */
 const saidAtLast = (verdict: EvalResult) => said({ ...verdict, rule_results: verdict.rule_results.map((r) => (r.unfinished === undefined ? r : { ...r, unfinished: { undone: r.unfinished.undone, whole: true, final: r.unfinished.final } })) });

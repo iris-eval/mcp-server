@@ -462,7 +462,8 @@ describe('what a stranger meets in the demo', () => {
               of: e.trace_id ? 'verdict' : 'beside',
               passed: e.passed,
               score: e.score,
-              verdict: e.verdict,
+              // The words name the run's trace by its id, which a seed draws afresh like the trace's own.
+              verdict: JSON.parse(JSON.stringify(e.verdict ?? null).split(encodeURIComponent(String(trace.trace_id))).join('<trace id>')),
               rules: e.rule_results.map((r) => [r.ruleName, r.passed, r.skipped ?? false, r.score]),
             }))
             .sort((a, b) => a.of.localeCompare(b.of)),

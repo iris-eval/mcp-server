@@ -79,8 +79,10 @@ const finish = (server: InProcess, args: Record<string, unknown> = {}): Promise<
 /** What two verdicts on one trace have in common when they say the same: all but which is which, what it finished, and when. What a judge cost is said once, on the verdict it was asked for. */
 const said = ({ id, created_at, run_id, trace_id, eval_cost_usd, eval_tokens, provenance, ...rest }: EvalResult) => {
   const { judgedAt, supersedes, finishes, ...by } = provenance!;
-  void [id, created_at, run_id, trace_id, eval_cost_usd, eval_tokens, judgedAt, supersedes, finishes];
-  return JSON.parse(JSON.stringify({ ...rest, provenance: by })) as unknown;
+  void [id, created_at, run_id, eval_cost_usd, eval_tokens, judgedAt, supersedes, finishes];
+  // The words name the trace by its id (the other_runs line), which is which trace, not what is said of it.
+  const text = JSON.stringify({ ...rest, provenance: by });
+  return JSON.parse(typeof trace_id === 'string' ? text.split(encodeURIComponent(trace_id)).join('<trace id>') : text) as unknown;
 };
 
 describe('what a relevance judge answered', () => {
