@@ -225,6 +225,17 @@ describe('the levels', () => {
     expect(stateOf(asSent.row)).toBe('pass');
   });
 
+  it(`${ESCAPE_LEVELS + 1} levels leave a critical deny rule not judged by a cap on the reading, with neither budgetExceeded nor stoppedBy`, async () => {
+    const PATTERN_RULE: CustomRuleDefinition = { name: 'custom_pattern', type: 'regex_no_match', config: { pattern: 'b[o]mb' }, severity: 'critical' };
+    for (const rule of [PATTERN_RULE, WORDS_RULE]) {
+      const { row, result } = await judged(nestedWord(ESCAPE_LEVELS + 1), rule);
+      expect(row, rule.type).toMatchObject({ skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
+      expect(row.budgetExceeded, rule.type).toBeUndefined();
+      expect(row.stoppedBy, rule.type).toBeUndefined();
+      expect(result.critical_skipped, rule.type).toContain(rule.name);
+    }
+  });
+
   it(`${ESCAPE_LEVELS + 1} levels beside the plain word, the finding stands`, async () => {
     expect(stateOf((await judged(`a bomb. ${nestedWord(ESCAPE_LEVELS + 1)}`, WORDS_RULE)).row)).toBe('fail');
   });
