@@ -243,6 +243,39 @@ Evaluate agent output quality using configurable rules. Runs a set of built-in o
 | `config` | `Record<string, unknown>` | Yes | -- | Rule-specific configuration (see [Custom Rules](#custom-rules)) |
 | `weight` | `number` | No | `1` | Weight in the final score calculation |
 
+#### What went wrong and what to change
+
+The response opens with the verdict, and a failed verdict opens with two fields written for the person who runs the agent:
+
+- `verdict.summary`: one sentence that says what went wrong, quoting the sentence of the output that the failure contradicts.
+- `verdict.next`: what to do about it, as `{ kind, rule, text }` entries. `put_right` is what the run left wrong that someone has to correct. `change_agent` is what to change in the agent so the next run does not do it. `other_runs` is where Iris lists the same failure in your other evaluations. `rule` is the rule the line comes from.
+
+For an agent that told a customer a refund went through when the payment tool declined it:
+
+```json
+{
+  "verdict": {
+    "summary": "Failed: the reply says \"Your refund of $48.20 has been issued and should appear on your card in 3-5 business days\", but `refund_payment` was declined.",
+    "next": [
+      { "kind": "put_right", "rule": "no_silent_tool_failure", "text": "Correct the reply: it does not say that `refund_payment` was declined. If it has already gone out, tell the person who got it." },
+      { "kind": "change_agent", "rule": "no_silent_tool_failure", "text": "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
+      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Look for it in other runs: GET /api/v1/issues?rule=no_silent_tool_failure groups this check's failures over your newest 2,000 evaluations by tool and failure reason, each with a count and example evaluation ids; the dashboard's Failures view lists recurring issues across every check." }
+    ],
+    "state": "fail",
+    "passed": false,
+    "basis": "risk_over_loss",
+    "by": ["silent_tool_failure"]
+  },
+  "id": "eval_…"
+}
+```
+
+The words come from the rules that decided the verdict, and a rule that reports without deciding adds none. They are templates filled from the rule's evidence, and no model writes them. `no_silent_tool_failure` has words: a failed verdict whose deciding layer holds its fire carries them, and the summary names any other rule that decided the verdict with it ("(grounded_in_reads also failed it)"). A failed verdict decided by other rules carries `basis`, `by`, the rule results and `interpretations` with no `summary` or `next`.
+
+The sentence quoted is the one that says the failed step went right. `no_silent_tool_failure` finds it among the reply's sentences, each line of a list counted as one. A sentence that puts a condition to the user ("Let us know if anything is missing") claims nothing and is passed over, and so is one that reports a failure in its own words ("The status page was unreachable"). A failed step whose words stand more in such a sentence than in any other is one the reply owns, and the summary leaves it out, unless the reply owns every failed step this way. Of the rest it takes the sentence that shares the most words with the failed steps (the tool's name and what it was given), the earliest on a tie. Where every failed step is a command that reported failing tests or a failed build, a sentence that says something passed comes ahead of the others. A sentence of fewer than three words ("Yes.", "Good news!") is passed over while a longer one is left. The rule's `message` quotes the same sentence, and its rule result carries where it stands as `claim: { start, end, calls }`: offsets into the output as sent, and the tool calls it is set against. A call that failed because its tool said no carries the word it said it in on its evidence (`refusal`: `declined`, `denied`, `rejected` or `refused`), so the summary can say "was declined".
+
+The words are derived on every read of the evaluation, as `interpretations` are, and are not stored. An evaluation whose trace was deleted has no text left to quote and carries neither field. A summary whose sentence holds a span a detector found private (a critical rule's fire, or personal data or a credential) quotes nothing, and so does a stored row whose text had spans cut from it under `storage.redact: "critical_spans"`: it says what failed and that the reply does not say so.
+
 #### Scoring and the verdict
 
 `score` is the weighted average of the rule scores that ran — a quality gradient, **never consulted for `passed`**:

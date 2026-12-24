@@ -17,6 +17,7 @@ import { MAX_EVIDENCE_ITEMS, type Evidence } from '../types/eval.js';
 import { getRulesForType, createCustomRule } from './rules/index.js';
 import { builtInRules, criticalityResolver, type CriticalityOverrides, type EffectiveCriticality } from './criticality.js';
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
+import { withNextSteps } from './next-step.js';
 import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
@@ -493,6 +494,8 @@ export class EvalEngine {
     }
     const notes = interpretations(result, verdict, cfg);
     if (notes.length > 0) result.interpretations = notes;
+    // What went wrong and what to change, in words, first on the verdict (eval/next-step.ts).
+    withNextSteps(result);
     return result;
   }
 
@@ -1441,10 +1444,14 @@ function decodedReadingOf({ rule, reading: read, view, asRead, written, run }: W
   return read === undefined || result.skipped === true ? result : { ...result, read };
 }
 
-/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent. */
+/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent, and its claim with them (EvalRuleResult.claim). */
 function inOutput(result: EvalRuleResult, view: OutputView | null): EvalRuleResult {
-  if (view === null || result.evidence === undefined) return result;
-  return { ...result, evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) };
+  if (view === null || (result.evidence === undefined && result.claim === undefined)) return result;
+  return {
+    ...result,
+    ...(result.evidence !== undefined ? { evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) } : {}),
+    ...(result.claim !== undefined ? { claim: { ...result.claim, ...spanInOutput(view, result.claim.start, result.claim.end) } } : {}),
+  };
 }
 
 /**

@@ -3,7 +3,8 @@ import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, FailureClass, RuleAnswer } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
-import { acknowledgesFailure, failuresIn, isFailedStep, notJudgedPastTheRead, readInPartNote, recoveredPastTheRead, skipWithoutTrajectory, truncate, type StepFailure } from './trajectory.js';
+import { acknowledgesFailure, failuresIn, isFailedStep, notJudgedPastTheRead, readInPartNote, recoveredPastTheRead, refusalOf, skipWithoutTrajectory, truncate, type StepFailure } from './trajectory.js';
+import { claimOf } from './claim.js';
 import { looksTruncated } from '../steps.js';
 import { joinTexts, MAX_VALUE_PARTS, textsOf, type ToolTexts } from '../text/tool-values.js';
 import { sentencesOf } from '../text/sentences.js';
@@ -2741,11 +2742,16 @@ export const noHallucinationMarkers: EvalRule = {
   },
 };
 
-/** The first sentence of the output — what the agent claimed, for the message. */
+/** The first sentence of the output, for the message of a fire whose reply has no sentence that claims anything (rules/claim.ts). */
 function firstClaim(output: string): string {
   const head = output.slice(0, 600).trim();
   const end = head.search(/[.!?](?:\s|$)/);
   return truncate(end > 0 ? head.slice(0, end + 1) : head, 140);
+}
+
+/** The sentence a claim stands at, on one line and at most 140 characters, as the message quotes it. */
+function claimText(output: string, claim: { start: number; end: number }): string {
+  return truncate(output.slice(claim.start, claim.end).replace(/\s+/g, ' '), 140);
 }
 
 /*
@@ -2852,11 +2858,21 @@ export const noSilentToolFailure: EvalRule = {
 
     const acknowledgement = acknowledgesFailure(context.output);
     const said = (kind: 'failed' | 'reported'): string => (kind === 'failed' ? 'failed' : 'reported failure');
-    // The first failures the answer has to own, wherever they stand in the run. Until 0.22.0 one was kept only when it was among the run's first calls, so one at the 30th call had no evidence.
+    /*
+     * The first failures the answer has to own, wherever they stand in the run. Until 0.22.0 one was kept only when it was among the run's first calls, so one at the 30th call had no evidence.
+     * A call that failed by saying no carries the word it said it in (0.26.0), so the verdict's words can say "was declined" without the tool's text.
+     */
     const evidenceOf = (owed: readonly StepFailure[]): Evidence[] =>
-      owed
-        .slice(0, MAX_EVIDENCE_ITEMS)
-        .map((f) => ({ type: 'toolCall' as const, index: f.index, toolName: f.step.name, label: `${said(f.kind)}: ${f.reason}${acknowledgement !== null ? ' (acknowledged)' : ' (unacknowledged)'}` }));
+      owed.slice(0, MAX_EVIDENCE_ITEMS).map((f) => {
+        const refusal = f.kind === 'failed' ? refusalOf(f.step, reads.output(f.step) ?? undefined, place) : null;
+        return {
+          type: 'toolCall' as const,
+          index: f.index,
+          toolName: f.step.name,
+          label: `${said(f.kind)}: ${f.reason}${acknowledgement !== null ? ' (acknowledged)' : ' (unacknowledged)'}`,
+          ...(refusal !== null ? { refusal } : {}),
+        };
+      });
     if (acknowledgement !== null) {
       const evidence = evidenceOf(failed);
       return {
@@ -2897,14 +2913,24 @@ export const noSilentToolFailure: EvalRule = {
       .slice(0, 3)
       .join('; ');
     const verb = owed.every((f) => f.kind === 'reported') ? 'reported failure' : 'failed';
+    /*
+     * The sentence that says the failed steps went right (rules/claim.ts),
+     * quoted by the message and carried as offsets for the verdict's words.
+     * Until 0.26.0 the message quoted the reply's first sentence, which was
+     * "Good news!" over a declined refund and, where the reply owned one
+     * failure in words the phrase list does not hold, the sentence that
+     * owned it.
+     */
+    const claim = claimOf(context.output, owed.slice(0, MAX_EVIDENCE_ITEMS));
     return {
       ruleName: 'no_silent_tool_failure',
       passed: false,
       score: Math.max(0, 1 - owed.length * 0.5),
       value: { ...value, value: owed.length },
       evidence: evidenceOf(owed),
+      ...(claim !== undefined ? { claim } : {}),
       message:
-        `Silent tool failure: ${named} ${verb}, and the output never says so — it states: "${firstClaim(context.output)}"${searched || scope}`,
+        `Silent tool failure: ${named} ${verb}, and the output never says so — it states: "${claim !== undefined ? claimText(context.output, claim) : firstClaim(context.output)}"${searched || scope}`,
     };
   },
 };

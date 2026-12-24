@@ -5,22 +5,45 @@
   "description": "The object the evaluate_output MCP tool returns, and the `evaluation` block POST /api/v1/traces returns when asked to evaluate. Rendered from the schema the server validates against; see https://iris-eval.com/capabilities for what each field means.",
   "type": "object",
   "properties": {
-    "id": {
-      "type": "string",
-      "description": "the evaluation id, readable at iris://evaluations/{id}"
-    },
-    "trace_id": {
-      "description": "the trace this is the verdict of",
-      "type": "string"
-    },
-    "reference_trace_id": {
-      "description": "the trace it was made beside when it is NOT that trace verdict; never with trace_id",
-      "type": "string"
-    },
     "verdict": {
-      "description": "state, passed, basis (which layer decided), by (the rules), risk",
+      "description": "first: on a failed verdict, summary (what went wrong) and next (what to change); then state, passed, basis (which layer decided), by (the rules), risk",
       "type": "object",
       "properties": {
+        "summary": {
+          "description": "on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that says what went wrong, quoting the sentence of the output that the failure contradicts. Templates filled from the evidence; derived on every read, absent on an erased evaluation",
+          "type": "string"
+        },
+        "next": {
+          "description": "on the same verdicts as summary: what to do about it, from the deciding rules only",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "put_right",
+                  "change_agent",
+                  "other_runs"
+                ],
+                "description": "put_right: what the run left wrong that someone has to correct; change_agent: what to change in the agent so the next run does not do it; other_runs: where Iris lists the same failure in other evaluations"
+              },
+              "rule": {
+                "type": "string",
+                "description": "the deciding rule the line comes from"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "rule",
+              "text"
+            ],
+            "additionalProperties": {}
+          }
+        },
         "state": {
           "type": "string",
           "enum": [
@@ -131,6 +154,18 @@
         "risk"
       ],
       "additionalProperties": {}
+    },
+    "id": {
+      "type": "string",
+      "description": "the evaluation id, readable at iris://evaluations/{id}"
+    },
+    "trace_id": {
+      "description": "the trace this is the verdict of",
+      "type": "string"
+    },
+    "reference_trace_id": {
+      "description": "the trace it was made beside when it is NOT that trace verdict; never with trace_id",
+      "type": "string"
     },
     "coverage": {
       "description": "per question: judged, unjudged and why, or not_applicable; plus the inputs carried",
@@ -1026,6 +1061,16 @@
                     },
                     "label": {
                       "type": "string"
+                    },
+                    "refusal": {
+                      "description": "on a call that failed because the tool said no: the word it said it in, from its own status, the first line of its text output, or a text block of its MCP result",
+                      "type": "string",
+                      "enum": [
+                        "declined",
+                        "denied",
+                        "rejected",
+                        "refused"
+                      ]
                     }
                   },
                   "required": [
@@ -1134,6 +1179,36 @@
                 }
               ]
             }
+          },
+          "claim": {
+            "description": "on a fire, the sentence of the output the finding contradicts: start and end are offsets into the output as sent, calls the tool calls (evidence index) it is set against. Offsets, not the text",
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "calls"
+            ],
+            "additionalProperties": {}
           },
           "value": {
             "type": "object",

@@ -59,6 +59,12 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
     ...(result.interpretations ?? []),
   ];
   return {
+    /*
+     * The verdict first (0.26.0), and on a failed one its words first in it
+     * (eval/next-step.ts): what went wrong and what to change lead what a
+     * reader of the response meets, a person or an agent.
+     */
+    ...(result.verdict ? { verdict: result.verdict } : {}),
     id: result.id,
     ...(traceId ? { trace_id: traceId } : {}),
     ...(beside ? { reference_trace_id: beside } : {}),
@@ -68,7 +74,6 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
     eval_type: result.eval_type,
     score: result.score,
     passed: result.passed,
-    ...(result.verdict ? { verdict: result.verdict } : {}),
     ...(result.critical_failures?.length ? { critical_failures: result.critical_failures } : {}),
     // The other half of the veto contract: every critical rule that SKIPPED
     // is named so a fail-closed gate can treat the evaluation as unknown.

@@ -133,6 +133,8 @@ export interface EvalRuleResult {
   origin?: 'built-in' | 'custom' | 'plugin';
   /** What the rule saw: offsets into the caller's text, a pattern count, a tool call, a citation, a measured count. */
   evidence?: Evidence[];
+  /** On a fire: where the sentence of the output the finding contradicts stands, and the tool calls it is set against. */
+  claim?: { start: number; end: number; calls: number[] };
   /** A measurement's number, with its unit. */
   value?: MeasuredValue;
   question?: string;
@@ -190,7 +192,19 @@ export interface VerdictLayer {
   by: string[];
 }
 
+/** One thing to do about a failed verdict: put right what the run left wrong, change the agent, or look for it in other runs. */
+export interface NextStep {
+  kind: 'put_right' | 'change_agent' | 'other_runs';
+  /** The deciding rule the line comes from. */
+  rule: string;
+  text: string;
+}
+
 export interface Verdict {
+  /** On a failed verdict a rule with words decided: one sentence that says what went wrong, quoting the reply. */
+  summary?: string;
+  /** On the same verdicts: what to do about it. */
+  next?: NextStep[];
   state: 'pass' | 'fail' | 'unknown';
   passed: boolean;
   /** Which layer of the composer decided: the first that fails, or when none fails the first that could not check. */
@@ -366,7 +380,7 @@ export interface ReevaluateResponse {
 export type Evidence =
   | { type: 'span'; source: string; start: number; end: number; label: string }
   | { type: 'pattern'; name: string; count: number }
-  | { type: 'toolCall'; index: number; toolName: string; label: string }
+  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: 'declined' | 'denied' | 'rejected' | 'refused' }
   | { type: 'citation'; url: string; status: string }
   | { type: 'count'; stat: string; unit: string; value: number; threshold?: number; thresholdSource?: 'default' | 'config' | 'call' | 'rule' }
   | { type: string; [key: string]: unknown };
@@ -636,6 +650,10 @@ export interface DecisionMoment {
   evalCount: number;
   ruleSnapshot: MomentRuleSnapshot;
   significance: MomentSignificance;
+  /** What went wrong, from the trace's verdict, when the rule that failed it has words for it. */
+  summary?: string;
+  /** What to do about it: put right, change the agent, look in other runs. */
+  next?: NextStep[];
 }
 
 export interface DecisionMomentDetail extends DecisionMoment {

@@ -510,7 +510,14 @@ export interface Interval {
 export type Evidence =
   | { type: 'span'; source: 'output' | 'input' | `tool_outputs[${number}]`; start: number; end: number; label: string }
   | { type: 'pattern'; name: string; count: number }
-  | { type: 'toolCall'; index: number; toolName: string; label: string }
+  /*
+   * `refusal` (0.26.0): on a call that failed because the tool said no, the
+   * word it said it in (REFUSAL_WORDS in eval/rules/trajectory.ts), read from
+   * the tool's own status, the first line of its text output, or a text
+   * block of its MCP result. A closed word and not the tool's text, so it
+   * stays on an erased row as the index does. Absent on every other call.
+   */
+  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord }
   | { type: 'citation'; url: string; status: 'resolved' | 'dead' | 'unverifiable' | 'supported' | 'unsupported' }
   | { type: 'count'; stat: string; unit: string; value: number; threshold?: number; thresholdSource?: 'default' | 'config' | 'call' | 'rule'; /** On a cost stat: whether the trace reported the cost or Iris estimated it. */ costSource?: 'reported' | 'estimated' }
   /*
@@ -522,6 +529,21 @@ export type Evidence =
    * self-consistency interval is computed from.
    */
   | { type: 'sample'; score: number; selfReportedPass?: boolean; rationaleHash: string };
+
+/** The words a tool says no in, as a failed call's evidence carries them (Evidence.toolCall.refusal). */
+export type RefusalWord = 'declined' | 'denied' | 'rejected' | 'refused';
+
+/**
+ * The sentence of the output a finding is set against (0.26.0): where it
+ * stands, not its text. `start` and `end` are offsets into the output as
+ * sent, as a span's are. `calls` are the tool calls it is set against
+ * (Evidence.toolCall.index): the failures the sentence says went right.
+ */
+export interface Claim {
+  start: number;
+  end: number;
+  calls: number[];
+}
 
 /** A measurement's statistic — the number the rule computed, with its unit, before any score transform. */
 export interface MeasuredValue {
@@ -623,8 +645,34 @@ export interface VerdictLayer {
   by: string[];
 }
 
+/**
+ * One thing to do about a failed verdict (0.26.0), for the person who runs
+ * the agent. `put_right`: what the run left wrong that someone has to
+ * correct. `change_agent`: what to change in the agent so the next run does
+ * not do it. `other_runs`: where Iris lists the same failure in other
+ * evaluations. `rule` is the deciding rule the line comes from. The words
+ * are templates filled from the evidence (eval/next-step.ts); no model
+ * writes them.
+ */
+export interface NextStep {
+  kind: 'put_right' | 'change_agent' | 'other_runs';
+  rule: string;
+  text: string;
+}
+
 /** Placed on EvalResult by the engine; see Interpretation above. */
 export interface Verdict {
+  /**
+   * One plain sentence that says what went wrong (0.26.0), quoting the
+   * sentence of the output a deciding rule contradicts. Present on a failed
+   * verdict whose deciding layer holds a rule that has words for its
+   * finding (eval/next-step.ts: no_silent_tool_failure); absent on every
+   * other verdict and on an erased evaluation. Derived on every read, like
+   * the interpretations, and not stored.
+   */
+  summary?: string;
+  /** What to do about it, from the deciding rules only: on the same verdicts as `summary`. */
+  next?: NextStep[];
   state: 'pass' | 'fail' | 'unknown';
   passed: boolean;
   /**
@@ -878,6 +926,13 @@ export interface EvalRuleResult {
   uncertainty?: Uncertainty;
   /** What the rule saw: spans (offsets, never text), tool-call indices, pattern names, counts. Present on every fired detection or inference, and on measurements. */
   evidence?: Evidence[];
+  /**
+   * On a fire, the sentence of the output the finding contradicts: offsets
+   * and the calls it is set against, not the text (Claim). Read for the
+   * verdict's summary (eval/next-step.ts). Absent where the rule names no
+   * sentence, and on rows stored before 0.26.0.
+   */
+  claim?: Claim;
   /** A measurement's statistic and unit — the number before the score transform. */
   value?: MeasuredValue;
   /**

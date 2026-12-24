@@ -1,4 +1,4 @@
-import type { Coverage, EvalRuleResult, Interpretation, Provenance, Verdict } from './eval.js';
+import type { Coverage, EvalRuleResult, Interpretation, NextStep, Provenance, Verdict } from './eval.js';
 
 /*
  * Decision Moment — the new primary unit of the Iris dashboard.
@@ -103,6 +103,10 @@ export interface DecisionMoment {
   ruleSnapshot: MomentRuleSnapshot;
   /** Why this trace is (or isn't) moment-worthy. */
   significance: MomentSignificance;
+  /** The summary of this trace's failed verdict, where a rule that decided it has words for it (Verdict.summary). */
+  summary?: string;
+  /** What to do about it, beside the summary (Verdict.next). */
+  next?: NextStep[];
 }
 
 /**

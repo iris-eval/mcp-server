@@ -62,6 +62,7 @@ import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence, Judg
 import { isLeft, UNFINISHED_AS_STORED, unfinishedOf } from '../eval/unfinished.js';
 import { deriveCoverage, deriveCriticalSkipped, judgedAlike } from '../eval/verdict.js';
 import { compose, interpretations, DEFAULT_COMPOSE, type ComposeConfig } from '../eval/compose.js';
+import { withNextSteps } from '../eval/next-step.js';
 import { rememberRiskEstimate, storedRiskEstimate, RISK_KEY_VERSION } from '../eval/risk.js';
 import type { TenantId } from '../types/tenant.js';
 import { TenantContextRequiredError } from '../types/tenant.js';
@@ -4201,6 +4202,12 @@ export class SqliteAdapter implements IStorageAdapter {
     return erased;
   }
 
+  /** Whether storedOutputText cut spans from this row's text under storage.redact, so offsets into the output as sent no longer index the stored text. */
+  private cutFrom(result: Pick<EvalResult, 'rule_results'>): boolean {
+    if (this.redact !== 'critical_spans') return false;
+    return result.rule_results.some((r) => r.critical === true && !r.passed && !r.skipped && (r.evidence ?? []).some((e) => e.type === 'span' && e.source === 'output'));
+  }
+
   /**
    * storage.redact = 'critical_spans': the spans a critical detector fired
    * on are replaced in the STORED text by [REDACTED:<pattern>]. The
@@ -4431,6 +4438,12 @@ export class SqliteAdapter implements IStorageAdapter {
         const notes = interpretations(result, result.verdict, cfg);
         if (notes.length > 0) result.interpretations = notes;
       }
+      /*
+       * The verdict's words, as engine.decide gives them (eval/next-step.ts).
+       * A row whose stored text had spans cut from it (storage.redact) no
+       * longer indexes as it was sent, so its summary quotes nothing.
+       */
+      withNextSteps(result, { quote: !this.cutFrom(result) });
     }
     return result;
   }
