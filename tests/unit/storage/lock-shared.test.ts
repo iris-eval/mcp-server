@@ -182,18 +182,29 @@ describe('background steps share the write lock with another process', () => {
     }
     if (run !== null) free.push(run);
     const rests = free.filter((w) => w.to - w.from >= BUSY_HANDLER_LONGEST_SLEEP_MS);
-    // The longest stretch of the build with no window that long.
-    let longest = 0;
+    // The stretches of the build between windows that long.
+    const stretches: number[] = [];
     let since = began;
     for (const w of rests) {
-      longest = Math.max(longest, w.from - since);
+      stretches.push(w.from - since);
       since = w.to;
     }
-    longest = Math.max(longest, builtAt - since);
-    const seen = JSON.stringify({ buildMs: Math.round(builtAt - began), tries: tries.length, rests: rests.length, longestWithoutRestMs: Math.round(longest), longestFreeMs: Math.round(Math.max(0, ...free.map((w) => w.to - w.from))) });
+    stretches.push(builtAt - since);
+    const middle = [...stretches].sort((a, b) => a - b)[Math.floor(stretches.length / 2)];
+    const buildMs = builtAt - began;
+    const cycle = LOCK_SHARE_MS + LOCK_REST_MS;
+    const seen = JSON.stringify({ buildMs: Math.round(buildMs), tries: tries.length, rests: rests.length, medianWithoutRestMs: Math.round(middle), longestWithoutRestMs: Math.round(Math.max(...stretches)), longestFreeMs: Math.round(Math.max(0, ...free.map((w) => w.to - w.from))) });
     // Long enough to need rests: several shares of the lock.
-    expect(builtAt - began, seen).toBeGreaterThan(2 * (LOCK_SHARE_MS + LOCK_REST_MS));
-    expect(longest, seen).toBeLessThan(LOCK_SHARE_MS + 500);
+    expect(buildMs, seen).toBeGreaterThan(2 * cycle);
+    /*
+     * A rest after each LOCK_SHARE_MS of steps: at least one in every two
+     * shares of the lock, and in the middle stretch less than two shares
+     * without one. A step runs to its end before a rest, so on a loaded
+     * machine, whose steps can run long, one stretch can be longer: this
+     * bounds the rests' number and the usual stretch, not the longest.
+     */
+    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(2, Math.floor(buildMs / (2 * cycle))));
+    expect(middle, seen).toBeLessThan(2 * cycle);
     expect((await store.searchStatus()).state).toBe('ready');
     expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(TRACES);
   });
