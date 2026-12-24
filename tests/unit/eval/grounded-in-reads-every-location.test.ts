@@ -42,8 +42,10 @@ function citing(cited: readonly string[], at: number): string {
   lines.splice(at - 1, 0, INVENTED);
   return lines.join('\n');
 }
-const count = (answer: RuleAnswer, stat: string): number | undefined =>
-  (answer.evidence ?? []).find((e) => e.type === 'count' && (e as { stat: string }).stat === stat)?.value as number | undefined;
+function count(answer: RuleAnswer, stat: string): number | undefined {
+  const found = (answer.evidence ?? []).find((e) => e.type === 'count' && e.stat === stat);
+  return found?.type === 'count' ? found.value : undefined;
+}
 
 function expectFound(answer: RuleAnswer, checked: number): void {
   expect(answer).toMatchObject({ passed: true, score: 1 });
