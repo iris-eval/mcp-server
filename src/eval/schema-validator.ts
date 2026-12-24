@@ -580,8 +580,9 @@ function compileWithin(key: string, text: string, turnMs: number, time: TimeAllo
      * budget of what its matches run, and a refusal is cached so a resent catalogue costs nothing.
      */
     /*
-     * The matcher not running, stopped by a pattern before this one or given
-     * up by the sandbox on a match its worker did not start, it is started
+     * The matcher not running, not yet started, stopped by a pattern before
+     * this one or given up by the sandbox on a match its worker did not
+     * start, it is started
      * again only on time counted against the run, as for a rule's pattern
      * (custom.ts, runSandboxed): never on the milliseconds each evaluation
      * has of its own, or each of a request's traces would wait in turn for a
@@ -709,11 +710,14 @@ export interface ArgumentCheck {
  * turns with each other: with all of it, two costly rules left a third, that
  * would have failed the output, no time to say so.
  */
-export function checkArguments(compiled: CompiledSchema, input: unknown, time?: TimeAllowance): ArgumentCheck {
-  if (time === undefined) return checkCalls([{ compiled, input }])[0]!;
-  const answer = checkCalls([{ compiled, input }], new TimeAllowance(time.leftMs / 2, time))[0]!;
+export function checkArguments(compiled: CompiledSchema, input: unknown, time?: TimeAllowance, what: string = CALL_ARGUMENTS): ArgumentCheck {
+  if (time === undefined) return checkCalls([{ compiled, input, what }])[0]!;
+  const answer = checkCalls([{ compiled, input, what }], new TimeAllowance(time.leftMs / 2, time))[0]!;
   return answer.reason === OUT_OF_TIME && time.leftMs >= 1 ? { ...answer, reason: SHARE_SPENT } : answer;
 }
+
+/** What a value too large to check is called in the reason: a call's arguments, unless the caller names it (a json_schema rule's output). */
+const CALL_ARGUMENTS = 'the call arguments are';
 
 /**
  * Check each call's arguments against its compiled schema, inside the time
@@ -731,7 +735,7 @@ export function checkArguments(compiled: CompiledSchema, input: unknown, time?: 
  * CALL_CHECKING_BUDGET_MS to itself is left unchecked; once the time is
  * spent, so are the ones still waiting.
  */
-export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
+export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; input: unknown; what?: string }>, time: TimeAllowance = new TimeAllowance(RUN_CHECKING_BUDGET_MS)): ArgumentCheck[] {
   /** A call not reached: why is known once the turns are over (outOfTime). */
   const waiting: ArgumentCheck = { state: 'unchecked', reason: OUT_OF_TIME, outOfTime: true };
   const answers: ArgumentCheck[] = calls.map(({ compiled }) =>
@@ -743,7 +747,7 @@ export function checkCalls(calls: ReadonlyArray<{ compiled: CompiledSchema; inpu
   const from = (n: number): void => {
     for (const at of order.slice(n)) {
       if (settled[at]) continue;
-      answers[at] = checkOne(calls[at]!.compiled, calls[at]!.input);
+      answers[at] = checkOne(calls[at]!.compiled, calls[at]!.input, calls[at]!.what);
       settled[at] = true;
     }
   };
@@ -779,7 +783,7 @@ function shortestFirst(calls: ReadonlyArray<{ input: unknown }>): number[] {
   return calls.map((_, at) => at).sort((a, b) => length[a]! - length[b]! || a - b);
 }
 
-function checkOne(compiled: CompiledSchema, input: unknown): ArgumentCheck {
+function checkOne(compiled: CompiledSchema, input: unknown, what: string = CALL_ARGUMENTS): ArgumentCheck {
   if (!compiled.ok) return { state: 'unchecked', reason: compiled.reason };
 
   let size: number;
@@ -789,7 +793,8 @@ function checkOne(compiled: CompiledSchema, input: unknown): ArgumentCheck {
     return { state: 'unchecked', reason: 'the call arguments are not serialisable' };
   }
   if (size > MAX_TOOL_INPUT_BYTES) {
-    return { state: 'unchecked', reason: `the call arguments are ${size} bytes; the limit for checking is ${MAX_TOOL_INPUT_BYTES}` };
+    // Counted in characters of the value written as JSON, as the limit is.
+    return { state: 'unchecked', reason: `${what} ${size} characters as JSON; the limit for checking is ${MAX_TOOL_INPUT_BYTES}` };
   }
 
   /*

@@ -204,16 +204,22 @@ function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
 }
 
 /*
- * A sandbox 'error' is NOT the author's fault and must not be reported as
- * backtracking: it means the worker could not run the (pre-validated)
- * pattern at all — in practice a worker that died between calls (postMessage
- * to a terminated worker is a silent no-op), or a match that threw there,
- * which an output can be made to do (a match past the worker's stack). It is
- * the sandbox's limit, as its deadline is, so it carries `budgetExceeded`: a
- * gate that fails closed on a stopped match fails closed on this too.
+ * A sandbox 'error' is the (pre-validated) pattern's match throwing in the
+ * worker (regex-sandbox.ts, status 3), which an output can be made to do: a
+ * match past the worker's stack. A worker that is gone answers
+ * 'not_started' or 'timeout', never this. The worker keeps running, and the
+ * same output throws again, so the row carries no `unfinished` mark: a
+ * repeat would give the same answer. It is not backtracking and not a
+ * breach. It is the sandbox's limit, as its deadline is, so it carries
+ * `budgetExceeded`: a gate that fails closed on a stopped match fails
+ * closed on this too.
  */
 function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
-  return unjudgedResult(definition, 'Regex evaluation skipped: internal sandbox error (the matching worker restarted), and the pattern itself is fine, so retry the evaluation', 'sandbox_error');
+  return unjudgedResult(
+    definition,
+    "Regex evaluation stopped: the pattern's match threw on this output (for example, it ran out of stack), so the rule was not judged, and the same output gives the same answer",
+    'sandbox_error',
+  );
 }
 
 /**
@@ -323,7 +329,7 @@ function runSandboxed(
         definition,
         left < 1
           ? `Regex evaluation skipped: ${patternOutOfTime(time)}, so the pattern was not run`
-          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run`,
+          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run`,
         timeLimitOf(time),
       );
     }
@@ -529,7 +535,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const check: ArgumentCheck =
             nestingDepth(parsed, MAX_JSON_TEXT_DEPTH) > MAX_JSON_TEXT_DEPTH
               ? { state: 'unchecked', reason: `it nests more than ${MAX_JSON_TEXT_DEPTH} levels deep` }
-              : checkArguments(compiled, parsed, context.schemaTime);
+              : checkArguments(compiled, parsed, context.schemaTime, 'it is');
           if (check.state === 'unchecked') {
             return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged', ...limitOf(check.stoppedBy) };
           }

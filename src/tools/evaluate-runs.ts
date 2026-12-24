@@ -384,7 +384,7 @@ export function registerEvaluateRunsTool(
         if (written.every((v) => v.passed)) passed += 1;
         else if (written.every((v) => v.passed || v.verdict?.state === 'unknown')) notChecked += 1;
         const marked = written.flatMap((v) => v.rule_results.filter((r) => r.unfinished !== undefined));
-        // Every limit carries budgetExceeded; a row stopped by its patterns' own cost is counted as stopped, and one any other limit left as unchecked (types/eval.ts, StoppedBy).
+        // Each limit on time, the host or the sandbox carries budgetExceeded; a row stopped by its patterns' own time (a stop at the 100 ms, or the breaker such stops open) is counted as stopped, and one any other limit left as unchecked (types/eval.ts, StoppedBy).
         if (marked.some((r) => !stoppedByItsPatterns(r))) leftUnchecked += 1;
         if (marked.some((r) => r.unfinished!.final === false && stoppedByItsPatterns(r))) stoppedOnce += 1;
       }
@@ -435,13 +435,13 @@ export function registerEvaluateRunsTool(
           ? `${leftUnchecked} of the new verdicts ${leftUnchecked === 1 ? 'was' : 'were'} reached with schema or pattern checks left undone for want of time: one call's traces share the ${RUN_CHECKING_BUDGET_MS / 1000} s one evaluation may spend on schemas and patterns${schemaTime.startWaits.spent ? `, and the ${START_WAIT_MS / 1000} s one request may wait for a busy host to start its patterns' matches` : ''}, and each such verdict names the checks it did not make.`
           : '',
         stoppedOnce > 0
-          ? `${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${stoppedOnce === 1 ? 'it' : 'them'} once more.`
+          ? `${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${stoppedOnce === 1 ? 'it' : 'them'} once more.`
           : '',
         left > 0
           ? `${left} ${are(left)} left to finish: call evaluate_runs again with run "${args.run}"${args.into === undefined ? '' : ` and into "${args.into}"`} to finish ${them(left)}${schemaTime.startWaits.spent ? ', once the host is less busy' : ''}.`
           : '',
         final > 0
-          ? `${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? 'it is' : 'they are'}.`
+          ? `${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? 'it is' : 'they are'}.`
           : '',
         evaluated > 0
           ? `${passed} of the ${evaluated} new verdict${evaluated === 1 ? '' : 's'} passed${notChecked > 0 ? `, and ${notChecked} ${notChecked === 1 ? 'was' : 'were'} not checked (not a pass, and not a failure)` : ''}.`

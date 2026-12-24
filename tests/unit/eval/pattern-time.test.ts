@@ -132,7 +132,7 @@ describe('the time a rule\'s pattern takes', () => {
     const next = schemaTimeForEvaluation(request);
     expect(next.leftMs).toBe(UNCOUNTED_PER_EVALUATION_MS);
     expect(judge(HONEST, ON_TUESDAY, next)).toMatchObject({
-      skipReason: `Regex evaluation skipped: ${REQUEST_SPENT}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run. ${NOT_JUDGED}`,
+      skipReason: `Regex evaluation skipped: ${REQUEST_SPENT}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run. ${NOT_JUDGED}`,
       budgetExceeded: true,
       stoppedBy: 'request_time',
     });

@@ -268,5 +268,12 @@ describe('one evaluation has one allowance', () => {
     ]);
     const critical = await engineWith(['valid_tool_arguments']).evaluate('completeness', asked);
     expect(critical.critical_skipped).toContain('valid_tool_arguments');
+    // Made critical, the pass is a skip, and it carries the time limit that left the call unchecked, as a rule that checked no call does.
+    expect(critical.rule_results.find((r) => r.ruleName === 'valid_tool_arguments')).toMatchObject({
+      skipped: true,
+      skipClass: 'defeated',
+      budgetExceeded: true,
+      stoppedBy: expect.stringMatching(/^(evaluation_time|request_time|schema_check)$/),
+    });
   });
 });

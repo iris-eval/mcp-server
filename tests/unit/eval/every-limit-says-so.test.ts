@@ -13,9 +13,9 @@
  *   after a held-up match (`host`), with the breaker open (`breaker`), with
  *   the time spent, by schemas or patterns before it (`evaluation_time`,
  *   `request_time`), with the time spent where the matcher would have to
- *   start again (`request_time`), or with the start waits spent on starts
+ *   start (`request_time`), or with the start waits spent on starts
  *   (`start_waits`); stopped in the ms that were left (`evaluation_time`);
- *   or a match that threw in the sandbox (`sandbox_error`).
+ *   or a match that threw on the output in the sandbox (`sandbox_error`).
  * - a schema's pattern, in a `json_schema` rule's schema or a tool's
  *   `inputSchema` (schema-validator.ts): not probed after a held-up match
  *   (`host`), its own probe held up (`host`), not probed with the start
@@ -24,6 +24,10 @@
  * - a schema's check of a value: not reached with the time spent
  *   (`evaluation_time`); stopped at the second one check may take
  *   (`schema_check`, schema-time.test.ts: it takes that second).
+ * - `valid_tool_arguments` made critical, which checked some of the calls
+ *   and not the rest: the engine's skip of its pass carries the limit that
+ *   left a call unchecked (engine.ts, wholeOrNotAtAll), and no flag where a
+ *   cap on what a call carries left it.
  *
  * The sandbox is stood in for where a row needs an outcome a quiet host
  * does not give: a stop, a throw, a match not started.
@@ -141,9 +145,9 @@ const ROWS: Row[] = [
   regex('a pattern not run with the evaluation\'s time spent', 'evaluation_time', `Regex evaluation skipped: ${EVALUATION}, so the pattern was not run. ${FAIL_CLOSED}`, evaluationSpent, false),
   regex('a pattern not run with the request\'s time spent', 'request_time', `Regex evaluation skipped: ${REQUEST}, so the pattern was not run. ${FAIL_CLOSED}`, requestSpent, false),
   regex(
-    'a pattern not run where the matcher would start again on the request\'s spent time',
+    'a pattern not run where the matcher, not yet started, would start on the request\'s spent time',
     'request_time',
-    `Regex evaluation skipped: ${REQUEST}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run. ${FAIL_CLOSED}`,
+    `Regex evaluation skipped: ${REQUEST}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run. ${FAIL_CLOSED}`,
     (s) => s.request.charge(RUN_CHECKING_BUDGET_MS),
   ),
   regex('a match stopped in the ms that were left', 'evaluation_time', `Regex evaluation stopped after the 40 ms that were left: ${EVALUATION}. ${FAIL_CLOSED}`, (s) => {
@@ -154,9 +158,9 @@ const ROWS: Row[] = [
     s.outcome = { kind: 'not_started' };
   }),
   regex(
-    'a match that threw in the sandbox',
+    'a match that threw on the output in the sandbox',
     'sandbox_error',
-    `Regex evaluation skipped: internal sandbox error (the matching worker restarted), and the pattern itself is fine, so retry the evaluation. ${FAIL_CLOSED}`,
+    `Regex evaluation stopped: the pattern's match threw on this output (for example, it ran out of stack), so the rule was not judged, and the same output gives the same answer. ${FAIL_CLOSED}`,
     (s) => {
       s.outcome = { kind: 'error', ranMs: 0 };
     },
@@ -262,6 +266,45 @@ describe('a critical rule a limit left unjudged, through the engine', () => {
     const { result } = await verdictOf(row, 'pass');
     expect(result.verdict?.state).toBe('pass');
     expect(result.passed).toBe(true);
+  });
+});
+
+describe('valid_tool_arguments made critical, which checked some calls and not the rest', () => {
+  /** A tool whose schema has no pattern, so its call is checked whatever the sandbox does. */
+  const PLAIN = { name: 'plain', inputSchema: { type: 'object' } };
+  const plain = { tool_name: 'plain', input: {}, output: 'ok' };
+  const judge = async (critical: boolean, toolCalls: unknown[]) => {
+    const engine = new EvalEngine(0.7, undefined, critical ? { criticalRules: ['valid_tool_arguments'] } : {});
+    const result = await engine.evaluate('completeness', { output: 'The search is done.', tools: [PLAIN, ...TOOLS], toolCalls } as never);
+    return { result, row: result.rule_results.find((r: EvalRuleResult) => r.ruleName === 'valid_tool_arguments') };
+  };
+
+  it('a call a busy host left unchecked: the skip carries budgetExceeded and names the host', async () => {
+    // The probe of find's pattern is held up, so find's schema is not compiled, and its call is not checked.
+    sandbox.outcome = { kind: 'timeout', cpuMs: 0 };
+    const { result, row } = await judge(true, [plain, ...CALLS]);
+    expect(row).toMatchObject({ passed: false, skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host', critical: true });
+    expect(row?.skipReason).toMatch(/^1 of 2 calls checked: find \(a pattern in the inputSchema was not probed: the host was too busy to run its probe/);
+    expect(result.critical_skipped).toEqual(['valid_tool_arguments']);
+    expect(row).not.toHaveProperty('passedOnPart');
+  });
+
+  it('not critical, the same run passes on the call it checked, and carries no flag', async () => {
+    sandbox.outcome = { kind: 'timeout', cpuMs: 0 };
+    const { row } = await judge(false, [plain, ...CALLS]);
+    expect(row).toMatchObject({ passed: true });
+    expect(row?.skipped).not.toBe(true);
+    expect(row).not.toHaveProperty('budgetExceeded');
+    expect(row).not.toHaveProperty('stoppedBy');
+  });
+
+  it('a call too large to check: the skip says so, and carries no budgetExceeded, as a cap on what a call carries is no limit on the work', async () => {
+    const large = { tool_name: 'find', input: { name: 'a'.repeat(70_000) }, output: 'ok' };
+    const { row } = await judge(true, [plain, large]);
+    expect(row).toMatchObject({ passed: false, skipped: true, skipClass: 'defeated' });
+    expect(row?.skipReason).toBe(`1 of 2 calls checked: find (the call arguments are ${JSON.stringify(large.input).length} characters as JSON; the limit for checking is 65536)`);
+    expect(row).not.toHaveProperty('budgetExceeded');
+    expect(row).not.toHaveProperty('stoppedBy');
   });
 });
 

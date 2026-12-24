@@ -538,7 +538,8 @@ export const validToolArguments: EvalRule = {
         value,
         evidence,
         // A call that had a schema and was not checked against it: a call whose entry declares none had nothing to be checked against.
-        ...(couldNotCheck || refusedSchema ? { passedOnPart: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}` } : {}),
+        // And the limit that left a call unchecked, which the engine carries into the skip it makes of this pass where the rule is critical (wholeOrNotAtAll).
+        ...(couldNotCheck || refusedSchema ? { passedOnPart: { reason: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}`, ...(limit === undefined ? {} : { stoppedBy: limit }) } } : {}),
         message: `Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
       };
     }

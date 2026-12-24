@@ -58,7 +58,7 @@ const LIMIT_WORDS: Record<StoppedBy, string> = {
   request_time: 'the time for its checks was spent',
   evaluation_time: 'the time for its checks was spent',
   schema_check: 'the time for its checks was spent',
-  sandbox_error: 'the sandbox could not run its match',
+  sandbox_error: 'its match threw in the sandbox',
 };
 
 /**

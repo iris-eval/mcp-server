@@ -452,16 +452,20 @@ export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
  *   or held up its schema's probe.
  * - `start_waits`: the host did not start the request's matches in the
  *   five seconds they may wait (start-waits.ts).
- * - `request_time`, `evaluation_time`: the time a request, or one
- *   evaluation, may spend on schemas and patterns was spent
- *   (schema-validator.ts).
- * - `schema_check`: checking a value against a schema ran the whole time
- *   one check may take.
- * - `sandbox_error`: the match threw in the sandbox's worker.
+ * - `request_time`: the time a request may spend on schemas and patterns
+ *   was spent (schema-validator.ts).
+ * - `evaluation_time`: the time one evaluation may spend on them, or a
+ *   check's share of it (checkArguments), was spent.
+ * - `schema_check`: checking a call's arguments against its schema ran the
+ *   whole second one check may take.
+ * - `sandbox_error`: the pattern's match threw on this output in the
+ *   sandbox's worker, for example out of stack.
  * Only `pattern` and `breaker` are the cost of the evaluation's own
- * patterns: what reads that keys on them (verdict.ts, the coverage line's
- * words; evaluate_runs' count of patterns stopped). A gate that fails
- * closed keys on `budgetExceeded`, whatever the limit.
+ * patterns' time: what reads that keys on them (verdict.ts, the coverage
+ * line's words; evaluate_runs' count of patterns stopped). A gate that
+ * fails closed keys on `budgetExceeded` for these limits, or on
+ * `skipClass: "defeated"`, which holds them and the caps on what a rule
+ * reads, which carry no `budgetExceeded`.
  */
 export const STOPPED_BY = ['pattern', 'breaker', 'host', 'start_waits', 'request_time', 'evaluation_time', 'schema_check', 'sandbox_error'] as const;
 export type StoppedBy = (typeof STOPPED_BY)[number];
@@ -1013,10 +1017,12 @@ export interface EvalRuleResult {
    * rest was not read. For most deployments that is a pass over what could
    * be read, said in the message. Where the deployment made the rule
    * critical it asked for every part, so the engine stores the result as
-   * one the rule could not give (skipClass "defeated") and not as a pass.
-   * Read by the engine and not stored.
+   * one the rule could not give (skipClass "defeated") and not as a pass,
+   * with `budgetExceeded` and `stoppedBy` where a limit on time, a busy
+   * host or the sandbox left a part unread (`stoppedBy` here). Read by the
+   * engine and not stored.
    */
-  passedOnPart?: string;
+  passedOnPart?: { reason: string; stoppedBy?: StoppedBy };
 
   /**
    * The rule threw while it judged this output, and the engine caught it:

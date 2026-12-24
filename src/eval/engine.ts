@@ -1337,17 +1337,22 @@ export class EvalEngine {
  * judged. One that passed on what it could read (EvalRuleResult,
  * passedOnPart) did not say that: its result becomes one the rule could not
  * give, with the same evidence, and the verdict is what
- * eval.onCriticalSkipped says. A part it found wrong still fails.
+ * eval.onCriticalSkipped says. A part it found wrong still fails. Where a
+ * limit on time, a busy host or the sandbox left a part unread, the result
+ * carries `budgetExceeded` and `stoppedBy`, as one that limit left wholly
+ * unjudged does (completeness.ts, valid_tool_arguments).
  */
 function wholeOrNotAtAll(result: EvalRuleResult): EvalRuleResult {
   if (result.skipped === true || !result.passed || result.passedOnPart === undefined) return result;
+  const { reason, stoppedBy } = result.passedOnPart;
   return {
     ...result,
     passed: false,
     score: 0,
     skipped: true,
     skipClass: 'defeated',
-    skipReason: result.passedOnPart,
+    skipReason: reason,
+    ...(stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy }),
     message: `${result.message}. This deployment made the rule critical, so a part it could not judge leaves it unanswered`,
   };
 }

@@ -132,7 +132,7 @@ describe('a rule that throws while it judges', () => {
     // A row with no flag is a rule that said it could not judge (0.22.0): its skip reason says why.
     expect(why([row({ ruleName: 'e' })])).toMatchObject({ status: 'unjudged', why: 'defeated: e could not judge this output (the rule could not judge this input)' });
     expect(why([row({ ruleName: 'a', threw: true }), row({ ruleName: 'c', budgetExceeded: true })])).toMatchObject({ why: 'defeated: a, c could not judge this output (the rule threw; sandbox budget)' });
-    // Every limit carries budgetExceeded, a gate's signal; each is named in its own words, and only the patterns' own cost is called the budget's.
+    // Each limit on time, the host or the sandbox carries budgetExceeded, a gate's signal; each is named in its own words, and only the patterns' own cost is called the budget's.
     const words: Array<[StoppedBy, string]> = [
       ['pattern', 'sandbox budget'],
       ['breaker', 'sandbox budget'],
@@ -141,7 +141,7 @@ describe('a rule that throws while it judges', () => {
       ['request_time', 'the time for its checks was spent'],
       ['evaluation_time', 'the time for its checks was spent'],
       ['schema_check', 'the time for its checks was spent'],
-      ['sandbox_error', 'the sandbox could not run its match'],
+      ['sandbox_error', 'its match threw in the sandbox'],
     ];
     expect(words.map(([limit]) => limit).sort()).toEqual([...STOPPED_BY].sort());
     for (const [limit, cause] of words) {
