@@ -283,10 +283,18 @@ function linesSince(then: { log: string }): AuditLogEntry[] {
     .map((l) => JSON.parse(l) as AuditLogEntry);
 }
 
-/** The entries the reader lists since `then`, oldest first. */
+/**
+ * The entries the reader lists since `then`, in the order written. The
+ * reader lists newest first by ts, and entries of one ts in the order
+ * written, so a change made in the millisecond of the one before it is put
+ * back after it here.
+ */
 function listedSince(then: { listed: number }): AuditLogEntry[] {
-  const { entries, total } = readAuditLog({ filePath: auditPath, limit: 1000 });
-  return entries.slice(0, total - then.listed).reverse();
+  const { entries } = readAuditLog({ filePath: auditPath, limit: 1000 });
+  return entries
+    .slice()
+    .sort((a, b) => a.ts.localeCompare(b.ts))
+    .slice(then.listed);
 }
 
 /** What the log lists as made, replayed onto what the file held before. */
@@ -453,6 +461,27 @@ describe('the store: a change recorded and not made is recorded as not made', ()
       make(store);
       expect(expectLogMatchesFile(again).every((e) => e.notMade === undefined)).toBe(true);
       expect(heldByFile()).not.toEqual(then.held);
+    });
+
+    it(`${change}, refused and made again within one millisecond: the change refused is listed not made, and the change made as made`, () => {
+      // Every entry of both changes carries one ts, as on a host fast enough to make both in one millisecond.
+      const at = new Date().toISOString();
+      const clock = vi.spyOn(Date.prototype, 'toISOString').mockReturnValue(at);
+      try {
+        const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+        store.list(LOCAL_TENANT);
+        const then = before();
+        FAULTS['the rules file cannot be written']();
+        expect(() => make(store)).toThrow(ChangeNotMadeError);
+        heal();
+        make(store);
+        const listed = expectLogMatchesFile(then);
+        const half = listed.length / 2;
+        expect(listed.map((e) => e.notMade !== undefined)).toEqual([...Array<boolean>(half).fill(true), ...Array<boolean>(half).fill(false)]);
+        expect(heldByFile()).not.toEqual(then.held);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it(`${change}, when the rules file and then the line saying so cannot be written: refused, the file as it was, and the error says the log holds the entry with no outcome`, () => {
