@@ -40,13 +40,23 @@ export const BUSY_TIMEOUT_MS = 5000;
  */
 export const START_LOCK_WAIT_MS = 30_000;
 
-/** A start that found the write lock held by another connection for all of its wait (START_LOCK_WAIT_MS). */
+/**
+ * A start, or a server's upgrade after its start, that found the write lock
+ * held by another connection for all of its wait (START_LOCK_WAIT_MS).
+ *
+ * A start's message names the file, for the person who ran it. An
+ * upgrade's is the reason health and each refused request give, and names
+ * none; the server's log names the file as it starts.
+ */
 export class DatabaseHeldError extends Error {
   /** SQLite's busy answer, as the error it ends: retryable wherever that is (driver.ts, isBusyError). */
   readonly code = 'SQLITE_BUSY';
-  constructor(dbPath: string, waitedMs: number, cause: unknown) {
+  constructor(dbPath: string, waitedMs: number, cause: unknown, during: 'start' | 'upgrade' = 'start') {
+    const held = `stayed locked by another connection writing it (another Iris process, or another program with the file open) for ${Math.round(waitedMs / 1000)} s`;
     super(
-      `${dbPath} stayed locked by another connection writing it (another Iris process, or another program with the file open) for ${Math.round(waitedMs / 1000)} s, so this process did not start (database is locked). Start it again once that writer is done, or stop the writer.`,
+      during === 'start'
+        ? `${dbPath} ${held}, so this process did not start (database is locked). Start it again once that writer is done, or stop the writer.`
+        : `The database ${held}, so the upgrade did not run (database is locked). Restart the server once that writer is done, or stop the writer.`,
       { cause },
     );
     this.name = 'DatabaseHeldError';
@@ -913,7 +923,7 @@ export class SqliteAdapter implements IStorageAdapter {
           : backupDatabase(this.db, this.dbPath, options);
       if (this.closing) throw new Error('the store was closed before its upgrade ran');
       at('migrating');
-      const held = this.whileLockHeld();
+      const held = this.whileLockHeld('upgrade');
       if (onWorker) {
         try {
           await held(() => worker.migrate());
@@ -945,7 +955,7 @@ export class SqliteAdapter implements IStorageAdapter {
    * wait; past START_LOCK_WAIT_MS in all, DatabaseHeldError says why the
    * start stopped and what to do.
    */
-  private whileLockHeld(): <T>(write: () => T | Promise<T>) => Promise<T> {
+  private whileLockHeld(during: 'start' | 'upgrade' = 'start'): <T>(write: () => T | Promise<T>) => Promise<T> {
     const began = performance.now();
     let said = false;
     return async <T>(write: () => T | Promise<T>): Promise<T> => {
@@ -955,7 +965,7 @@ export class SqliteAdapter implements IStorageAdapter {
         } catch (err) {
           if (!isBusyError(err)) throw err;
           const waited = performance.now() - began;
-          if (waited + pause >= this.startLockWaitMs) throw new DatabaseHeldError(this.dbPath, waited, err);
+          if (waited + pause >= this.startLockWaitMs) throw new DatabaseHeldError(this.dbPath, waited, err, during);
           if (!said) this.log('warn', `${this.dbPath} is locked by another connection writing it; the start tries again for ${Math.round(this.startLockWaitMs / 1000)} s.`);
           said = true;
           await new Promise((resolve) => setTimeout(resolve, pause));

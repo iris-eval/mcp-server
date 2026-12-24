@@ -8,7 +8,9 @@
  * message names the file, why, and what to do. A start held past one
  * statement's wait stopped with a bare "database is locked". The upgrade a
  * server runs after its start, on the checkpoint worker's connection,
- * waits the same way, and applies each migration once.
+ * waits the same way, and applies each migration once; held for all of
+ * its wait, it says the upgrade did not run, in words that name no file,
+ * since health gives them to every caller.
  *
  * The lock is held by another process, as the writers it stands for hold
  * it: this thread waits in SQLite's busy handler, so it could not let go of
@@ -21,11 +23,12 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { BUSY_TIMEOUT_MS, DatabaseHeldError, SqliteAdapter, START_LOCK_WAIT_MS } from '../../../src/storage/sqlite-adapter.js';
 import { Checkpointer } from '../../../src/storage/checkpointer.js';
+import { storeGate } from '../../../src/storage/ready.js';
 import { KNOWN_MIGRATION_IDS } from '../../../src/storage/migrations/index.js';
 import { isBusyError } from '../../../src/storage/driver.js';
 import { CELL_DRIVER } from './fts5-here.js';
@@ -169,15 +172,7 @@ describe('a start on a file whose write lock another connection holds', () => {
   });
 
   it("a server's upgrade on the checkpoint worker waits for it as the start does, and applies each migration once", async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'iris-start-held-'));
-    dirs.push(dir);
-    const path = join(dir, 'iris.db');
-    copyFileSync(resolve(import.meta.dirname, '../../fixtures/db/iris-0.19.0.db'), path);
-    // A file 0.19.0 served, with a trace: in WAL mode, as every Iris store keeps its file (the fixture was saved out of it).
-    const before = new Database(path);
-    before.pragma('journal_mode = WAL');
-    before.prepare("INSERT INTO traces (tenant_id, trace_id, agent_name, output, timestamp) VALUES ('local', 't-1', 'a', 'kept through the upgrade', ?)").run(new Date().toISOString());
-    before.close();
+    const path = fileFrom019();
     const holder = await holdTheLock(path, CELL_DRIVER);
     // The adapter's upgrade line goes to stderr; quiet it.
     vi.spyOn(process.stderr, 'write').mockImplementation((() => true) as typeof process.stderr.write);
@@ -216,4 +211,57 @@ describe('a start on a file whose write lock another connection holds', () => {
       after.close();
     }
   });
+
+  it("a server's upgrade held for all of its wait says the upgrade did not run, on health and to every request, in words that name no file", async () => {
+    const path = fileFrom019();
+    const holder = await holdTheLock(path, CELL_DRIVER);
+    vi.spyOn(process.stderr, 'write').mockImplementation((() => true) as typeof process.stderr.write);
+    // A wait shorter than one statement's: one refusal on the worker ends it. The lock is held until the upgrade has stopped.
+    const store = new SqliteAdapter(path, { driver: CELL_DRIVER, upgradeAfterStart: true, startLockWaitMs: 1, log: () => undefined });
+    try {
+      await store.initialize();
+      const gate = storeGate(store);
+      const err = await store.whenReady().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      const refused = await gate.wait().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      holder.letGo();
+      await holder.released;
+      expect(err).toBeInstanceOf(DatabaseHeldError);
+      expect(isBusyError(err)).toBe(true);
+      expect((err as Error).message).toMatch(
+        /^The database stayed locked by another connection writing it \(another Iris process, or another program with the file open\) for \d+ s, so the upgrade did not run \(database is locked\)\. Restart the server once that writer is done, or stop the writer\.$/,
+      );
+      // What health gives every caller as the upgrade's reason, and what a request is refused with: neither names the file or its folders.
+      const reason = store.readiness().detail ?? '';
+      expect(store.readiness().state).toBe('failed');
+      expect(reason).toBe((err as Error).message);
+      expect(refused).toBeInstanceOf(Error);
+      for (const said of [reason, (refused as Error).message]) {
+        expect(said).toContain('so the upgrade did not run');
+        for (const part of [path, dirname(path), tmpdir()]) expect(said).not.toContain(part);
+      }
+    } finally {
+      holder.letGo();
+      await store.close();
+      vi.restoreAllMocks();
+    }
+  });
 });
+
+/** A file the released 0.19.0 served, with one trace: in WAL mode, as every Iris store keeps its file (the fixture was saved out of it). */
+function fileFrom019(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-start-held-'));
+  dirs.push(dir);
+  const path = join(dir, 'iris.db');
+  copyFileSync(resolve(import.meta.dirname, '../../fixtures/db/iris-0.19.0.db'), path);
+  const before = new Database(path);
+  before.pragma('journal_mode = WAL');
+  before.prepare("INSERT INTO traces (tenant_id, trace_id, agent_name, output, timestamp) VALUES ('local', 't-1', 'a', 'kept through the upgrade', ?)").run(new Date().toISOString());
+  before.close();
+  return path;
+}
