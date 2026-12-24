@@ -28,7 +28,7 @@
  * rule another process had added since. The write itself is a rename, so a
  * crashed write leaves the old file whole.
  */
-import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, lstatSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
 import { writeAtomic, ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from './utils/write-atomic.js';
 import { irisHome } from './utils/iris-home.js';
 import { join, dirname } from 'node:path';
@@ -824,6 +824,8 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
   const lock = `${rulesPath}.lock`;
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
+  // Whether a lock file was there at any point of the wait: a wait that never saw one was refused the file, not kept from it.
+  let seen = false;
   for (;;) {
     try {
       const fd = openSync(lock, 'wx', OWNER_ONLY_FILE_MODE);
@@ -835,17 +837,29 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
       break;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      // EPERM: Windows, while the holder is deleting the lock it just released.
+      // EPERM: Windows, while the holder is deleting the lock it just released, and in a folder that refuses new files.
       if (code !== 'EEXIST' && code !== 'EPERM') throw err;
+      let age: number | undefined;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
+        // The lock file itself (lstat): a link there to nothing is a file the open finds (EEXIST) and a stat does not.
+        age = Date.now() - lstatSync(lock).mtimeMs;
+        seen = true;
+      } catch {
+        // No lock file: released between the open and the look, or (EPERM) not made at all. Waited on below, as a held lock is.
+      }
+      if (age !== undefined && age > LOCK_STALE_MS) {
+        try {
           unlinkSync(lock);
           continue;
+        } catch {
+          // Taken over by another process first, or not ours to remove: waited out as a held lock.
         }
-      } catch {
-        continue; // released between the open and the stat
       }
-      if (Date.now() > deadline) throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
+      if (Date.now() > deadline) {
+        // Never there: the folder refuses the file. Thrown as it is, as a POSIX folder's EACCES is at the first open: a file that could not be written, not a held lock.
+        if (!seen) throw err;
+        throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
+      }
       sleepSync(15);
     }
   }
