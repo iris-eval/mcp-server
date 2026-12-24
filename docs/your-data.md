@@ -123,7 +123,7 @@ Stop every Iris process, then:
 npx -y @iris-eval/mcp-server --purge
 ```
 
-It deletes every stored trace, span and evaluation, compacts the database and truncates its write-ahead log so the deleted text is gone from the file, and deletes the copies of the database Iris took, its backups in `backups/`, and what a stopped restore or copy left beside the database. Deployed rules, the audit log and preferences are kept, and so is a backup you wrote to a file you named.
+It deletes every stored trace, span and evaluation, of every tenant in the file, compacts the database and truncates its write-ahead log so the deleted text is gone from the file, and deletes the copies of the database Iris took, its backups in `backups/`, and what a stopped restore or copy left beside the database. Kept: deployed rules, the audit log and preferences; in the database, the verdict labels with their notes, the datasets with their cases, the runs and which of them is the pinned baseline, and the relevance judge's daily spend; and a backup you wrote to a file you named.
 
 ## Moving to another machine
 
