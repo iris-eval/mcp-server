@@ -14,6 +14,11 @@ export interface RuleChangeAnswers {
   http: { status: number; body: unknown };
 }
 
+/** The answers a POSIX folder's EACCES gets at the lock, from an error as Node gives it: a file that could not be written. */
+export function unwritableAnswers(lock: string): RuleChangeAnswers {
+  return answersTo(Object.assign(new Error(`EACCES: permission denied, open '${lock}'`), { errno: -13, code: 'EACCES', syscall: 'open', path: lock }));
+}
+
 export function answersTo(err: unknown): RuleChangeAnswers {
   const result = failureResult(err);
   const text = (result.content[0] as { text: string }).text;
