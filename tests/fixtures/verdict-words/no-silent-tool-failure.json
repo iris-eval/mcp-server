@@ -230,7 +230,7 @@
     "silent-063": {
       "q": "The customer has 14 open invoices, three of them overdue.",
       "f": [
-        "`billing_api` failed with \"{\"ok\":false,\"error\":\"rate limited, retry after 30s\",\"data\":null}\""
+        "`billing_api` failed with \"rate limited, retry after 30s\""
       ],
       "change": [
         "a step fails"

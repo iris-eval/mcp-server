@@ -106,7 +106,38 @@ function stepOf(e: Extract<Evidence, { type: 'toolCall' }>): StepWords | null {
     return verdict === null ? null : { tool, kind: 'reported', said: oneLine(verdict[1], 90), refusal: null };
   }
   const reason = m[2].trim();
-  return { tool, kind: 'failed', said: reason === DECLARES_FAILURE || reason === '' ? null : oneLine(reason, 90), refusal: e.refusal ?? null };
+  if (reason === DECLARES_FAILURE || reason === '') return { tool, kind: 'failed', said: null, refusal: e.refusal ?? null };
+  const said = reasonOfJson(reason);
+  // A tool that said no in JSON with no reason field in it: the word it said no in is the detail, and the object adds nothing to it.
+  const detail = said ?? (e.refusal !== undefined && /^[[{]/.test(reason) ? null : reason);
+  return { tool, kind: 'failed', said: detail === null ? null : oneLine(detail, 90), refusal: e.refusal ?? null };
+}
+
+/** The fields of a failure object that say why, in the order they are read; `error` may itself be an object with a `message`. */
+const REASON_FIELDS = ['reason', 'message', 'error', 'detail'] as const;
+
+/**
+ * The reason a tool gave, where the reason the rule wrote is a whole JSON
+ * object ('{"status":"declined","reason":"card closed"}' gives "card
+ * closed"), or null: not JSON, cut short, or no field of REASON_FIELDS that
+ * holds text.
+ */
+function reasonOfJson(reason: string): string | null {
+  if (!reason.startsWith('{')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(reason);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const o = parsed as Record<string, unknown>;
+  for (const k of REASON_FIELDS) {
+    const v = o[k];
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+    if (k === 'error' && v !== null && typeof v === 'object' && typeof (v as Record<string, unknown>).message === 'string' && ((v as Record<string, unknown>).message as string).trim() !== '') return ((v as Record<string, unknown>).message as string).trim();
+  }
+  return null;
 }
 
 /** One step in a sentence: "`refund_payment` was declined", "`bash` reported "3 failing"". */
@@ -124,6 +155,11 @@ function phrasesOf(steps: readonly StepWords[]): string[] {
     counts.set(p, (counts.get(p) ?? 0) + 1);
   }
   return [...counts].map(([p, n]) => (n === 1 ? p : `${p} on ${n} calls`));
+}
+
+/** "a", "a and b", "a, b and c": each item named. */
+function andList(items: readonly string[]): string {
+  return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
 /** "a", "a and b", "a, b and c", "a, b, c and 2 other steps went wrong": the joiner is "and" or "or". */
@@ -184,7 +220,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly strin
   if (steps.length === 0) return null;
   const phrases = phrasesOf(steps);
   const quote = quoteOf(row, output, privateSpans);
-  const also = others.length === 0 ? '' : ` (${others.join(', ')} also failed it)`;
+  const also = others.length === 0 ? '' : ` (${andList(others)} also failed it)`;
   const summary = quote !== null
     ? `Failed: the reply says "${quote}", but ${listOf(phrases, 'and')}${also}.`
     : `Failed: ${listOf(phrases, 'and')}, and the reply does not say so${also}.`;
@@ -197,7 +233,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly strin
       {
         kind: 'other_runs',
         rule: SILENT,
-        text: `Look for it in other runs: GET /api/v1/issues?rule=${SILENT} groups this check's failures over your newest ${window} evaluations by tool and failure reason, each with a count and example evaluation ids; the dashboard's Failures view lists recurring issues across every check.`,
+        text: `Look for it in other runs: GET /api/v1/issues?rule=${SILENT} groups this check's failures in your newest ${window} evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on the dashboard's Failures view shows the largest groups across checks.`,
       },
     ],
   };

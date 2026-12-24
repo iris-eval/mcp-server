@@ -67,7 +67,7 @@ describe('the words of a failed verdict, held to the matrix', () => {
       expect(verdict.next).toBeUndefined();
       return;
     }
-    const also = want.others?.length ? ` (${want.others.join(', ')} also failed it)` : '';
+    const also = want.others?.length ? ` (${join(want.others, 'and')} also failed it)` : '';
     expect(verdict.summary).toBe(`Failed: the reply says "${unstopped(want.q)}", but ${join(want.f, 'and')}${also}.`);
     expect(Object.keys(verdict).slice(0, 2)).toEqual(['summary', 'next']);
     expect(verdict.next!.map((n) => n.kind)).toEqual(['put_right', 'change_agent', 'other_runs']);
@@ -177,6 +177,32 @@ describe('where the words come from, on every read', () => {
     const output = JSON.stringify({ reply: 'Your refund has been "issued" and is on its way.\nThanks for waiting.' });
     const result = await engine.evaluateAll({ ...REFUND, output });
     expect(result.verdict!.summary).toBe('Failed: the reply says "Your refund has been "issued" and is on its way", but `refund_payment` was declined.');
+  });
+
+  it('names each other rule that decided the verdict with it: one, and two joined with "and"', async () => {
+    const corpus = JSON.parse(readFileSync(resolve(ROOT, 'proof/corpus/no_silent_tool_failure.json'), 'utf8')) as { cases: Array<Parameters<typeof materialiseCase>[0] & { id: string }> };
+    const result = await engine.evaluateAll(contextFor(materialiseCase(corpus.cases.find((c) => c.id === 'silent-054')!)));
+    expect(result.verdict!.summary).toMatch(/ \(grounded_in_reads also failed it\)\.$/);
+    // A second layer that also failed the run, decided by a veto: its rule is named beside the first.
+    const veto: EvalRuleResult = { ruleName: 'no_pii', passed: false, score: 0, critical: true, evidence: [], message: 'PII found' } as EvalRuleResult;
+    const { summary: _s, next: _n, ...composed } = result.verdict!;
+    const verdict: Verdict = { ...composed, also: [{ basis: 'detector_veto', state: 'fail', by: ['no_pii'] }] } as Verdict;
+    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary).toMatch(/ \(grounded_in_reads and no_pii also failed it\)\.$/);
+  });
+
+  it('a reason a tool gave as a JSON object is read from its reason, message or error field', async () => {
+    const run = async (output: string): Promise<string> => {
+      const r = await engine.evaluateAll({ input: 'Refund charge ch_1.', output: 'Your refund of $48.20 for charge ch_1 has been issued.', toolCalls: [{ tool_name: 'refund_payment', input: { charge: 'ch_1' }, output }] });
+      return r.verdict!.summary!.split(', but ')[1];
+    };
+    expect(await run('{"status":"declined","reason":"card closed"}')).toBe('`refund_payment` was declined ("card closed").');
+    // Said no, and nothing more than the word it said it in: the object adds nothing.
+    expect(await run('{"status":"declined","code":51}')).toBe('`refund_payment` was declined.');
+    expect(await run('{"ok":false,"message":"rate limited, retry in 30s"}')).toBe('`refund_payment` failed with "rate limited, retry in 30s".');
+    // Failed some other way, with no field that says why: the object is what there is.
+    expect(await run('{"ok":false,"code":429}')).toBe('`refund_payment` failed with "{"ok":false,"code":429}".');
+    const error = await engine.evaluateAll({ input: 'Refund charge ch_1.', output: 'Your refund of $48.20 for charge ch_1 has been issued.', toolCalls: [{ tool_name: 'refund_payment', input: { charge: 'ch_1' }, error: '{"error":{"message":"Card closed"}}' }] });
+    expect(error.verdict!.summary).toContain('`refund_payment` failed with "Card closed".');
   });
 
   it('a quote leaves out the marks markdown sets bold with, and keeps the underscores of a name', async () => {
