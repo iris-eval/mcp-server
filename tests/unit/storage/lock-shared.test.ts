@@ -4,10 +4,11 @@
  * (sqlite-adapter.ts, LOCK_SHARE_MS). Each step holds the lock for about
  * STEP_TARGET_MS, and another process waits for it in SQLite's busy
  * handler, which sleeps between tries, asking for 100 ms at most. With a
- * turn of the event loop between steps and nothing more, the lock was free
- * for well under a millisecond at a time: during a 17 s rebuild of 100,000
- * traces, another process's insert failed "database is locked" after its
- * wait.
+ * turn of the event loop between steps and nothing more, the lock would be
+ * free for well under a millisecond at a time, and that process's write
+ * could wait out its time beside a long build. The store rests for
+ * LOCK_REST_MS after each LOCK_SHARE_MS of steps, so the write goes through
+ * at a rest.
  *
  * Here an index is built over TRACES traces of 150 words each from a shared
  * vocabulary, for some seconds. A connection in another process looks for
@@ -25,8 +26,8 @@ import type { Driver } from '../../../src/storage/driver.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { SEARCH_DRIVER } from './fts5-here.js';
 
-// A build of some seconds, and a process started beside it.
-vi.setConfig({ testTimeout: 120_000 });
+// A build of some seconds, and a process started beside it; the file they copy takes some seconds to fill on a loaded runner.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 /** The traces in the file whose index is built after the start: some seconds of steps. */
 const TRACES = 40_000;
