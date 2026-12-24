@@ -353,7 +353,7 @@ jobs:
             echo "Publishing as 'latest' (the newest production release)"
           elif [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "tag=backport" >> "$GITHUB_OUTPUT"
-            echo "Publishing as 'backport' (a newer production release holds 'latest')"
+            echo "Publishing as 'backport'; 'latest' is left where it is (whether this tag is the newest production release: ${NEWEST:-not read})"
           else
             echo "tag=next" >> "$GITHUB_OUTPUT"
             echo "Publishing as 'next' (pre-release: ${GITHUB_REF_NAME})"
@@ -574,7 +574,7 @@ jobs:
           ghcr.io/${{ github.repository }}:latest"
             echo "Tagging as :${GITHUB_REF_NAME} + :latest (the newest production release)"
           elif [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Tagging as :${GITHUB_REF_NAME} only (a newer production release holds :latest)"
+            echo "Tagging as :${GITHUB_REF_NAME} only; :latest is left where it is (whether this tag is the newest production release: ${NEWEST:-not read})"
           else
             echo "Tagging as :${GITHUB_REF_NAME} only (pre-release — :latest untouched)"
           fi
