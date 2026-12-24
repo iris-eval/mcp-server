@@ -6,7 +6,7 @@
 import type { Provenance, QuestionId, Verdict, VerdictBasis } from '../../api/types';
 
 export const BASIS_TEXT: Record<VerdictBasis, string> = {
-  policy_gate: 'A gate decided it: a threshold you set, or a judge question, and the rule named failed.',
+  policy_gate: 'A gate decided it, and the rule named failed: for example a blocklisted phrase, a threshold you set, a rule of yours at severity high or critical, or a judge question.',
   detector_veto: 'A critical rule fired. Its fail is the verdict, regardless of every other rule.',
   critical_unknown:
     'A rule that had to judge could not: a critical rule or a gate, one the deployment or the call asked for, or one the risk estimate weighs that failed as it ran. That is not a clean result: the verdict is unknown, or a fail where eval.onCriticalSkipped is set to "fail".',

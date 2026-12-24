@@ -29,6 +29,7 @@ import { CAPABILITIES_RESOURCE_URI } from '../resources/uris.js';
 import { JUDGE_COST_CAP_VAR } from '../judge-enablement.js';
 import { DAILY_BUDGET_VAR } from '../eval/llm-judge/budget.js';
 import { issuesText, MAX_LISTED_ISSUES } from '../utils/validation-errors.js';
+import { hasBusyCode } from '../storage/driver.js';
 
 export const ERROR_CODE_CATALOGUE = [
   'IRIS_INVALID_ARGUMENT',
@@ -147,20 +148,18 @@ function isSqliteError(err: unknown): boolean {
 }
 
 /**
- * The store was busy or locked: SQLITE_BUSY and SQLITE_LOCKED and their
- * extended codes (a busy snapshot, a lock on a shared cache), as better-sqlite3
- * names them (`SQLITE_BUSY_SNAPSHOT`, or `UNKNOWN_SQLITE_ERROR_773` for the one
- * it has no name for) and as Node's built-in SQLite numbers them (the extended
- * code, whose low byte is the primary one: 517 is 5).
+ * The store was busy: SQLITE_BUSY and its extended codes (a busy snapshot),
+ * as better-sqlite3 names them (`SQLITE_BUSY_SNAPSHOT`, or
+ * `UNKNOWN_SQLITE_ERROR_773` for the one it has no name for) and as Node's
+ * built-in SQLite numbers them (the extended code, whose low byte is the
+ * primary one: 517 is 5). Read from the code alone, as the dashboard's
+ * answer is (storage/driver.ts, hasBusyCode). SQLITE_LOCKED is not this: it
+ * is a conflict inside one connection's own use of the file, not another
+ * writer, and it is answered as the dashboard answers it, a storage failure
+ * not to be sent again.
  */
 function isSqliteBusy(err: unknown): boolean {
-  const code = fieldOf(err, 'code');
-  if (typeof code === 'string' && /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code)) return true;
-  // A code better-sqlite3 has no name for (773, a busy timeout) it throws as UNKNOWN_SQLITE_ERROR_<n>.
-  const unnamed = typeof code === 'string' ? /^UNKNOWN_SQLITE_ERROR_(\d+)$/.exec(code) : null;
-  if (unnamed !== null && ((Number(unnamed[1]) & 0xff) === 5 || (Number(unnamed[1]) & 0xff) === 6)) return true;
-  const errcode = fieldOf(err, 'errcode');
-  return code === NODE_SQLITE_CODE && typeof errcode === 'number' && ((errcode & 0xff) === 5 || (errcode & 0xff) === 6);
+  return hasBusyCode({ code: fieldOf(err, 'code'), errcode: fieldOf(err, 'errcode') });
 }
 
 /**
@@ -358,10 +357,14 @@ export function toIrisError(err: unknown): IrisError {
   }
 
   if (isSqliteError(err)) {
+    const busy = isSqliteBusy(err);
     return irisError('IRIS_STORAGE_ERROR', message === '' ? 'Iris storage failed.' : `Iris storage failed: ${message}`, {
-      retryable: isSqliteBusy(err),
+      retryable: busy,
       recovery: [
-        'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
+        // Held, not broken: another connection kept the write lock past the wait, and the write it refused was not made (log_trace answers a trace it stored as stored).
+        busy
+          ? 'The database was busy with another writer (another Iris process on the same file, say) for longer than a call waits, and the write was not made. Send the same call again in a few seconds.'
+          : 'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
         'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.',
       ],
     });

@@ -445,3 +445,62 @@ describe('error handler middleware', () => {
     expect(body.error).toBe('Validation error');
   });
 });
+
+describe('a held database is answered 503 to send again; a failure that quotes its words is not', () => {
+  /** The status, Retry-After and body that answer `thrown`. */
+  async function answerTo(thrown: unknown): Promise<{ status: number; retryAfter: string | null; body: Record<string, unknown> }> {
+    const app = express();
+    app.get('/test', async () => {
+      throw thrown;
+    });
+    app.use(createErrorHandler(mockLogger));
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/test`);
+      return { status: res.status, retryAfter: res.headers.get('retry-after'), body: recordOf(await res.json()) };
+    } finally {
+      server.close();
+    }
+  }
+  const words = 'database is locked';
+
+  it('an error carrying SQLite\'s busy code, as either driver throws it: 503, Retry-After, retryable, and nothing changed', async () => {
+    for (const thrown of [
+      Object.assign(new Error(words), { code: 'SQLITE_BUSY' }),
+      Object.assign(new Error(words), { code: 'SQLITE_BUSY_SNAPSHOT' }),
+      Object.assign(new Error(words), { code: 'UNKNOWN_SQLITE_ERROR_773' }),
+      Object.assign(new Error(words), { code: 'ERR_SQLITE_ERROR', errcode: 5 }),
+    ]) {
+      const { status, retryAfter, body } = await answerTo(thrown);
+      expect(status, String(thrown.code)).toBe(503);
+      expect(retryAfter).toBe('5');
+      expect(body).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+      expect(String(body.error)).toContain('so nothing was changed. Send it again in a few seconds.');
+    }
+  });
+
+  it('a status the failure names is kept, even beside a busy code: a 404 or a 400 that quotes the words', async () => {
+    expect((await answerTo(Object.assign(new Error(`no trace: ${words}`), { status: 404 }))).status).toBe(404);
+    const refused = await answerTo(Object.assign(new Error(`Unexpected token 'd', "${words}" is not valid JSON`), { status: 400, type: 'entity.parse.failed' }));
+    expect(refused.status).toBe(400);
+    expect(refused.retryAfter).toBeNull();
+    expect(refused.body).not.toHaveProperty('retryable');
+    expect((await answerTo(Object.assign(new Error(words), { status: 400, code: 'SQLITE_BUSY' }))).status).toBe(400);
+  });
+
+  it('the words alone, a bare number, or a table lock (SQLITE_LOCKED) are not a held database: 500', async () => {
+    for (const thrown of [
+      new Error(words),
+      Object.assign(new Error(words), { errcode: 5 }),
+      Object.assign(new Error('database table is locked'), { code: 'SQLITE_LOCKED' }),
+      Object.assign(new Error('database table is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 6 }),
+    ]) {
+      const { status, retryAfter, body } = await answerTo(thrown);
+      expect(status, thrown.message).toBe(500);
+      expect(retryAfter).toBeNull();
+      expect(body).toEqual({ error: 'Internal server error' });
+    }
+  });
+});
+
