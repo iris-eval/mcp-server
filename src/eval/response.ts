@@ -12,7 +12,7 @@
 import type { EvalResult } from '../types/eval.js';
 import { ruleStateOf } from './stamp.js';
 import { besideNote, type BesideReason } from './of-record.js';
-import { withTraceLink } from './next-step.js';
+import { verdictForResponse } from './next-step.js';
 import type { DormantRule } from './dormant.js';
 import type { RuleChangesSinceStart } from '../custom-rule-store.js';
 
@@ -64,9 +64,10 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
      * The verdict first (0.26.0), and on a failed one its words first in it
      * (eval/next-step.ts): what went wrong and what to change lead what a
      * reader of the response meets, a person or an agent. The trace it is
-     * the verdict of is known here, and its page opens the other_runs line.
+     * the verdict of, or the one it was made beside, is known here, and its
+     * words name it (eval/next-step.ts, verdictForResponse).
      */
-    ...(result.verdict ? { verdict: withTraceLink(result.verdict, traceId) } : {}),
+    ...(result.verdict ? { verdict: verdictForResponse(result, { traceId, besideTraceId: beside }) } : {}),
     id: result.id,
     ...(traceId ? { trace_id: traceId } : {}),
     ...(beside ? { reference_trace_id: beside } : {}),

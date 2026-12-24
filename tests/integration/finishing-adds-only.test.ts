@@ -80,9 +80,12 @@ const finish = (server: InProcess, args: Record<string, unknown> = {}): Promise<
 const said = ({ id, created_at, run_id, trace_id, eval_cost_usd, eval_tokens, provenance, ...rest }: EvalResult) => {
   const { judgedAt, supersedes, finishes, ...by } = provenance!;
   void [id, created_at, run_id, eval_cost_usd, eval_tokens, judgedAt, supersedes, finishes];
-  // The words name the trace by its id (the other_runs line), which is which trace, not what is said of it.
-  const text = JSON.stringify({ ...rest, provenance: by });
-  return JSON.parse(typeof trace_id === 'string' ? text.split(encodeURIComponent(trace_id)).join('<trace id>') : text) as unknown;
+  // The words name the trace and the evaluation by their ids (the other_runs line), which is which, not what is said of it.
+  let text = JSON.stringify({ ...rest, provenance: by });
+  for (const [at, as] of [[trace_id, '<trace id>'], [rest.reference_trace_id, '<trace id>'], [id, '<evaluation id>']] as const) {
+    if (typeof at === 'string' && at !== '') text = text.split(encodeURIComponent(at)).join(as).split(at).join(as);
+  }
+  return JSON.parse(text) as unknown;
 };
 
 describe('what a relevance judge answered', () => {

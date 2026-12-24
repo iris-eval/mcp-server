@@ -4549,10 +4549,15 @@ export class SqliteAdapter implements IStorageAdapter {
        * quoted from the output as stored: where storage.redact cut spans from
        * it, the quote is read past each cut and shows its marker. A tool's
        * reason is read from the trace the row scored while the store holds it,
-       * and the other_runs line opens on the page of the trace it is the
-       * verdict of.
+       * and the words name the trace it is the verdict of, or the one it was
+       * made beside.
        */
-      withNextSteps(result, { redacted: this.cutFrom(result), stepAt: this.scoredStepsOf(row), traceId: typeof row.trace_id === 'string' ? row.trace_id : undefined });
+      withNextSteps(result, {
+        redacted: this.cutFrom(result),
+        stepAt: this.scoredStepsOf(row),
+        traceId: typeof row.trace_id === 'string' ? row.trace_id : undefined,
+        besideTraceId: typeof row.reference_trace_id === 'string' ? row.reference_trace_id : undefined,
+      });
     }
     return result;
   }

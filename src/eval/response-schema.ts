@@ -209,7 +209,7 @@ export const coverageSchema = z.looseObject({
 export const nextStepSchema = z.looseObject({
   kind: z
     .enum(['put_right', 'change_agent', 'other_runs'])
-    .describe('put_right: what the run left wrong that someone has to correct; change_agent: what to change in the agent so the next run does not do it; other_runs: where Iris lists the same failure in other evaluations, after the page of the trace the evaluation is the verdict of'),
+    .describe('put_right: what the run left wrong that someone has to correct; change_agent: what to change in the agent so the next run does not do it; other_runs: how to start the dashboard, this run\'s own record (the page of the trace the evaluation is the verdict of, the trace it was made beside, or its evaluation id), and where Iris lists the same failure in other evaluations'),
   rule: z.string().describe('the deciding rule the line comes from'),
   text: z.string(),
 });
@@ -217,7 +217,7 @@ export const verdictSchema = z.looseObject({
   summary: z
     .string()
     .optional()
-    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts where the rule found one, says how each step went wrong or where its reason is, and names the other rules that decided the verdict, each with what it found and one thing to check; a value no_pii\'s detector would flag reads [REDACTED:<label>] in all it quotes. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
+    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts where the rule found one, says how each step went wrong or where its reason is, and names the other rules that decided the verdict, each by its plain words and its id, with what it found and one thing to check; a value no_pii\'s detector would flag reads [REDACTED:<label>] in all it quotes. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
   next: z.array(nextStepSchema).optional().describe('on the same verdicts as summary: what to do about it, from the deciding rules only'),
   state: z.enum(['pass', 'fail', 'unknown']),
   passed: z.boolean(),

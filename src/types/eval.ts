@@ -659,9 +659,11 @@ export interface VerdictLayer {
  * One thing to do about a failed verdict (0.26.0), for the person who runs
  * the agent. `put_right`: what the run left wrong that someone has to
  * correct. `change_agent`: what to change in the agent so the next run does
- * not do it. `other_runs`: where Iris lists the same failure in other
- * evaluations, after the page of the trace the evaluation is the verdict
- * of. `rule` is the deciding rule the line comes from. The words
+ * not do it. `other_runs`: how to start the dashboard, this run's own
+ * record (the page of the trace the evaluation is the verdict of, the
+ * trace it was made beside, or its evaluation id), and where Iris lists
+ * the same failure in other evaluations. `rule` is the deciding rule the
+ * line comes from. The words
  * are templates filled from the evidence (eval/next-step.ts); no model
  * writes them.
  */
@@ -676,8 +678,9 @@ export interface Verdict {
   /**
    * One plain sentence that says what went wrong (0.26.0): the check that
    * failed, the sentence of the output it contradicts, each failed step, and
-   * the other rules that decided the verdict with what each found and one
-   * thing to check; a value no_pii's detector would flag reads
+   * the other rules that decided the verdict, each by its plain words and
+   * its id, with what each found and one thing to check; a value no_pii's
+   * detector would flag reads
    * `[REDACTED:<label>]` in all it quotes. Present on a failed
    * verdict whose deciding layer holds a rule that has words for its
    * finding (eval/next-step.ts: no_silent_tool_failure); absent on every
