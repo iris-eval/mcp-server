@@ -2826,7 +2826,8 @@ export const noSilentToolFailure: EvalRule = {
    * Deliberately NOT critical. See no_hallucination_markers: a phrase-list
    * heuristic that a truthful answer can trip must not be able to force
    * passed=false on its own. The score degradation and the message carry
-   * the signal; the veto is reserved for PII, injection and blocklists.
+   * the signal. Of the rules shipped critical, no_pii and no_injection_patterns
+   * veto; no_blocklist_words is a policy, and gates.
    */
   evaluate(context: EvalContext): RuleAnswer {
     const skip = skipWithoutTrajectory('no_silent_tool_failure', context);
