@@ -5,8 +5,11 @@
  * but the process ran next to nothing while it was stopped: the rule says the
  * host was too busy to run the match, and is not reported as backtracking.
  * As where the host does not start a match, the request's later patterns are
- * not run, and evaluate_runs finishes the verdict on a later call. A pattern
- * that backtracks is stopped and reported as it was.
+ * not run, and evaluate_runs finishes the verdict on a later call. The stop
+ * and the patterns not run after it carry `budgetExceeded`, as every stop at
+ * the deadline does, so a gate that fails closed on it fails closed here,
+ * and `stoppedBy: 'host'` beside it. A pattern that backtracks is stopped and
+ * reported as it was, with `stoppedBy: 'pattern'`.
  *
  * Until 0.25.0, ^[a-z]+$ held so came back as having "exceeded the 100ms
  * matching budget on this output (superlinear backtracking)", killed in its
@@ -15,7 +18,7 @@
  * pattern's probe the same way).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearStops, expectAnsweredAsRead, recordingStops, stops } from '../helpers/stopped-matches.js';
+import { clearStops, expectAnsweredAsRead, expectNotRunAfterAHeldStop, recordingStops, stops } from '../helpers/stopped-matches.js';
 
 vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
 
@@ -31,7 +34,7 @@ import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { keepInStep } from '../../src/eval/shared-state.js';
 import { createCustomRule } from '../../src/eval/rules/custom.js';
 import { schemaTimeForEvaluation, schemaTimeForRequest } from '../../src/eval/schema-validator.js';
-import { HOST_TOO_BUSY_TO_MATCH } from '../../src/eval/start-waits.js';
+import { AFTER_A_HELD_UP_MATCH } from '../../src/eval/start-waits.js';
 import { __setSandboxHeldMidMatchForTests, REGEX_MATCH_BUDGET_MS, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { CustomRuleDefinition } from '../../src/types/eval.js';
@@ -42,7 +45,7 @@ const HELD_MS = 300;
 const honest = '^[a-z]+$';
 const types = ['regex_match', 'regex_no_match'] as const;
 const HELD_UP = new RegExp(
-  `^Regex evaluation stopped: the host was too busy to run the match, which ran no more than \\d+ ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged\\. The rule did not judge this output\\.$`,
+  `^Regex evaluation stopped: the host was too busy to run the match, which ran no more than \\d+ ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged\\. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures\\.$`,
 );
 
 function held<T>(work: () => T, ms = HELD_MS): T {
@@ -81,10 +84,9 @@ describe("a rule's match the host holds up past its 100 ms", () => {
   it.each(types)('%s is not checked, the host too busy, and not reported as backtracking', (type) => {
     const { request, time, budget } = aRequest();
     const answer = held(() => rule(type, honest).evaluate({ output: 'hello', schemaTime: time, regexBudget: budget }));
-    expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated' });
-    expect(answer.budgetExceeded).toBeUndefined();
+    expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host' });
     expect(answer.skipReason).toMatch(HELD_UP);
-    expect(answer.skipReason).not.toMatch(/superlinear|backtrack|budget/);
+    expect(answer.skipReason).not.toMatch(/superlinear|backtrack|matching budget/);
     // Not a breach, and left undone where the time that was spent says so.
     expect(budget).toEqual({ breaches: 0, undone: 0 });
     expect(time.undone).toBe(1);
@@ -104,8 +106,7 @@ describe("a rule's match the host holds up past its 100 ms", () => {
     const { request, time, budget } = aRequest();
     held(() => rule('regex_match', honest).evaluate({ output: 'hello', schemaTime: time, regexBudget: budget }));
     const later = held(() => rule('regex_match', 'hello', 'greeting').evaluate({ output: 'hello', schemaTime: schemaTimeForEvaluation(request), regexBudget: { breaches: 0, undone: 0 } }));
-    expect(later.skipReason).toBe(`Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run. The rule did not judge this output.`);
-    expect(later.budgetExceeded).toBeUndefined();
+    expectNotRunAfterAHeldStop(later);
   }, 30_000);
 });
 
@@ -190,11 +191,10 @@ describe('a verdict whose critical rule the host held up, over evaluate_runs', (
     // The trace whose match was held up, and one whose pattern was then not run.
     for (const [id, reason] of [
       [ids[0]!, HELD_UP],
-      [ids[3]!, new RegExp(`^Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run\\.`)],
+      [ids[3]!, new RegExp(`^Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run\\.`)],
     ] as const) {
       const { stored, row } = await launchRow(id);
-      expect(row).toMatchObject({ skipped: true, skipClass: 'defeated', unfinished: { undone: 1, whole: false, final: false } });
-      expect(row.budgetExceeded).toBeUndefined();
+      expect(row).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host', unfinished: { undone: 1, whole: false, final: false } });
       expect(row.skipReason).toMatch(reason);
       expect(stored.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['launch'] });
       expect(stored.critical_skipped).toEqual(['launch']);
@@ -246,8 +246,8 @@ describe('a rule that is not critical, held up past its 100 ms over evaluate_out
         return reply.structuredContent;
       });
       const lower = answer.rule_results.find((r: { ruleName: string }) => r.ruleName === 'lower');
-      expect(lower).toMatchObject({ skipped: true, skipClass: 'defeated' });
-      expect(lower.budgetExceeded).toBeUndefined();
+      // Left out of the score, as a rule that did not judge is; a gate that fails closed on budgetExceeded fails closed on it.
+      expect(lower).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host' });
       expect(lower.skipReason).toMatch(HELD_UP);
       expect(answer).toMatchObject({ score: 1, rules_evaluated: 1, passed: true });
     } finally {

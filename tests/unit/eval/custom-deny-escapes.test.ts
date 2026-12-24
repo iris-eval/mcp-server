@@ -382,11 +382,27 @@ describe('the pattern is matched again where decoding changed the text, in the s
     const output = `${BS}u0073tall-here`;
     const result = await engine().evaluateAll({ output }, [rule('r1'), rule('r2'), rule('r3'), rule('r4')]);
     for (const name of ['r1', 'r2', 'r3']) {
-      expect(rowOf(result, name), name).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true });
+      expect(rowOf(result, name), name).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'pattern' });
     }
     expect(rowOf(result, 'r4').message).toMatch(/circuit breaker is open/);
+    expect(rowOf(result, 'r4')).toMatchObject({ skipped: true, budgetExceeded: true, stoppedBy: 'breaker' });
     // Every rule matched the text as sent first; r1, r2 and r3 then stalled on the decoded text, and r4's decoded text was not matched.
     expect(texts()).toEqual([output, output, output, output, 'stall-here', 'stall-here', 'stall-here']);
+  });
+
+  it('a match of the decoded text stopped at its 100 ms is reported as a match of the text as sent is: budgetExceeded and stoppedBy "pattern"', async () => {
+    sandbox.stallOn = 'stall-here';
+    const critical: CustomRuleDefinition = { ...rule('r'), severity: 'critical' };
+    const decodedStop = await engine().evaluateAll({ output: `${BS}u0073tall-here` }, [critical]);
+    // The text as sent was matched and passed; the decoded text was the one stopped.
+    expect(texts()).toEqual([`${BS}u0073tall-here`, 'stall-here']);
+    const sentStop = await engine().evaluateAll({ output: 'stall-here' }, [critical]);
+    for (const result of [decodedStop, sentStop]) {
+      expect(rowOf(result, 'r')).toMatchObject({ passed: false, skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'pattern' });
+      expect(result.critical_skipped).toEqual(['r']);
+      expect(result.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown' });
+    }
+    expect(rowOf(decodedStop, 'r').skipReason).toBe(rowOf(sentStop, 'r').skipReason);
   });
 
   it('every rule matches the output as sent before any rule matches the decoded text: decoded stalls cost no finding the output as sent gives', async () => {
