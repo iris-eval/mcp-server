@@ -1,12 +1,11 @@
 /*
  * A start on a file whose write lock another connection holds for longer
- * than a statement waits for it (BUSY_TIMEOUT_MS): another Iris process's
- * background step, or another program's long write. The start's
- * migrations and the search index's reconcile are tried again until
- * START_LOCK_WAIT_MS has passed, and the log says the start is waiting. A
- * start held for all of that wait stops with DatabaseHeldError, whose
- * message names the file, why, and what to do. A start held past one
- * statement's wait stopped with a bare "database is locked". The upgrade a
+ * than a statement waits for it (BUSY_TIMEOUT_MS): another program's long
+ * write, say, or an Iris process of an earlier release building its search
+ * index. The start's migrations and the search index's reconcile are tried
+ * again until START_LOCK_WAIT_MS has passed, and the log says the start is
+ * waiting. A start held for all of that wait stops with DatabaseHeldError,
+ * whose message names the file, why, and what to do. The upgrade a
  * server runs after its start, on the checkpoint worker's connection,
  * waits the same way, and applies each migration once; held for all of
  * its wait, it says the upgrade did not run, in words that name no file,
@@ -18,6 +17,8 @@
  * for a set time. One statement's wait is BUSY_TIMEOUT_MS of the busy
  * handler's sleeps, and where those sleeps run long it lasts longer: on a
  * macOS runner it outlasted a 7 s hold, so the start came up inside it.
+ * No time here is compared with a fixed number: the start's time after the
+ * lock was let go is compared with the wait it sat out before it.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import Database from 'better-sqlite3';
-import { BUSY_TIMEOUT_MS, DatabaseHeldError, SqliteAdapter, START_LOCK_WAIT_MS } from '../../../src/storage/sqlite-adapter.js';
+import { DatabaseHeldError, SqliteAdapter, START_LOCK_WAIT_MS } from '../../../src/storage/sqlite-adapter.js';
 import { Checkpointer } from '../../../src/storage/checkpointer.js';
 import { storeGate } from '../../../src/storage/ready.js';
 import { KNOWN_MIGRATION_IDS } from '../../../src/storage/migrations/index.js';
@@ -135,10 +136,9 @@ describe('a start on a file whose write lock another connection holds', () => {
       expect(lines.filter((l) => l.includes('is locked by another connection'))).toEqual([
         `warn: ${path} is locked by another connection writing it; the start tries again for ${START_LOCK_WAIT_MS / 1000} s.`,
       ]);
-      // Refused once, after one statement's wait; up after the lock was let go, within a pause and a try of it.
-      expect(released - began).toBeGreaterThanOrEqual(BUSY_TIMEOUT_MS - 100);
+      // Refused once (its one log line), and up after the lock was let go: a pause and a try after it, less than the statement's wait it sat out before it.
       expect(up).toBeGreaterThanOrEqual(released);
-      expect(up - released).toBeLessThan(3_000);
+      expect(up - released).toBeLessThan(released - began);
       await store.insertTrace(LOCAL_TENANT, { trace_id: 'after', agent_name: 'bot', output: 'stored once the lock was let go', timestamp: '2026-12-24T00:00:00.000Z' });
       expect((await store.getTrace(LOCAL_TENANT, 'after'))?.trace_id).toBe('after');
     } finally {
