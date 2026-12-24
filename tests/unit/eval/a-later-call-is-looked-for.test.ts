@@ -123,6 +123,7 @@ function callOf(next: () => number): ToolCallRecord {
 const readsOf = (step: Step) => (step.output === undefined || step.output === null ? undefined : textsOf(step.output));
 
 describe('the search answers as recoveredBy does, over the calls past the read', () => {
+  // With coverage, as CI runs it: 0.5 s on an arm64 macOS runner and 5.6 s on an Intel one, past vitest's 5 s. What the test holds is its answers, so it is given 30 s.
   it('on 60 generated runs of 500 + k calls, sent as tool_calls and as spans', () => {
     /** What the runs held, so the agreement is seen to cover each way a failure is recovered or not. */
     const held = { recovered: 0, open: 0, reported: 0, reportedRecovered: 0 };
@@ -163,7 +164,7 @@ describe('the search answers as recoveredBy does, over the calls past the read',
     expect(held.open).toBeGreaterThan(20);
     expect(held.reportedRecovered).toBeGreaterThan(0);
     expect(held.reported).toBeGreaterThan(held.reportedRecovered);
-  });
+  }, 30_000);
 
   it('a run read whole has nothing past the read', () => {
     let visited = 0;
@@ -290,11 +291,11 @@ describe('the search stops at its bound, and the rule answers as it does without
    * The search stops at its bound, so a record longer than the bound gives it
    * no more to read: on a developer's machine it took about 110 ms at 10,500
    * calls and at 400,000 alike. A bound in milliseconds held the machine as
-   * well (an Intel macOS runner failed one of 1,000 ms), so the record is read
-   * at a quarter of its length and at the whole (tests/helpers/cpu-time.ts),
-   * both past the bound: four times the record may cost at most twice the CPU.
-   * A search that read on to the end, or did work for each call it passed
-   * over, would cost about four times as much.
+   * well: with coverage, an arm64 macOS runner took 408 ms and an Intel one
+   * 1,221 against a bound of 1,000. So the record is read at a quarter of its
+   * length and at the whole (tests/helpers/cpu-time.ts), both past the bound,
+   * and four times the record may cost at most twice the CPU. A search that
+   * read on to the end of the record costs about four times as much.
    */
   const noGrowth = (quarterMs: number): number => 2 * Math.max(quarterMs, 50);
 

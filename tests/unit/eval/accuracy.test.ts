@@ -146,7 +146,7 @@ describe('accuracy — the published numbers and their intervals', () => {
     expect(missB).not.toEqual(missA);
   });
 
-  // 1.5 s on an arm64 macOS runner, and past vitest's 5 s on an Intel one, which runs this suite some 2.8 times slower: what the test holds is the intervals, so it is given 30 s.
+  // With coverage, as CI runs it: 1.7 s on an arm64 macOS runner and 8.6 s on an Intel one, past vitest's 5 s. What the test holds is the intervals, so it is given 30 s.
   it('drawing once per rule gives every interval the per-call draws gave, for every rule and many prevalences', () => {
     resetAccuracyMemo();
     for (const rule of publishedRuleNames()) {
