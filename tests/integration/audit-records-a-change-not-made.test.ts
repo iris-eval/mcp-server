@@ -601,6 +601,27 @@ describe('the store: a change recorded and not made is recorded as not made', ()
     }, 30_000);
   });
 
+  /*
+   * A writer that does not take the lock (a person, or a program other than
+   * Iris) can still append between a cut write and its cut-back. The
+   * cut-back looks at the log's size first and leaves the log as it is
+   * where it grew, so what that writer added stays and is read.
+   */
+  it('a writer that does not take the lock, appending between a cut write and its cut-back: the log is not cut, and its entry stays and is listed', () => {
+    const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+    store.list(LOCAL_TENANT);
+    const then = before();
+    // Newer than every entry before it, as the reader lists them newest first.
+    const other: AuditLogEntry = { ts: new Date(Date.now() + 1000).toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId: 'e'.repeat(32) };
+    fault.cutAt = (bytes) => bytes.indexOf(0x0a) + 1;
+    fault.between = () => appendFileSync(auditPath, `${JSON.stringify(other)}\n`);
+    expect(() => CHANGES['deploy in place of a deployed rule']!(store)).toThrow(AuditWriteError);
+    heal();
+    expect(readFileSync(auditPath, 'utf-8').endsWith(`${JSON.stringify(other)}\n`)).toBe(true);
+    expect(listedSince(then).at(-1)).toEqual(other);
+    expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+  });
+
   it('a lock file whose line the disk cannot take: the change refused as the log could not be written, and no lock left to keep the next one out', () => {
     const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
     store.list(LOCAL_TENANT);
