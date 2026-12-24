@@ -972,6 +972,9 @@ describe('the commands, in process', () => {
     wholeCopy(restoreCopyPath(live, '0.25.0', t(2)));
     const staged = `${live}.restoring-${stamp(t(6))}-0a1b2c3d`;
     writeFileSync(staged, 'x');
+    // A copy under its final name that is not whole, as a release before 0.26.0 could leave: listed as left, not as one to restore.
+    const unwhole = restoreCopyPath(live, '0.24.0', t(7));
+    writeFileSync(unwhole, '');
     const c = capture();
     expect(await runRestore(['--db-path', live, '--list'], c.io)).toBe(0);
     const [own, left, others] = c.stdout().split('\n\n');
@@ -979,7 +982,9 @@ describe('the commands, in process', () => {
     expect(labels(own)).toEqual(['your backup', 'taken before a restore (schema of Iris 0.25.0)', 'taken before an upgrade from Iris 0.24.0 to 0.25.0']);
     expect(own).toContain(mine);
     expect(left.split('\n')[0]).toBe('Left part-way by a restore, copy or backup that was stopped, and not for restoring (--purge deletes them all):');
-    expect(labels(left)).toEqual(["a stopped restore's copy of its backup (the next restore or start deletes it)", 'an unfinished backup (the next backup deletes it)']);
+    expect(labels(left)).toEqual(['an unfinished copy (retention.days or --purge deletes it)', "a stopped restore's copy of its backup (the next restore or start deletes it)", 'an unfinished backup (the next backup deletes it)']);
+    expect(own).not.toContain(unwhole);
+    expect(left).toContain(unwhole);
     expect(left).toContain(staged);
     expect(left).toContain(stopped);
     expect(others.split('\n')[0]).toBe(`Also in ${HOME_BACKUPS}, the backups of another database, or of this one when it was at another path:`);
