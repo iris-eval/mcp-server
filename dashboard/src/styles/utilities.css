@@ -884,7 +884,7 @@
   margin: 0;
 }
 
-/* What the rule does to a run: the server's sentence, read before the description a deployer wrote. */
+/* What the rule does to a trace: the server's sentence, read before the description a deployer wrote. */
 .rule-card__effect {
   font-size: var(--text-body-sm);
   color: var(--text-primary);

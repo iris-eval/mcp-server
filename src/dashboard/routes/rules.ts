@@ -141,7 +141,7 @@ export function registerRuleRoutes(
 
   router.get('/rules/custom', (req, res) => {
     const tenantId = requireTenant(req);
-    // Each row says what the rule does to a run, in the words deploy_rule and list_rules use (rule-effect.ts).
+    // Each row says what the rule does to a trace, in the words deploy_rule and list_rules use (rule-effect.ts).
     const rules = opts.customRuleStore.list(tenantId).map((r) => ({ ...r, effect: opts.evalEngine.customRuleEffect(r) }));
     // Quarantined entries ride along: they are on disk, never registered,
     // and a gating one is named on every verdict as coverage.dormant.

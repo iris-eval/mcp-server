@@ -1,9 +1,9 @@
 /*
- * What a rule you deploy does to a run, said where you deploy it and where
+ * What a rule you deploy does to a trace, said where you deploy it and where
  * you list it (src/eval/rule-effect.ts).
  *
  * A rule deployed without a severity is stored at `medium`, and a `medium`
- * rule fails no run: it reports. Each cell below is one a person meets:
+ * rule fails no trace: it is reported. Each cell below is one a person meets:
  * the four severities and none, with `eval.defaultsGate` off and on. For
  * each, the sentence is the one the gate bears out: the rule is registered
  * on an engine built with those settings and judged on an output it fires
@@ -98,7 +98,7 @@ describe('the sentence is the one the gate bears out', () => {
     }
   }
 
-  it('a rule that fails runs says what it does where it cannot answer, as eval.onCriticalSkipped sets it', () => {
+  it('a rule that fails traces says what it does where it cannot answer, as eval.onCriticalSkipped sets it', () => {
     const at = (onCriticalSkipped: 'unknown' | 'fail' | 'pass', severity: RuleSeverity) => customRuleEffect({ severity }, { defaultsGate: false, onCriticalSkipped });
     for (const severity of ['high', 'critical'] as const) {
       expect(at('unknown', severity)).toBe(RULE_EFFECT.fails);

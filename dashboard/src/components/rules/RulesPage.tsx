@@ -51,7 +51,7 @@ const SEVERITY_BADGE_STYLE: Record<RuleSeverity, { background: string; color: st
   critical: { background: 'oklch(28% 0.10 25 / 0.20)', color: 'var(--eval-fail)' },
 };
 
-/** The server's sentence on what a rule does to a run (rule-effect.ts), with its `code` spans set as code. */
+/** The server's sentence on what a rule does to a trace (rule-effect.ts), with its `code` spans set as code. */
 function withCode(text: string): ReactNode[] {
   return text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
 }

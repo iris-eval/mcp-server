@@ -597,14 +597,14 @@ Enumerate deployed custom eval rules. Read-only; returns the full rule catalog w
       "enabled": true,
       "createdAt": "2026-04-22T14:00:00Z",
       "definition": { "name": "min-length-40", "type": "min_length", "config": { "min_length": 40 } },
-      "effect": "This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`."
+      "effect": "This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity `high`."
     }
   ],
   "total": 1
 }
 ```
 
-Each row's `effect` is what the rule does to a run, as [`deploy_rule`](#deploy_rule) answers it.
+Each row's `effect` is what the rule does to a trace, as [`deploy_rule`](#deploy_rule) answers it.
 
 ---
 
@@ -633,20 +633,20 @@ Register a new custom eval rule so it fires automatically on every evaluation th
   "rule": { "id": "rule-abc123", "name": "...", "enabled": true, ... },
   "replaced": [ { "id": "rule-9f8e7d", "evalType": "safety", "severity": "high" } ],
   "warning": "Replaced 1 previously deployed rule(s) named \"...\" (rule-9f8e7d); they no longer fire. Their audit rows are preserved.",
-  "effect": "This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`."
+  "effect": "This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity `high`."
 }
 ```
 
 `replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`. The dashboard's [`POST /api/v1/rules/custom`](#post-apiv1rulescustom) route has the same contract.
 
-**`effect` says what the rule does to a run**, in one sentence, from its severity and the settings the server runs with. A rule deployed without a severity is stored at `medium`, and a `medium` rule reports: its failure lowers the score and is shown on the evaluation with `role: "advisory"`, and it fails no run. The same sentence is on each row of `list_rules` and of `GET /api/v1/rules/custom`, and on the rule's card on the dashboard's Rules page. It is made each time it is read and is not stored, so it follows the server's settings:
+**`effect` says what the rule does to a trace**, in one sentence, from its severity and the settings the server runs with. A rule deployed without a severity is stored at `medium`, and a `medium` rule reports: its failure lowers the score and is shown on the evaluation with `role: "advisory"`, and it fails no trace. The same sentence is on each row of `list_rules` and of `GET /api/v1/rules/custom`, and on the rule's card on the dashboard's Rules page. It is made each time it is read and is not stored, so it follows the server's settings:
 
 | Severity | `eval.onCriticalSkipped` | `effect` |
 |---|---|---|
-| `low`, `medium` (and none: stored at `medium`) | any | This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`. |
-| `high`, `critical` | `unknown` (the default) | This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer. |
-| `high`, `critical` | `fail` | This rule fails a run it fires on, and fails one where it cannot answer. |
-| `high`, `critical` | `pass` | This rule fails a run it fires on, and lets one through where it cannot answer. |
+| `low`, `medium` (and none: stored at `medium`) | any | This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity `high`. |
+| `high`, `critical` | `unknown` (the default) | This rule fails a trace it fires on, and leaves the verdict `unknown` where it cannot answer. |
+| `high`, `critical` | `fail` | This rule fails a trace it fires on, and fails one where it cannot answer. |
+| `high`, `critical` | `pass` | This rule fails a trace it fires on, and lets one through where it cannot answer. |
 
 `eval.defaultsGate` changes none of these: it is about the numbers Iris ships, and a rule of your own has none.
 
@@ -1789,7 +1789,7 @@ List the deployed custom rules (`custom-rules.json` under your Iris home). Same 
 #### Response
 
 ```json
-{ "rules": [ { "id": "rule-588823d0", "name": "...", "evalType": "safety", "severity": "critical", "enabled": true, "definition": { ... }, "version": 1, "createdAt": "...", "updatedAt": "...", "effect": "This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer." } ] }
+{ "rules": [ { "id": "rule-588823d0", "name": "...", "evalType": "safety", "severity": "critical", "enabled": true, "definition": { ... }, "version": 1, "createdAt": "...", "updatedAt": "...", "effect": "This rule fails a trace it fires on, and leaves the verdict `unknown` where it cannot answer." } ] }
 ```
 
 ---
@@ -1817,11 +1817,11 @@ Deploy a custom rule — the HTTP twin of [`deploy_rule`](#deploy_rule), same st
   "rule": { "id": "rule-588823d0", "name": "no_internal_hostnames", "evalType": "safety", "severity": "critical", "enabled": true, "version": 1, "definition": { "..." : "..." } },
   "replaced": [ { "id": "rule-1a2b3c4d", "evalType": "safety", "severity": "high" } ],
   "warning": "Replaced 1 previously deployed rule(s) named \"no_internal_hostnames\" (rule-1a2b3c4d); they no longer fire. Their audit rows are preserved.",
-  "effect": "This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer."
+  "effect": "This rule fails a trace it fires on, and leaves the verdict `unknown` where it cannot answer."
 }
 ```
 
-`replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`. `effect` is what the rule does to a run, as [`deploy_rule`](#deploy_rule) answers it.
+`replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`. `effect` is what the rule does to a trace, as [`deploy_rule`](#deploy_rule) answers it.
 
 #### Error Responses
 

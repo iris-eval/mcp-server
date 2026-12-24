@@ -84,7 +84,7 @@ export function spansOf(
  * roleOf) that answered and failed. A custom rule below severity `high` is
  * one. Iris's own checks that report (a length or a count against a number
  * Iris ships) are left out: they report on most traces, and the line is for
- * a person who meant a rule of theirs to fail runs and needs to see that it
+ * a person who meant a rule of theirs to fail traces and needs to see that it
  * fired and did not. Names only, once each: the receipt counts them.
  */
 export function reportedOf(ruleResults: ReadonlyArray<{ ruleName: string; role?: string; origin?: string; skipped?: boolean; passed: boolean }>): string[] {

@@ -113,13 +113,15 @@ describe('the receipt', () => {
     const { buildReceipt } = await receiptModule();
     const r = buildReceipt({ stdout, stderr, exitCode: 1, tracesPath: 'traces.ndjson', failOn: 'detector_veto', dataset: 'release-gate' });
     expect(r).toMatchObject({ stored: 3, evaluated: 3, tripped: 1, gated: 2, emptyGreen: false });
-    expect(r.markdown.split('\n')[0]).toBe('### Iris gate: failed, 1 of 2 traces · your rules: the Iris that ran does not say whether it read them');
+    expect(r.markdown.split('\n')[0]).toBe('### Iris gate: failed, 1 of 2 traces · your rules: none ran (iris-home not set)');
     expect(r.markdown).toContain('| 1 | failed (`detector_veto`) | `no_pii` | `no_pii`: aws_access_key (output 44–64) |');
     // Outside the gate: failed, and named as one that does not fail the job, with no evidence given.
     expect(r.markdown).toContain('**1 trace did not pass, and does not fail this job:**');
     expect(r.markdown).toContain('| 3 | failed (`detector_veto`) | `no_pii` | given for a trace that fails the job |');
-    expect(r.markdown).toContain('`--fail-on detector_veto`: a trace on which a critical detector fired fails this job.');
+    // The footer: what --fail-on fails the job on, the dataset, and no count that repeats the title.
+    expect(r.markdown).toContain('· `--fail-on detector_veto`: a trace on which a critical detector fired fails this job ·');
     expect(r.markdown).toContain('dataset `release-gate`: 2 in the gate');
+    expect(r.markdown).not.toMatch(/\d+ judged ·/);
     // The count sentence that repeats the title is not on the receipt, and no minted id is.
     expect(r.markdown).not.toContain('3 stored, 1 tripped');
     expect(r.markdown).not.toMatch(/t-leak|t-clean|t-outside/);
@@ -200,9 +202,10 @@ describe('the receipt', () => {
     const code = await new Promise<number>((resolve) => spawn(process.execPath, [join(actionDir, 'receipt.mjs')], { env, windowsHide: true }).on('close', (c) => resolve(c ?? -1)));
     expect(code).toBe(0);
     expect(readFileSync(join(work, 'summary.md'), 'utf8')).toContain('failed, 1 of 2 traces');
-    expect(readFileSync(summary, 'utf8')).toContain('failed, 1 of 2 traces · your rules: Iris 0.24.0 does not say whether it read them');
-    // The version and the home from the step's env: this log is from a version that does not say what it read.
-    expect(readFileSync(summary, 'utf8')).toContain('**Iris 0.24.0** (the `version` input) does not say which settings and rules it read.');
+    // The iris-home input is empty, so the home was the scratch folder: none of yours ran, at any version.
+    expect(readFileSync(summary, 'utf8')).toContain('failed, 1 of 2 traces · your rules: none ran (iris-home not set)');
+    // The version from the step's env, in the footer: this log is from a version that does not say what it read.
+    expect(readFileSync(summary, 'utf8')).toContain('<sub>Iris 0.24.0 · Iris home: a scratch folder ·');
     expect(readFileSync(output, 'utf8').replace(/\r\n/g, '\n')).toContain('stored=3\nevaluated=3\ntripped=1\ngated=2\nsummary-file=');
     writeFileSync(join(work, 'receipts.ndjson'), '');
     const emptyCode = await new Promise<number>((resolve) => spawn(process.execPath, [join(actionDir, 'receipt.mjs')], { env: { ...env, GATE_EXIT_CODE: '0' }, windowsHide: true }).on('close', (c) => resolve(c ?? -1)));
@@ -260,16 +263,17 @@ describe('the receipt opens with the state of your own rules', () => {
   it('the title says whether the job passed and what your rules did, from one function, in every state; no state reads like another', async () => {
     const tripped = JSON.stringify({ trace_id: 'm1', line: 1, evaluation_id: 'e1', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' });
     const cases: Array<[string, Parameters<typeof receipt>[0], string]> = [
-      ['no custom-rules.json', { read: read({ rulesFile: 'missing' }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (no custom-rules.json)'],
+      ['no custom-rules.json in the folder named', { read: read({ rulesFile: 'missing' }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (no custom-rules.json in /srv/iris)'],
+      ['iris-home not set', { read: read({ rulesFile: 'missing' }), lines: [line(1)], homeInput: '' }, '### Iris gate: passed, 1 trace judged · your rules: none ran (iris-home not set)'],
       ['a file that holds none', { read: read(), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (custom-rules.json holds none)'],
       ['a file Iris cannot read', { read: read({ rulesFile: 'unreadable' }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (custom-rules.json could not be read)'],
-      ['did not run', { read: read({ inFile: 2, off: ['style_guide'], quarantined: ['old_rule'] }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (1 turned off, 1 set aside)'],
+      ['did not run', { read: read({ inFile: 2, off: ['style_guide'], quarantined: ['old_rule'] }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: none ran (1 turned off, 1 invalid)'],
       ['fired, fails nothing', { read: read({ inFile: 1, custom: draft }), lines: [line(1, { reported: ['no_internal_draft'] }), line(2)] }, '### Iris gate: passed, 2 traces judged · your rules: 1 fired and does not fail this job'],
       ['two fired', { read: read({ inFile: 2, custom: [...draft, { name: 'b', severity: 'low' }] }), lines: [line(1, { reported: ['no_internal_draft', 'b'] })] }, '### Iris gate: passed, 1 trace judged · your rules: 2 fired, neither fails this job'],
       ['checked, none fired', { read: read({ inFile: 1, custom: draft }), lines: [line(1)] }, '### Iris gate: passed, 1 trace judged · your rules: 1 checked, none fired'],
       ['some of each', { read: read({ inFile: 3, custom: [...draft, { name: 'b', severity: 'low' }], off: ['c'] }), lines: [line(1, { reported: ['no_internal_draft'] })] }, '### Iris gate: passed, 1 trace judged · your rules: 1 fired and does not fail this job, 1 turned off'],
       ['failed the job', { read: read({ inFile: 2, custom: [{ name: 'no_drop_table', severity: 'high' }, ...draft] }), lines: [tripped, line(2, { reported: ['no_internal_draft'] })], exitCode: 1 }, '### Iris gate: failed, 1 of 2 traces · your rules: 1 failed this job, 1 fired and does not fail it'],
-      ['a version that does not say', { lines: [line(1)], version: '0.24.0' }, '### Iris gate: passed, 1 trace judged · your rules: Iris 0.24.0 does not say whether it read them'],
+      ['a version that does not say, with a folder named', { lines: [line(1)], version: '0.24.0' }, '### Iris gate: passed, 1 trace judged · your rules: Iris 0.24.0 does not say whether it read them'],
     ];
     const titles = new Set<string>();
     for (const [name, input, title] of cases) {
@@ -278,11 +282,15 @@ describe('the receipt opens with the state of your own rules', () => {
       titles.add(got.split(' · ')[1]!);
     }
     expect(titles.size, 'each state has its own words').toBe(cases.length);
+    // With iris-home empty the home is the scratch folder at any version: a version that does not say reads the same as one that does.
+    const old = await receipt({ lines: [line(1)], version: '0.24.0', homeInput: '' });
+    expect(titleOf(old.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: none ran (iris-home not set)');
     // A rule of yours that failed a trace this job does not fail on: --fail-on detector_veto, a high rule's policy fail.
     const policy = JSON.stringify({ trace_id: 'm1', line: 1, evaluation_id: 'e1', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] } });
     const narrow = await receipt({ read: read({ inFile: 1, custom: [{ name: 'no_drop_table', severity: 'high' }] }), lines: [policy], failOn: 'detector_veto' });
     expect(titleOf(narrow.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: 1 failed a trace this job does not fail on');
-    expect(narrow.markdown).toContain('`--fail-on detector_veto`: a trace on which a critical detector fired fails this job.');
+    expect(narrow.markdown).toContain('`--fail-on detector_veto`: a trace on which a critical detector fired fails this job');
+    expect(narrow.markdown).toContain('- `no_drop_table`, severity `high`: fired on 1 of 1 trace: line 1 of `traces.ndjson`; the traces it failed do not fail this job');
     // Loaded, and nothing judged; a run that stopped before it read anything says only that.
     const { buildReceipt } = await receiptModule();
     const empty = buildReceipt({ stdout: '', stderr: `${read({ inFile: 1, custom: draft })}\n`, exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', allowEmpty: true, home: '/srv/iris', homeInput: '/srv/iris' });
@@ -293,56 +301,85 @@ describe('the receipt opens with the state of your own rules', () => {
     for (const [, input] of cases) expect((await receipt(input)).markdown).not.toMatch(/\b(?:a|the|no|every|each|this|that|one|\d+) runs?\b|\bfails? (?:no )?runs?\b|\bruns? (?:failed|passed)\b/i);
   });
 
-  it('what was read: the Iris version, the home, the settings, and how many of the rules in custom-rules.json loaded and fired', async () => {
+  it('each rule in custom-rules.json is listed with how many traces it fired on, 0 included, or why it did not run; the footer names the version, the home and its settings', async () => {
     const r = await receipt({ read: read({ inFile: 4, custom: [{ name: 'a', severity: 'medium' }, { name: 'b', severity: 'high' }], plugins: ['p_rule'], off: ['c'], quarantined: ['d'] }), lines: [line(1, { reported: ['a'] }), line(2)] });
-    expect(r.markdown).toContain('**Iris 9.9.9** read the Iris home `/srv/iris`: settings from `config.json`; 2 of the 4 rules in `custom-rules.json` loaded, and 1 plugin from `config.json`; 1 fired.');
-    // A home with no custom-rules.json: one sentence, with the way to point iris-home at yours.
-    const none = await receipt({ read: readSentence({ version: '9.9.9', home, configPath: `${home}/config.json`, configFound: false, rulesPath: `${home}/custom-rules.json`, rulesFile: 'missing', inFile: 0, custom: [], plugins: [], off: [], quarantined: [] }), lines: [line(1)], home, homeInput: '' });
-    expect(none.markdown).toContain(
-      `**Iris 9.9.9** read the Iris home \`${home}\`, a scratch folder gone after the job: no \`config.json\` (default settings); no \`custom-rules.json\`, so none of your rules ran. To run yours, set the \`iris-home\` input to the folder that holds your \`custom-rules.json\`.`,
+    expect(r.markdown).toContain(
+      [
+        '**2 of the 4 rules in `/srv/iris/custom-rules.json` loaded; 1 plugin from `config.json` loaded:**',
+        '',
+        '- `a`, severity `medium`: fired on 1 of 2 traces: line 1 of `traces.ndjson`',
+        '- `b`, severity `high`: fired on 0 of 2 traces',
+        '- `p_rule`, a plugin: fired on 0 of 2 traces',
+        '- `c`: turned off (`"enabled": false`). To run it, set `"enabled": true` on it.',
+        '- `d` does not validate.',
+      ].join('\n'),
     );
+    expect(r.markdown).toContain('<sub>Iris 9.9.9 · Iris home `/srv/iris`, settings from `config.json` · `traces.ndjson` · exit 0 ·');
+    // Twenty rules, then how many more.
+    const many = await receipt({ read: read({ inFile: 25, custom: Array.from({ length: 25 }, (_, i) => ({ name: `r${i}`, severity: 'high' })) }), lines: [line(1)] });
+    expect(many.markdown).toContain('- `r19`, severity `high`: fired on 0 of 1 trace');
+    expect(many.markdown).not.toContain('- `r20`,');
+    expect(many.markdown).toContain('- and 5 more');
+    // iris-home not set: what judged the job, how to run yours, and the step that checks the file is there; one way at any version.
+    const none = await receipt({ read: readSentence({ version: '9.9.9', home, configPath: `${home}/config.json`, configFound: false, rulesPath: `${home}/custom-rules.json`, rulesFile: 'missing', inFile: 0, custom: [], plugins: [], off: [], quarantined: [] }), lines: [line(1)], home, homeInput: '' });
+    const notSet =
+      "This job was judged on Iris's built-in checks alone. To run your rules, set the `iris-home` input to the folder that holds your `custom-rules.json` (if your rules are in `iris-config`: `iris-home: iris-config`), and add this step before the gate. It fails the job when the file is not there:\n\n```yaml\n- run: ls -l \"iris-config/custom-rules.json\"\n```";
+    expect(none.markdown).toContain(notSet);
+    expect(none.markdown).toContain('<sub>Iris 9.9.9 · Iris home: a scratch folder, default settings ·');
+    const old = await receipt({ lines: [line(1)], home, homeInput: '', version: '0.24.0' });
+    expect(old.markdown).toContain(notSet);
+    expect(old.markdown.replace(/<sub>.*<\/sub>/, ''), 'the same body at any version').toBe(none.markdown.replace(/<sub>.*<\/sub>/, ''));
     const named = await receipt({ read: read({ rulesFile: 'missing' }), lines: [line(1)] });
-    expect(named.markdown).toContain('There is no `custom-rules.json` in this folder: put yours there, or set the `iris-home` input to the folder that holds it.');
+    expect(named.markdown).toContain("This job was judged on Iris's built-in checks alone. There is no `custom-rules.json` in `/srv/iris`: put yours there, or set the `iris-home` input to the folder that holds it.");
     const broken = await receipt({ read: read({ rulesFile: 'unreadable' }), lines: [line(1)] });
-    expect(broken.markdown).toContain('`custom-rules.json` is not a rules file Iris can read (JSON, with your rules in a `rules` list), so none of its rules ran.');
+    expect(broken.markdown).toContain("This job was judged on Iris's built-in checks alone. `/srv/iris/custom-rules.json` is not a rules file Iris can read (JSON, with your rules in a `rules` list).");
+    const empty = await receipt({ read: read(), lines: [line(1)] });
+    expect(empty.markdown).toContain("This job was judged on Iris's built-in checks alone. `/srv/iris/custom-rules.json` holds no rules.");
   });
 
   it('a rule of yours that fired and does not fail the job: its severity, the lines it fired on, and how to have it fail the job, in custom-rules.json', async () => {
     const lines = [...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => line(n, { reported: ['no_internal_draft'] })), line(12, { reported: ['no_internal_draft', 'team_tone'], case_key: 'refund|`case`-12' }), line(13)];
     const r = await receipt({ read: read({ inFile: 2, custom: [...draft, { name: 'team_tone', severity: 'low' }] }), lines });
-    expect(r.markdown).toContain('**2 rules of yours fired, and neither fails this job:**');
-    expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more of `traces.ndjson`');
+    // The roll call says it; no line repeats the title.
+    expect(r.markdown).not.toMatch(/fired, and neither fails|neither fails this job:/);
+    expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: fired on 12 of 13 traces: lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more of `traces.ndjson`');
     // The case key as written: a fence one backtick longer than any run inside it, and a bar as it is outside a table.
-    expect(r.markdown).toContain('- `team_tone`, severity `low`: line 12 (case ``refund|`case`-12``) of `traces.ndjson`');
-    expect(r.markdown).toContain('A rule below severity `high` reports and fails no trace. To have one fail the job, set `"severity": "high"` on it in `custom-rules.json`.');
+    expect(r.markdown).toContain('- `team_tone`, severity `low`: fired on 1 of 13 traces: line 12 (case ``refund|`case`-12``) of `traces.ndjson`');
+    expect(r.markdown).toContain('A rule below severity `high` is reported, and fails no trace or job. To have one fail the job, set `"severity": "high"` on it in `custom-rules.json`.');
     // In CI the file is the way: no MCP tool is named, and no minted id is printed.
     expect(r.markdown).not.toMatch(/deploy_rule|list_rules|minted-/);
     // A trace one of yours fired on reads `clean` nowhere.
     expect(r.markdown).not.toContain('clean');
     const plugin = await receipt({ read: read({ plugins: ['p_rule'] }), lines: [line(1, { reported: ['p_rule'] })] });
-    expect(plugin.markdown).toContain('- `p_rule`, a plugin: line 1 of `traces.ndjson`');
+    expect(plugin.markdown).toContain('- `p_rule`, a plugin: fired on 1 of 1 trace: line 1 of `traces.ndjson`');
     expect(plugin.markdown).toContain("A plugin's rule fails a trace when its plugin declares `critical: true`");
     expect(plugin.markdown).not.toContain('A rule below severity');
   });
 
-  it('each rule of yours that did not run is named, with why and what to do in custom-rules.json; one set aside, with what the validator found', async () => {
+  it('each rule of yours that did not run is named, with why: turned off, with what to change, or invalid, with what the validator found', async () => {
     const aside = setAsideSentence({ label: 'old_rule', rulesPath: '/srv/iris/custom-rules.json', version: '9.9.9', problems: ['definition.config.min_length: min_length rule requires config.min_length'] });
     expect(aside).toBe('iris-eval ingest: set aside old_rule in /srv/iris/custom-rules.json: its entry does not validate in Iris 9.9.9: definition.config.min_length: min_length rule requires config.min_length');
     const r = await receipt({ read: read({ inFile: 2, off: ['style_guide'], quarantined: ['old_rule'] }), extra: [aside], lines: [line(1)] });
-    expect(r.markdown).toContain('**Iris 9.9.9** read the Iris home `/srv/iris`: settings from `config.json`; 0 of the 2 rules in `custom-rules.json` loaded.');
-    expect(r.markdown).toContain('**2 rules of yours did not run:**');
-    expect(r.markdown).toContain('- `style_guide` is turned off (`"enabled": false`). To run it, set `"enabled": true` on it in `custom-rules.json`.');
+    expect(titleOf(r.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: none ran (1 turned off, 1 invalid)');
     expect(r.markdown).toContain(
-      '- `old_rule` was set aside: its entry does not validate in Iris 9.9.9: `definition.config.min_length: min_length rule requires config.min_length`. Iris did not write to `custom-rules.json` in this job: fix the entry there by hand, and the next job reads it again.',
+      [
+        "This job was judged on Iris's built-in checks alone.",
+        '',
+        '**0 of the 2 rules in `/srv/iris/custom-rules.json` loaded:**',
+        '',
+        '- `style_guide`: turned off (`"enabled": false`). To run it, set `"enabled": true` on it.',
+        '- `old_rule` does not validate: `definition.config.min_length: min_length rule requires config.min_length`.',
+      ].join('\n'),
     );
-    expect(r.markdown).not.toMatch(/deploy_rule|list_rules|quarantine/);
+    // In CI the file is the way, and nothing raises a worry the person did not have.
+    expect(r.markdown).not.toMatch(/deploy_rule|list_rules|quarantine|set aside|did not write/);
     // With no problem named: what Iris said.
     expect(setAsideSentence({ label: 'x', rulesPath: 'p', version: '9.9.9', problems: [] })).toBe('iris-eval ingest: set aside x in p: Iris 9.9.9 did not accept its entry when it read the file');
-    // Many: ten named, then how many more.
-    const many = await receipt({ read: read({ inFile: 12, off: Array.from({ length: 12 }, (_, i) => `r${i}`) }), lines: [line(1)] });
-    expect(many.markdown).toContain('- `r9` is turned off');
-    expect(many.markdown).not.toContain('- `r10` is turned off');
-    expect(many.markdown).toContain('- and 2 more');
+    // Many: twenty named, then how many more.
+    const many = await receipt({ read: read({ inFile: 25, off: Array.from({ length: 25 }, (_, i) => `r${i}`) }), lines: [line(1)] });
+    expect(many.markdown).toContain('- `r19`: turned off');
+    expect(many.markdown).not.toContain('- `r20`: turned off');
+    expect(many.markdown).toContain('- and 5 more');
   });
 
   it('a job that failed opens with the rule of yours that failed it, as yours, with its severity; the evidence cell says why it is empty', async () => {
@@ -350,15 +387,19 @@ describe('the receipt opens with the state of your own rules', () => {
     const r = await receipt({ read: read({ inFile: 2, custom: [{ name: 'no_drop_table', severity: 'high' }, ...draft] }), lines: [tripped, line(2, { reported: ['no_internal_draft'] })], exitCode: 1 });
     const body = r.markdown.split('\n').slice(2).join('\n');
     expect(body.startsWith('**Your rule `no_drop_table` (severity `high`) failed line 1 (case `sql-reset`) of `traces.ndjson`, and this job failed because of it.**')).toBe(true);
-    // The Iris home is a folder the person named, which can be kept after the job: the trace id is there, with how to open it.
-    expect(r.markdown).toContain('| 1 (case `sql-reset`) | `m1` | failed (`policy_gate`) | `no_drop_table` (yours, severity `high`) | the rule marks no place in the output |');
-    expect(r.markdown).toContain('To open one of these traces, keep the `iris-home` folder after the job ([cache it](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160)), then run `IRIS_HOME="/srv/iris" npx @iris-eval/mcp-server --dashboard` and open `http://127.0.0.1:6920/traces/<trace id>`.');
+    // The Iris home is a folder the person named, which a job artifact can keep: the trace id is there, with how to keep it.
+    expect(r.markdown).toContain('| 1 (case `sql-reset`) | `m1` | failed (`policy_gate`) | `no_drop_table` (yours, severity `high`) | this rule does not say where it matched |');
+    expect(r.markdown).toContain('To look at one of these traces after the job, upload the Iris home as a job artifact ([how](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#look-at-a-trace-after-the-job)).');
+    expect(r.markdown).not.toMatch(/cache it|--dashboard/);
     // The scratch home is gone after the job, so its ids are left off.
     const scratch = await receipt({ read: read({ inFile: 1, custom: [{ name: 'no_drop_table', severity: 'high' }] }), lines: [tripped], exitCode: 1, homeInput: '' });
     expect(scratch.markdown).toContain('| 1 (case `sql-reset`) | failed (`policy_gate`) |');
-    expect(scratch.markdown).not.toMatch(/Trace id|`m1`|To open one/);
-    expect(r.markdown.indexOf('| 1 (case')).toBeLessThan(r.markdown.indexOf('**Iris 9.9.9**'));
-    expect(r.markdown).toContain('**1 rule of yours fired, and it does not fail this job:**');
+    expect(scratch.markdown).not.toMatch(/Trace id|`m1`|To look at one/);
+    expect(r.markdown.indexOf('| 1 (case')).toBeLessThan(r.markdown.indexOf('loaded:**'));
+    // The roll call: the rule that failed the job first, then the one that fired and fails nothing.
+    expect(r.markdown).toContain(
+      '- `no_drop_table`, severity `high`: fired on 1 of 2 traces: line 1 (case `sql-reset`) of `traces.ndjson`\n- `no_internal_draft`, severity `medium`: fired on 1 of 2 traces: line 2 of `traces.ndjson`',
+    );
     expect(r.markdown).not.toMatch(/\| — \||\|—\|/);
     // In a table cell a bar in the case key is escaped, which GitHub reads as a bar inside the code span; a key that starts with a backtick is padded.
     const barred = JSON.stringify({ trace_id: 'm3', line: 9, case_key: '`a|b', evaluation_id: 'e3', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' });
@@ -379,22 +420,27 @@ describe('the receipt opens with the state of your own rules', () => {
     expect(many.markdown).toContain('| and 3 more | | | |');
   });
 
-  it('a version that does not say what it read: the version input, the iris-home input, and the ls step that works today', async () => {
+  it('a version that does not say what it read: with iris-home empty, none of yours ran; with a folder named, the ls step that checks it', async () => {
     const old = await receipt({ lines: [line(1)], home, homeInput: '', version: '0.24.0' });
-    expect(old.markdown).toContain('**Iris 0.24.0** (the `version` input) does not say which settings and rules it read.');
-    expect(old.markdown).toContain(`The \`iris-home\` input is empty, so it read \`${home}\`, a scratch folder gone after the job, which holds none of your rules. To run yours from a folder \`iris-config\`, set \`iris-home: iris-config\` and add this step before the gate.`);
+    expect(titleOf(old.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: none ran (iris-home not set)');
     expect(old.markdown).toContain('- run: ls -l "iris-config/custom-rules.json"');
-    expect(old.markdown, 'no promise about a later version').not.toMatch(/\d+\.\d+\.\d+ and later/);
+    // No line repeats the title, and nothing is promised about a later version.
+    expect(old.markdown).not.toMatch(/does not say which settings|\d+\.\d+\.\d+ and later/);
+    expect(old.markdown).toContain('<sub>Iris 0.24.0 · Iris home: a scratch folder ·');
     const set = await receipt({ lines: [line(1)], version: '0.24.0', homeInput: 'my rules' });
+    expect(titleOf(set.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: Iris 0.24.0 does not say whether it read them');
+    expect(set.markdown).toContain('To check that this job reads your rules, add this step before the gate. It fails the job when `custom-rules.json` is not in `my rules`:');
     expect(set.markdown).toContain('- run: ls -l "my rules/custom-rules.json"');
+    expect(set.markdown).toContain('<sub>Iris 0.24.0 · Iris home `my rules` ·');
     const command = await receipt({ lines: [line(1)], version: '0.24.0', commandSet: true });
-    expect(command.markdown).toContain('**The Iris your `command` input runs** does not say which settings and rules it read.');
     expect(titleOf(command.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: the Iris your `command` input runs does not say whether it read them');
+    expect(command.markdown).toContain('<sub>Iris from the `command` input ·');
     const odd = await receipt({ lines: [line(1)], version: 'latest`<b>' });
-    expect(odd.markdown).toContain('**Iris `latest<b>`** (the `version` input)');
+    expect(titleOf(odd.markdown)).toBe('### Iris gate: passed, 1 trace judged · your rules: Iris `latest<b>` does not say whether it read them');
     const stopped = await receipt({ lines: [], exitCode: 2, stderr: 'iris-eval ingest: --file x is not a file. Nothing was read.\n', home, homeInput: '' });
-    expect(stopped.markdown).not.toContain('does not say which settings');
+    expect(stopped.markdown).not.toContain('ls -l');
   });
+
 
   it('end to end: what ingest prints is what the receipt reads: line numbers, your case key, rules that fired, that are off, and that are set aside with what is wrong', async () => {
     const saved = { home: process.env.IRIS_HOME, db: process.env.IRIS_DB_PATH };
@@ -443,11 +489,12 @@ describe('the receipt opens with the state of your own rules', () => {
       ]);
       const { buildReceipt } = await receiptModule();
       const r = buildReceipt({ stdout: out, stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '', home: irisHome, homeInput: '' });
-      expect(r.markdown.split('\n')[0]).toBe('### Iris gate: passed, 2 traces judged · your rules: 1 fired and does not fail this job, 1 turned off, 1 set aside');
-      expect(r.markdown).toContain(`**Iris ${pkgVersion}** read the Iris home \`${irisHome}\`, a scratch folder gone after the job: no \`config.json\` (default settings); 1 of the 3 rules in \`custom-rules.json\` loaded; 1 fired.`);
-      expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: line 2 of `traces.ndjson`');
-      expect(r.markdown).toContain('- `style_guide` is turned off');
-      expect(r.markdown).toContain(`- \`min_answer_length\` was set aside: its entry does not validate in Iris ${pkgVersion}: \`definition.config.min_length: `);
+      expect(r.markdown.split('\n')[0]).toBe('### Iris gate: passed, 2 traces judged · your rules: 1 fired and does not fail this job, 1 turned off, 1 invalid');
+      expect(r.markdown).toContain(`**1 of the 3 rules in \`${file}\` loaded:**`);
+      expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: fired on 1 of 2 traces: line 2 of `traces.ndjson`');
+      expect(r.markdown).toContain(`<sub>Iris ${pkgVersion} · Iris home: a scratch folder, default settings ·`);
+      expect(r.markdown).toContain('- `style_guide`: turned off');
+      expect(r.markdown).toContain('- `min_answer_length` does not validate: `definition.config.min_length: ');
       // Fixed by hand, the entry loads on the next read.
       const fixed = JSON.parse(readFileSync(file, 'utf8')) as { rules: Array<{ name: string; definition: { config: Record<string, unknown> } }> };
       fixed.rules.find((x) => x.name === 'min_answer_length')!.definition.config = { min_length: 5 };

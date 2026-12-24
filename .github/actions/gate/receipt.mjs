@@ -9,14 +9,17 @@
  * span labels, the way the lines themselves are built.
  *
  * Its title says, in the job's words, whether the job passed and what your
- * own rules did (ownState): none ran, and why; some failed this job; some
- * fired and do not fail it; some did not run; or the Iris that ran does not
+ * own rules did (ownState), only as far as the receipt knows it: none ran,
+ * and why (the iris-home input not set, no custom-rules.json in the folder
+ * it names, some turned off or invalid); some failed this job; some fired
+ * and do not fail it; or, with a folder named, the Iris that ran does not
  * say. Under it: a rule of yours that failed the job, first; the traces that
- * fail it; what the run read (ingest's "read the Iris home" sentence: the
- * Iris version, the home, the settings, custom-rules.json and how many of
- * its rules loaded); each rule of yours that fired and does not fail the job,
- * with its severity, the lines it fired on and how to have it fail the job;
- * each that did not run, with why and how to run it.
+ * fail it; each rule in custom-rules.json (from ingest's "read the Iris
+ * home" sentence) with its severity and how many traces it fired on, or why
+ * it did not run, and what to change in the file; where none of yours ran,
+ * that Iris's built-in checks alone judged the job. The footer carries the
+ * Iris version, the home and its settings, the traces file, the exit code
+ * and what --fail-on fails the job on.
  *
  * Env: GATE_WORK (the directory with receipts.ndjson and ingest.log),
  * GATE_EXIT_CODE, GATE_TRACES, GATE_FAIL_ON, GATE_DATASET, GATE_ALLOW_EMPTY,
@@ -128,8 +131,6 @@ const said = (v, max = 200, inTable = false) => {
   const pad = t.startsWith('`') || t.endsWith('`') ? ' ' : '';
   return `${fence}${pad}${t}${pad}${fence}`;
 };
-/** A path inside the home by its name there; any other by its whole path. */
-const inHome = (path, homeDir) => (homeDir && path.startsWith(homeDir) ? path.slice(homeDir.length).replace(/^[\\/]/, '') : path);
 /** Where a trace is in the file the person holds: its line, and the case key they set, if any. */
 const at = (r, inTable = false) => `${typeof r.line === 'number' ? r.line : '?'}${typeof r.case_key === 'string' ? ` (case ${said(r.case_key, 200, inTable)})` : ''}`;
 /** "line 3", "lines 1, 2 and 3", up to ten, then how many more. */
@@ -196,30 +197,36 @@ function jobState({ exitCode: code_, stored, gated, tripped, allowEmpty: empty }
 /** Which Iris ran, when it did not say: the version input, or the command input. */
 function whoRan({ version: spec, commandSet: command }) {
   const clean = String(spec).replace(/[^A-Za-z0-9._~^<>=-]/g, '');
-  if (command) return 'The Iris your `command` input runs';
+  if (command) return 'the Iris your `command` input runs';
   if (/^\d+\.\d+\.\d+$/.test(clean)) return `Iris ${clean}`;
-  return clean ? `Iris \`${clean}\`` : 'The Iris that ran';
+  return clean ? `Iris \`${clean}\`` : 'the Iris that ran';
 }
+
+/** The folder the `iris-home` input names, as the person typed it: no quote, backtick or line break. */
+const folderOf = (input) => String(input).replace(/["`\r\n]/g, '').slice(0, 120);
 
 /**
  * The state of your own rules, in a few words, for the title: one function
- * for every state, so a job that ran none of them, or ran one that fired and
- * fails nothing, does not read like one where they ran and passed.
+ * for every state, saying only what the receipt knows. With the `iris-home`
+ * input empty the home is the scratch folder at any version, so none ran;
+ * a version that does not say what it read is named only where a folder was.
  */
-export function ownState({ read, own, exitCode: code_, evaluated, version: spec = '', commandSet: command = false }) {
+export function ownState({ read, own, exitCode: code_, evaluated, version: spec = '', commandSet: command = false, homeInput: input = '' }) {
   if (!read) {
     if (code_ === 2) return '';
-    const who = whoRan({ version: spec, commandSet: command });
-    return `your rules: ${who.startsWith('The ') ? `t${who.slice(1)}` : who} does not say whether it read them`;
+    if (!input) return 'your rules: none ran (iris-home not set)';
+    return `your rules: ${whoRan({ version: spec, commandSet: command })} does not say whether it read them`;
   }
   const loaded = read.custom.length + read.plugins.length;
-  const notRun = [read.off.length > 0 ? `${read.off.length} turned off` : '', read.quarantined.length > 0 ? `${read.quarantined.length} set aside` : ''].filter(Boolean);
+  const notRun = [read.off.length > 0 ? `${read.off.length} turned off` : '', read.quarantined.length > 0 ? `${read.quarantined.length} invalid` : ''].filter(Boolean);
   if (loaded === 0) {
     const why =
       notRun.length > 0
         ? notRun.join(', ')
         : read.rulesFile === 'missing'
-          ? 'no custom-rules.json'
+          ? input
+            ? `no custom-rules.json in ${folderOf(input)}`
+            : 'iris-home not set'
           : read.rulesFile === 'unreadable'
             ? 'custom-rules.json could not be read'
             : 'custom-rules.json holds none';
@@ -265,10 +272,10 @@ function failingTable(rows, read, file, failsJob, kept) {
         : !failsJob
           ? 'given for a trace that fails the job'
           : by.length === 0
-            ? 'no rule named, so no place marked'
+            ? 'no rule named'
             : by.length === 1
-              ? 'the rule marks no place in the output'
-              : 'these rules mark no place in the output';
+              ? 'this rule does not say where it matched'
+              : 'these rules do not say where they matched';
     out.push(`| ${at(r, true)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
   }
   if (rows.length > 20) out.push(`| and ${rows.length - 20} more |${kept ? ' |' : ''} | | |`);
@@ -277,16 +284,13 @@ function failingTable(rows, read, file, failsJob, kept) {
 }
 
 /**
- * How to open a trace by its id: the id is in the database in the Iris home, so it opens only where that folder is kept
- * after the job. The scratch home is not, so its ids are left off the receipt.
+ * How to look at a trace after the job: its id is in the database in the Iris home, which a job artifact keeps (a cache
+ * is read back by a later job, and is not downloaded). The scratch home's ids are left off the receipt.
  */
-function openLine(input) {
-  const folder = String(input).replace(/["`\r\n]/g, '');
-  return [
-    `To open one of these traces, keep the \`iris-home\` folder after the job ([cache it](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160)), then run \`IRIS_HOME="${folder}" npx @iris-eval/mcp-server --dashboard\` and open \`http://127.0.0.1:6920/traces/<trace id>\`.`,
-    '',
-  ];
-}
+const ARTIFACT_LINE = [
+  'To look at one of these traces after the job, upload the Iris home as a job artifact ([how](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#look-at-a-trace-after-the-job)).',
+  '',
+];
 
 /** The built-in checks a trace can leave unjudged, in words, and what a trace carries for each. */
 const QUESTIONS = {
@@ -317,84 +321,78 @@ function unjudgedLines(receipts, evaluated, file) {
   return out;
 }
 
-/** The lines under the title: what was read, the rules of yours that fired and do not fail the job, and those that did not run. */
-function readLines({ read, own, exitCode: code_, evaluated, home: homeDir, homeInput: input, version: spec, commandSet: command, file }) {
+/**
+ * Your rules, under the title: each rule in custom-rules.json (and each plugin), with what it did, up to twenty, the
+ * rules that failed the job first; what to change in the file; and, where none of yours ran, what judged the job.
+ */
+function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, file }) {
   const out = [];
-  const where = read?.home || homeDir;
-  const scratch = where && !input ? ', a scratch folder gone after the job' : '';
-  if (read) {
-    const settings = read.configFound ? `settings from \`${inHome(read.configPath, read.home)}\`` : `no \`${inHome(read.configPath, read.home)}\` (default settings)`;
-    const rulesName = `\`${inHome(read.rulesPath, read.home)}\``;
-    const loadedCustom = read.custom.length;
-    const plugins = read.plugins.length > 0 ? `, and ${plural(read.plugins.length, 'plugin')} from \`config.json\`` : '';
-    const fired = new Set([...own.reported.keys(), ...own.failedJob.keys(), ...own.failedTrace.keys()]).size;
-    const firedPart = loadedCustom + read.plugins.length > 0 && evaluated > 0 ? `; ${fired === 0 ? 'none fired' : `${fired} fired`}` : '';
-    const opening = `**Iris ${read.version}** read the Iris home \`${read.home}\`${scratch}: ${settings};`;
-    if (read.rulesFile === 'missing' && read.plugins.length === 0) {
-      const pointer = input
-        ? `There is no \`custom-rules.json\` in this folder: put yours there, or set the \`iris-home\` input to the folder that holds it.`
-        : 'To run yours, set the `iris-home` input to the folder that holds your `custom-rules.json`.';
-      out.push(`${opening} no ${rulesName}, so none of your rules ran. ${pointer}`, '');
+  const builtIn = "This job was judged on Iris's built-in checks alone.";
+  const where = input ? `\`${folderOf(input)}\`` : 'the Iris home';
+  const step = (folder) => ['', '```yaml', `- run: ls -l "${folder}/custom-rules.json"`, '```', ''];
+  const notSet = [
+    `${builtIn} To run your rules, set the \`iris-home\` input to the folder that holds your \`custom-rules.json\` (if your rules are in \`iris-config\`: \`iris-home: iris-config\`), and add this step before the gate. It fails the job when the file is not there:`,
+    ...step('iris-config'),
+  ];
+  if (!read) {
+    if (code_ === 2) return out;
+    if (!input) return notSet;
+    return [`To check that this job reads your rules, add this step before the gate. It fails the job when \`custom-rules.json\` is not in ${where}:`, ...step(folderOf(input))];
+  }
+  const rulesRef = input ? `\`${folderOf(input)}/custom-rules.json\`` : `\`${read.rulesPath}\``;
+  const loaded = read.custom.length + read.plugins.length;
+  const inFile = read.rulesFile === 'read' ? read.inFile : 0;
+  if (loaded === 0 && inFile === 0) {
+    if (read.rulesFile === 'missing' && !input) {
+      out.push(...notSet);
+    } else if (read.rulesFile === 'missing') {
+      out.push(`${builtIn} There is no \`custom-rules.json\` in ${where}: put yours there, or set the \`iris-home\` input to the folder that holds it.`, '');
     } else if (read.rulesFile === 'unreadable') {
-      out.push(`${opening} ${rulesName} is not a rules file Iris can read (JSON, with your rules in a \`rules\` list), so none of its rules ran${plugins}${firedPart}.`, '');
-    } else if (read.rulesFile === 'read' && read.inFile === 0 && read.plugins.length === 0) {
-      out.push(`${opening} ${rulesName} holds no rules, so none of your rules ran.`, '');
+      out.push(`${builtIn} ${rulesRef} is not a rules file Iris can read (JSON, with your rules in a \`rules\` list).`, '');
     } else {
-      const rulesPart = read.rulesFile === 'read' ? `${loadedCustom} of the ${plural(read.inFile, 'rule')} in ${rulesName} loaded` : `no ${rulesName}`;
-      out.push(`${opening} ${rulesPart}${plugins}${firedPart}.`, '');
+      out.push(`${builtIn} ${rulesRef} holds no rules.`, '');
     }
-    if (own.reported.size > 0) {
-      const severity = new Map(read.custom.map((r) => [r.name, r.severity]));
-      const pluginNames = new Set(read.plugins);
-      const n = own.reported.size;
-      out.push(`**${plural(n, 'rule')} of yours fired, and ${n === 1 ? 'it does not fail' : n === 2 ? 'neither fails' : 'none fails'} this job:**`, '');
-      for (const [name, rs] of [...own.reported.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
-        const what = pluginNames.has(name) ? ', a plugin' : severity.get(name) ? `, severity \`${severity.get(name)}\`` : '';
-        out.push(`- ${code(name)}${what}: ${lines(rs)} of ${file}`);
-      }
-      out.push('');
-      const names = [...own.reported.keys()];
-      if (names.some((m) => !pluginNames.has(m))) out.push('A rule below severity `high` reports and fails no trace. To have one fail the job, set `"severity": "high"` on it in `custom-rules.json`.', '');
-      if (names.some((m) => pluginNames.has(m))) out.push("A plugin's rule fails a trace when its plugin declares `critical: true` ([plugins](https://github.com/iris-eval/mcp-server/blob/main/docs/plugins.md)).", '');
-    }
-    const notRun = [...read.off.map((n) => [n, 'off']), ...read.quarantined.map((n) => [n, 'aside'])];
-    if (notRun.length > 0) {
-      out.push(`**${plural(notRun.length, 'rule')} of yours did not run:**`, '');
-      for (const [name, why] of notRun.slice(0, 10)) {
-        if (why === 'off') {
-          out.push(`- ${code(name)} is turned off (\`"enabled": false\`). To run it, set \`"enabled": true\` on it in \`custom-rules.json\`.`);
-        } else {
-          const reason = read.why.get(name);
-          const problem = reason
-            ? reason.replace(/^(its entry does not validate in Iris \S+): (.+)$/, (_, head, detail) => `${head}: ${said(detail)}`)
-            : `Iris ${read.version} could not read its entry`;
-          out.push(`- ${code(name)} was set aside: ${problem}. Iris did not write to \`custom-rules.json\` in this job: fix the entry there by hand, and the next job reads it again.`);
-        }
-      }
-      if (notRun.length > 10) out.push(`- and ${notRun.length - 10} more`);
-      out.push('');
-    }
-  } else if (where && code_ !== 2) {
-    const who = whoRan({ version: spec, commandSet: command });
-    const viaInput = command || who === 'The Iris that ran' ? '' : ' (the `version` input)';
-    const folder = input ? String(input).replace(/["`\r\n]/g, '') : 'iris-config';
-    out.push(`**${who}**${viaInput} does not say which settings and rules it read.`, '');
-    out.push(
-      input
-        ? `To check that this job reads your rules, add this step before the gate. It fails the job when \`custom-rules.json\` is not in the folder the \`iris-home\` input names:`
-        : `The \`iris-home\` input is empty, so it read \`${where}\`${scratch}, which holds none of your rules. To run yours from a folder \`iris-config\`, set \`iris-home: iris-config\` and add this step before the gate. It fails the job when the file is not there:`,
-      '',
-      '```yaml',
-      `- run: ls -l "${folder}/custom-rules.json"`,
-      '```',
-      '',
-    );
+    return out;
+  }
+  if (loaded === 0) out.push(builtIn, '');
+  const head = [
+    read.rulesFile === 'read' ? `${read.custom.length} of the ${plural(read.inFile, 'rule')} in ${rulesRef} loaded` : read.rulesFile === 'missing' ? `no ${rulesRef}` : `${rulesRef} is not a rules file Iris can read`,
+    read.plugins.length > 0 ? `${plural(read.plugins.length, 'plugin')} from \`config.json\` loaded` : '',
+  ].filter(Boolean);
+  out.push(`**${head.join('; ')}:**`, '');
+  const severity = new Map(read.custom.map((r) => [r.name, r.severity]));
+  const firedOn = (name) => [...new Set([...(own.failedJob.get(name) ?? []), ...(own.failedTrace.get(name) ?? []), ...(own.reported.get(name) ?? [])])];
+  const order = [...read.custom.map((r) => r.name), ...read.plugins];
+  const rank = (name) => (own.failedJob.has(name) ? 0 : own.failedTrace.has(name) ? 1 : 2);
+  const ranked = order.map((name, k) => ({ name, k, n: firedOn(name).length })).sort((a, b) => rank(a.name) - rank(b.name) || b.n - a.n || a.k - b.k);
+  const bullets = [];
+  for (const { name } of ranked) {
+    const what = severity.has(name) ? `, severity \`${severity.get(name)}\`` : ', a plugin';
+    const rs = firedOn(name).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+    const fired = evaluated === 0 ? 'loaded, no trace judged' : `fired on ${rs.length} of ${plural(evaluated, 'trace')}${rs.length > 0 ? `: ${lines(rs)} of ${file}` : ''}`;
+    const tail = own.failedTrace.has(name) ? '; the traces it failed do not fail this job' : '';
+    bullets.push(`- ${code(name)}${what}: ${fired}${tail}`);
+  }
+  for (const name of read.off) bullets.push(`- ${code(name)}: turned off (\`"enabled": false\`). To run it, set \`"enabled": true\` on it.`);
+  for (const name of read.quarantined) {
+    const reason = read.why.get(name);
+    const detail = reason ? /^its entry does not validate in Iris \S+: (.+)$/.exec(reason)?.[1] : undefined;
+    bullets.push(`- ${code(name)} does not validate${detail ? `: ${said(detail)}` : ''}.`);
+  }
+  out.push(...bullets.slice(0, 20));
+  if (bullets.length > 20) out.push(`- and ${bullets.length - 20} more`);
+  out.push('');
+  if (read.custom.some((r) => r.severity === 'low' || r.severity === 'medium')) {
+    out.push('A rule below severity `high` is reported, and fails no trace or job. To have one fail the job, set `"severity": "high"` on it in `custom-rules.json`.', '');
+  }
+  if ([...own.reported.keys()].some((m) => read.plugins.includes(m))) {
+    out.push("A plugin's rule fails a trace when its plugin declares `critical: true` ([plugins](https://github.com/iris-eval/mcp-server/blob/main/docs/plugins.md)).", '');
   }
   return out;
 }
 
 /** The counts and the Markdown. Pure, so a test can hand it strings. */
-export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path, failOn: gateOn, dataset: set, allowEmpty: empty = false, home: homeDir = '', homeInput: input = '', version: spec = '', commandSet: command = false }) {
+export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path, failOn: gateOn, dataset: set, allowEmpty: empty = false, homeInput: input = '', version: spec = '', commandSet: command = false }) {
   const { receipts } = parseReceipts(stdout);
   const stored = receipts.length;
   const evaluated = receipts.filter((r) => typeof r.evaluation_id === 'string').length;
@@ -408,8 +406,9 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
   const refusal = code_ === 2 ? said_.filter((l) => /cannot pass|is not a file|nothing stored/.test(l)).pop() : undefined;
   const readOf = parseRead(said_);
   const own = ownRules(readOf, receipts, gateOn);
-  const state = ownState({ read: readOf, own, exitCode: code_, evaluated, version: spec, commandSet: command });
+  const state = ownState({ read: readOf, own, exitCode: code_, evaluated, version: spec, commandSet: command, homeInput: input });
   const file = `\`${String(path).replace(/[`\r\n|]/g, '')}\``;
+  const kept = Boolean(input);
 
   const lines_ = [];
   const title = `### Iris gate: ${jobState({ exitCode: code_, stored, gated, tripped: tripped.length, allowEmpty: empty })}`;
@@ -421,10 +420,10 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
       const what = severity.has(name) ? ` (severity \`${severity.get(name)}\`)` : readOf?.plugins.includes(name) ? ' (a plugin)' : '';
       lines_.push(`**Your rule ${code(name)}${what} failed ${lines(rs)} of ${file}, and this job failed because of it.**`, '');
     }
-    lines_.push(...failingTable(tripped, readOf, file, true, Boolean(input)));
-    if (input) lines_.push(...openLine(input));
+    lines_.push(...failingTable(tripped, readOf, file, true, kept));
+    if (kept) lines_.push(...ARTIFACT_LINE);
   }
-  lines_.push(...readLines({ read: readOf, own, exitCode: code_, evaluated, home: homeDir, homeInput: input, version: spec, commandSet: command, file }));
+  lines_.push(...yourRules({ read: readOf, own, exitCode: code_, evaluated, homeInput: input, file }));
   if (refusal) lines_.push(`**The gate did not pass.** \`${refusal}\``, '');
   if (stored === 0 && !refusal) {
     lines_.push(
@@ -438,12 +437,23 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
   }
   // Traces that did not pass and do not fail this job (a --fail-on narrower than `any`, or outside the dataset).
   const notPassed = receipts.filter((r) => r.verdict && r.verdict.state !== 'pass' && r.tripped === undefined);
-  if (notPassed.length > 0) lines_.push(`**${plural(notPassed.length, 'trace')} did not pass, and ${notPassed.length === 1 ? 'does' : 'do'} not fail this job:**`, '', ...failingTable(notPassed, readOf, file, false, Boolean(input)), ...(input && tripped.length === 0 ? openLine(input) : []));
+  if (notPassed.length > 0) lines_.push(`**${plural(notPassed.length, 'trace')} did not pass, and ${notPassed.length === 1 ? 'does' : 'do'} not fail this job:**`, '', ...failingTable(notPassed, readOf, file, false, kept), ...(kept && tripped.length === 0 ? ARTIFACT_LINE : []));
   lines_.push(...unjudgedLines(receipts, evaluated, file));
-  if (gateOn) lines_.push(`\`--fail-on ${gateOn}\`: ${FAILS_ON[gateOn] ?? 'the verdicts this setting names fail this job'}.`, '');
-  lines_.push(
-    `<sub>${file} · ${evaluated} judged${set ? ` · dataset \`${set}\`: ${gated} in the gate` : ''} · exit ${code_} · [what the verdict bases mean](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#--fail-on)</sub>`,
-  );
+  // The footer: the facts a person may want and the title does not carry.
+  const clean = String(spec).replace(/[^A-Za-z0-9._~^<>=-]/g, '');
+  const who = readOf ? `Iris ${readOf.version}` : command ? 'Iris from the `command` input' : /^\d+\.\d+\.\d+$/.test(clean) ? `Iris ${clean}` : clean ? `Iris \`${clean}\`` : '';
+  const settings = readOf ? (readOf.configFound ? ', settings from `config.json`' : ', default settings') : '';
+  const homePart = kept ? `Iris home \`${folderOf(input)}\`${settings}` : `Iris home: a scratch folder${settings}`;
+  const footer = [
+    who,
+    homePart,
+    file,
+    set ? `dataset \`${set}\`: ${gated} in the gate` : '',
+    `exit ${code_}`,
+    gateOn ? `\`--fail-on ${gateOn}\`: ${FAILS_ON[gateOn] ?? 'the verdicts this setting names fail this job'}` : '',
+    '[what each result means](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#--fail-on)',
+  ].filter(Boolean);
+  lines_.push(`<sub>${footer.join(' · ')}</sub>`);
   return { stored, evaluated, tripped: tripped.length, gated, markdown: lines_.join('\n') + '\n', emptyGreen: stored === 0 && code_ === 0 && !empty };
 }
 

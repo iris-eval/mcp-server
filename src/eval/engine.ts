@@ -504,7 +504,7 @@ export class EvalEngine {
   }
 
   /**
-   * What a custom rule deployed at this severity does to a run under this
+   * What a custom rule deployed at this severity does to a trace under this
    * engine's settings, in the one sentence every surface that shows a
    * deployed rule carries (rule-effect.ts).
    */
