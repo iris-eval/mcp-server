@@ -171,7 +171,7 @@ const ROWS: Row[] = [
       s.outcome = { kind: 'timeout', cpuMs: 0 };
     }),
     inSchema(kind, 'a schema not probed with the start waits spent', 'start_waits', (schema) => `${notProbed(schema)}: ${HOST_TOO_BUSY_TO_MATCH}`, (s) => s.request.startWaits.gaveUp()),
-    inSchema(kind, 'a schema whose probe threw in the sandbox', 'sandbox_error', (schema) => `${notProbed(schema)}: the sandbox did not run its match`, (s) => {
+    inSchema(kind, 'a schema whose probe threw in the sandbox', 'sandbox_error', (schema) => `${notProbed(schema)}: its probe's match threw in the sandbox`, (s) => {
       s.outcome = { kind: 'error', ranMs: 0 };
     }),
     inSchema(kind, 'a schema not compiled with the evaluation\'s time spent', 'evaluation_time', () => EVALUATION_SCHEMAS, evaluationSpent, false),

@@ -454,8 +454,8 @@ const NOT_RUN: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: tr
 /** The same, where the host held a probe's match up past its deadline (regex-budget.ts, probePattern): that spent the start waits, and says so. */
 const NOT_RUN_HELD: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
 const notRun = (answer: CompiledSchema | undefined): boolean => answer === NOT_RUN || answer === NOT_RUN_HELD;
-/** Why, where time was left: the match threw in the worker. */
-const NOT_PROBED = 'a pattern in the inputSchema was not probed: the sandbox did not run its match';
+/** Why, where time was left: the probe's match threw in the worker (regex-sandbox.ts, status 3). */
+const NOT_PROBED = "a pattern in the inputSchema was not probed: its probe's match threw in the sandbox";
 /** Or the matches had waited for the worker as long as they may (start-waits.ts). */
 const NOT_PROBED_HOST_BUSY = `a pattern in the inputSchema was not probed: ${HOST_TOO_BUSY_TO_MATCH}`;
 /** Or a match before it in the request was held up and stopped, which spent those waits (start-waits.ts, heldUp). */
