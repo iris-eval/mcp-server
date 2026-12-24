@@ -112,7 +112,9 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
   /*
    * A change recorded in the audit log, then not made: the rules file could
    * not be written. The log says so in a second entry, unless it could not
-   * take that either. In words, for the same reason as above.
+   * take that either. Said in words, as the refusals above are: the reply
+   * says what was and was not recorded, and the server log line names the
+   * files and the causes (the error's `detail`).
    */
   if (name === 'ChangeNotMadeError') {
     // The message names each cause by its code; the server log has them as they came, paths included (custom-rule-store.ts).
