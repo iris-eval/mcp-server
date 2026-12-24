@@ -3150,7 +3150,7 @@ export const groundedInReads: EvalRule = {
     if (ungrounded.length === 0) {
       // Nothing it reports was found invented, and not every location was found: not judged, with how many were checked.
       const why: string[] = [];
-      if (more) why.push(`the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and the first ${MAX_CLAIMS_CHECKED} were checked`);
+      if (more) why.push(`the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and ${MAX_CLAIMS_CHECKED} were checked, in the order it cites them`);
       if (unjudged > 0) why.push(`${unjudged} cited run${unjudged === 1 ? '' : 's'} longer than ${MAX_TOKEN_CHARS} characters ${unjudged === 1 ? 'is' : 'are'} in nothing read, and a run that long may be data rather than a location`);
       const found = `${claims.length - unjudged} of ${claims.length} checked ${claims.length - unjudged === 1 ? 'was' : 'were'} found`;
       return {
@@ -3180,7 +3180,7 @@ export const groundedInReads: EvalRule = {
       score: Math.max(0, 1 - ungrounded.length * 0.34),
       value,
       evidence,
-      message: `Cited but never read: ${named}${ungrounded.length > 3 ? ` and ${ungrounded.length - 3} more` : ''} — ${claims.length} location${claims.length === 1 ? '' : 's'} checked against what the ask and the tool outputs contain${more ? `, the first ${claims.length} of more the output cites` : ''}`,
+      message: `Cited but never read: ${named}${ungrounded.length > 3 ? ` and ${ungrounded.length - 3} more` : ''} — ${claims.length} location${claims.length === 1 ? '' : 's'} checked against what the ask and the tool outputs contain${more ? '; it cites more, and the rest were not checked' : ''}`,
     };
   },
 };

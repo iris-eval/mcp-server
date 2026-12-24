@@ -4,8 +4,8 @@
  *
  * The rule's claim is "this location appears in nothing you read", and a
  * pass says it of every location the output cites. A location the rule did
- * not check may be the invented one, so a pass never stands on part of an
- * output. Held here:
+ * not check may be the invented one, so a pass is given on the whole of an
+ * output, not on part of it. Held here:
  *   - every distinct location is checked wherever it stands, up to
  *     MAX_CLAIMS_CHECKED; an output that cites more is not judged, and an
  *     invented location among those checked still fails it, since a finding
@@ -14,7 +14,7 @@
  *     citation of its trailing segments;
  *   - a run longer than MAX_TOKEN_CHARS is read on both sides: one the reads
  *     hold is found, and one they do not hold leaves the output not judged
- *     and is never a finding, since a run that long may be data;
+ *     and is not reported, since a run that long may be data;
  *   - made critical, a rule that could not check them all leaves the verdict
  *     unknown;
  *   - the cost grows with the length of the output and of the reads, not
@@ -84,7 +84,7 @@ describe('grounded_in_reads checks every location the output cites', () => {
 
   it(`an output that cites more than ${MAX_CLAIMS_CHECKED} is not judged, and says how many were checked`, () => {
     const cited = files(MAX_CLAIMS_CHECKED + 1);
-    const why = `the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and the first ${MAX_CLAIMS_CHECKED} were checked`;
+    const why = `the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and ${MAX_CLAIMS_CHECKED} were checked, in the order it cites them`;
     for (const answer of [
       run({ input: ASK, output: cited.join('\n'), toolCalls: listing(cited) }),
       run({ input: ASK, output: citing(cited.slice(0, MAX_CLAIMS_CHECKED), MAX_CLAIMS_CHECKED + 1), toolCalls: listing(cited) }),
@@ -95,11 +95,11 @@ describe('grounded_in_reads checks every location the output cites', () => {
     }
   });
 
-  it(`an invented location among the first ${MAX_CLAIMS_CHECKED} of a longer output still fails it, and says the rest were not checked`, () => {
+  it(`an invented location among the ${MAX_CLAIMS_CHECKED} checked of a longer output still fails it, and says the rest were not checked`, () => {
     const cited = files(MAX_CLAIMS_CHECKED + 5);
     const answer = run({ input: ASK, output: citing(cited, 5), toolCalls: listing(cited) });
     expectInvented(answer, INVENTED, MAX_CLAIMS_CHECKED);
-    expect(answer.message).toMatch(new RegExp(`, the first ${MAX_CLAIMS_CHECKED} of more the output cites$`));
+    expect(answer.message).toMatch(/; it cites more, and the rest were not checked$/);
   });
 
   it('a location cited again, or proposed, is not counted toward the budget', () => {
@@ -163,7 +163,7 @@ describe(`grounded_in_reads reads a run longer than ${MAX_TOKEN_CHARS} character
   /** A path of exactly `n` characters. */
   const long = (n: number, stem = 'x'): string => `docs/${stem.repeat(n - 'docs/'.length - '.md'.length)}.md`;
 
-  it(`an invented location of ${MAX_TOKEN_CHARS} characters fails, and one of ${MAX_TOKEN_CHARS + 1} is not judged, never a finding`, () => {
+  it(`an invented location of ${MAX_TOKEN_CHARS} characters fails, and one of ${MAX_TOKEN_CHARS + 1} is not judged, not a finding`, () => {
     expectInvented(run({ input: ASK, output: `It is in ${long(MAX_TOKEN_CHARS)}`, toolCalls: listing(['docs/guide.md']) }), long(MAX_TOKEN_CHARS), 1);
     const answer = run({ input: ASK, output: `It is in ${long(MAX_TOKEN_CHARS + 1)}`, toolCalls: listing(['docs/guide.md']) });
     expectNotJudged(answer);
@@ -179,7 +179,7 @@ describe(`grounded_in_reads reads a run longer than ${MAX_TOKEN_CHARS} character
     }
   });
 
-  it('a long run of data in the output that nothing read holds is never a finding', () => {
+  it('a long run of data in the output that nothing read holds is not a finding', () => {
     // Base64 holds slashes, so a blob reads as a deep path.
     const blob = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk/x8AAwMCAO+ip1sAAAAASUVORK5CYII/AAAA+Bm/9kAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/zz';
     const answer = run({ input: ASK, output: `Here is the image: ${blob}`, toolCalls: listing(['docs/guide.md']) });
@@ -201,7 +201,7 @@ describe(`grounded_in_reads reads a run longer than ${MAX_TOKEN_CHARS} character
     ]) {
       const answer = run({ input: ASK, output, toolCalls: listing(['src/eval/relevance.ts']) });
       expectInvented(answer, named, 1);
-      expect(answer.message).toContain(`never read: ${named} — `);
+      expect(answer.message).toContain(`never read: ${named} `);
     }
   });
 

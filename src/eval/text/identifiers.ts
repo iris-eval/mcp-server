@@ -39,8 +39,8 @@ import { trimTrailingSlashes } from '../../utils/trim.js';
  * Longest run of token characters read as a location without question. A
  * longer run may be data rather than a citation (a blob, a minified line).
  * It is read on both sides all the same: one the reads hold grounds as any
- * claim does, and one they do not hold leaves the rule not judged, never a
- * finding, since it may not be a location at all (Token.long).
+ * claim does, and one they do not hold leaves the rule not judged rather
+ * than reported, since it may not be a location at all (Token.long).
  */
 export const MAX_TOKEN_CHARS = 128;
 /**
@@ -222,8 +222,8 @@ export function scanTokens(text: string): Token[] {
     let start = runStart;
     let end = i;
     // A run longer than the cap may be a blob or a minified line. It is read
-    // on BOTH sides, as every run is, so a reading can never manufacture a
-    // finding, and marked, so the claim side never reports one (Token.long).
+    // on BOTH sides, as every run is, so a reading cannot manufacture a
+    // finding, and marked, so the claim side does not report one (Token.long).
     const long = end - start > MAX_TOKEN_CHARS;
     while (start < end && LEAD_TRIM.has(text[start])) start += 1;
     while (end > start && TAIL_TRIM.has(text[end - 1])) end -= 1;
