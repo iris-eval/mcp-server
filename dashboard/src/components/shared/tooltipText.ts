@@ -96,4 +96,8 @@ export const TT = {
     'Rule version, incremented on each edit. Versioning supports rollback and audit.',
   ruleEnabled:
     'An enabled rule runs on every evaluation that runs its category, and an evaluation runs every category unless it names one. A disabled rule is kept and does not run.',
+  ruleReadDecoded:
+    'Reads the output as sent and with its JSON escapes decoded, so a forbidden word written b\\u006Fmb is found as bomb. Deploy it with config.read "as_sent" to match the output as sent.',
+  ruleReadAsSent:
+    'Reads the output as sent (config.read "as_sent"): JSON escapes are matched as the characters written, so \\n is a backslash and an n.',
 };

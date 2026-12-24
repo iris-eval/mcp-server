@@ -272,7 +272,7 @@ describe("the rule's place", () => {
   });
 
   it('is a detection that reads the output, the ask and the tool calls, in the stub class', () => {
-    expect(saysSomething).toMatchObject({ kind: 'detection', mechanism: 'pattern', evalType: 'completeness', needs: ['output', 'input', 'tool_calls'], classes: ['stub'], question: 'complete', version: 2 });
+    expect(saysSomething).toMatchObject({ kind: 'detection', mechanism: 'pattern', evalType: 'completeness', needs: ['output', 'input', 'tool_calls'], classes: ['stub'], question: 'complete', version: 3, escapes: 'json_strings' });
     expect(saysSomething.critical).toBeUndefined();
   });
 

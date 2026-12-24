@@ -134,6 +134,37 @@ describe('a rule that left checks undone for want of time', () => {
   });
 });
 
+describe("a rule's reading of the output with its JSON escapes decoded (EvalRule.escapes)", () => {
+  // An escape, so the decoded text differs from the output as sent and the rule reads both.
+  const OUTPUT = 'An answer\\u002e';
+  /** A rule that reads both texts, and does to the time what `work` does on the decoded text alone. */
+  const decoding = (name: string, work: (time: TimeAllowance) => number): EvalRule => ({
+    ...ruleThat(() => 0),
+    name,
+    escapes: 'json_strings',
+    evaluate: (context: EvalContext) => {
+      const undone = context.escapesDecoded === undefined ? 0 : work(context.schemaTime!);
+      if (undone > 0) context.schemaTime!.leftUndone(undone);
+      return { ruleName: name, passed: true, score: 1, message: 'read' };
+    },
+  });
+
+  it('marks what the decoded reading left undone, as it marks what the output as sent left', async () => {
+    const engine = new EvalEngine();
+    engine.registerRule('custom', decoding('shape', spends));
+    const { rule_results: rows } = await engine.evaluateAll({ output: OUTPUT });
+    expect(rows.find((r) => r.ruleName === 'shape')!.unfinished).toEqual({ undone: 3, whole: true, final: true });
+  });
+
+  it('counts the time a rule that answered took on the decoded text as kept: the next call is that much further on', async () => {
+    const engine = new EvalEngine();
+    engine.registerRule('custom', decoding('answers', (time) => (time.charge(1_500), 0)));
+    engine.registerRule('custom', decoding('shape', (time) => (time.leftMs < 1_000 ? 1 : 0)));
+    const verdict = await engine.evaluateAll({ output: OUTPUT });
+    expect(verdict.rule_results.find((r) => r.ruleName === 'shape')!.unfinished).toEqual({ undone: 1, whole: true, final: false });
+  });
+});
+
 describe('a pattern stopped at the time one match may take', () => {
   /** What the engine is left with by a rule of `patterns` patterns that were stopped, and `others` checks that found no time left, at each step. */
   const steps = async (does: Array<{ patterns: number; others?: number }>, requests: Array<TimeAllowance | undefined> = []): Promise<Array<EvalRuleResult['unfinished']>> => {
