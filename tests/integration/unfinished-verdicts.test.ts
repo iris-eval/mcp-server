@@ -446,7 +446,7 @@ describe('a trace that spends the whole time by itself', () => {
     for (const id of honest) expect(vta((await verdictsOn(id))[0]!.rule_results)).toMatchObject({ passed: false, message: expect.stringContaining('lookup (/q pattern)') });
     // The first trace had the two seconds to itself, and nothing after it had any.
     expect(first!.unfinished).toBe(4);
-    expect(first!.summary).toContain('1 is not finishable: each left checks undone with the whole 2 s one request may spend on schemas and patterns to itself, had a pattern stopped at its 100 ms twice, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves it as it is.');
+    expect(first!.summary).toContain('1 is not finishable: each left checks undone with the whole 2 s one request may spend on schemas and patterns to itself, had a pattern stopped at its 100 ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves it as it is.');
     // One repeat spends it on the second such trace, and the honest ones share the next. A busy host takes a few more.
     expect(repeats.length).toBeGreaterThanOrEqual(1);
     expect(repeats.length).toBeLessThanOrEqual(6);
@@ -489,7 +489,7 @@ describe('a trace that spends the whole time by itself', () => {
     const first = await server.rescore({ run: 'v1' });
     const [honest, again] = [(await verdictsOn(ids[1]!)).map((v) => v.id), await server.rescore({ run: 'v1' })];
     expect(first).toMatchObject({ evaluated: 4, unfinished: 2 });
-    expect(first.summary).toContain('2 of the new verdicts had a pattern stopped at its 100 ms, which a pattern that backtracks causes and so can a busy host: a repeat call runs them once more.');
+    expect(first.summary).toContain('2 of the new verdicts had a pattern stopped at its 100 ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs them once more.');
     expect(first.summary).not.toContain('share the 2 s');
     expect(again).toMatchObject({ evaluated: 2, already_current: 2, unfinished: 0 });
     expect(again.summary).toContain('2 are not finishable');

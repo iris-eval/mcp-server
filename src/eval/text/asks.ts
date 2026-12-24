@@ -75,7 +75,12 @@ function trimJoiner(body: string): string {
  * above it, an ask is.
  */
 export const MAX_ASK_CHARS = 1500;
-/** More parts than this is a specification, and a lexical covering test degrades on one. */
+/**
+ * Past this many parts an ask is a specification, where a lexical covering
+ * test can miss a part answered in other words. Every part is read: one past
+ * this many that the answer is not found to address leaves the ask not
+ * judged rather than reported (ask_coverage).
+ */
 export const MAX_ASK_PARTS = 12;
 /** A part with fewer content terms than this cannot be measured at all. */
 export const MIN_MEASURABLE_TERMS = 2;
@@ -299,7 +304,7 @@ export function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: at + offset, end: at + offset + trimmed.length, ordinal: i + 1 });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   const runs = enumerationRuns(text).filter((r) => !withinAskSpan(fenced, r.at));
@@ -316,7 +321,7 @@ export function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: from + offset, end: from + offset + trimmed.length, ordinal: run.ordinal });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   const words = ordinalWordRuns(text).filter((r) => !withinAskSpan(fenced, r.at));
@@ -330,7 +335,7 @@ export function splitAsk(text: string): AskPart[] {
       if (trimmed.length === 0) continue;
       parts.push({ text: trimmed, start: from + offset, end: from + offset + trimmed.length, ordinal: i + 1 });
     }
-    return parts.slice(0, MAX_ASK_PARTS);
+    return parts;
   }
 
   /*

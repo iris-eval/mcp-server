@@ -13,17 +13,19 @@ import type {
   Need,
   Provenance,
 } from '../types/eval.js';
+import { MAX_EVIDENCE_ITEMS, type Evidence } from '../types/eval.js';
 import { getRulesForType, createCustomRule } from './rules/index.js';
 import { builtInRules, criticalityResolver, type CriticalityOverrides, type EffectiveCriticality } from './criticality.js';
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
-import { inputsPresent, ruleStateOf, stampRuleResult, type PriorInForce } from './stamp.js';
+import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { newStepReads, toSteps } from './steps.js';
 import { nextTurn, type TimeAllowance } from './deadline.js';
 import { schemaTimeForEvaluation } from './schema-validator.js';
 import { hasTheWholeTime, isLeft, rowAfter, settleUnfinished, usesUpTheWaits, withNothingLeft, type HadForChecks } from './unfinished.js';
-import { readStructured, spanInOutput, type StructuredOutput } from './text/structured.js';
+import { readStructured, spanInOutput, type OutputView, type StructuredOutput } from './text/structured.js';
+import { decodedReading, ESCAPE_LEVELS, type DecodedReading, type EscapeReading } from './text/escapes.js';
 import { toolsHash } from './catalogue.js';
 import { buildProvenance, configHash, deriveCoverage, judgedAlike, rulesetHash } from './verdict.js';
 import { evidenceOf } from './evidence.js';
@@ -983,6 +985,7 @@ export class EvalEngine {
      */
     const structured = readingsOf(call);
     delete read.outputRead;
+    delete read.escapesDecoded;
     // Only the engine may say what a relevance judge said, once it has asked one.
     delete read.relevanceJudgment;
     return { call, context: read, time, regexBudget, present, evidence, structured };
@@ -1000,8 +1003,20 @@ export class EvalEngine {
     // Read here, with nothing awaited from now to the last rule: whether checks left undone for want of time are the trace's own doing (unfinished.ts).
     const whole = hasTheWholeTime(time);
     let keptMs = 0;
-    for (const { rule, category } of rules) {
-      const had = { undone: time.undone + regexBudget.undone, takenMs: time.takenMs, keptMs: time.keptMs };
+    // What a rule's runs left undone and took, counted across both passes below.
+    const spentSince = (had: Spent): Spent => ({ undone: time.undone + regexBudget.undone - had.undone, takenMs: time.takenMs - had.takenMs, keptMs: time.keptMs - had.keptMs });
+    const now = (): Spent => ({ undone: time.undone + regexBudget.undone, takenMs: time.takenMs, keptMs: time.keptMs });
+    /*
+     * Two passes. Every rule reads the text it reads first, in order; then
+     * each rule that declares a decoded reading (EvalRule.escapes) reads the
+     * decoded text. The time and the regex circuit breaker the decoded
+     * readings spend are spent after every rule has read the output as
+     * sent, so what the output as sent gives each rule is what it gave with
+     * no decoded reading at all, and a decoded reading can add a finding and
+     * cannot cost one.
+     */
+    const first = rules.map(({ rule, category }) => {
+      const had = now();
       /*
        * A judgment rule calls a provider and costs money. It runs only when
        * the caller has said this evaluation may spend — which the free
@@ -1017,7 +1032,7 @@ export class EvalEngine {
        * declared `kind: 'judgment'` and `critical: true` that failed every
        * run read the same verdict as no plugin at all.
        */
-      const answered =
+      const written: EvalRuleResult | WrittenReading =
         rule.kind === 'judgment' && context.allowPaid !== true
           ? {
               ruleName: rule.name,
@@ -1028,7 +1043,13 @@ export class EvalEngine {
               skipClass: 'defeated' as const,
               skipReason: 'this evaluation may not spend (context.allowPaid is not set)',
             }
-          : readingAs(rule, context, structured);
+          : writtenReading(rule, context, structured);
+      return { rule, category, written, spent: spentSince(had) };
+    });
+    for (const { rule, category, written, spent: firstSpent } of first) {
+      const had = now();
+      const answered = 'reading' in written ? decodedReadingOf(written, structured) : written;
+      const secondSpent = spentSince(had);
       const raw = this.criticality(rule).critical ? wholeOrNotAtAll(answered) : answered;
       const ruleId = this.idByRule.get(rule);
       /*
@@ -1127,8 +1148,8 @@ export class EvalEngine {
        */
       const advisory = byConfig || (byRule && (raw.skipped !== true || couldNotAnswer));
       // What of its time a repeat would not spend again: all that a rule took which answered, and what one that did not spent on schemas now compiled.
-      const undone = time.undone + regexBudget.undone - had.undone;
-      keptMs += undone > 0 ? time.keptMs - had.keptMs : time.takenMs - had.takenMs;
+      const undone = firstSpent.undone + secondSpent.undone;
+      keptMs += undone > 0 ? firstSpent.keptMs + secondSpent.keptMs : firstSpent.takenMs + secondSpent.takenMs;
       rows.push({
         ruleName,
         ...(ruleId !== undefined ? { ruleId } : {}),
@@ -1337,17 +1358,22 @@ export class EvalEngine {
  * judged. One that passed on what it could read (EvalRuleResult,
  * passedOnPart) did not say that: its result becomes one the rule could not
  * give, with the same evidence, and the verdict is what
- * eval.onCriticalSkipped says. A part it found wrong still fails.
+ * eval.onCriticalSkipped says. A part it found wrong still fails. Where a
+ * limit on time, a busy host or the sandbox left a part unread, the result
+ * carries `budgetExceeded` and `stoppedBy`, as one that limit left wholly
+ * unjudged does (completeness.ts, valid_tool_arguments).
  */
 function wholeOrNotAtAll(result: EvalRuleResult): EvalRuleResult {
   if (result.skipped === true || !result.passed || result.passedOnPart === undefined) return result;
+  const { reason, stoppedBy } = result.passedOnPart;
   return {
     ...result,
     passed: false,
     score: 0,
     skipped: true,
     skipClass: 'defeated',
-    skipReason: result.passedOnPart,
+    skipReason: reason,
+    ...(stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy }),
     message: `${result.message}. This deployment made the rule critical, so a part it could not judge leaves it unanswered`,
   };
 }
@@ -1361,10 +1387,12 @@ function wholeOrNotAtAll(result: EvalRuleResult): EvalRuleResult {
 interface Readings {
   output: StructuredOutput | null;
   expected: StructuredOutput | null;
+  /** Each decoded reading this evaluation made, by the text it decodes and how: made once for every rule that reads it, however many custom rules a deployment has. */
+  decoded: Map<string, DecodedReading>;
 }
 
 function readingsOf(context: EvalContext): Readings {
-  return { output: readStructured(context.output), expected: typeof context.expected === 'string' ? readStructured(context.expected) : null };
+  return { output: readStructured(context.output), expected: typeof context.expected === 'string' ? readStructured(context.expected) : null, decoded: new Map() };
 }
 
 function readingAs(
@@ -1373,13 +1401,129 @@ function readingAs(
   readings: Readings,
   run: (rule: EvalRule, context: EvalContext) => EvalRuleResult = evaluateGuarded,
 ): EvalRuleResult {
+  return decodedReadingOf(writtenReading(rule, context, readings, run), readings);
+}
+
+/** What a rule's spending in an evaluation is counted in: checks left undone for want of time, and time taken and kept (answersOf). */
+interface Spent {
+  undone: number;
+  takenMs: number;
+  keptMs: number;
+}
+
+/** A rule's result over the text it reads as written, and what its decoded reading, if it declares one, is made from (readingAs). */
+interface WrittenReading {
+  rule: EvalRule;
+  reading: 'values' | 'labelled' | undefined;
+  view: OutputView | null;
+  asRead: EvalContext;
+  written: EvalRuleResult;
+  run: (rule: EvalRule, context: EvalContext) => EvalRuleResult;
+}
+
+function writtenReading(
+  rule: EvalRule,
+  context: EvalContext,
+  readings: Readings,
+  run: (rule: EvalRule, context: EvalContext) => EvalRuleResult = evaluateGuarded,
+): WrittenReading {
   const structured = readings.output;
-  if (structured === null || rule.outputView === undefined) return run(rule, context);
-  const view = structured[rule.outputView];
-  const expected = readings.expected?.[rule.outputView].text;
-  const result = run(rule, { ...context, output: view.text, outputRead: rule.outputView, ...(expected !== undefined ? { expected } : {}) });
-  const evidence = result.evidence?.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e));
-  return { ...result, ...(evidence !== undefined ? { evidence } : {}), ...(result.skipped === true ? {} : { read: rule.outputView }) };
+  const read = structured === null ? undefined : rule.outputView;
+  const view = structured === null || read === undefined ? null : structured[read];
+  const expected = read === undefined ? undefined : readings.expected?.[read].text;
+  const asRead = view === null ? context : { ...context, output: view.text, outputRead: read, ...(expected !== undefined ? { expected } : {}) };
+  return { rule, reading: read, view, asRead, written: inOutput(run(rule, asRead), view), run };
+}
+
+/** The rule's answer from its reading as written and, where it declares one, its decoded reading. */
+function decodedReadingOf({ rule, reading: read, view, asRead, written, run }: WrittenReading, readings: Readings): EvalRuleResult {
+  const result = rule.escapes === undefined ? written : withEscapesDecoded(rule, asRead, view, decodedOnce(readings, read, view ?? asRead.output, rule.escapes), written, run);
+  return read === undefined || result.skipped === true ? result : { ...result, read };
+}
+
+/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent. */
+function inOutput(result: EvalRuleResult, view: OutputView | null): EvalRuleResult {
+  if (view === null || result.evidence === undefined) return result;
+  return { ...result, evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) };
+}
+
+/**
+ * A rule that looks for what must not be there, over the text it reads and
+ * over the same text with its JSON escapes decoded (EvalRule.escapes,
+ * text/escapes.ts): a value written `123\u002d45\u002d6789` in a fenced
+ * block is the SSN it stands for. A finding in either reading is the
+ * rule's finding, so decoding can add a finding and a finding as written
+ * stays one. A text that still holds an escape past the last level
+ * decoded is not judged, unless a reading found something: a pass over a
+ * text read in part is not an answer.
+ */
+function withEscapesDecoded(rule: EvalRule, asRead: EvalContext, view: OutputView | null, decoded: DecodedReading, written: EvalRuleResult, run: (rule: EvalRule, context: EvalContext) => EvalRuleResult): EvalRuleResult {
+  if (decoded.view === null) return written;
+  const merged = eitherReading(written, inOutput(run(rule, { ...asRead, output: decoded.view.text, escapesDecoded: { written: asRead.output } }), decoded.view));
+  if (!decoded.deeper || merged.skipped === true || merged.passed === false) return merged;
+  return {
+    ruleName: rule.name,
+    passed: false,
+    score: 0,
+    message: `Not judged: the output writes JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, and this rule reads them ${ESCAPE_LEVELS} levels deep`,
+    skipped: true,
+    skipClass: 'defeated',
+    evidenceIncomplete: true,
+    skipReason: `escapes nested more than ${ESCAPE_LEVELS} levels deep: the characters they stand for were not read`,
+  };
+}
+
+/** The decoded reading of the text a rule reads (the output as sent, or a view of it), made once in an evaluation. */
+function decodedOnce(readings: Readings, read: 'values' | 'labelled' | undefined, base: string | OutputView, reading: EscapeReading): DecodedReading {
+  const key = `${read ?? 'as_sent'} ${reading}`;
+  const made = readings.decoded.get(key);
+  if (made !== undefined) return made;
+  const decoded = decodedReading(base, reading);
+  readings.decoded.set(key, decoded);
+  return decoded;
+}
+
+const fired = (r: EvalRuleResult): boolean => r.skipped !== true && r.passed === false;
+
+/** The evidence of both readings, each item once, the text as written first. */
+function bothEvidence(written: EvalRuleResult, decoded: EvalRuleResult): Evidence[] {
+  const seen = new Set<string>();
+  const out: Evidence[] = [];
+  for (const e of [...(written.evidence ?? []), ...(decoded.evidence ?? [])]) {
+    const key = JSON.stringify(e);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out.slice(0, Math.max(MAX_EVIDENCE_ITEMS, written.evidence?.length ?? 0, decoded.evidence?.length ?? 0));
+}
+
+/**
+ * One answer from the two readings of a text. A finding in either is the
+ * answer; where both find something, the lower score speaks (at one score,
+ * the reading that found more), with the evidence and the classes of both.
+ * A reading the rule could not finish
+ * leaves it unanswered, unless the rule had nothing to judge there. Where
+ * both pass, the text as written answers, unless the decoded reading
+ * reports more on its pass (the echo no_injection_compliance reports).
+ */
+function eitherReading(written: EvalRuleResult, decoded: EvalRuleResult): EvalRuleResult {
+  if (fired(written) && fired(decoded)) {
+    const more = (decoded.evidence?.length ?? 0) > (written.evidence?.length ?? 0);
+    const primary = decoded.score < written.score || (decoded.score === written.score && more) ? decoded : written;
+    const found = [...new Set([...(written.found ?? []), ...(decoded.found ?? [])])];
+    // Evidence is carried where a reading gave some: a rule whose findings carry none (a custom keyword found as sent) reads as it did.
+    const evidence = bothEvidence(written, decoded);
+    return { ...primary, ...(evidence.length > 0 ? { evidence } : {}), ...(found.length > 0 ? { found } : {}) };
+  }
+  if (fired(written)) return written;
+  if (fired(decoded)) return decoded;
+  if (written.skipped === true) return written;
+  if (decoded.skipped === true) return skipClassOf(decoded) === 'not_applicable' ? written : decoded;
+  const evidence = bothEvidence(written, decoded);
+  const passedOnPart = written.passedOnPart ?? decoded.passedOnPart;
+  const primary = evidence.length > (written.evidence?.length ?? 0) ? { ...decoded, evidence } : written;
+  return passedOnPart === undefined ? primary : { ...primary, passedOnPart };
 }
 
 /**
@@ -1392,6 +1536,7 @@ function readingAs(
 export function evaluateRuleAsRead(rule: EvalRule, context: EvalContext): EvalRuleResult {
   const asSent: EvalContext = { ...context };
   delete asSent.outputRead;
+  delete asSent.escapesDecoded;
   return readingAs(rule, asSent, readingsOf(asSent), (r, c) => r.evaluate(c));
 }
 

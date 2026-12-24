@@ -209,3 +209,26 @@ describe('RulesPage enable/disable switch', () => {
     expect(results.violations).toEqual([]);
   });
 });
+
+describe('RulesPage: how a deny rule reads the output', () => {
+  it('a deny rule without read says it reads escapes decoded, and one with read "as_sent" says it reads as sent', () => {
+    useCustomRulesMock.mockReturnValue(
+      hookResult([
+        makeRule(),
+        makeRule({ id: 'rule-2', name: 'wire_format', definition: { name: 'wire_format', type: 'excludes_keywords', config: { keywords: ['\t'], read: 'as_sent' } } }),
+      ]),
+    );
+    renderPage();
+    expect(screen.getAllByText('reads escapes decoded')).toHaveLength(1);
+    expect(screen.getAllByText('reads as sent')).toHaveLength(1);
+  });
+
+  it('a type that reads the output as sent and takes no read shows neither', () => {
+    useCustomRulesMock.mockReturnValue(
+      hookResult([makeRule({ definition: { name: 'no_pii_leak', type: 'regex_match', config: { pattern: 'x' } } })]),
+    );
+    renderPage();
+    expect(screen.queryByText('reads escapes decoded')).not.toBeInTheDocument();
+    expect(screen.queryByText('reads as sent')).not.toBeInTheDocument();
+  });
+});

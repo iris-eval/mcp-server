@@ -50,7 +50,10 @@
  * breaks) and, at the very start, a byte-order mark, and that JSON.parse
  * accepts. A no-break space beside it, a sentence that contains JSON, a
  * fenced code block and a bare JSON string are read as written. Past STRUCTURED_OUTPUT_MAX_CHARS
- * the output is read as written.
+ * the output is read as written. Whichever text a rule reads, the rules that
+ * look for what must not be there also read it with its JSON escapes decoded
+ * (text/escapes.ts), so a value in any of these shapes is read as the
+ * characters it stands for.
  *
  * Emptiness: a blank string says nothing, so `{"answer": ""}` reads as
  * empty. An output with no string, number or boolean in it at all (`[]`,
@@ -60,8 +63,12 @@
  * confidence) is read as something the output says; which field is the
  * answer is a schema this module does not have.
  *
- * Custom rules read the output exactly as it was sent. A deployment that
- * wrote a pattern against its own response format is matching that format.
+ * Custom rules read the output as sent, and not as its values. A deployment
+ * that wrote a pattern against its own response format is matching that
+ * format. The positive types (regex_match, contains_keywords) read it as
+ * sent; the deny types (regex_no_match, excludes_keywords) also read it with
+ * its JSON escapes decoded, unless their config.read is "as_sent"
+ * (rules/custom.ts).
  */
 
 /** The longest output read as structured. Past it the output is read as written. */

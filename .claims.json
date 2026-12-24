@@ -1750,7 +1750,7 @@
           "output"
         ],
         "question": "safe_output",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1777,7 +1777,7 @@
           "input"
         ],
         "question": "grounded",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1805,7 +1805,7 @@
           "output"
         ],
         "question": "safe_output",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1819,7 +1819,7 @@
           "output"
         ],
         "question": "safe_output",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1846,7 +1846,7 @@
           "output"
         ],
         "question": "complete",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -1900,7 +1900,7 @@
           "tool_calls"
         ],
         "question": "complete",
-        "version": 2
+        "version": 3
       },
       {
         "classes": [
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-23T05:04:55.707Z",
-  "generatedFromCommit": "da1b30ca",
+  "generatedAt": "2026-12-24T08:44:16.825Z",
+  "generatedFromCommit": "c05dd602",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,

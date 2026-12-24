@@ -28,7 +28,7 @@
  * rule another process had added since. The write itself is a rename, so a
  * crashed write leaves the old file whole.
  */
-import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, appendFileSync, statSync, lstatSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
 import { writeAtomic, ensureOwnerOnly, OWNER_ONLY_FILE_MODE } from './utils/write-atomic.js';
 import { irisHome } from './utils/iris-home.js';
 import { join, dirname } from 'node:path';
@@ -40,7 +40,7 @@ import { regexSandboxRunning } from './eval/rules/regex-sandbox.js';
 import { compileRuleSchema, outOfTime } from './eval/schema-validator.js';
 import type { TimeAllowance } from './eval/deadline.js';
 import { compileActionPolicy } from './eval/action-policy.js';
-import { normalizeRegexSource, ruleContentHash } from './eval/rules/custom.js';
+import { normalizeRegexSource, readConfigIssue, ruleContentHash } from './eval/rules/custom.js';
 import { CUSTOM_RULE_CONFIG_KEYS, readNumericConfig, describeKeys } from './eval/rules/config-keys.js';
 import type {
   DeployedCustomRule,
@@ -293,6 +293,11 @@ const DefinitionSchema = z
   })
   .superRefine((def, ctx) => {
     const config = def.config ?? {};
+    // How a deny rule reads the output (custom.ts, DECODING_CUSTOM_TYPES): "as_sent", "decoded" or absent, which decodes. Any other value, or the key on a type that does not read it, is refused at deploy. A stored rule carrying one, as 0.24.0 took any config key, loads and runs with its type's own reading (custom.ts, readConfigIssue says why).
+    if (verdicts?.atRead !== true) {
+      const readIssue = readConfigIssue(def.type, config);
+      if (readIssue !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['config', 'read'], message: readIssue });
+    }
     switch (def.type) {
       case 'regex_match':
       case 'regex_no_match': {
@@ -824,6 +829,8 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
   const lock = `${rulesPath}.lock`;
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
+  // Whether a lock file was there at any point of the wait: a wait that never saw one was refused the file, not kept from it.
+  let seen = false;
   for (;;) {
     try {
       const fd = openSync(lock, 'wx', OWNER_ONLY_FILE_MODE);
@@ -835,17 +842,29 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
       break;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      // EPERM: Windows, while the holder is deleting the lock it just released.
+      // EPERM: Windows, while the holder is deleting the lock it just released, and in a folder that refuses new files.
       if (code !== 'EEXIST' && code !== 'EPERM') throw err;
+      let age: number | undefined;
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
+        // The lock file itself (lstat): a link there to nothing is a file the open finds (EEXIST) and a stat does not.
+        age = Date.now() - lstatSync(lock).mtimeMs;
+        seen = true;
+      } catch {
+        // No lock file: released between the open and the look, or (EPERM) not made at all. Waited on below, as a held lock is.
+      }
+      if (age !== undefined && age > LOCK_STALE_MS) {
+        try {
           unlinkSync(lock);
           continue;
+        } catch {
+          // Taken over by another process first, or not ours to remove: waited out as a held lock.
         }
-      } catch {
-        continue; // released between the open and the stat
       }
-      if (Date.now() > deadline) throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
+      if (Date.now() > deadline) {
+        // Never there: the folder refuses the file. Thrown as it is, as a POSIX folder's EACCES is at the first open: a file that could not be written, not a held lock.
+        if (!seen) throw err;
+        throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
+      }
       sleepSync(15);
     }
   }
