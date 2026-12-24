@@ -371,6 +371,15 @@ describe('where a finding in the decoded reading points', () => {
     expect(redacted.output).toMatch(/Note: SSN \[REDACTED:[^\]]+\] on file\.$/);
   });
 
+  it('an escaped value beside a plain value of the same kind is redacted too', () => {
+    const output = `SSN 123-45-6789 and SSN 321${BS}u002d54${BS}u002d9876; mail maria.ortiz@contoso-mail.net or j.chen${BS}u0040fabrikam-post.org`;
+    const sent = redactForJudge('Who is on file?', output).output;
+    expect(sent).not.toContain('321');
+    expect(sent).not.toContain('fabrikam-post');
+    expect(sent).not.toContain('6789');
+    expect(sent).not.toContain('contoso-mail');
+  });
+
   it('a value found by its label, escaped twice in a structured output, is found and redacted', async () => {
     const output = `{"dob":"1990${nested('u002d', 2)}04${nested('u002d', 2)}12"}`;
     expect(stateOf((await answer('no_pii', { output })).row)).toBe('fail');
