@@ -3,11 +3,16 @@
  * scoring the trace again, and which are final (eval/unfinished.ts). The
  * clock is the allowance's own, so no row here depends on the host's speed.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearStops, pinStopsAt, recordingStops, stops } from '../../helpers/stopped-matches.js';
+
+vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { EvalEngine } from '../../../src/eval/engine.js';
 import type { TimeAllowance } from '../../../src/eval/deadline.js';
 import { RUN_CHECKING_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest, UNCOUNTED_PER_EVALUATION_MS } from '../../../src/eval/schema-validator.js';
 import { START_WAIT_MS } from '../../../src/eval/start-waits.js';
+import { REGEX_MATCH_BUDGET_MS } from '../../../src/eval/rules/regex-sandbox.js';
 import { rowAfter, unfinishedOf } from '../../../src/eval/unfinished.js';
 import { createCustomRule } from '../../../src/eval/rules/index.js';
 import type { EvalContext, EvalResult, EvalRule, EvalRuleResult } from '../../../src/types/eval.js';
@@ -173,7 +178,18 @@ describe('a pattern stopped at the time one match may take', () => {
 });
 
 describe('a pattern not run after three were stopped', () => {
+  afterEach(() => {
+    clearStops();
+  });
+
   it('is left as they are: each of five is marked, and all are final the second time', async () => {
+    /*
+     * The patterns backtrack: their stops read as a host that runs the match
+     * reads them, all of the 100 ms, whatever this one gives them
+     * (stopped-matches.ts). What follows a stop the host held up is
+     * pattern-held-at-evaluation.test.ts's.
+     */
+    pinStopsAt(REGEX_MATCH_BUDGET_MS);
     const engine = new EvalEngine();
     for (let n = 0; n < 5; n++) engine.registerRule('custom', createCustomRule({ name: `shape-${n}`, type: 'regex_match', config: { pattern: `^.*x*x*x*y{${n + 1}}$` } }), `shape-${n}`);
     const context = { output: 'x'.repeat(4_000) };
@@ -182,6 +198,8 @@ describe('a pattern not run after three were stopped', () => {
     const second = await engine.finish(first, context);
     expect(marks(first)).toEqual(Array.from({ length: 5 }, () => ({ undone: 1, whole: true, final: false })));
     expect('verdict' in second && marks(second.verdict)).toEqual(Array.from({ length: 5 }, () => ({ undone: 1, whole: true, final: true })));
+    // Three stopped each time: the breaker opens on them.
+    expect(stops).toHaveLength(6);
   }, 30_000);
 });
 

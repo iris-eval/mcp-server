@@ -7,6 +7,10 @@
  * calls too.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearStops, heldUp, heldUpReason, NOT_RUN_AFTER_A_HELD_STOP, recordingStops, stops } from '../helpers/stopped-matches.js';
+
+vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import type { Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -100,6 +104,7 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
   const cleanup: Array<() => Promise<void> | void> = [];
   afterEach(async () => {
     for (const fn of cleanup.splice(0).reverse()) await fn();
+    clearStops();
   });
 
   /** An MCP server over HTTP with a session open: `batch` posts its calls in one request and answers them in order of id; `send` posts them and returns the response as it came. */
@@ -221,8 +226,18 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
     const rows = answers.flatMap(shapes);
     expect(rows).toHaveLength(BATCH * RULES);
     const forTime = rows.filter((r) => r.skipped === true && r.budgetExceeded !== true);
-    // Each says the request's time was spent: not run, or stopped in what was left.
-    for (const r of forTime) expect(r.skipReason).toMatch(new RegExp(`^Regex evaluation (skipped|stopped after the \\d+ ms that were left): ${REQUEST_REASON}`));
+    /*
+     * Each says the request's time was spent: not run, or stopped in what was
+     * left. Or, where a pattern ran past its whole 100 ms on a slow runner and
+     * the host gave it less than half of them, that stop says the host held
+     * it up, naming what it read, and the request's patterns after it say
+     * they were not run (stopped-matches.ts).
+     */
+    const held = stops.filter(heldUp);
+    const heldReasons = new Set(held.map(heldUpReason));
+    const notForTime = forTime.filter((r) => heldReasons.has(r.skipReason!) || (held.length > 0 && r.skipReason === NOT_RUN_AFTER_A_HELD_STOP));
+    for (const r of forTime.filter((x) => !notForTime.includes(x))) expect(r.skipReason).toMatch(new RegExp(`^Regex evaluation (skipped|stopped after the \\d+ ms that were left): ${REQUEST_REASON}`));
+    expect(forTime.filter((r) => heldReasons.has(r.skipReason!))).toHaveLength(held.length);
     expect(forTime.length).toBeGreaterThan((BATCH * RULES) / 2);
     // The rest were matched (none has a y), or ran past the full budget on a slow runner.
     for (const r of rows.filter((x) => x.skipped !== true)) expect(r).toMatchObject({ passed: false, message: 'Regex pattern did not match' });

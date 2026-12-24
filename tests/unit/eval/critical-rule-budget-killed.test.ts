@@ -1,4 +1,8 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
+import { clearStops, expectAnsweredAsRead, recordingStops, stops } from '../../helpers/stopped-matches.js';
+
+vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { EvalEngine } from '../../../src/eval/engine.js';
 import { createCustomRule } from '../../../src/eval/rules/index.js';
 import { shutdownRegexSandbox } from '../../../src/eval/rules/regex-sandbox.js';
@@ -56,6 +60,10 @@ afterAll(() => {
   shutdownRegexSandbox();
 });
 
+afterEach(() => {
+  clearStops();
+});
+
 describe('a critical rule killed by the sandbox budget', () => {
   it('skips instead of failing — it never judged the output', async () => {
     const engine = new EvalEngine(0.7);
@@ -65,8 +73,9 @@ describe('a critical rule killed by the sandbox budget', () => {
 
     const rule = result.rule_results.find((r) => r.ruleName === 'crafted_stall');
     expect(rule).toBeDefined();
-    expect(rule!.skipped).toBe(true);
-    expect(rule!.budgetExceeded).toBe(true);
+    expect(stops).toHaveLength(1);
+    // Backtracked, budgetExceeded; or, where the host gave the match less than half of its 100 ms, held up. A skip either way.
+    expectAnsweredAsRead(rule, stops[0]);
   });
 
   it('makes the verdict UNKNOWN — the fail-open seam, closed in 0.10.0', async () => {
