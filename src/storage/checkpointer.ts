@@ -204,7 +204,7 @@ export class Checkpointer {
     this.settle(false);
   }
 
-  private request(message: { type: 'checkpoint'; mode: 'PASSIVE' | 'TRUNCATE' } | { type: 'exec'; sql: string } | { type: 'migrate' } | { type: 'close' }): Promise<{ busy?: number; error?: string }> {
+  private request(message: { type: 'checkpoint'; mode: 'PASSIVE' | 'TRUNCATE' } | { type: 'exec'; sql: string } | { type: 'migrate' } | { type: 'close' }): Promise<{ busy?: number; error?: string; code?: string; errcode?: number }> {
     if (this.failed) return Promise.resolve({ error: 'the checkpoint worker is not running' });
     const id = this.nextId++;
     // Held while a request is in flight: a CLI awaiting its checkpoint must not exit before the answer.
@@ -298,12 +298,16 @@ export class Checkpointer {
    * Apply the pending migrations on the worker's connection, off the event
    * loop: the upgrade after the start (sqlite-adapter.ts). Each migration
    * holds the write lock while it runs. Throws with the migration's own
-   * message when one failed; the ones before it stay applied, as they do
-   * on the adapter's connection.
+   * message, and SQLite's code for it, when one failed; the ones before it
+   * stay applied, as they do on the adapter's connection. A write lock
+   * another connection held past the worker's wait is SQLITE_BUSY here, as
+   * it is there, and the adapter tries again.
    */
   async migrate(): Promise<void> {
     const reply = await this.request({ type: 'migrate' });
-    if (reply.error) throw new Error(reply.error);
+    if (reply.error) {
+      throw Object.assign(new Error(reply.error), reply.code === undefined ? {} : { code: reply.code }, reply.errcode === undefined ? {} : { errcode: reply.errcode });
+    }
   }
 
   /**
