@@ -1105,7 +1105,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ghcr.io/${{ github.repository }}@${{ needs.identity.outputs.last-digest }}
         run: |
-          readback() { node scripts/release/readback.mjs --repo "$GITHUB_REPOSITORY" --ref "refs/tags/v0.23.0" "$@"; }
+          readback() { node scripts/release/readback.mjs --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_REF" "$@"; }
           # The signature `cosign sign` stored beside the image, read as gh reads a Sigstore bundle.
           readback --predicate cosign-sign --from-oci --subject "oci://${IMAGE}"
           readback --predicate slsa --subject "oci://${IMAGE}"
