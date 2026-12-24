@@ -20,7 +20,7 @@
  * it rather than staying in the union as a value nothing can produce.
  */
 import { createHash } from 'node:crypto';
-import type { Coverage, EvalRule, EvalRuleResult, EvidenceRecord, JudgedUnder, Need, Provenance } from '../types/eval.js';
+import type { Coverage, EvalRule, EvalRuleResult, EvidenceRecord, JudgedUnder, Need, Provenance, StoppedBy } from '../types/eval.js';
 import { brokenOf, captureLabel, observedNoToolCalls } from './evidence.js';
 import type { EffectiveCriticality } from './criticality.js';
 import { RULE_QUESTION_IDS } from './questions.js';
@@ -36,18 +36,30 @@ import { publishedProvenance } from './accuracy.js';
  */
 function defeatedBy(rows: readonly EvalRuleResult[]): string {
   const defeated = rows.filter((r) => r.skipClass === 'defeated');
-  // A match the host held up carries budgetExceeded, the gate's signal, and was not the pattern's cost: its words say so (rules/custom.ts, heldUpResult).
-  const heldUp = (r: EvalRuleResult): boolean => r.hostHeldUp === true && r.threw !== true && r.evidenceIncomplete !== true;
+  // Each limit in its own words; the sandbox budget's are those of the patterns' own cost, and of a row stored before the limit was named (types/eval.ts, StoppedBy). The words follow the throw and the cut where the row carries those.
+  const stoppedBy = (r: EvalRuleResult): string | undefined => (r.budgetExceeded !== true || r.threw === true || r.evidenceIncomplete === true ? undefined : LIMIT_WORDS[r.stoppedBy ?? 'pattern']);
   const flagged = (r: EvalRuleResult): boolean => r.threw === true || r.evidenceIncomplete === true || r.budgetExceeded === true;
+  const limits = new Set(defeated.map(stoppedBy));
   const causes = [
     ...(defeated.some((r) => r.threw === true) ? ['the rule threw'] : []),
     ...(defeated.some((r) => r.evidenceIncomplete === true) ? ['the evidence it reads was cut'] : []),
-    ...(defeated.some((r) => r.budgetExceeded === true && r.threw !== true && r.evidenceIncomplete !== true && !heldUp(r)) ? ['sandbox budget'] : []),
-    ...(defeated.some(heldUp) ? ['the host was too busy to run its match'] : []),
+    ...[...new Set(Object.values(LIMIT_WORDS))].filter((words) => limits.has(words)),
     ...(defeated.some((r) => !flagged(r)) ? ['the rule could not judge this input'] : []),
   ];
   return causes.join('; ');
 }
+
+/** What each limit is called on the coverage line (defeatedBy). */
+const LIMIT_WORDS: Record<StoppedBy, string> = {
+  pattern: 'sandbox budget',
+  breaker: 'sandbox budget',
+  host: 'the host was too busy to run its match',
+  start_waits: 'the host was too busy to start its match',
+  request_time: 'the time for its checks was spent',
+  evaluation_time: 'the time for its checks was spent',
+  schema_check: 'the time for its checks was spent',
+  sandbox_error: 'the sandbox could not run its match',
+};
 
 /**
  * Which evaluation questions were judged, which were not and why. At write

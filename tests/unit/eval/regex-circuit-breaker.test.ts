@@ -61,8 +61,7 @@ describe('per-evaluation regex circuit breaker', () => {
     stops.forEach((stop, i) => expectAnsweredAsRead(skipped[i], stop));
     const rest = skipped.slice(ran);
     if (ran === 3 && !heldUp(stops[2]!)) {
-      for (const r of rest) expect(r.budgetExceeded).toBe(true);
-      for (const r of rest) expect(r.hostHeldUp).toBeUndefined();
+      for (const r of rest) expect(r).toMatchObject({ budgetExceeded: true, stoppedBy: 'breaker' });
       // The short-circuited tail says the breaker opened, not that the
       // pattern itself was measured.
       expect(rest.every((r) => r.message.includes('circuit breaker'))).toBe(true);

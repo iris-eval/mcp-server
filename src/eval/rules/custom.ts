@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import isSafeRegex from 'safe-regex2';
-import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleType, Evidence, Mechanism, Need } from '../../types/eval.js';
+import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleType, Evidence, Mechanism, Need, StoppedBy } from '../../types/eval.js';
 import type { RuleSeverity } from '../../types/custom-rule.js';
 import { readNumericConfig, describeKeys } from './config-keys.js';
 import { regexSandboxRunning, sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
 import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
-import { checkArguments, compileRuleSchema, patternOutOfTime, type ArgumentCheck } from '../schema-validator.js';
+import { checkArguments, compileRuleSchema, patternOutOfTime, timeLimitOf, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
 import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
 import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
@@ -169,6 +169,7 @@ function budgetExceededResult(definition: CustomRuleDefinition): RuleAnswer {
     skipClass: 'defeated',
     skipReason: message,
     budgetExceeded: true,
+    stoppedBy: 'pattern',
   };
 }
 
@@ -198,6 +199,7 @@ function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
     skipClass: 'defeated',
     skipReason: message,
     budgetExceeded: true,
+    stoppedBy: 'breaker',
   };
 }
 
@@ -205,22 +207,13 @@ function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
  * A sandbox 'error' is NOT the author's fault and must not be reported as
  * backtracking: it means the worker could not run the (pre-validated)
  * pattern at all — in practice a worker that died between calls (postMessage
- * to a terminated worker is a silent no-op). Accusing the pattern sends the
- * author hunting a performance problem they do not have.
+ * to a terminated worker is a silent no-op), or a match that threw there,
+ * which an output can be made to do (a match past the worker's stack). It is
+ * the sandbox's limit, as its deadline is, so it carries `budgetExceeded`: a
+ * gate that fails closed on a stopped match fails closed on this too.
  */
 function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
-  const message =
-    'Regex evaluation skipped: internal sandbox error (the matching worker restarted). ' +
-    'The rule did not judge this output; the pattern itself is fine — retry the evaluation.';
-  return {
-    ruleName: definition.name,
-    passed: false,
-    score: 0,
-    message,
-    skipped: true,
-    skipClass: 'defeated',
-    skipReason: message,
-  };
+  return unjudgedResult(definition, 'Regex evaluation skipped: internal sandbox error (the matching worker restarted), and the pattern itself is fine, so retry the evaluation', 'sandbox_error');
 }
 
 /**
@@ -238,18 +231,20 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
 const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
 
 /**
- * A match stopped at its deadline that the host held up, and the patterns
- * not run after it in the request (AFTER_A_HELD_UP_MATCH). Not the
- * pattern's cost, so not a breach and never called backtracking, and
- * `hostHeldUp` says so, for what reads the pattern's own cost: the coverage
- * line's words (verdict.ts) and what evaluate_runs counts. But it is a stop
- * at the match's deadline, and the reading that tells the two apart can be
- * made by load a caller adds: an output crafted to stall the pattern on a
- * loaded host reads as held up. So it carries `budgetExceeded`, as every
- * stop at the deadline does: a gate that fails closed on that fails closed
- * here too.
+ * A pattern a limit left unjudged, other than its own cost: a match stopped
+ * at its deadline that the host held up, and the patterns not run after it
+ * in the request (AFTER_A_HELD_UP_MATCH); a pattern the evaluation had no
+ * time to match, or to match to its end, or that the host did not start; a
+ * match that threw in the sandbox. Not the pattern's cost, so not a breach
+ * and never called backtracking, and `stoppedBy` names the limit, for what
+ * reads the pattern's own cost: the coverage line's words (verdict.ts) and
+ * what evaluate_runs counts. But each is a limit a caller can reach: an
+ * output crafted to stall the pattern on a loaded host reads as held up,
+ * and a request's earlier traces can spend the time its later ones needed.
+ * So each carries `budgetExceeded`, as a stop at the deadline does: a gate
+ * that fails closed on that fails closed here too.
  */
-function heldUpResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
+function unjudgedResult(definition: CustomRuleDefinition, why: string, stoppedBy: StoppedBy): RuleAnswer {
   const message = `${why}. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`;
   return {
     ruleName: definition.name,
@@ -260,27 +255,17 @@ function heldUpResult(definition: CustomRuleDefinition, why: string): RuleAnswer
     skipClass: 'defeated',
     skipReason: message,
     budgetExceeded: true,
-    hostHeldUp: true,
+    stoppedBy,
   };
 }
+
+/** What a schema answer a limit left unjudged carries, as a pattern's does (unjudgedResult). */
+const limitOf = (stoppedBy: StoppedBy | undefined): { budgetExceeded?: true; stoppedBy?: StoppedBy } => (stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy });
 
 /** Why a stopped match is not judged, where the host held it up. */
 const heldUpBy = (cpuMs: number): string =>
   `Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
 
-/** A pattern the evaluation had no time to match, or to match to its end, or that the host did not start: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
-function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
-  const message = `${why}. The rule did not judge this output.`;
-  return {
-    ruleName: definition.name,
-    passed: false,
-    score: 0,
-    message,
-    skipped: true,
-    skipClass: 'defeated',
-    skipReason: message,
-  };
-}
 
 /**
  * Executes a validated user pattern through the sandbox with the
@@ -313,8 +298,8 @@ function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAn
  * thread for the 100 ms of its deadline, and a request over a thousand
  * patterns would hold it for a hundred seconds, where the request's total
  * holds it to one stop. The stop and the patterns not run after it carry
- * `budgetExceeded`, as a stop at the deadline does, and `hostHeldUp`
- * (heldUpResult).
+ * `budgetExceeded`, as every pattern a limit left unjudged does, with
+ * `stoppedBy: 'host'` (unjudgedResult).
  */
 function runSandboxed(
   definition: CustomRuleDefinition,
@@ -334,11 +319,12 @@ function runSandboxed(
     const toStart = !regexSandboxRunning();
     if (left < 1 || (toStart && time.countedLeftMs < 1)) {
       time.leftUndone();
-      return notMatchedResult(
+      return unjudgedResult(
         definition,
         left < 1
           ? `Regex evaluation skipped: ${patternOutOfTime(time)}, so the pattern was not run`
           : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run`,
+        timeLimitOf(time),
       );
     }
     ms = Math.min(REGEX_MATCH_BUDGET_MS, left);
@@ -349,12 +335,12 @@ function runSandboxed(
   time?.charge(outcome.kind === 'timeout' ? ms : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
   if (outcome.kind === 'timeout' && time !== undefined && ms < REGEX_MATCH_BUDGET_MS) {
     time.leftUndone();
-    return notMatchedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`);
+    return unjudgedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`, timeLimitOf(time));
   }
   if (outcome.kind === 'timeout' && outcome.cpuMs < HELD_UP_UNDER_MS) {
     time?.startWaits.heldUp();
     time?.leftUndone();
-    return heldUpResult(definition, heldUpBy(outcome.cpuMs));
+    return unjudgedResult(definition, heldUpBy(outcome.cpuMs), 'host');
   }
   if (outcome.kind === 'timeout') {
     if (budget) {
@@ -365,8 +351,8 @@ function runSandboxed(
   }
   if (outcome.kind === 'not_started') {
     time?.leftUndone();
-    if (time?.startWaits.afterAHeldUpMatch === true) return heldUpResult(definition, `Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run`);
-    return notMatchedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`);
+    if (time?.startWaits.afterAHeldUpMatch === true) return unjudgedResult(definition, `Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run`, 'host');
+    return unjudgedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`, 'start_waits');
   }
   if (outcome.kind === 'error') {
     return sandboxErrorResult(definition);
@@ -525,7 +511,8 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           // One allowance for every schema an evaluation applies (engine.ts): ten of these rules take no longer than one may.
           const compiled = compileRuleSchema(schema, context.schemaTime);
           if (!compiled.ok && compiled.outOfTime === true) {
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged' };
+            // Not compiled for a limit, named as a pattern's is (unjudgedResult).
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged', ...limitOf(compiled.stoppedBy) };
           }
           if (!compiled.ok) {
             return configError(definition, `json_schema rule config.schema was not compiled: ${compiled.reason}`);
@@ -544,7 +531,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               ? { state: 'unchecked', reason: `it nests more than ${MAX_JSON_TEXT_DEPTH} levels deep` }
               : checkArguments(compiled, parsed, context.schemaTime);
           if (check.state === 'unchecked') {
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged' };
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged', ...limitOf(check.stoppedBy) };
           }
           if (check.state === 'valid') {
             return { ruleName: definition.name, passed: true, score: 1, message: 'Output matches the configured JSON Schema' };

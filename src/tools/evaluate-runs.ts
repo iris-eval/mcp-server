@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { IStorageAdapter } from '../types/query.js';
 import type { RunTraceEvaluationState, VerdictInRun } from '../storage/sqlite-adapter.js';
 import type { EvalEngine } from '../eval/engine.js';
-import type { EvalContext, EvalResult, Unfinished } from '../types/eval.js';
+import { stoppedByItsPatterns, type EvalContext, type EvalResult, type Unfinished } from '../types/eval.js';
 import { caseHistoryFor, costHistoryFor } from '../eval/ingest.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { newJudgeRequest } from '../eval/llm-judge/budget.js';
@@ -384,10 +384,9 @@ export function registerEvaluateRunsTool(
         if (written.every((v) => v.passed)) passed += 1;
         else if (written.every((v) => v.passed || v.verdict?.state === 'unknown')) notChecked += 1;
         const marked = written.flatMap((v) => v.rule_results.filter((r) => r.unfinished !== undefined));
-        // A match the host held up carries budgetExceeded as a stop at the deadline does, and is left unchecked for the host, not stopped for its pattern (rules/custom.ts, heldUpResult).
-        const stoppedForItsPattern = (r: (typeof marked)[number]): boolean => r.budgetExceeded === true && r.hostHeldUp !== true;
-        if (marked.some((r) => !stoppedForItsPattern(r))) leftUnchecked += 1;
-        if (marked.some((r) => r.unfinished!.final === false && stoppedForItsPattern(r))) stoppedOnce += 1;
+        // Every limit carries budgetExceeded; a row stopped by its patterns' own cost is counted as stopped, and one any other limit left as unchecked (types/eval.ts, StoppedBy).
+        if (marked.some((r) => !stoppedByItsPatterns(r))) leftUnchecked += 1;
+        if (marked.some((r) => r.unfinished!.final === false && stoppedByItsPatterns(r))) stoppedOnce += 1;
       }
       // The target, unless it holds none of these traces' verdicts, each having its own where it was scored as it was stored or where another call put it. A repeat names the same, wherever this one finished some.
       const settled = state.filter((s) => !s.toScore);

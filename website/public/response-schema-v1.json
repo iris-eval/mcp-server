@@ -526,9 +526,19 @@
           "budgetExceeded": {
             "type": "boolean"
           },
-          "hostHeldUp": {
-            "description": "a busy host held the match up, so the pattern was not judged and is not called backtracking; budgetExceeded is set beside it",
-            "type": "boolean"
+          "stoppedBy": {
+            "description": "on a budgetExceeded result, the limit that left the rule unjudged; pattern and breaker are the cost of the evaluation's own patterns",
+            "type": "string",
+            "enum": [
+              "pattern",
+              "breaker",
+              "host",
+              "start_waits",
+              "request_time",
+              "evaluation_time",
+              "schema_check",
+              "sandbox_error"
+            ]
           },
           "threw": {
             "description": "the rule threw while it judged this output and gave no answer; its skipClass is defeated",

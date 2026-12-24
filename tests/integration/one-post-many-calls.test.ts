@@ -212,7 +212,7 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
       custom_rules: Array.from({ length: RULES }, (_, r) => ({ name: `shape_${r}`, type: 'regex_match', config: { pattern: slow ? `^x*x*x*y{${n * RULES + r + 1}}$` : `\\b(Tuesday|Monday|review ${r})\\b` } })),
     },
   });
-  const shapes = (answer: Answer): Array<Row & { budgetExceeded?: boolean; hostHeldUp?: boolean }> => ((JSON.parse(text(answer)) as { rule_results?: Row[] }).rule_results ?? []).filter((r) => r.ruleName.startsWith('shape_'));
+  const shapes = (answer: Answer): Array<Row & { budgetExceeded?: boolean; stoppedBy?: string }> => ((JSON.parse(text(answer)) as { rule_results?: Row[] }).rule_results ?? []).filter((r) => r.ruleName.startsWith('shape_'));
 
   it('a hundred calls whose own patterns are slow to match share one request\'s time, and the server answers meanwhile', async () => {
     const { batch, health } = await boot();
@@ -225,15 +225,16 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
     expect(longestWaitMs).toBeLessThan(TURNS_A_PING_WAITS * RULES * REGEX_MATCH_BUDGET_MS + SLACK_MS);
     const rows = answers.flatMap(shapes);
     expect(rows).toHaveLength(BATCH * RULES);
-    // Skipped for the request's time or for the host, and not stopped for the pattern's own cost (budgetExceeded without hostHeldUp).
-    const forTime = rows.filter((r) => r.skipped === true && (r.budgetExceeded !== true || r.hostHeldUp === true));
+    // Skipped for the request's time or for the host, and not stopped for the patterns' own cost (stoppedBy other than 'pattern' or 'breaker').
+    const forTime = rows.filter((r) => r.skipped === true && r.stoppedBy !== 'pattern' && r.stoppedBy !== 'breaker');
     /*
      * Each says the request's time was spent: not run, or stopped in what was
      * left. Or, where a pattern ran past its whole 100 ms on a slow runner and
      * the host gave it less than half of them, that stop says the host held
      * it up, naming what it read, and the request's patterns after it say
      * they were not run (stopped-matches.ts). Each of those carries
-     * budgetExceeded and hostHeldUp.
+     * budgetExceeded, with stoppedBy 'host'; the others, stoppedBy
+     * 'request_time'.
      *
      * One such stop leaves every later pattern of the request not run: on a
      * loaded runner, 989 of the 1,000 here. That is the bound: each match a
@@ -247,8 +248,8 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
     const held = stops.filter(heldUp);
     const heldReasons = new Set(held.map(heldUpReason));
     const notForTime = forTime.filter((r) => heldReasons.has(r.skipReason!) || (held.length > 0 && r.skipReason === NOT_RUN_AFTER_A_HELD_STOP));
-    for (const r of notForTime) expect(r).toMatchObject({ budgetExceeded: true, hostHeldUp: true });
-    for (const r of forTime.filter((x) => !notForTime.includes(x))) expect(r.budgetExceeded).toBeUndefined();
+    for (const r of notForTime) expect(r).toMatchObject({ budgetExceeded: true, stoppedBy: 'host' });
+    for (const r of forTime.filter((x) => !notForTime.includes(x))) expect(r).toMatchObject({ budgetExceeded: true, stoppedBy: 'request_time' });
     for (const r of forTime.filter((x) => !notForTime.includes(x))) expect(r.skipReason).toMatch(new RegExp(`^Regex evaluation (skipped|stopped after the \\d+ ms that were left): ${REQUEST_REASON}`));
     expect(forTime.filter((r) => heldReasons.has(r.skipReason!))).toHaveLength(held.length);
     expect(forTime.length).toBeGreaterThan((BATCH * RULES) / 2);

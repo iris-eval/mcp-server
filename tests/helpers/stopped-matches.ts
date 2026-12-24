@@ -5,10 +5,10 @@
  *
  * A rule's match stopped at its 100 ms is read by the CPU time the process
  * ran across it. Under half of the 100 ms, the host held it up: it is not
- * judged and not a breach, it carries `hostHeldUp` beside the
+ * judged and not a breach, it carries `stoppedBy: 'host'` beside the
  * `budgetExceeded` every stop at the deadline carries, and the request's
  * later patterns are not run, carrying both. From half, the pattern
- * backtracked: `budgetExceeded` alone. A pattern that
+ * backtracked: `stoppedBy: 'pattern'`. A pattern that
  * backtracks meets either: on a loaded 2-core runner one read 46 and 48 ms of
  * its 100, and on Windows a reading moves in steps of 15.625 ms, so half a
  * core reads three steps (46.875) or four (62.5). A test that runs such a
@@ -77,8 +77,8 @@ export function recordingStops(real: typeof Sandbox): typeof Sandbox {
 /** The host held this stop up: it read under half of the 100 ms. */
 export const heldUp = (stop: Stop): boolean => stop.cpuMs < budgetMs / 2;
 
-/** What a gate that fails closed is told, at the end of every answer that carries `budgetExceeded` for a match the host held up. */
-const FAIL_CLOSED = 'The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.';
+/** What a gate that fails closed is told, at the end of every answer a limit other than its pattern's own cost left unjudged. */
+export const FAIL_CLOSED = 'The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.';
 
 /** Why a stop the host held up was not judged, naming what it read. */
 export const heldUpReason = (stop: Stop): string =>
@@ -89,7 +89,7 @@ export const NOT_RUN_AFTER_A_HELD_STOP = `Regex evaluation skipped: a match befo
 
 /** A pattern not run after a stop the host held up: skipped, with the fail-closed signal and the host named as the cause. */
 export function expectNotRunAfterAHeldStop(answer: Answer | undefined): void {
-  expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true, hostHeldUp: true, skipReason: NOT_RUN_AFTER_A_HELD_STOP });
+  expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host', skipReason: NOT_RUN_AFTER_A_HELD_STOP });
 }
 
 interface Answer {
@@ -99,25 +99,25 @@ interface Answer {
   skipClass?: string;
   skipReason?: string;
   budgetExceeded?: boolean;
-  hostHeldUp?: boolean;
+  stoppedBy?: string;
 }
 
 /**
  * Holds the answer of a rule whose match was stopped at its 100 ms to what
- * the stop read: held up (`hostHeldUp`, its reason naming a reading under
- * half), or backtracked (at the matching budget, no `hostHeldUp`). A skip
- * with `budgetExceeded` either way. Says which, for what the test holds
+ * the stop read: held up (`stoppedBy: 'host'`, its reason naming a reading
+ * under half), or backtracked (`stoppedBy: 'pattern'`, at the matching
+ * budget). A skip with `budgetExceeded` either way. Says which, for what the test holds
  * after it.
  */
 export function expectAnsweredAsRead(answer: Answer | undefined, stop: Stop | undefined): 'held up' | 'backtracked' {
   expect(stop, 'the match was stopped at its 100 ms').toBeDefined();
   expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true });
   if (heldUp(stop!)) {
-    expect(answer!.hostHeldUp).toBe(true);
+    expect(answer!.stoppedBy).toBe('host');
     expect(answer!.skipReason).toBe(heldUpReason(stop!));
     return 'held up';
   }
-  expect(answer!.hostHeldUp).toBeUndefined();
+  expect(answer!.stoppedBy).toBe('pattern');
   expect(answer!.skipReason).toMatch(/^Regex evaluation terminated: pattern exceeded the \d+ms matching budget on this output \(superlinear backtracking\)/);
   return 'backtracked';
 }

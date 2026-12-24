@@ -441,6 +441,34 @@ export type Role = 'gate' | 'veto' | 'risk' | 'advisory';
  */
 export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
 
+/**
+ * The limit that left a rule unjudged, on each result that carries
+ * `budgetExceeded`:
+ * - `pattern`: its match ran the whole 100 ms a match may take, and was
+ *   stopped (rules/custom.ts).
+ * - `breaker`: three matches of its evaluation did, so it was not run.
+ * - `host`: a busy host held its match up past the 100 ms, or held up a
+ *   match before it in the request, which spent the request's start waits;
+ *   or held up its schema's probe.
+ * - `start_waits`: the host did not start the request's matches in the
+ *   five seconds they may wait (start-waits.ts).
+ * - `request_time`, `evaluation_time`: the time a request, or one
+ *   evaluation, may spend on schemas and patterns was spent
+ *   (schema-validator.ts).
+ * - `schema_check`: checking a value against a schema ran the whole time
+ *   one check may take.
+ * - `sandbox_error`: the match threw in the sandbox's worker.
+ * Only `pattern` and `breaker` are the cost of the evaluation's own
+ * patterns: what reads that keys on them (verdict.ts, the coverage line's
+ * words; evaluate_runs' count of patterns stopped). A gate that fails
+ * closed keys on `budgetExceeded`, whatever the limit.
+ */
+export const STOPPED_BY = ['pattern', 'breaker', 'host', 'start_waits', 'request_time', 'evaluation_time', 'schema_check', 'sandbox_error'] as const;
+export type StoppedBy = (typeof STOPPED_BY)[number];
+/** Left unjudged by the cost of its evaluation's own patterns (StoppedBy): what a row stored before the limit was named carried `budgetExceeded` for. */
+export const stoppedByItsPatterns = (r: { budgetExceeded?: boolean; stoppedBy?: StoppedBy }): boolean =>
+  r.budgetExceeded === true && (r.stoppedBy === undefined || r.stoppedBy === 'pattern' || r.stoppedBy === 'breaker');
+
 export interface Interval {
   point: number;
   lo: number;
@@ -944,26 +972,19 @@ export interface EvalRuleResult {
   // evaluate. Lets surfaces holding the whole definition — rule preview —
   // reject it outright instead of reporting every trace as "would skip".
   configInvalid?: boolean;
-  // Set when the rule skipped because its regex was stopped at the sandbox
-  // matching deadline ON THIS OUTPUT, whatever held it there (or the
-  // per-evaluation circuit breaker was already open, or a match before it
-  // in the request was stopped at its deadline held up by a busy host).
-  // Distinct from configInvalid and from missing-context skips on purpose:
-  // an output CRAFTED to stall a policy pattern lands here, so a consumer
-  // that must fail closed can treat budgetExceeded skips as failures on
-  // its own terms. Without this flag, "the pattern was defeated" is
+  // Set when a limit left the rule unjudged ON THIS INPUT: its regex was
+  // stopped at the sandbox matching deadline, whatever held it there, or a
+  // pattern or schema check was not run or not finished for want of the
+  // time, the start waits or the sandbox it is held to (stoppedBy says
+  // which). Distinct from configInvalid and from missing-context skips on
+  // purpose: an output CRAFTED to stall a policy pattern, or to spend the
+  // time a request's other checks needed, lands here, so a consumer that
+  // must fail closed can treat budgetExceeded skips as failures on its own
+  // terms. Without this flag, "the pattern was defeated" is
   // indistinguishable from "nothing to evaluate".
   budgetExceeded?: boolean;
-  /**
-   * On a `budgetExceeded` result: the host held the match up. It was
-   * stopped at its deadline having run less than half of it on the CPU, or
-   * it was not run because a match before it in the request was. Not the
-   * pattern's cost: not a breach of the circuit breaker, never called
-   * backtracking, and the row's `unfinished` mark is not final, so
-   * evaluate_runs judges it again. A stall a caller crafted on a loaded
-   * host can read so as well, which is why `budgetExceeded` is set beside it.
-   */
-  hostHeldUp?: boolean;
+  /** On a `budgetExceeded` result, the limit that left the rule unjudged (StoppedBy). */
+  stoppedBy?: StoppedBy;
 
   /**
    * The rule was asked, and the evidence it needed was incomplete.

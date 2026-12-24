@@ -196,7 +196,7 @@ describe('a critical rule stopped at its deadline on a host that held it up', ()
     expect(stops).toEqual([{ cpuMs: 46.875 }]);
     const rule = result.rule_results.find((r) => r.ruleName === 'crafted_stall');
     expect(expectAnsweredAsRead(rule, stops[0])).toBe('held up');
-    expect(rule).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, hostHeldUp: true, skipReason: heldUpReason(stops[0]!) });
+    expect(rule).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host', skipReason: heldUpReason(stops[0]!) });
     expect(result.critical_skipped).toEqual(['crafted_stall']);
     expect(result.critical_failures).toBeUndefined();
     return result;
