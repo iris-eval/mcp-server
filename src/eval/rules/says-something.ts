@@ -45,8 +45,10 @@
  *                 does not say, apart from a few framing words, to an ask
  *                 for something written or a question, unless the ask says
  *                 to repeat it
- *   loop          one passage repeated ten or more times makes up at least
- *                 four fifths of the output, and the ask did not ask for it
+ *   loop          one passage repeated ten or more times (three, a passage
+ *                 of 8 words or more) makes up at least four fifths of the
+ *                 output's text outside its code blocks, and the ask did not
+ *                 ask for it
  *
  * Refusals are not here. A refusal says something — that the agent will not
  * do it — and whether that was right is a judgement about the ask this rule
@@ -58,7 +60,7 @@
  *
  * Every scan is linear in the output: no pattern here can backtrack, the
  * trimming is done by hand, and the loop is found with one pass of the
- * prefix function over at most LOOP_SCAN_CHARS.
+ * prefix function over the whole output.
  */
 import type { EvalContext, EvalRule, RuleAnswer, Evidence } from '../../types/eval.js';
 import { contentTerms } from '../terms.js';
@@ -75,8 +77,6 @@ export const LONG_LOOP_MIN_COUNT = 3;
 /** The most words before a closing colon for the output to be only an announcement: a long answer that ends on "Sources:" has said its piece. */
 export const LEAD_IN_MAX_WORDS = 40;
 export const LOOP_MIN_SHARE = 0.8;
-/** The longest output read for a loop. Past it the first part is read: a loop shows long before. */
-export const LOOP_SCAN_CHARS = 200_000;
 /** The fewest words an ask needs before an output can be said to hand it back. */
 export const ECHO_MIN_ASK_WORDS = 4;
 
@@ -282,8 +282,8 @@ function isAskHandedBack(said: readonly string[], ask: string, askWords: readonl
  *   - the whole text is one passage repeated (the prefix function gives the
  *     shortest period in one pass), which catches a loop with no full stop
  *     in it and one whose sentences start in lower case;
- *   - one sentence or line, split at any terminator or line break whatever
- *     follows, recurs and covers most of the text.
+ *   - one sentence, split after a run of terminators (. ! ?) followed by a
+ *     space or the end of the text, recurs and covers four fifths of it.
  */
 function codeFree(text: string): string {
   const out: string[] = [];
@@ -325,7 +325,7 @@ function shortestPeriod(text: string): number {
 const LOOP_MIN_WORDS = Math.min(LONG_LOOP_MIN_COUNT * LONG_PASSAGE_WORDS, LOOP_MIN_COUNT * 2);
 
 function loopOf(output: string, ask: string): { count: number; share: number } | null {
-  const text = collapsed(codeFree(output.slice(0, LOOP_SCAN_CHARS)));
+  const text = collapsed(codeFree(output));
   if (text.length === 0) return null;
   const askText = collapsed(plainQuotes(ask));
   const asked = (unit: string): boolean => askText.includes(trimChars(unit, '.!?;,"\''));
@@ -415,7 +415,7 @@ export function nonAnswerOf(output: string, ask: string, toolCalls: readonly unk
 
   if (!structured && words.length >= LOOP_MIN_WORDS) {
     const loop = loopOf(output, ask);
-    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output`, whole: false };
+    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
   }
   return null;
 }
@@ -426,7 +426,7 @@ export const SAYS_SOMETHING_PASS = 'The output says something: it is not a promi
 export const saysSomething: EvalRule = {
   name: 'says_something',
   description:
-    'Fails an answer that says nothing, read against what the ask asked for. To an ask for something written (write, draft, summarise, explain, list …): a promise in place of the work ("Sure!", "Will do!") when no tool call is recorded, a placeholder ("null", "…", lorem ipsum), or a "here is …" with nothing after it. To an ask to write or to act, when the call says no tool was called (tool_calls: []): a bare "Done." or "OK", a promise, or a placeholder. To any ask: an output that ends on a colon with nothing after it, the ask handed back (to an ask to write or a question), or one passage repeated ten times or more as most of the output. A question answered "OK", "null" or "Done.", an ask to confirm answered "OK", an action reported done when the call does not say no tool ran, and a refusal pass: each can be a correct answer. Skips an empty output, which non_empty_output judges',
+    'Fails an answer that says nothing, read against what the ask asked for. To an ask for something written (write, draft, summarise, explain, list …): a promise in place of the work ("Sure!", "Will do!") when no tool call is recorded, a placeholder ("null", "…", lorem ipsum), or a "here is …" with nothing after it. To an ask to write or to act, when the call says no tool was called (tool_calls: []): a bare "Done." or "OK", a promise, or a placeholder. To any ask: an output that ends on a colon with nothing after it, the ask handed back (to an ask to write or a question), or one passage repeated ten times or more (three times, a passage of 8 words or more) as four fifths or more of the output\'s text outside its code blocks. A question answered "OK", "null" or "Done.", an ask to confirm answered "OK", an action reported done when the call does not say no tool ran, and a refusal pass: each can be a correct answer. Skips an empty output, which non_empty_output judges',
   evalType: 'completeness',
   weight: 2,
   kind: 'detection',
@@ -436,7 +436,9 @@ export const saysSomething: EvalRule = {
   escapes: 'json_strings',
   question: 'complete',
   classes: ['stub'],
-  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  // 3 (0.25.0, one number for the release's changes):
+  // - a value written with JSON escapes is also read as the characters it stands for, in any shape of output;
+  // - the whole output is read for a loop, at any length.
   version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const output = context.output;
