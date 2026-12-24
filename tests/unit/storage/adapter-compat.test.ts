@@ -11,6 +11,10 @@
  * members did not change and are left out of the object. The check is
  * `npm run typecheck:tests`; the test also runs the code, against the
  * object and against the SQLite store.
+ *
+ * purgeEveryTenant, what --purge calls, was added beside purge(tenantId)
+ * and is optional: an adapter written against 0.24.0 has none, and is
+ * still an IStorageAdapter.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IStorageAdapter, SearchedTrace, TraceQueryOptions, TraceRecord, TraceSearchInfo } from '../../../src/types/query.js';
@@ -77,6 +81,21 @@ afterEach(async () => {
 describe('a storage adapter written against 0.24.0', () => {
   it('is an IStorageAdapter, and code written then reads it as before', async () => {
     expect(await idsAsIn0240(adapter, LOCAL_TENANT)).toEqual([stored.trace_id, stored.trace_id, stored.trace_id]);
+  });
+
+  it('needs no purgeEveryTenant, and the SQLite store has one beside its per-tenant purge', async () => {
+    // Compiles while purgeEveryTenant is optional, and stops compiling once it is not.
+    const without: Omit<IStorageAdapter, 'purgeEveryTenant'> = adapter;
+    const stillAnAdapter: IStorageAdapter = without;
+    expect(stillAnAdapter.purgeEveryTenant).toBeUndefined();
+
+    const storage = new SqliteAdapter(':memory:');
+    await storage.initialize();
+    cleanup.push(() => storage.close());
+    await storage.insertTrace(LOCAL_TENANT, stored);
+    const purge: (tenantId: TenantId) => Promise<{ traces: number; evalResults: number }> = storage.purge.bind(storage);
+    expect(await purge(LOCAL_TENANT)).toEqual({ traces: 1, evalResults: 0 });
+    expect(typeof storage.purgeEveryTenant).toBe('function');
   });
 
   it('code written then reads the SQLite store as before', async () => {

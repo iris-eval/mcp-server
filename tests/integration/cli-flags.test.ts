@@ -5,13 +5,15 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PKG_VERSION } from '../../src/config/defaults.js';
+import { openDriver, type Driver } from '../../src/storage/driver.js';
 import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
-import { LOCAL_TENANT } from '../../src/types/tenant.js';
+import { LOCAL_TENANT, asTenantId } from '../../src/types/tenant.js';
 import { generateEvalId } from '../../src/utils/ids.js';
+import { CELL_DRIVER, driverHasFts5 } from '../unit/storage/fts5-here.js';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -33,7 +35,8 @@ function runCli(args: string[], env: Record<string, string> = {}): Promise<{ cod
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, ['--import', 'tsx', entryPoint, ...args], {
       cwd: repoRoot,
-      env: { ...process.env, IRIS_HOME: home, IRIS_NO_AUTO_LAUNCH: '1', ...env },
+      // IRIS_DB_PATH too: one inherited from the shell would point --purge at that database instead of this home's.
+      env: { ...process.env, IRIS_HOME: home, IRIS_DB_PATH: join(home, 'iris.db'), IRIS_NO_AUTO_LAUNCH: '1', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -98,7 +101,9 @@ describe('--purge', () => {
     expect(code).toBe(0);
     expect(stderr).toContain('purged 1 trace(s) and 1 evaluation(s)');
     expect(stderr).toContain(dbPath);
-    expect(stderr).toContain('Deployed rules, audit log and preferences were kept');
+    // One tenant: the line says every tenant's rows went, and counts no tenants.
+    expect(stderr).toContain("Every tenant's traces, spans and evaluations were deleted. ");
+    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.");
 
     expect(readFileSync(dbPath).includes(SENTINEL)).toBe(false);
     const wal = `${dbPath}-wal`;
@@ -111,6 +116,123 @@ describe('--purge', () => {
       expect((await check.queryEvalResults(LOCAL_TENANT, {})).total).toBe(0);
     } finally {
       await check.close();
+    }
+  }, 60_000);
+
+  /*
+   * A file can hold more than one tenant's rows: an embedder writes them
+   * through the storage adapter. Through 0.24.0 --purge deleted the local
+   * tenant's alone and printed that the data was gone.
+   */
+  it('deletes every tenant’s traces, spans and evaluations, names how many tenants, and keeps the rules, audit log and preferences', async () => {
+    const dbPath = join(home, 'iris.db');
+    const acme = asTenantId('acme');
+    // One word to the search index's tokenizer. The tail is what the files are searched for: FTS5 can store a word as what follows the prefix it shares with the word before it.
+    const MARK = 'zq7xwacmeonly4417';
+    const TAIL = 'acmeonly4417';
+    const now = new Date().toISOString();
+    const seed = new SqliteAdapter(dbPath);
+    await seed.initialize();
+    const rows = [
+      [LOCAL_TENANT, 'a'.repeat(32), 'the local refund was approved'],
+      [acme, 'b'.repeat(32), `acme ticket ${MARK}`],
+    ] as const;
+    for (const [tenant, id, output] of rows) {
+      await seed.insertTrace(tenant, {
+        trace_id: id,
+        agent_name: 'purge-agent',
+        output,
+        timestamp: now,
+        case_key: `case-${tenant}`,
+        spans: [{ span_id: `s-${id}`, trace_id: id, name: 'tool', kind: 'TOOL', status_code: 'OK', start_time: now, attributes: { result: output } }],
+      });
+      await seed.insertEvalResult(tenant, { id: generateEvalId(), trace_id: id, eval_type: 'safety', output_text: output, score: 0, passed: false, rule_results: [] });
+    }
+    const seedDb = (seed as unknown as { db: Driver }).db;
+    const tableExists = (db: Driver, name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+    const rowsIn = (db: Driver, table: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+    // Anti-theater: the second tenant's trace is found by a search (a search indexes what waits before it reads) and has its case and index rows; its text is on disk.
+    expect((await seed.queryTraces(acme, { search: MARK })).total).toBe(1);
+    expect(Number((seedDb.prepare('SELECT COUNT(*) AS n FROM case_runs WHERE tenant_id = ?').get(acme) as { n: number }).n)).toBe(1);
+    const indexed = tableExists(seedDb, 'trace_search_docs');
+    if (indexed) expect(Number((seedDb.prepare('SELECT COUNT(*) AS n FROM trace_search_docs WHERE tenant_id = ?').get(acme) as { n: number }).n)).toBe(1);
+    await seed.close();
+    expect(readFileSync(dbPath).includes(TAIL)).toBe(true);
+    // What --purge keeps are files under the Iris home, not rows in the database.
+    const kept: Record<string, string> = {
+      'custom-rules.json': '{\n  "version": 1,\n  "rules": []\n}',
+      'audit.log': '{"action":"rule.deploy","tenantId":"local"}\n',
+      'preferences.json': '{\n  "momentFilters": {},\n  "dismissedTours": [],\n  "archivedMoments": []\n}',
+    };
+    for (const [name, text] of Object.entries(kept)) writeFileSync(join(home, name), text);
+
+    const { code, stderr } = await runCli(['--purge']);
+    expect(code, stderr).toBe(0);
+    expect(stderr).toContain('purged 2 trace(s) and 2 evaluation(s)');
+    expect(stderr).toContain("Every tenant's traces, spans and evaluations were deleted (2 tenants).");
+    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.");
+
+    for (const file of [dbPath, `${dbPath}-wal`]) expect(existsSync(file) && readFileSync(file).includes(TAIL), file).toBe(false);
+    for (const [name, text] of Object.entries(kept)) expect(readFileSync(join(home, name), 'utf8'), name).toBe(text);
+
+    const check = new SqliteAdapter(dbPath);
+    await check.initialize();
+    try {
+      for (const tenant of [LOCAL_TENANT, acme]) {
+        expect((await check.queryTraces(tenant, {})).total, tenant).toBe(0);
+        expect((await check.queryEvalResults(tenant, {})).total, tenant).toBe(0);
+      }
+      const db = (check as unknown as { db: Driver }).db;
+      for (const table of ['spans', 'case_runs', ...(indexed ? ['trace_search_docs'] : [])]) expect(rowsIn(db, table), table).toBe(0);
+    } finally {
+      await check.close();
+    }
+  }, 60_000);
+
+  /*
+   * A file that kept a search index, purged with the index turned off: the
+   * start retires the index for an erase in steps after it, and --purge
+   * exits before that is done. The purge drops it in its own transaction.
+   * Where the CLI's SQLite has no FTS5 (Node's built-in before 22.16), it
+   * can neither drop nor empty the index, and refuses.
+   */
+  it('leaves no word of a deleted trace in a search index the file kept before the index was turned off, or refuses where it cannot erase it', async () => {
+    const dbPath = join(home, 'iris.db');
+    const MARK = 'zq7xwacmeonly4417';
+    const TAIL = 'acmeonly4417';
+    const now = new Date().toISOString();
+    // Written with the index on, by better-sqlite3, whose SQLite has FTS5.
+    const seed = new SqliteAdapter(dbPath, { driver: 'native' });
+    await seed.initialize();
+    for (const [tenant, id, output] of [[LOCAL_TENANT, 'a'.repeat(32), 'the local refund was approved'], [asTenantId('acme'), 'b'.repeat(32), `acme ticket ${MARK}`]] as const) {
+      await seed.insertTrace(tenant, { trace_id: id, agent_name: 'purge-agent', output, timestamp: now });
+    }
+    // Anti-theater: both traces are in the index (a search indexes what waits before it reads).
+    expect((await seed.queryTraces(asTenantId('acme'), { search: MARK })).total).toBe(1);
+    expect(Number(((seed as unknown as { db: Driver }).db.prepare('SELECT COUNT(*) AS n FROM trace_search_docs').get() as { n: number }).n)).toBe(2);
+    await seed.close();
+    const retired = () => {
+      const db = openDriver(dbPath, { driver: 'native' });
+      try {
+        return (db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'trace_search%retired%'").all() as Array<{ name: string }>).length;
+      } finally {
+        db.close();
+      }
+    };
+    const onDisk = () => [dbPath, `${dbPath}-wal`, `${dbPath}-shm`].some((file) => existsSync(file) && readFileSync(file).includes(TAIL));
+    expect(onDisk()).toBe(true);
+
+    const { code, stderr } = await runCli(['--purge'], { IRIS_SEARCH_INDEX: 'off' });
+
+    if (driverHasFts5(CELL_DRIVER)) {
+      expect(code, stderr).toBe(0);
+      expect(stderr).toContain('purged 2 trace(s) and 0 evaluation(s)');
+      expect(retired()).toBe(0);
+      expect(onDisk()).toBe(false);
+    } else {
+      expect(code, stderr).toBe(1);
+      expect(stderr).toContain('purge failed: this database holds a full-text search index, and this SQLite has no FTS5 to erase it with, so nothing was deleted');
+      expect(onDisk()).toBe(true);
     }
   }, 60_000);
 

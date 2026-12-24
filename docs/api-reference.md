@@ -822,7 +822,7 @@ The default target run is named for the ruleset, so a repeat lands in the same r
 - Whatever counts verdicts, such as a pass rate, a trend or a rule's failures, counts one that was finished in several calls once: as it stands after the last, at the date of the first. The list of evaluations, a trace's own history and the exports hold every step.
 - Each new verdict is written into the run the unfinished one is in, beside it: the re-scored run, or the trace's own run when it was scored as it arrived (`log_trace` or `POST /api/v1/traces` with `evaluate: true`, an OpenTelemetry batch, `evaluate_output` with its `trace_id`). `run` in the answer is the run that got them. Each stands in the place of the one it finished, so comparing that run again reads the finished ones, for the same traces as before.
 - A trace whose own matches use up what a call waits for a busy host, as those of one whose tools' schemas hold many patterns can, is marked so (`"heldUp": true` in its rows' `unfinished`), and the next call tries it after the others, from whichever process it comes. Several such traces take the first place among themselves by chance.
-- A pattern stopped at the 100 ms one match may take is run once more: most often it backtracks, and on a busy host an honest one can be stopped too.
+- A pattern stopped at the 100 ms one match may take is run once more: most often it backtracks, and on a busy host an honest one can be stopped too. One the host held up, which ran less than half of that time on the CPU, says the host was too busy, and the call's later patterns are not run: like the checks above, it is judged by a later call.
 - A verdict whose left checks had the whole 2 s to themselves and still ran out of it, or whose pattern was stopped both times, is not finishable. It stands, its rows say `"final": true`, `summary` counts it apart from those left, and no later call spends time on it. One that a busy host held up is never final, and one whose time went on rules that answered, or on compiling its tools' schemas for the first time, is given another call: those rules are not run again, and what was compiled is kept.
 
 ```text
@@ -2333,6 +2333,8 @@ Iris uses a pluggable storage backend. The default (and currently only) implemen
 
 **Every method takes a `tenantId: TenantId` as its first parameter** — reads and writes alike. This is not optional and is enforced at four layers (branded type, runtime guard, SQL scope, composite index); see [architecture.md](./architecture.md) §8. OSS deployments always resolve to a single local tenant.
 
+The one exception is `purgeEveryTenant()`, which `--purge` runs: it deletes the rows of every tenant in the file, since a file an embedder writes through this interface can hold more than one tenant's.
+
 | Method | Description |
 |--------|-------------|
 | `insertTrace(tenantId, trace)` | Store a new trace |
@@ -2345,6 +2347,8 @@ Iris uses a pluggable storage backend. The default (and currently only) implemen
 | `queryEvalResults(tenantId, options)` | Query eval results with filters |
 | `getDashboardSummary(tenantId, sinceHours?)` | Aggregate metrics for the dashboard (default: 24h) |
 | `deleteTracesOlderThan(tenantId, days)` | Purge old traces. Returns count of deleted rows |
+| `purge(tenantId)` | Delete one tenant's traces, spans and evaluations, then compact the file and truncate the write-ahead log. Other tenants' rows stay, and so do labels, datasets, runs and the pinned baseline. A search index retired when `storage.searchIndex` was turned off is dropped whole in the same transaction: it is out of use, and holds every tenant's words. On a SQLite without FTS5, a file that holds a search index is refused, and nothing is deleted. Returns `{ traces, evalResults }` |
+| `purgeEveryTenant()` | The same for every tenant in the file, in one transaction with the retired index, with one compaction after it: what `--purge` runs. Returns `{ traces, evalResults, tenants }`, `tenants` being how many held a trace, span or evaluation. Optional on the interface, so an adapter written before it existed still implements it |
 | `getDistinctValues(tenantId, column)` | Get distinct values for a column (used by filter dropdowns) |
 | `getEvalStats(tenantId, period)` | Aggregate eval stats (pass rate, cost, safety violations) |
 

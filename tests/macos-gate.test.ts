@@ -19,6 +19,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MACOS } from '../scripts/ci/change-gate.mjs';
 import { decide, FILE_LIST_CAP, installTimeFiles, LISTED, listedAs, PLATFORM_CODE } from '../scripts/ci/macos-gate.mjs';
 import { judge, PULL_REQUEST_ONLY } from '../scripts/ci/require-checks-passed.mjs';
 
@@ -279,6 +280,8 @@ describe('ci.yml: the two macOS checks fail closed', () => {
   };
   const FAIL_CLOSED = "${{ !cancelled() && needs.changes.outputs.macos != 'false' }}";
 
+  const RUNNER = `\${{ needs.changes.outputs.macos-label == '${MACOS.intel}' && '${MACOS.intel}' || '${MACOS.appleSilicon}' }}`;
+
   it('a pull request runs every job of the workflow: no paths filter, which would leave a required check pending', () => {
     const on = ci.slice(ci.indexOf('\non:'), ci.indexOf('\npermissions:'));
     expect(on).toMatch(/\n {2}pull_request:/);
@@ -302,7 +305,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
   it('test (22, macOS) is a job of its own: literal name, macOS runner, run unless the gate answered false, and when it failed', () => {
     const mac = job('test-macos');
     expect(key(mac, 'name')).toBe('test (22, macOS)');
-    expect(key(mac, 'runs-on')).toBe('macos-latest');
+    expect(key(mac, 'runs-on')).toBe(MACOS.appleSilicon);
     expect(key(mac, 'needs')).toBe('[changes]');
     expect(key(mac, 'if')).toBe(FAIL_CLOSED);
     expect(key(mac, 'strategy')).toBeNull();
@@ -311,7 +314,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
   it('Real clients (macos-latest) is a job of its own, run as test (22, macOS) is, and it fails, not skips, when the pack did not succeed', () => {
     const mac = job('real-clients-macos');
     expect(key(mac, 'name')).toBe('Real clients (macos-latest)');
-    expect(key(mac, 'runs-on')).toBe('macos-latest');
+    expect(key(mac, 'runs-on')).toBe(RUNNER);
     expect(key(mac, 'needs')).toBe('[changes, real-clients-pack]');
     expect(key(mac, 'if')).toBe(FAIL_CLOSED);
     expect(key(mac, 'strategy')).toBeNull();
@@ -324,7 +327,7 @@ describe('ci.yml: the two macOS checks fail closed', () => {
 
   it('every ci.yml job on a macOS runner that reports a required check carries the fail-closed condition', () => {
     const required = new Set((JSON.parse(read('.github/required-checks.json')) as { contexts: string[] }).contexts);
-    const gated = [...jobs].filter(([, body]) => key(body, 'runs-on') === 'macos-latest' && required.has(key(body, 'name') ?? ''));
+    const gated = [...jobs].filter(([, body]) => /macos/.test(key(body, 'runs-on') ?? '') && required.has(key(body, 'name') ?? ''));
     expect(gated.map(([id]) => id).sort()).toEqual(['real-clients-macos', 'test-macos']);
     for (const [id, body] of gated) expect(key(body, 'if'), id).toBe(FAIL_CLOSED);
   });

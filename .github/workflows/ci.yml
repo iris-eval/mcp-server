@@ -187,6 +187,7 @@ jobs:
       pull-requests: read   # the pull request's file list
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
+      macos-label: ${{ steps.decide.outputs.macos-label }}
       windows: ${{ steps.decide.outputs.windows }}
       zizmor: ${{ steps.decide.outputs.zizmor }}
       test-node: ${{ steps.decide.outputs.test-node }}
@@ -291,6 +292,12 @@ jobs:
   # env sets what that job's Node 22 cell sets, except that it runs
   # tests/integration: the integration job runs on ubuntu only
   # (tests/macos-gate.test.ts holds them equal).
+  #
+  # It runs on Apple Silicon (macos-latest) on every run, a pull request's
+  # included. On Intel (macos-26-intel) the suite took about 1.8 times as
+  # long and did not finish within timeout-minutes (2026-12-23). Real
+  # clients (macos-latest), below, is the macOS check a pull request runs on
+  # Intel.
   test-macos:
     name: test (22, macOS)
     needs: [changes]
@@ -434,7 +441,8 @@ jobs:
   # and at the oldest Node the package accepts, 22.13.0, whose SQLite has no
   # FTS5 (the built-in gains it at 22.16.0). Each cell asserts that promise
   # for its own driver and Node, and the 22.13.0 cells run the scan fallback
-  # end to end on a real SQLite without FTS5.
+  # end to end on a real SQLite without FTS5, and a purge of a file that holds
+  # an index that SQLite cannot erase, which refuses.
   #
   # On a pull request whose server code reaches neither Windows nor macOS in
   # its own way, the changes job narrows `os` to ubuntu (an empty answer is
@@ -483,7 +491,7 @@ jobs:
       # the 5 s a test is given in CI: erasure.test.ts's Latin and CJK cases at 5,256 and 5,922 ms (run 44384505820),
       # driver.test.ts's matrix-cell case at 16,401 ms (run 44344507195), each passing on the Linux runners of the
       # same commit. On Windows the limit is 30 s, the one a test is given on a busy machine (vitest.config.ts).
-      - run: npx vitest run tests/unit/storage/migration-015.test.ts tests/unit/storage/trace-search.test.ts tests/unit/storage/search-query.test.ts tests/unit/tools/get-traces-search.test.ts tests/unit/storage/stepped-maintenance.test.ts tests/unit/storage/checkpointer.test.ts tests/unit/storage/driver.test.ts tests/unit/storage/erasure.test.ts ${TEST_TIMEOUT:+"$TEST_TIMEOUT"}
+      - run: npx vitest run tests/unit/storage/migration-015.test.ts tests/unit/storage/trace-search.test.ts tests/unit/storage/search-query.test.ts tests/unit/tools/get-traces-search.test.ts tests/unit/storage/stepped-maintenance.test.ts tests/unit/storage/checkpointer.test.ts tests/unit/storage/driver.test.ts tests/unit/storage/erasure.test.ts tests/unit/storage/retention-and-purge.test.ts ${TEST_TIMEOUT:+"$TEST_TIMEOUT"}
         env:
           TEST_TIMEOUT: ${{ runner.os == 'Windows' && '--testTimeout=30000' || '' }}
 
@@ -891,9 +899,27 @@ jobs:
   # then fails it: skipped, it would read as passed with nothing tested. The
   # steps after that one are the real-clients job's, line for line
   # (tests/macos-gate.test.ts holds them equal).
+  #
+  # Which Mac: Apple Silicon (macos-latest) on each push to main, the daily
+  # run and a run by hand, and on a pull request that changes what npm builds
+  # for each architecture (the root manifest and lockfile, .npmrc, .nvmrc, a
+  # file npm runs at install time, the real clients' manifest and lockfile);
+  # Intel (macos-26-intel, the same macOS 26) on every other pull request.
+  # The changes job names the runner (macosRunner() in
+  # scripts/ci/change-gate.mjs), and any answer but Intel, none included, runs
+  # Apple Silicon. GitHub's Apple Silicon runners have been short: on
+  # 2026-12-23, from 13:55 to 17:45 UTC, Intel runners took 25 of 26 jobs, a
+  # median of 4.9 minutes after each was queued, while Apple Silicon runners
+  # took 11 of this repository's 54 and GitHub cancelled 11 others as "not
+  # acquired by Runner of type hosted". From 2026-12-16 to 12-23 it cancelled
+  # at least 368 macos-latest jobs here that way, 15 to 372 minutes after
+  # each was queued. timeout-minutes does not count that wait: it counts from
+  # when a runner takes the job.
+  # Its name, which the required check matches, keeps the runner it was
+  # first given, on either Mac.
   real-clients-macos:
     name: Real clients (macos-latest)
-    runs-on: macos-latest
+    runs-on: ${{ needs.changes.outputs.macos-label == 'macos-26-intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 20
     needs: [changes, real-clients-pack]
     if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}

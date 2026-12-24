@@ -58,7 +58,7 @@ describe('a host with time to spare', () => {
       REGEX_MATCH_BUDGET_MS: 100,
       sandboxedRegexTest: (_pattern: string, _flags: string, _input: string, budgetMs?: number) => {
         budgets.push(budgetMs);
-        return { kind: 'match', matched: true, durationMs: 1, ranMs: 1 };
+        return { kind: 'match', matched: true, ranMs: 1, cpuMs: 1 };
       },
     } as unknown as RegexSandbox);
     await onBusyHost({}, async () => matcher.sandboxedRegexTest('a', '', 'a', 40));

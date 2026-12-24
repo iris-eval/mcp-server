@@ -1,9 +1,12 @@
 /*
  * A busy host can take the sandbox's worker off its core for the whole 100 ms
  * a match may take, and an honest pattern is then stopped as one that
- * backtracks is: the clock cannot tell the two. Running it again does
- * (eval/unfinished.ts), so evaluate_runs scores the trace once more, after
- * the traces that were left for want of the time the request shares.
+ * backtracks is. Where the process ran next to nothing across the stop, the
+ * rule says the host held it up (pattern-held-at-evaluation.test.ts); where
+ * it ran the whole 100 ms, as its other threads can, the clock cannot tell
+ * the two. Running it again does (eval/unfinished.ts), so evaluate_runs
+ * scores the trace once more, after the traces that were left for want of
+ * the time the request shares.
  *
  * And a host that starts a match too late can empty the time a trace has for
  * its checks, or what its other matches left of it. That is not the trace's
@@ -31,13 +34,13 @@ vi.mock('../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
     sandboxedRegexTest: (pattern: string, flags: string, text: string, ms?: number, waits?: StartWaits) => {
       if (text.includes('launch')) host.asked.push(text);
       const does = host.answers.get(text)?.shift();
-      if (does === 'stops it') return { kind: 'timeout' as const };
+      if (does === 'stops it') return { kind: 'timeout' as const, cpuMs: ms ?? actual.REGEX_MATCH_BUDGET_MS };
       if (does !== undefined && 'waited' in does) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, does.waited);
         waits?.gaveUp();
         return { kind: 'not_started' as const };
       }
-      if (does !== undefined) return { kind: 'match' as const, matched: true, durationMs: does.ran, ranMs: does.ran };
+      if (does !== undefined) return { kind: 'match' as const, matched: true, ranMs: does.ran, cpuMs: does.ran };
       return actual.sandboxedRegexTest(pattern, flags, text, ms, waits);
     },
   };

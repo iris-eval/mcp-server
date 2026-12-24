@@ -697,7 +697,7 @@ const SHADOWS = [
 function retireIndex(db: Driver): void {
   for (const t of ALL_TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${t}`);
   // One retired index at a time: a second retirement before the first was erased drops what is left of that one now.
-  for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+  dropRetiredIndex(db);
   db.exec(`ALTER TABLE ${SEARCH_TABLE} RENAME TO ${RETIRED_TABLE}`);
   if (objectExists(db, 'table', CJK_TABLE)) db.exec(`ALTER TABLE ${CJK_TABLE} RENAME TO ${RETIRED_CJK_TABLE}`);
   if (objectExists(db, 'table', CJK_DOCS_TABLE)) db.exec(`ALTER TABLE ${CJK_DOCS_TABLE} RENAME TO ${RETIRED_CJK_DOCS_TABLE}`);
@@ -713,6 +713,22 @@ function retireIndex(db: Driver): void {
 /** Whether anything of a retired index is left to erase. */
 export function retiredRemain(db: Driver): boolean {
   return [...RETIRED_FTS, ...RETIRED_PLAIN].some((t) => objectExists(db, 'table', t));
+}
+
+/**
+ * Drop what is left of a retired index, all of it, in the caller's
+ * transaction. A retired index is out of use (a search reads the traces,
+ * and a start that turns the index on builds a new one), so nothing is
+ * lost; a purge drops it so its commit leaves no word of a deleted trace in
+ * it. Its FTS5 tables need FTS5 to drop.
+ */
+export function dropRetiredIndex(db: Driver): void {
+  for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+}
+
+/** Whether the file holds an FTS5 index, kept or retired: what a connection without FTS5 can neither empty nor drop. */
+export function fts5IndexPresent(db: Driver): boolean {
+  return [SEARCH_TABLE, CJK_TABLE, ...RETIRED_FTS].some((t) => objectExists(db, 'table', t));
 }
 
 /** Delete up to `rows` rows of `table`, chosen by `key`; how many went. */
@@ -740,7 +756,7 @@ export function eraseRetiredStep(db: Driver, rows: number, oneStatement = false)
         }
         for (const table of RETIRED_PLAIN) if (objectExists(db, 'table', table) && deleteSome(db, table, 'rowid', rows) > 0) return true;
       }
-      for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+      dropRetiredIndex(db);
       return false;
     })
     .immediate();
