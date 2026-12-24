@@ -101,6 +101,7 @@ const SEARCH_TESTS = [
   'tests/unit/storage/checkpointer.test.ts',
   'tests/unit/storage/driver.test.ts',
   'tests/unit/storage/erasure.test.ts',
+  'tests/unit/storage/retention-and-purge.test.ts',
 ];
 
 /**
