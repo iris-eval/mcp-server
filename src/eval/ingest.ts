@@ -26,6 +26,7 @@ import { recordOfTrace } from './evidence.js';
 import type { JudgeRequest } from './llm-judge/budget.js';
 import type { TimeAllowance } from './deadline.js';
 import { CASE_HISTORY_WINDOW } from './case-history.js';
+import { hasBusyCode } from '../storage/driver.js';
 
 export type IngestEvalType = EvalType | 'all';
 
@@ -82,6 +83,38 @@ export async function costHistoryFor(storage: IStorageAdapter, tenantId: TenantI
 export async function caseHistoryFor(storage: IStorageAdapter, tenantId: TenantId, trace: Pick<Trace, 'trace_id'>): Promise<readonly CaseRun[] | undefined> {
   const rows = await storage.getCaseHistory(tenantId, trace.trace_id, CASE_HISTORY_WINDOW);
   return rows === null ? undefined : rows.map((row) => ({ tools: row.tools }));
+}
+
+/**
+ * What a door answers, as `evaluation_error` beside `evaluation: null`, for
+ * a trace it stored and could not score because the database stayed busy
+ * with another writer: the trace is kept and the answer says so. It is not
+ * an answer to send again. Each door mints its own trace id, so a trace sent
+ * again is stored a second time, and an OTLP exporter sends again by itself
+ * a batch answered 503.
+ */
+export const EVALUATION_HELD =
+  'The trace was stored and not scored: the database was busy with another writer for longer than a write waits, so no evaluation of it was stored. Score it later with evaluate_output and this trace_id; sending the trace again would store a second copy.';
+
+/**
+ * evaluateStoredTrace, or undefined where the database was busy with
+ * another writer past the wait (an error carrying SQLITE_BUSY,
+ * storage/driver.ts hasBusyCode): the trace stays stored either way, and
+ * the caller answers it with EVALUATION_HELD. Any other failure is thrown.
+ */
+export async function evaluateStoredTraceUnlessHeld(
+  engine: EvalEngine,
+  storage: IStorageAdapter,
+  tenantId: TenantId,
+  trace: Trace & { output: string },
+  options: EvaluateStoredTraceOptions = {},
+): Promise<StoredTraceEvaluation | undefined> {
+  try {
+    return await evaluateStoredTrace(engine, storage, tenantId, trace, options);
+  } catch (err) {
+    if (hasBusyCode(err)) return undefined;
+    throw err;
+  }
 }
 
 /**

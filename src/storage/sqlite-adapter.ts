@@ -325,6 +325,30 @@ const EVAL_SWEEP_BATCH_RANGE = [64, 16_384] as const;
 
 /** Give the event loop a turn: requests that arrived during a step are answered before the next. */
 const yieldToRequests = () => new Promise<void>((resolve) => setImmediate(resolve));
+/**
+ * How the background write steps share the write lock with another
+ * process. Each step holds it for about STEP_TARGET_MS (search-index.ts)
+ * and the next one starts a turn of the event loop later, so between steps
+ * the lock is often free for well under a millisecond. Another process's
+ * write waits for it in SQLite's busy handler, which sleeps between tries
+ * (1, 2, 5, 10, 15, 20, 25, 25, 25, 50 and 50 ms, then 100 ms each, until
+ * the sleeps it asked for add up to BUSY_TIMEOUT_MS) and so rarely tries
+ * inside one of those gaps: during a 17 s rebuild of 100,000 traces,
+ * another process's insert failed "database is locked" after its wait.
+ *
+ * So once the steps have held the lock for LOCK_SHARE_MS they rest for
+ * LOCK_REST_MS, and a process waiting for the lock tries at least once in
+ * each rest that is longer than one of its sleeps. The rest is chosen from
+ * how long a 100 ms sleep really takes, which is longer where a host's
+ * sleeps run long: 92 to 129 ms measured on Windows, and about twice the
+ * asked-for time on a macOS CI runner, where one 5 s wait took about 10 s.
+ * 300 ms is 1.5 times that 200 ms. The share is chosen so the rests stay
+ * about an eighth of a long build (300 of 2,300 ms), and a waiter meets a
+ * rest within about 2.3 s of steps, inside the wait it gets: 5 s by
+ * SQLite's count of its sleeps, longer in real time where they run long.
+ */
+export const LOCK_SHARE_MS = 2_000;
+export const LOCK_REST_MS = 300;
 /** What every text field of an erased evaluation reads afterwards. */
 export const ERASED_MESSAGE = 'erased with the trace';
 
@@ -1387,6 +1411,13 @@ export class SqliteAdapter implements IStorageAdapter {
    * TRUNCATE between the two.
    */
   private async beforeWriteStep(): Promise<void> {
+    // The lock shared with another process (LOCK_SHARE_MS): a gap since the last step as long as a rest counts as one.
+    const now = performance.now();
+    if (now - this.lastStepEnded >= LOCK_REST_MS) this.sharedSince = now;
+    else if (now - this.sharedSince >= LOCK_SHARE_MS && !this.closing) {
+      await new Promise((resolve) => setTimeout(resolve, LOCK_REST_MS));
+      this.sharedSince = performance.now();
+    }
     const worker = this.checkpointer;
     if (worker?.active && !worker.truncateInProgress && worker.logBytes() >= this.stepTruncatePages * this.pageBytes()) void worker.truncate().catch(() => undefined);
     // Checked again after each yield: the erasure's retry can start a TRUNCATE while this waits, and the step must start in the turn that saw none.
@@ -1395,7 +1426,13 @@ export class SqliteAdapter implements IStorageAdapter {
       // The worker's answer arrives as an I/O event: a step run from it would run in the same turn of the event loop as the next one, back to back.
       await yieldToRequests();
     }
+    // The step runs in this turn, once this returns, and lets go of the lock with it: the turn's end is the step's.
+    setImmediate(() => (this.lastStepEnded = performance.now()));
   }
+
+  /** When the background steps began holding the write lock without a rest, and when the last one ended (beforeWriteStep). */
+  private sharedSince = 0;
+  private lastStepEnded = Number.NEGATIVE_INFINITY;
 
   private pageSize: number | undefined;
   /** The file's page size, read once. */

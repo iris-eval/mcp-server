@@ -87,7 +87,7 @@ Log an agent execution trace with spans, tool calls, and metrics.
 | `session_id` | `string` | No | the SEP-414 baggage `session_id`, when sent | The conversation this turn belongs to; the trace drawer shows the other turns, `get_traces` and `GET /api/v1/traces` filter by it, `compare_traces` can group by it |
 | `spans` | `Span[]` | No | -- | Detailed execution spans |
 | `timestamp` | `string` | No | Current time | Trace timestamp (ISO 8601) |
-| `evaluate` | `boolean` | No | `false` | Score the stored trace in the same call, under exactly the rules `evaluate_output` runs; requires `output`. The response gains an `evaluation` — the same object `evaluate_output` returns — and links it |
+| `evaluate` | `boolean` | No | `false` | Score the stored trace in the same call, under exactly the rules `evaluate_output` runs; requires `output`. The response gains an `evaluation` — the same object `evaluate_output` returns — and links it. When the trace was stored and the database then stayed busy with another writer past the wait of its evaluation's write, `evaluation` is `null` and `evaluation_error` says so: score it with `evaluate_output` and the `trace_id`, as calling `log_trace` again would store a second copy |
 | `eval_type` | `string` | No | `"all"` | With `evaluate: true`, the bundle to run (`completeness` \| `relevance` \| `safety` \| `cost` \| `custom` \| `all`) |
 
 #### Nested Types
@@ -1201,6 +1201,8 @@ plus one field only this route and `iris-eval ingest` take, because software sen
 
 `tool_calls` on the body are forwarded into the evaluation, so the trajectory rules judge the same trajectory the request just stored.
 
+With `evaluate: true`, a trace that was stored, and whose evaluation then found the database busy with another writer for longer than a write waits, is answered `201` with `"evaluation": null` and an `evaluation_error` that says to score it with `evaluate_output` and its `trace_id`. Sending it again would store a second copy.
+
 `evaluation` is present only when `evaluate: true`. It carries the same fields the `evaluate_output` tool returns: `score`, `passed`, `rule_results` (each with `category` when `eval_type` is `all`), `verdict`, `interpretations`, `rules_evaluated`, `rules_skipped`, `insufficient_data`, plus `critical_failures` / `critical_skipped` when a critical rule failed or skipped, `categories` when `eval_type` is `all` (a bundle nothing judged is `passed: null` / `score: null` there), and `note` when `eval_type` was omitted, and `rules_changed` when a deployed rule changed since the server started.
 
 #### Error Responses
@@ -1212,6 +1214,7 @@ plus one field only this route and `iris-eval ingest` take, because software sen
 | `413` | Body over the request size limit (`security.requestSizeLimit`, default `1mb`). The MCP stdio transport enforces the same limit: an oversized request is answered with JSON-RPC error `-32600` naming its size, and the session stays open |
 | `429` | Shared API rate limit exceeded — back off and retry |
 | `501` | `evaluate: true` on a server with no eval engine wired. The trace is **not** stored — retry without `evaluate` |
+| `503` | The database stayed busy with another writer (another Iris process on the same file, say) for longer than a write waits, and nothing was stored: `{ "error": "The database was busy with another writer for longer than a request waits, so nothing was changed. Send it again in a few seconds.", "code": "IRIS_STORAGE_ERROR", "retryable": true }`, with `Retry-After: 5`. Send it again |
 
 ---
 
