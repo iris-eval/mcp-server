@@ -42,7 +42,7 @@ describe('regex sandbox on a busy host', () => {
     const started = performance.now();
     const outcome = sandboxedRegexTest(HOSTILE_PATTERN, '', HOSTILE_INPUT);
     const elapsed = performance.now() - started;
-    expect(outcome).toEqual({ kind: 'timeout' });
+    expect(outcome).toEqual({ kind: 'timeout', cpuMs: expect.any(Number) });
     // The wait before the match plus the budget: it ran its full budget and
     // no more (2^40 steps would take hours).
     expect(elapsed).toBeGreaterThanOrEqual(BUSY_MS + REGEX_MATCH_BUDGET_MS - 5);
@@ -50,7 +50,7 @@ describe('regex sandbox on a busy host', () => {
 
   it('with no wait, a catastrophic pattern is killed at the budget as before', () => {
     const started = performance.now();
-    expect(sandboxedRegexTest(HOSTILE_PATTERN, '', HOSTILE_INPUT)).toEqual({ kind: 'timeout' });
+    expect(sandboxedRegexTest(HOSTILE_PATTERN, '', HOSTILE_INPUT)).toEqual({ kind: 'timeout', cpuMs: expect.any(Number) });
     expect(performance.now() - started).toBeGreaterThanOrEqual(REGEX_MATCH_BUDGET_MS - 5);
   });
 

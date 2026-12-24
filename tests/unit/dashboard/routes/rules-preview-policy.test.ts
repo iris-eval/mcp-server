@@ -11,6 +11,7 @@
  * Through the real route and a real store, so the path from a stored
  * trace's calls to the rule is the one a dashboard takes.
  */
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,10 +69,11 @@ async function preview(store: SqliteAdapter, definition: Record<string, unknown>
   const router = express.Router();
   registerRuleRoutes(router, store, { customRuleStore: {} as unknown as CustomRuleStore, evalEngine: {} as unknown as EvalEngine });
   app.use('/api/v1', router);
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${port}/api/v1/rules/custom/preview`, {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/rules/custom/preview`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ definition }),
@@ -160,10 +162,13 @@ describe('POST /rules/custom/preview — an action_policy', () => {
      * measure the engine takes before its first rule has to be taken here.
      * A trace as an earlier version would have stored it: the denied call,
      * its input nested one level deeper than an evaluation reads. The trace,
-     * its list of calls and the call are three levels around the input.
+     * its list of calls and the call are three levels around the input. The
+     * one far past it is a thousand levels deep, which the store can write out
+     * on each of CI's runners (on Windows, Node 22 threw at 3,000: run
+     * 51358062992).
      */
     const deletes = (id: string, agoMs: number, levels: number): Trace => trace(id, agoMs, { tool_calls: [{ tool_name: 'mcp__files__delete_file', input: nested(levels), output: 'ok' }] });
-    const store = await storeWith([READS, deletes('at-the-limit', 3_000, MAX_EVALUATED_DEPTH - 3), deletes('past-the-limit', 2_000, MAX_EVALUATED_DEPTH - 2), deletes('far-past', 1_000, 3_000)]);
+    const store = await storeWith([READS, deletes('at-the-limit', 3_000, MAX_EVALUATED_DEPTH - 3), deletes('past-the-limit', 2_000, MAX_EVALUATED_DEPTH - 2), deletes('far-past', 1_000, 1_000)]);
     handed.length = 0;
     const { status, body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
     expect(status).toBe(200);

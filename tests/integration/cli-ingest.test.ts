@@ -152,8 +152,9 @@ describe('iris-eval ingest', () => {
 
   it('rejects a line nested deeper than the limit by name, stores nothing for it, and goes on to the next (#1040)', async () => {
     // A file is a door too: the same limit as a tool call's arguments and a request body (security.maxInputDepth).
-    const deep = { ...CLEAN, tool_calls: [{ tool_name: 'apply_patch', input: JSON.parse(`${'{"a":'.repeat(3_000)}1${'}'.repeat(3_000)}`) as unknown }] };
-    const { code, stdout, stderr } = await run(['ingest', '--evaluate'], `${JSON.stringify(deep)}\n${JSON.stringify(CLEAN)}\n`);
+    // The line is written as text, as a file holds it: on CI's Windows runner, Node 22 could not write out a value 3,000 levels deep (JSON.stringify, run 51358062992).
+    const deep = JSON.stringify({ ...CLEAN, tool_calls: [{ tool_name: 'apply_patch', input: 0 }] }).replace('"input":0', `"input":${'{"a":'.repeat(3_000)}1${'}'.repeat(3_000)}`);
+    const { code, stdout, stderr } = await run(['ingest', '--evaluate'], `${deep}\n${JSON.stringify(CLEAN)}\n`);
     expect(code, stderr).toBe(0);
     expect(stderr).toContain('rejected a trace — it nests more than 256 levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it');
     expect(stderr).toContain('1 stored, 1 rejected');

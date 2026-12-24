@@ -3,29 +3,50 @@
  * workflow wiring that makes a skip safe.
  *
  * A pull request skips a job only when the job is not a required check and
- * no changed file is one the job reads. This file holds three things:
+ * no changed file is one the job reads. It runs the release rehearsal
+ * (.github/workflows/release-rehearsal.yml) only when it changes a file the
+ * release reads. This file holds three things:
  *   - the decision, on the kinds of change a pull request makes, on every
  *     event, and when the gate cannot read what changed (it runs everything);
  *   - ci.yml: every gated job waits for the gate and runs unless the answer is
  *     `false`, every narrowed matrix falls back to its full list, and no job
  *     that reports a required check (but the two macOS ones) waits for it;
+ *     release-rehearsal.yml: every job waits for its own gate's answer;
  *   - the drift guard: each gated job's import closure, computed from its
  *     entry files, must lie inside the paths that run it, and each path its
- *     code reads by string must too, or be listed below with the reason. A
+ *     code reads by string must too, or be listed below with the reason; and
+ *     each path release.yml names, and each file the scripts it runs import or
+ *     name, runs the release rehearsal or is listed with the reason. A
  *     hand-kept path table goes stale; this is what notices.
  *
  * Shape (line-based, no YAML parser in the tree): jobs are the blocks under
  * `jobs:` at two-space indent, as tests/macos-gate.test.ts reads them.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { describe as describePlan, GATED, known, named, OUTPUTS, outputLines, plan, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
+import { BUILT_PER_ARCHITECTURE, describe as describePlan, GATED, known, MACOS, macosRunner, named, OUTPUTS, outputLines, plan, RELEASE, SERVER, WINDOWS_CODE } from '../scripts/ci/change-gate.mjs';
 import { decide, FILE_LIST_CAP } from '../scripts/ci/macos-gate.mjs';
 
 const root = resolve(__dirname, '..');
-const read = (rel: string): string => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+/*
+ * The checkout's files, each asked once for this file's run: nothing here
+ * writes the tree. The drift guard walks each gated job's import closure and
+ * asks the gate about every file in it; asked afresh each time, that was
+ * about 40,000 existence checks, stats and reads, 3.7 to 4.6 s on a Windows
+ * desktop against 0.65 s on CI's Linux, and past vitest's 5 s on a cold one.
+ */
+const once = <T>(get: (rel: string) => T): ((rel: string) => T) => {
+  const answers = new Map<string, T>();
+  return (rel) => {
+    if (!answers.has(rel)) answers.set(rel, get(rel));
+    return answers.get(rel) as T;
+  };
+};
+const read = once((rel: string): string => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n'));
+const exists = once((rel: string): boolean => existsSync(join(root, rel)));
+const isFile = once((rel: string): boolean => exists(rel) && statSync(join(root, rel)).isFile());
 const tracked: string[] = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
 
 interface ChangedFile {
@@ -42,7 +63,7 @@ const pr = (files: (string | ChangedFile)[], text: Record<string, string> = {}, 
   plan({
     event: 'pull_request',
     files: files.map((f) => (typeof f === 'string' ? changed(f) : f)),
-    textAt: (p: string) => text[p] ?? (existsSync(join(root, p)) ? read(p) : null),
+    textAt: (p: string) => text[p] ?? (exists(p) ? read(p) : null),
     installFiles,
   });
 const running = (p: Plan) => Object.keys(p.jobs).filter((id) => p.jobs[id].runs);
@@ -54,6 +75,7 @@ describe('the gate: which jobs a pull request runs', () => {
       const p = pr(files);
       expect(running(p), files.join(' ')).toEqual([]);
       expect(p.macos, files.join(' ')).toBe(false);
+      expect(p.windows, files.join(' ')).toBe(false);
       expect(p.everything).toBeNull();
     }
   });
@@ -110,6 +132,50 @@ describe('the gate: which jobs a pull request runs', () => {
     }
   });
 
+  it('the root suite runs on Windows wherever macOS runs, and where a changed source file reaches Windows in its own way; nowhere else', () => {
+    for (const f of ['src/storage/driver.ts', 'src/cli/install/clients.ts', 'src/index.ts', 'tests/setup/iris-home.ts', 'vitest.config.ts']) {
+      const p = pr([f]);
+      expect([p.macos, p.windows], f).toEqual([true, true]);
+      expect(p.windowsWhy, f).toBe(`${p.macosWhy[0]} (it runs macOS)`);
+    }
+    const path = pr(['src/tools/x.ts'], { 'src/tools/x.ts': "import { join } from 'node:path';\n" });
+    expect([path.macos, path.windows]).toEqual([false, true]);
+    expect(path.windowsWhy).toBe("src/tools/x.ts: holds code Windows answers in its own way (from 'node:path')");
+    const removed = pr([changed('src/tools/y.ts', "@@ -1,2 +1,1 @@\n-import { sep } from 'node:path';\n const y = 1;")], { 'src/tools/y.ts': 'const y = 1;\n' });
+    expect([removed.macos, removed.windows]).toEqual([false, true]);
+    expect(removed.windowsWhy).toMatch(/^src\/tools\/y\.ts: its diff takes out code Windows answers in its own way/);
+    const none: [string, Record<string, string>][] = [
+      ['src/tools/get-traces.ts', { 'src/tools/get-traces.ts': 'export const x = 1;\n' }],
+      ['src/eval/rules/x.ts', { 'src/eval/rules/x.ts': "const LOOKS_FOR = ['child_process', 'rename('];\n" }],
+      // A test file's own imports do not: the Windows rule reads source files, as it does for the Windows legs above.
+      ['tests/unit/eval/a.test.ts', { 'tests/unit/eval/a.test.ts': "import { join } from 'node:path';\n" }],
+      ['docs/x.md', {}],
+    ];
+    for (const [f, text] of none) {
+      const p = pr([f], text);
+      expect([p.macos, p.windows], f).toEqual([false, false]);
+      expect(p.windowsWhy, f).toBe('no changed file reaches Windows or macOS in its own way');
+    }
+  });
+
+  it('reads each changed file once in a plan, and afresh in the next', () => {
+    const asked: string[] = [];
+    const input = {
+      event: 'pull_request',
+      files: [changed('src/tools/x.ts'), changed('tests/unit/eval/a.test.ts')],
+      installFiles: [],
+      textAt: (p: string) => {
+        asked.push(p);
+        return 'export const x = 1;\n';
+      },
+    };
+    const first = plan(input);
+    expect([first.macos, first.windows]).toEqual([false, false]);
+    expect([...asked].sort()).toEqual(['src/tools/x.ts', 'tests/unit/eval/a.test.ts']);
+    expect(plan(input)).toEqual(first);
+    expect(asked).toHaveLength(4);
+  });
+
   it("a change to a client's own package runs every leg of it", () => {
     const sdk = pr(['packages/sdk/src/recorder.ts']);
     expect(running(sdk).sort()).toEqual(['langchain-js', 'sdk-js', 'sdk-js-exit']);
@@ -118,6 +184,22 @@ describe('the gate: which jobs a pull request runs', () => {
     expect(running(pr(['docs/otel-recipes.md']))).toEqual(['python-client']);
     expect(running(pr(['examples/otel-recipes/js/package-lock.json']))).toEqual(['otel-recipes']);
     expect(running(pr(['packages/langchain/src/handler.ts']))).toEqual(['langchain-js']);
+  });
+
+  it('the release rehearsal runs for a change to a file the release reads, and for every change that runs every job', () => {
+    for (const path of RELEASE) {
+      const file = typeof path === 'string' && path.endsWith('/') ? tracked.find((f) => f.startsWith(path)) : path;
+      expect(file, String(path)).toBeDefined();
+      const p = pr(['docs/x.md', file as string]);
+      expect(p.release.runs, String(path)).toBe(true);
+      if (p.everything === null) expect(p.release.why, String(path)).toBe(`${file}: a file the release reads`);
+    }
+    for (const f of ['docs/x.md', 'CHANGELOG.md', 'src/tools/get-traces.ts', 'tests/unit/eval/verdict.test.ts', 'dashboard/src/components/layout/Header.tsx', 'website/src/app/page.tsx', 'packages/sdk/src/index.ts']) {
+      expect(pr([f]).release, f).toEqual({ runs: false, why: 'no file the release reads changed' });
+    }
+    for (const f of ['.github/workflows/ci.yml', 'package.json', 'package-lock.json', 'newdir/x.ts']) expect(pr([f]).release.runs, f).toBe(true);
+    expect(plan({ event: 'push', files: [changed('docs/x.md')] }).release.runs).toBe(true);
+    expect(plan({ event: 'pull_request', error: 'gh api exited 1: HTTP 502' }).release.runs).toBe(true);
   });
 
   it('the MCPB pack runs exactly when a job that tests its bundle runs', () => {
@@ -151,7 +233,8 @@ describe('the gate: which jobs a pull request runs', () => {
       const p = plan({ event, files: [changed('docs/x.md')] });
       expect(running(p), String(event)).toEqual(ALL_JOBS);
       expect(p.macos).toBe(true);
-      expect(outputLines(p).filter((l) => !/=true$/.test(l)), String(event)).toEqual([]);
+      expect(p.windows).toBe(true);
+      expect(outputLines(p).filter((l) => !/=true$/.test(l)), String(event)).toEqual([`macos-label=${MACOS.appleSilicon}`]);
     }
   });
 
@@ -168,6 +251,7 @@ describe('the gate: which jobs a pull request runs', () => {
     for (const [what, p] of cases) {
       expect(running(p), what).toEqual(ALL_JOBS);
       expect(p.macos, what).toBe(true);
+      expect(p.windows, what).toBe(true);
     }
     expect(running(plan({ event: 'pull_request', files: docs(FILE_LIST_CAP - 1), textAt: () => null, installFiles: [] }))).toEqual([]);
   });
@@ -188,16 +272,65 @@ describe('the gate: which jobs a pull request runs', () => {
     }
   });
 
+  it('a pull request runs Real clients (macos-latest) on Intel, and on Apple Silicon when it changes what npm builds for each architecture', () => {
+    // Changes that run macOS, and CI itself, which runs every job: Intel.
+    for (const f of ['src/storage/driver.ts', 'src/cli/export.ts', 'tests/real-clients/real-clients.test.ts', '.github/workflows/ci.yml', 'scripts/ci/change-gate.mjs', '.gitattributes']) {
+      const p = pr(['docs/x.md', f]);
+      expect([p.macosLabel, p.macosLabelWhy], f).toEqual([MACOS.intel, 'no changed file changes what npm builds for each architecture']);
+    }
+    expect(pr(['src/storage/driver.ts']).macos).toBe(true);
+    // What npm builds for each architecture: Apple Silicon, with the file named. A path under tests/ must exist,
+    // so a misspelt one fails here; a root file (.npmrc) counts once it is added.
+    for (const f of BUILT_PER_ARCHITECTURE) {
+      if (f.startsWith('tests/')) expect(isFile(f), `${f} exists`).toBe(true);
+      const p = pr(['docs/x.md', f]);
+      expect(p.macos, f).toBe(true);
+      expect([p.macosLabel, p.macosLabelWhy], f).toEqual([MACOS.appleSilicon, `${f}: what npm builds for each architecture`]);
+    }
+    expect(pr(['scripts/setup.mjs'], {}, ['scripts/setup.mjs']).macosLabel).toBe(MACOS.appleSilicon);
+    expect(pr([{ filename: 'docs/old-lockfile.json', previous_filename: 'package-lock.json', status: 'renamed' }]).macosLabel).toBe(MACOS.appleSilicon);
+    expect(outputLines(pr(['src/storage/driver.ts']))).toContain(`macos-label=${MACOS.intel}`);
+    expect(describePlan(pr(['src/storage/driver.ts']))).toContain(`Real clients (macos-latest) runs on ${MACOS.intel}: no changed file changes what npm builds for each architecture`);
+    expect(describePlan(pr(['docs/x.md'])).filter((l) => l.startsWith('Real clients (macos-latest) runs on'))).toEqual([]);
+  });
+
+  it('a pull request that changes the real clients\' manifest or lockfile alone, as a Dependabot bump does, runs Real clients on Apple Silicon', () => {
+    for (const f of ['tests/real-clients/clients/package-lock.json', 'tests/real-clients/clients/package.json']) {
+      const p = pr([f]);
+      expect([p.macos, p.macosLabel, p.macosLabelWhy], f).toEqual([true, MACOS.appleSilicon, `${f}: what npm builds for each architecture`]);
+    }
+  });
+
+  it('every event but a pull request, and a pull request whose list it cannot read whole, runs them on Apple Silicon', () => {
+    for (const event of ['push', 'schedule', 'workflow_dispatch', 'merge_group', '', undefined]) {
+      expect(plan({ event, files: [changed('docs/x.md')] }).macosLabel, String(event)).toBe(MACOS.appleSilicon);
+    }
+    expect(macosRunner({ event: 'push' })).toEqual({ label: MACOS.appleSilicon, why: 'a push tests Apple Silicon' });
+    expect(macosRunner({ event: 'schedule' })).toEqual({ label: MACOS.appleSilicon, why: 'a schedule tests Apple Silicon' });
+    const docs = (n: number) => Array.from({ length: n }, (_, i) => changed(`docs/${i}.md`));
+    const unread: [string, Plan][] = [
+      ['error', plan({ event: 'pull_request', error: 'gh api exited 1: HTTP 502' })],
+      ['empty', plan({ event: 'pull_request', files: [] })],
+      ['missing', plan({ event: 'pull_request', files: undefined })],
+      ['cap', plan({ event: 'pull_request', files: docs(FILE_LIST_CAP), textAt: () => null, installFiles: [] })],
+      ['nameless', plan({ event: 'pull_request', files: [{ filename: '' }], installFiles: [] })],
+      ['package.json', plan({ event: 'pull_request', files: [changed('docs/x.md')], installFiles: null })],
+    ];
+    for (const [what, p] of unread) expect(p.macosLabel, what).toBe(MACOS.appleSilicon);
+    expect(plan({ event: 'pull_request', files: docs(FILE_LIST_CAP - 1), textAt: () => null, installFiles: [] }).macosLabel).toBe(MACOS.intel);
+  });
+
   it('writes every job, and a leg list only where it narrows one, never an empty list', () => {
     for (const files of [['docs/x.md'], ['src/tools/get-traces.ts'], ['src/storage/driver.ts'], ['tests/unit/eval/a.test.ts'], ['.github/workflows/ci.yml']]) {
       const lines = outputLines(pr(files));
       const keys = lines.map((l) => l.slice(0, l.indexOf('=')));
-      expect(keys.every((k) => OUTPUTS.includes(k)), files[0]).toBe(true);
-      for (const id of ['macos', ...ALL_JOBS]) expect(keys, `${files[0]} ${id}`).toContain(id);
+      expect(keys.every((k) => [...OUTPUTS, 'release'].includes(k)), files[0]).toBe(true);
+      for (const id of ['macos', 'macos-label', 'windows', ...ALL_JOBS, 'release']) expect(keys, `${files[0]} ${id}`).toContain(id);
       for (const l of lines) {
         const value = l.slice(l.indexOf('=') + 1);
         expect(value, l).not.toBe('');
-        if (value.startsWith('[')) expect((JSON.parse(value) as unknown[]).length, l).toBeGreaterThan(0);
+        if (l.startsWith('macos-label=')) expect(Object.values(MACOS), l).toContain(value);
+        else if (value.startsWith('[')) expect((JSON.parse(value) as unknown[]).length, l).toBeGreaterThan(0);
         else expect(['true', 'false'], l).toContain(value);
       }
     }
@@ -206,8 +339,12 @@ describe('the gate: which jobs a pull request runs', () => {
   it('says why for each job, in lines a person reads', () => {
     const lines = describePlan(pr(['src/tools/get-traces.ts'], { 'src/tools/get-traces.ts': 'export const x = 1;\n' }));
     expect(lines[0]).toMatch(/^macOS: the two macOS checks are skipped/);
+    expect(lines[1]).toBe('Windows: the root suite on Windows is skipped: no changed file reaches Windows or macOS in its own way');
+    expect(describePlan(pr(['src/storage/driver.ts']))[1]).toMatch(/^Windows: test \(22, windows, 1\/2\) and \(2\/2\) run: src\/storage\/driver\.ts: .+ \(it runs macOS\)$/);
     expect(lines).toContain('runs  search-index (os ubuntu-latest only): src/tools/get-traces.ts: server code, and no changed file reaches Windows or macOS in its own way');
     expect(lines).toContain('skips zizmor: no file it reads changed');
+    expect(lines).toContain('skips the release rehearsal (release-rehearsal.yml): no file the release reads changed');
+    expect(describePlan(pr(['server.json']))).toContain('runs  the release rehearsal (release-rehearsal.yml): server.json: a file the release reads');
     expect(lines[lines.length - 1]).toMatch(/every required check/);
   });
 
@@ -277,6 +414,24 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
   });
 
+  it('test (22, macOS) runs on Apple Silicon on every run, and Real clients on the Mac the gate names; any answer but Intel, none included, runs Apple Silicon', () => {
+    expect(key(job('test-macos'), 'runs-on')).toBe(MACOS.appleSilicon);
+    const runner = `\${{ needs.changes.outputs.macos-label == '${MACOS.intel}' && '${MACOS.intel}' || '${MACOS.appleSilicon}' }}`;
+    for (const id of ['real-clients-macos']) {
+      expect(key(job(id), 'runs-on'), id).toBe(runner);
+      expect(needsOf(job(id)), id).toContain('changes');
+      // Each lockfile the job installs from with `npm ci` is one whose change runs it on Apple Silicon.
+      const installs = own(job(id))
+        .join('\n')
+        .split(/\n(?= {6}- )/)
+        .map((step) => step.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'))
+        .filter((step) => /\bnpm ci\b/.test(step))
+        .map((step) => /^\s+cd (\S+)\s*$/m.exec(step)?.[1] ?? '.');
+      expect(installs.length, id).toBeGreaterThan(0);
+      for (const dir of installs) expect(named(BUILT_PER_ARCHITECTURE, dir === '.' ? 'package-lock.json' : `${dir}/package-lock.json`), `${id}: npm ci in ${dir}`).toBe(true);
+    }
+  });
+
   it("every gated job waits for it and runs unless its answer is `false`, and a job it also needs must have succeeded", () => {
     for (const id of ALL_JOBS) {
       const body = job(id);
@@ -303,7 +458,7 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
 
   it('no job that reports a required check waits for it, but the two macOS ones; nor does a job one of those needs', () => {
     const waits = [...jobs].filter(([, body]) => needsOf(body).includes('changes')).map(([id]) => id);
-    expect(waits.sort()).toEqual([...ALL_JOBS, 'test-macos', 'real-clients-macos'].sort());
+    expect(waits.sort()).toEqual([...ALL_JOBS, 'test-macos', 'real-clients-macos', 'test-windows-1', 'test-windows-2'].sort());
     for (const [id, body] of jobs) {
       const name = key(body, 'name') ?? id;
       if (![...required].some((c) => reports(name, c)) || ['test-macos', 'real-clients-macos'].includes(id)) continue;
@@ -313,8 +468,76 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     for (const id of ['test', 'lint-and-typecheck', 'security-exposure', 'real-clients-pack', 'changes']) expect(key(job(id), 'needs'), id).toBeNull();
   });
 
+  it('the root suite on Windows is two jobs with literal names, run unless the gate answered `false` for Windows, each one half of the same command', () => {
+    const halves = ['test-windows-1', 'test-windows-2'];
+    const stepsOf = (id: string): string => {
+      const lines = own(job(id));
+      return lines.slice(lines.indexOf('    steps:')).join('\n').trimEnd();
+    };
+    for (const [i, id] of halves.entries()) {
+      const body = job(id);
+      expect(key(body, 'name'), id).toBe(`test (22, windows, ${i + 1}/2)`);
+      expect(key(body, 'runs-on'), id).toBe('windows-latest');
+      expect(key(body, 'needs'), id).toBe('[changes]');
+      expect(key(body, 'if'), id).toBe("${{ !cancelled() && needs.changes.outputs.windows != 'false' }}");
+      expect(key(body, 'strategy'), id).toBeNull();
+      const lines = own(body);
+      const env = lines.slice(lines.indexOf('    env:') + 1, lines.findIndex((l, j) => j > lines.indexOf('    env:') && !/^ {6}\S/.test(l)));
+      expect(env, id).toEqual(['      IRIS_SQLITE_DRIVER: native', '      NODE_LINE: 22', `      SHARD: ${i + 1}/2`]);
+      expect(lines.join('\n'), id).not.toContain('INTEGRATION_IN_ITS_OWN_JOB');
+    }
+    expect(stepsOf(halves[1])).toBe(stepsOf(halves[0]));
+    const runs = stepsOf(halves[0]).split('\n').filter((l) => /^ {6}- run: /.test(l));
+    expect(runs).toEqual(['      - run: npm ci', '      - run: bash scripts/ci/native-sqlite-installed.sh', '      - run: npx vitest run --shard="$SHARD" --testTimeout=30000']);
+  });
+
   it('a job that does not wait for the gate does not read its answers', () => {
     for (const [id, body] of jobs) if (!needsOf(body).includes('changes')) expect(own(body).join('\n'), id).not.toContain('needs.changes');
+  });
+});
+
+describe('release-rehearsal.yml: its gate, and the jobs that wait for it', () => {
+  const jobs = jobsOf(read('.github/workflows/release-rehearsal.yml'));
+  const job = (id: string): string => {
+    const body = jobs.get(id);
+    expect(body, `release-rehearsal.yml has a job ${id}`).toBeDefined();
+    return body as string;
+  };
+  const OWN = ['changes', 'identity', 'rehearsal'];
+
+  it('its changes job runs the gate with a read-only token, and gives the release answer alone', () => {
+    const gate = job('changes');
+    expect(key(gate, 'runs-on')).toBe('ubuntu-latest');
+    expect(key(gate, 'if')).toBeNull();
+    expect(key(gate, 'needs')).toBeNull();
+    const lines = own(gate);
+    const at = lines.indexOf('    outputs:');
+    expect(lines.slice(at + 1, lines.findIndex((l, i) => i > at && /^ {4}\S/.test(l)))).toEqual(['      release: ${{ steps.decide.outputs.release }}']);
+    expect(lines.join('\n')).toMatch(/\n {4}permissions:\n {6}contents: read\n {6}pull-requests: read\b/);
+    expect(lines.join('\n')).toMatch(/^ {8}run: node scripts\/ci\/change-gate\.mjs$/m);
+    expect(lines.join('\n')).toMatch(/^ {8}id: decide$/m);
+  });
+
+  it("the identity job runs unless the answer is `false`, and every job release.yml gives waits for it and for nothing of the gate's", () => {
+    expect(needsOf(job('identity'))).toEqual(['changes']);
+    expect(key(job('identity'), 'if')).toBe("${{ !cancelled() && needs.changes.outputs.release != 'false' }}");
+    const derived = [...jobs.keys()].filter((id) => !OWN.includes(id));
+    expect(derived.length).toBeGreaterThan(5);
+    for (const id of derived) {
+      const body = job(id);
+      expect(needsOf(body), id).toContain('identity');
+      expect(own(body).join('\n'), id).not.toContain('needs.changes');
+      // A status function lifts the default rule that skips a job when a job it needs was skipped: then it must ask for a needed job's success itself.
+      const cond = key(body, 'if') ?? '';
+      if (/\b(always|cancelled|failure)\(\)/.test(cond)) expect(needsOf(body).some((n) => cond.includes(`needs.${n}.result == 'success'`)), `${id}: ${cond}`).toBe(true);
+    }
+  });
+
+  it('one check sums the run: it needs every other job, and runs unless the run was cancelled', () => {
+    const sum = job('rehearsal');
+    expect(key(sum, 'name')).toBe('Release rehearsal');
+    expect(key(sum, 'if')).toBe('${{ !cancelled() }}');
+    expect(needsOf(sum).sort()).toEqual([...jobs.keys()].filter((id) => id !== 'rehearsal').sort());
   });
 });
 
@@ -325,27 +548,41 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
  * that run the job, and so must every repository path their code names in a
  * string; a path the job reads and the gate does not know of is a skip that
  * should have been a run.
+ *
+ * It reads what a pull request's checkout holds, the files git tracks. A
+ * build's output (`dist/`) and every other file the repository ignores are not
+ * in that checkout, so a tree built locally gets the answer CI gets.
  */
 const TOP = new Set(tracked.map((f) => f.split('/')[0]));
 const CODE = /\.(m?[jt]sx?|cjs|py)$/;
+const inCheckout = new Set(tracked);
+
+/** The file a relative import names, as the resolver finds it in a checkout, or null. */
+function resolveFrom(from: string, spec: string): string | null {
+  const base = posix.normalize(posix.join(posix.dirname(from), spec));
+  const tries = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.js$/, '.tsx'), `${base}.ts`, `${base}.mjs`, `${base}.js`, `${base}/index.ts`, `${base}/index.js`];
+  return tries.find((t) => inCheckout.has(t) && isFile(t)) ?? null;
+}
+
+/** The files one file imports by a relative path, found once for this file's run. */
+const importsOf = once((f: string): string[] => {
+  if (!/\.(m?[jt]sx?|cjs|mts)$/.test(f)) return [];
+  const found: string[] = [];
+  for (const m of read(f).matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+    const r = resolveFrom(f, m[1]);
+    if (r) found.push(r);
+  }
+  return found;
+});
 
 function importClosure(entries: string[]): Set<string> {
   const seen = new Set<string>();
   const stack = [...entries];
-  const resolveFrom = (from: string, spec: string): string | null => {
-    const base = posix.normalize(posix.join(posix.dirname(from), spec));
-    const tries = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.js$/, '.tsx'), `${base}.ts`, `${base}.mjs`, `${base}.js`, `${base}/index.ts`, `${base}/index.js`];
-    return tries.find((t) => existsSync(join(root, t)) && statSync(join(root, t)).isFile()) ?? null;
-  };
   while (stack.length) {
     const f = stack.pop() as string;
-    if (seen.has(f) || !existsSync(join(root, f))) continue;
+    if (seen.has(f) || !exists(f)) continue;
     seen.add(f);
-    if (!/\.(m?[jt]sx?|cjs|mts)$/.test(f)) continue;
-    for (const m of read(f).matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+)['"]/g)) {
-      const r = resolveFrom(f, m[1]);
-      if (r) stack.push(r);
-    }
+    stack.push(...importsOf(f));
   }
   return seen;
 }
@@ -469,11 +706,111 @@ describe('the drift guard: what each gated job reads runs it', () => {
     expect(missed).toEqual([]);
   });
 
+  it('reads a checkout, not a local build: a file the repository ignores is not followed, whatever it names', () => {
+    // scripts/ci/seed-gate-dataset.mjs imports ../../dist/storage/*.js: CI's test job has no dist/, a tree built
+    // locally does, and dist/eval/ names docs/api/reference.md, which runs no gate-action job. A folder of its own
+    // here, so no build output is touched and no path in it was read before this test.
+    const dir = `dist/change-gate-plant-${process.pid}-${Date.now()}`;
+    const hadDist = existsSync(join(root, 'dist'));
+    mkdirSync(join(root, dir), { recursive: true });
+    try {
+      writeFileSync(join(root, dir, 'entry.mjs'), "import { reference } from './built.js';\nexport default reference;\n");
+      writeFileSync(join(root, dir, 'built.js'), "export const reference = 'docs/api/reference.md';\n");
+      expect(isFile(`${dir}/built.js`)).toBe(true);
+      expect(inCheckout.has(`${dir}/built.js`)).toBe(false);
+      expect(runsFor('gate-action', 'docs/api/reference.md')).toBe(false);
+      const closure = [...importClosure([`${dir}/entry.mjs`])];
+      expect(closure).toEqual([`${dir}/entry.mjs`]);
+      expect(closure.flatMap(pathsNamedIn)).toEqual([]);
+    } finally {
+      rmSync(join(root, dir), { recursive: true, force: true });
+      if (!hadDist) {
+        try {
+          rmdirSync(join(root, 'dist'));
+        } catch {
+          // Not empty: a build written meanwhile stays.
+        }
+      }
+    }
+  });
+
   it('each listed exception is still named by its job', () => {
     for (const [id, paths] of Object.entries(READ_BUT_NOT_RUN)) {
       const seen = new Set([...importClosure(ENTRIES[id]), ...ENTRIES[id]].filter((f) => CODE.test(f)).flatMap(pathsNamedIn));
       for (const p of Object.keys(paths)) expect(seen.has(p), `${id}: ${p}`).toBe(true);
     }
+  });
+});
+
+/*
+ * The same guard for the release rehearsal: each repository path a line of
+ * release.yml or of its rehearsal names, each file the scripts they run
+ * import, and each path those scripts name in a string runs it, or is listed
+ * below with why it need not.
+ */
+const FOLDERS = new Set(tracked.flatMap((f) => f.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+const releaseRuns = (path: string): boolean => pr([tracked.includes(path) ? path : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path)]).release.runs;
+
+/**
+ * The repository paths a workflow's lines (not its comments) name: a tracked
+ * file, or a tracked folder written as a path (with a `/`) or after `cd`. A
+ * bare word that happens to name a folder is prose; URLs and expressions are
+ * not paths.
+ */
+function pathsInWorkflow(text: string): string[] {
+  const found = new Set<string>();
+  for (const line of text.split('\n')) {
+    if (/^\s*#/.test(line)) continue;
+    const words = line.replace(/https?:\/\/\S+/g, ' ').replace(/\$\{\{[^}]*\}\}/g, ' ').split(/[\s"'`()<>|;&=,{}[\]$]+/);
+    for (const [i, word] of words.entries()) {
+      const clean = word.replace(/^(\.\.?\/)+/, '').replace(/[/:]+$/, '');
+      if (clean === '') continue;
+      if (tracked.includes(clean) || (FOLDERS.has(clean) && (clean.includes('/') || words[i - 1] === 'cd'))) found.add(clean);
+    }
+  }
+  return [...found];
+}
+
+/** Paths the release reads that do not run the rehearsal, each with why that is safe. */
+const RELEASE_READ_BUT_NOT_RUN: Record<string, string> = {
+  'CHANGELOG.md': 'the release reads the section for the version package.json carries, and a pull request that names a new version changes package.json',
+  dashboard: 'its manifest and lockfile run it; build and docker-build, on every pull request, install and build the rest as the release does',
+  'packages/sdk': 'its manifest and lockfile run it; sdk-js builds, typechecks and packs the rest on every pull request that changes it',
+  'packages/langchain': 'its manifest and lockfile run it; langchain-js builds, typechecks and packs the rest on every pull request that changes it',
+  'docs/launch/release-checklist.md': 'a line of output names it for the person releasing; no step reads it',
+  'packages/iris-eval': 'the release reads its package.json, which runs it',
+  // scripts/check-npm-packages.mjs imports the package list's constants and reads the package.json of the SDK, the LangChain.js handler and the launcher.
+  'packages/python': "the package list names it for the claims; what the release imports from the list reads nothing in it (publish-python.yml releases it)",
+  examples: "a folder the package list's manifest walk leaves out; the release does not run that walk",
+  tests: "a folder the package list's manifest walk leaves out; the release does not run that walk",
+  LICENSE: COPIED,
+  'README.md': COPIED,
+  '.github/required-checks.json': "the step that reads it needs the real tag (main's check runs on the tagged commit), so the rehearsal leaves it out",
+};
+
+describe('the drift guard: what the release reads runs the release rehearsal', () => {
+  const named = [...new Set(['.github/workflows/release.yml', '.github/workflows/release-rehearsal.yml'].flatMap((f) => pathsInWorkflow(read(f))))];
+  // The scripts release.yml runs, and the bundle tests its vitest config runs. The rehearsal's own jobs add the gate, whose paths are its tables, not its reads.
+  const entries = [...pathsInWorkflow(read('.github/workflows/release.yml')).filter((p) => CODE.test(p)), ...under('tests/mcpb/')];
+  const closure = [...importClosure(entries)];
+
+  it('every path release.yml or its rehearsal names runs it, or is listed with why not', () => {
+    expect(entries.length).toBeGreaterThan(5);
+    expect(named.filter((p) => !releaseRuns(p) && !RELEASE_READ_BUT_NOT_RUN[p])).toEqual([]);
+  });
+
+  it('every file the scripts they run import, and every path those name, runs it, or is listed with why not', () => {
+    const missed = [
+      ...closure.filter((f) => !releaseRuns(f)).map((f) => `imported: ${f}`),
+      ...closure.filter((f) => CODE.test(f)).flatMap((f) => pathsNamedIn(f).filter((p) => !releaseRuns(p) && !RELEASE_READ_BUT_NOT_RUN[p]).map((p) => `${f} names ${p}`)),
+    ];
+    expect(missed).toEqual([]);
+  });
+
+  it('each listed exception is still named, and each path the gate lists for the release exists', () => {
+    const seen = new Set([...named, ...closure.filter((f) => CODE.test(f)).flatMap(pathsNamedIn)]);
+    for (const p of Object.keys(RELEASE_READ_BUT_NOT_RUN)) expect(seen.has(p), p).toBe(true);
+    for (const p of RELEASE) expect(typeof p === 'string' && (tracked.includes(p) || (p.endsWith('/') && tracked.some((f) => f.startsWith(p)))), String(p)).toBe(true);
   });
 });
 

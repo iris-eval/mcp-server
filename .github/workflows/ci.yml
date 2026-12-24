@@ -12,6 +12,8 @@ on:
   # (storage, platform and worker-thread code, startup, the CLI, the dashboard
   # server, dependencies, CI or the test harness; the changes job decides),
   # and reports them skipped, which GitHub counts as passed, when it does not.
+  # The root suite's two Windows jobs run on the same pull requests, and on
+  # those whose source reaches Windows in its own way; they gate no merge.
   # The same job skips, on a pull request, each job that is not a required
   # check and that no changed file reaches; every other run runs every job.
   schedule:
@@ -185,6 +187,8 @@ jobs:
       pull-requests: read   # the pull request's file list
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
+      macos-label: ${{ steps.decide.outputs.macos-label }}
+      windows: ${{ steps.decide.outputs.windows }}
       zizmor: ${{ steps.decide.outputs.zizmor }}
       test-node: ${{ steps.decide.outputs.test-node }}
       search-index: ${{ steps.decide.outputs.search-index }}
@@ -253,7 +257,8 @@ jobs:
       # native driver, which is this job's Node 22 cell, so that cell leaves
       # the folder to it (vitest.config.ts). Every other cell runs it: they
       # are the only jobs that run the whole folder on Node 24, on node:sqlite
-      # and on macOS (native-from-source runs two of its files).
+      # and on macOS (native-from-source runs two of its files); the two
+      # Windows jobs run it on Windows.
       INTEGRATION_IN_ITS_OWN_JOB: ${{ matrix.node-version == 22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -287,6 +292,12 @@ jobs:
   # env sets what that job's Node 22 cell sets, except that it runs
   # tests/integration: the integration job runs on ubuntu only
   # (tests/macos-gate.test.ts holds them equal).
+  #
+  # It runs on Apple Silicon (macos-latest) on every run, a pull request's
+  # included. On Intel (macos-26-intel) the suite took about 1.8 times as
+  # long and did not finish within timeout-minutes (2026-12-23). Real
+  # clients (macos-latest), below, is the macOS check a pull request runs on
+  # Intel.
   test-macos:
     name: test (22, macOS)
     needs: [changes]
@@ -311,6 +322,81 @@ jobs:
       # Coverage gate: enforces the ratchet floors in vitest.config.ts
       # (a plain `npm test` run would leave the thresholds unenforced).
       - run: npm run test:coverage
+
+  # The root suite on Windows: Node 22, the native driver, in two halves
+  # (vitest --shard) that between them run every file test (22, macOS) runs,
+  # tests/integration included. A test has passed on Linux and macOS and failed
+  # on Windows alone: the install test expected a bare `npx` entry where
+  # install writes `cmd /c npx` on Windows (#1263, #1268).
+  #
+  # Not a required check. On a pull request it runs when the changes job does
+  # not answer `false` for Windows: wherever macOS runs, and where a changed
+  # source file reaches Windows in its own way (file paths, child processes,
+  # the OS module, line endings, .cmd shims, the profile folders). Every other
+  # run runs it. Two jobs with literal names, not a matrix: a skipped matrix
+  # job reports its name unexpanded, which no required check could name. Their
+  # steps are the same, line for line, and SHARD is the one difference
+  # (tests/change-gate.test.ts holds both).
+  #
+  # A test is given 30 s here, as in the search index job, which names the
+  # runs where a test that opens a store went past 5 s on a Windows runner and
+  # passed on Linux. No coverage: the Linux jobs hold the floors, and half the
+  # suite cannot meet floors set for the whole.
+  test-windows-1:
+    name: test (22, windows, 1/2)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.windows != 'false' }}
+    runs-on: windows-latest
+    # About 10 to 12 minutes a half: the suite's time on a Windows desktop, scaled by the search index job's runner time.
+    timeout-minutes: 30
+    env:
+      IRIS_SQLITE_DRIVER: native
+      NODE_LINE: 22
+      SHARD: 1/2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      - run: npx vitest run --shard="$SHARD" --testTimeout=30000
+
+  test-windows-2:
+    name: test (22, windows, 2/2)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.windows != 'false' }}
+    runs-on: windows-latest
+    # About 10 to 12 minutes a half: the suite's time on a Windows desktop, scaled by the search index job's runner time.
+    timeout-minutes: 30
+    env:
+      IRIS_SQLITE_DRIVER: native
+      NODE_LINE: 22
+      SHARD: 2/2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_LINE }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      - run: npx vitest run --shard="$SHARD" --testTimeout=30000
 
   # The storage driver seam: the whole suite once more on Node's built-in
   # SQLite, on both supported lines. Not a required check, so a job of its
@@ -350,7 +436,7 @@ jobs:
   # Full-text trace search (#7) uses FTS5 with secure-delete (SQLite 3.42+)
   # from whichever driver holds the file: better-sqlite3's bundled SQLite, or
   # Node's built-in node:sqlite. The test matrix above covers Linux on both
-  # and macOS on native only, and no job runs the store on Windows. This one
+  # and macOS on native only, and the Windows jobs above Windows on native only. This one
   # runs the search suites on every OS with both drivers, the built-in at 24
   # and at the oldest Node the package accepts, 22.13.0, whose SQLite has no
   # FTS5 (the built-in gains it at 22.16.0). Each cell asserts that promise
@@ -812,9 +898,27 @@ jobs:
   # then fails it: skipped, it would read as passed with nothing tested. The
   # steps after that one are the real-clients job's, line for line
   # (tests/macos-gate.test.ts holds them equal).
+  #
+  # Which Mac: Apple Silicon (macos-latest) on each push to main, the daily
+  # run and a run by hand, and on a pull request that changes what npm builds
+  # for each architecture (the root manifest and lockfile, .npmrc, .nvmrc, a
+  # file npm runs at install time, the real clients' manifest and lockfile);
+  # Intel (macos-26-intel, the same macOS 26) on every other pull request.
+  # The changes job names the runner (macosRunner() in
+  # scripts/ci/change-gate.mjs), and any answer but Intel, none included, runs
+  # Apple Silicon. GitHub's Apple Silicon runners have been short: on
+  # 2026-12-23, from 13:55 to 17:45 UTC, Intel runners took 25 of 26 jobs, a
+  # median of 4.9 minutes after each was queued, while Apple Silicon runners
+  # took 11 of this repository's 54 and GitHub cancelled 11 others as "not
+  # acquired by Runner of type hosted". From 2026-12-16 to 12-23 it cancelled
+  # at least 368 macos-latest jobs here that way, 15 to 372 minutes after
+  # each was queued. timeout-minutes does not count that wait: it counts from
+  # when a runner takes the job.
+  # Its name, which the required check matches, keeps the runner it was
+  # first given, on either Mac.
   real-clients-macos:
     name: Real clients (macos-latest)
-    runs-on: macos-latest
+    runs-on: ${{ needs.changes.outputs.macos-label == 'macos-26-intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 20
     needs: [changes, real-clients-pack]
     if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}

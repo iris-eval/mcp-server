@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { carriesFence, fenceRecord, fenceText, fenceValue, newFence, untrustedHeader, UNTRUSTED_NOTICE } from '../../../src/tools/untrusted.js';
+import { carriesFence, fenceRecord, fenceText, fenceValue, newFence, untrustedHeader, UNTRUSTED_NOTICE, type Fence } from '../../../src/tools/untrusted.js';
 
 /*
  * The fence a read-back puts around stored text (src/tools/untrusted.ts):
@@ -46,6 +46,38 @@ describe('the fence', () => {
     expect([out.retries, out.ok, out.none]).toEqual([3, true, null]);
     expect((out.tags as string[])[0]).toBe('a');
     expect((out.tags as string[])[1]).toContain('<untrusted_metadata id=');
+  });
+
+  it('walks a value as a walk that calls itself for each level does: the same value back, leaf for leaf and path for path', () => {
+    // The fence as it was written up to 0.24.0, one call a level, kept here to compare against.
+    const byLevel = (f: Fence, label: string, value: unknown, path: string, cut: Record<string, number>): unknown => {
+      if (typeof value === 'string') return fenceText(f, label, value, path, cut);
+      if (Array.isArray(value)) return value.map((v, i) => byLevel(f, label, v, `${path}[${i}]`, cut));
+      if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, byLevel(f, label, v, `${path}.${k}`, cut)]));
+      return value;
+    };
+    const long = 'word '.repeat(40);
+    const holed = ['first words', , 'third words'];
+    const value = {
+      steps: [{ tool: 'search', args: { q: long, page: 2 } }, [], {}, [[long, null, true], ['two words']]],
+      holed,
+      deep: { a: { b: [{ c: long }] } },
+      count: 7,
+      empty: '',
+    };
+    const f = newFence(10);
+    const g: Fence = { ...newFence(10), id: f.id };
+    const cutNew: Record<string, number> = {};
+    const cutOld: Record<string, number> = {};
+    const walked = fenceValue(f, 'tool_calls', value, 'tool_calls', cutNew) as typeof value;
+    expect(walked).toEqual(byLevel(g, 'tool_calls', value, 'tool_calls', cutOld));
+    expect(cutNew).toEqual(cutOld);
+    expect(Object.keys(cutNew)).toEqual(['tool_calls.steps[0].args.q', 'tool_calls.steps[3][0][0]', 'tool_calls.holed[0]', 'tool_calls.holed[2]', 'tool_calls.deep.a.b[0].c']);
+    expect(walked.holed).toHaveLength(3);
+    expect(1 in walked.holed).toBe(false);
+    expect(f.used).toBe(true);
+    // A value with no object in it comes back as fenceText gives it.
+    expect(fenceValue(newFence(), 'output', 42)).toBe(42);
   });
 
   it('a record is labelled by its fields; with a cut, each shortened value is listed by path with its full length', () => {

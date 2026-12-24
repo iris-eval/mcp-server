@@ -46,7 +46,7 @@ describe('regex sandbox', () => {
     const outcome = sandboxedRegexTest(HOSTILE_PATTERN, '', HOSTILE_INPUT, 100);
     const elapsed = Date.now() - started;
 
-    expect(outcome).toEqual({ kind: 'timeout' });
+    expect(outcome).toEqual({ kind: 'timeout', cpuMs: expect.any(Number) });
     // 2^40 steps would run for hours; anything under a couple of seconds
     // proves the deadline (not completion) ended the match. The margin over
     // 100ms absorbs slow-CI scheduling of the wait/terminate round-trip.

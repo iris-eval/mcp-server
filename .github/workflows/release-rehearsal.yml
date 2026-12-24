@@ -1,0 +1,1175 @@
+# Generated from release.yml by scripts/ci/release-rehearsal.mjs. Do not edit
+# it by hand: after a change to release.yml, run
+#   node scripts/ci/release-rehearsal.mjs --write
+# and commit both files. tests/release-rehearsal.test.ts fails while they differ.
+#
+# The release workflow's jobs and steps, run on a pull request that changes a
+# file the release reads, with nothing published. It holds no write
+# permission, no OIDC identity, no environment and no secret, and it builds
+# the image with push: false. A step that publishes, or needs a secret or the
+# real tag, is left out where it stood, with the reason. The tag is v plus the
+# version package.json carries, from the identity job; scripts read it as
+# RELEASE_REF_NAME and RELEASE_REF, since a workflow cannot overwrite the
+# GITHUB_* variables. The steps that read a published release back read the
+# last release.
+name: Release rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One run per pull request: a new push cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether this change reaches the release: the `release` answer of
+  # scripts/ci/change-gate.mjs, the script ci.yml runs to choose its jobs. When
+  # it is `false` every job below is skipped, which GitHub counts as passed.
+  # When the script fails and gives no answer, the rehearsal runs.
+  changes:
+    name: Whether this change reaches the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read   # the pull request's file list
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: The changed files, and the jobs they reach
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: node scripts/ci/change-gate.mjs
+
+  # The tag a release of this change would carry (v, then the version
+  # package.json carries), and the last release, with its image's digest,
+  # for the steps that read a published release back.
+  identity:
+    name: The version it rehearses, and the last release
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.release != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      ref: ${{ steps.version.outputs.ref }}
+      last: ${{ steps.last.outputs.tag }}
+      last-ref: ${{ steps.last.outputs.ref }}
+      last-digest: ${{ steps.last.outputs.digest }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag a release of this change would carry
+        id: version
+        run: |
+          version="$(jq -r '.version' package.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "FATAL: package.json's version '$version' is not one a release tag carries" && exit 1; }
+          { echo "tag=v$version"; echo "ref=refs/tags/v$version"; } >> "$GITHUB_OUTPUT"
+          echo "Rehearsing v$version"
+      - name: The last release, and its image's digest
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_PATH: ${{ github.repository }}
+        run: |
+          tag="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: the latest release is '$tag', not a production tag" && exit 1; }
+          token="$(curl -fsSL "https://ghcr.io/token?scope=repository:${IMAGE_PATH}:pull" | jq -r '.token')"
+          digest="$(curl -fsSL -I -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/${IMAGE_PATH}/manifests/${tag}" | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "FATAL: ghcr.io/${IMAGE_PATH}:${tag} gave no digest" && exit 1; }
+          { echo "tag=$tag"; echo "ref=refs/tags/$tag"; echo "digest=$digest"; } >> "$GITHUB_OUTPUT"
+          echo "The last release: $tag, image $digest"
+  validate:
+    needs: identity
+    # A release is a v* tag, nothing else. workflow_dispatch exists to re-run
+    # a tag's release; dispatched on a branch it would publish that branch's
+    # code under whatever version package.json claims (found in the
+    # 2026-09-23 security review). Every other job needs this one, so refusing here refuses all.
+    if: ${{ startsWith(needs.identity.outputs.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read           # the tagged commit's check runs on main
+    env:
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Left out, "Verify the tagged commit is on main": it needs the real tag, a tagged commit on main.
+      # Left out, "Main's required checks passed on the tagged commit": it needs the real tag, main's check runs on the tagged commit.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run clean
+      # The one build (dashboard, then server) needs the dashboard's deps:
+      # v0.13.0's first release run failed here, in validate, before any
+      # publish job ran — the one site the 0.13.0 sweep of build steps missed.
+      - run: cd dashboard && npm ci --no-audit --no-fund
+      - run: npm run build
+      # The tag IS the release identity — everything downstream (npm dist-tag,
+      # GHCR :vX + :latest, the GitHub release) is named from it. Nothing here
+      # checked that it matched what actually gets published.
+      #
+      # Without it: tag v0.4.6 at a commit whose package.json still says
+      # 0.4.5 -> npm publish tries 0.4.5 -> EPUBLISHCONFLICT -> the
+      # idempotent-re-run handler downstream swallows it as success -> Docker
+      # is tagged :v0.4.6 AND :latest with the 0.4.5 build, and a GitHub
+      # release is cut for a version that does not exist on npm. Fully green.
+      - name: Verify tag matches package.json version
+        run: |
+          TAG_VERSION="${RELEASE_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "FATAL: tag v$TAG_VERSION != package.json $PKG_VERSION" && exit 1
+          fi
+      # And every other file carrying the version — server.json (both the
+      # top level and each packages[] entry the registry hands to installers),
+      # the lockfile, .well-known/mcp.json, BOTH Claude Code plugin manifests
+      # (the root one and the one the marketplace serves), the langchain
+      # adapter's dependency range, and SECURITY.md's supported line.
+      - name: Verify all version-carrying files agree
+        run: bash scripts/check-version.sh
+      # The GitHub release body is assembled from this version's CHANGELOG.md
+      # section (github-release job). A production tag with no section fails
+      # HERE, before anything is published: v0.5.0's release page went out
+      # without its two breaking changes because nothing tied the page to
+      # the changelog. Pre-release tags are exempt (they get a stub body).
+      - name: Verify CHANGELOG.md carries a section for this version
+        if: ${{ !contains(needs.identity.outputs.tag, '-') }}
+        run: node scripts/changelog-section.mjs "${RELEASE_REF_NAME#v}" > /dev/null
+      # The release page's form of that section must fit, with room left for
+      # the supply-chain block and GitHub's list of merged pull requests:
+      # GitHub keeps a body to 125,000 characters and the release action cuts
+      # the rest without saying so. Refused here, before anything publishes.
+      - name: Verify the release page's notes fit
+        if: ${{ !contains(needs.identity.outputs.tag, '-') }}
+        run: node scripts/changelog-section.mjs "${RELEASE_REF_NAME#v}" --fit 90000 > /dev/null
+
+  # The build runs every dependency's code (npm ci twice, tsc, Vite and its
+  # plugins, better-sqlite3's and esbuild's install scripts): about 860
+  # packages. It used to run in the same job that held `id-token: write`,
+  # where any one of them could mint the OIDC token and publish its own
+  # tarball as @iris-eval/mcp-server, with provenance (found in the
+  # 2026-09-23 security review). The build now runs without the identity and hands a packed
+  # tarball to publish-npm, which runs nothing but npm itself.
+  build-npm:
+    needs: [validate, identity]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout
+    outputs:
+      sbom-path: ${{ steps.sbom.outputs.fileName }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run clean
+      # npm ci, as in ci.yml: the dashboard lockfile carries the Linux
+      # rolldown binding and the @emnapi entries; a pruned lockfile fails
+      # here instead of drifting (2026-09-20 audit).
+      - run: cd dashboard && npm ci
+      # One build: the dashboard, then the server; `prepack` refuses
+      # to pack a tarball without dist/dashboard/index.html.
+      - run: npm run build
+      - name: Verify package integrity
+        run: |
+          test -f dist/dashboard/server.js || (echo "FATAL: dist/dashboard/server.js missing after build" && exit 1)
+          test -f dist/dashboard/index.html || (echo "FATAL: dist/dashboard/index.html missing after build" && exit 1)
+          test -f dist/index.js || (echo "FATAL: dist/index.js missing after build" && exit 1)
+          node dist/index.js --help > /dev/null 2>&1
+          echo "Package integrity check passed"
+
+      # SBOM (audit item #8): SPDX JSON covers every direct + transitive
+      # dependency in the shipped tarball. Attached to the GitHub release
+      # so users and enterprise procurement can verify the supply chain.
+      - name: Generate npm package SBOM
+        id: sbom
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          artifact-name: iris-npm-${{ needs.identity.outputs.tag }}.spdx.json
+          upload-artifact: true
+          output-file: iris-npm-sbom.spdx.json
+
+      # The exact bytes publish-npm will upload. `npm pack` runs prepack
+      # (scripts/check-pack.mjs) here, in the job without the identity.
+      - name: Pack the tarball
+        id: pack
+        run: |
+          rm -f iris-eval-mcp-server-*.tgz
+          # prepack prints to stdout, so the file name comes from the
+          # directory, not from parsing npm's output.
+          npm pack
+          tarball="$(ls -1 iris-eval-mcp-server-*.tgz)"
+          test "$(echo "$tarball" | wc -l)" -eq 1 || (echo "FATAL: expected exactly one tarball, found: $tarball" && exit 1)
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "Packed $tarball"
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: npm-tarball
+          path: ${{ steps.pack.outputs.tarball }}
+          retention-days: 90
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: npm-sbom
+          path: iris-npm-sbom.spdx.json
+          retention-days: 90
+
+  # The MCPB bundle (iris-eval.mcpb): one-click install in Claude Desktop,
+  # and how Smithery lists a local server. Built from the tarball build-npm
+  # packed — the exact bytes publish-npm uploads — plus the production
+  # dependencies from this tag's lockfile (scripts/mcpb/pack.mjs), twice, to
+  # show the build is deterministic. The reference MCPB tooling then unpacks
+  # and validates it and tests/mcpb starts it from the launch config a host
+  # builds. Like build-npm it runs dependency code, so it holds no identity:
+  # github-release signs and attests the file this job hands over.
+  build-mcpb:
+    needs: [build-npm, identity]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-tarball
+      - name: Build the bundle from the npm tarball
+        id: pack
+        env:
+          TARBALL: ${{ needs.build-npm.outputs.tarball }}
+        run: |
+          test -f "$TARBALL" || (echo "FATAL: $TARBALL was not handed over by build-npm" && exit 1)
+          node scripts/mcpb/pack.mjs --tarball "$TARBALL" --out iris-eval.mcpb
+          node scripts/mcpb/pack.mjs --tarball "$TARBALL" --out "$RUNNER_TEMP/second.mcpb"
+          cmp iris-eval.mcpb "$RUNNER_TEMP/second.mcpb" || (echo "FATAL: two builds of the bundle from the same inputs differ" && exit 1)
+          node scripts/mcpb/verify.mjs --bundle iris-eval.mcpb --tarball "$TARBALL"
+          echo "sha256=$(sha256sum iris-eval.mcpb | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # The reference tooling is @anthropic-ai/mcpb, an exact devDependency:
+      # `npm ci` above installed the version and tree package-lock.json locks.
+      - name: The reference tooling unpacks it and validates the manifest
+        run: |
+          mcpb=./node_modules/.bin/mcpb
+          "$mcpb" --version
+          "$mcpb" unpack iris-eval.mcpb "$RUNNER_TEMP/unpacked"
+          "$mcpb" validate "$RUNNER_TEMP/unpacked/manifest.json"
+          "$mcpb" info iris-eval.mcpb
+      - name: It starts from the host's launch config and lists every tool
+        env:
+          IRIS_MCPB_BUNDLE: iris-eval.mcpb
+          IRIS_MCPB_LIB: ${{ github.workspace }}
+        run: npx vitest run --config tests/mcpb/vitest.config.ts
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mcpb-bundle
+          path: iris-eval.mcpb
+          retention-days: 90
+
+  publish-npm:
+    needs: [build-npm, identity]
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      sbom-path: ${{ needs.build-npm.outputs.sbom-path }}
+    env:
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      # No checkout and no npm ci: besides the runner audit above, this job
+      # runs nothing but npm and the pinned attest action on files build-npm
+      # produced.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Node 24 ships npm 11.17+, which satisfies the >= 11.5.1 that npm
+      # Trusted Publishing (OIDC) requires — so there is no `npm install -g`
+      # step here at all. Installing the npm CLI at tag time was an
+      # unpinnable supply-chain dependency inside the one job that wields
+      # our OIDC publishing identity; taking npm from the (hash-pinned)
+      # setup-node action removes it rather than constraining it.
+      # Closes the Scorecard Pinned-Dependencies finding on this file.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-tarball
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-sbom
+
+      # Determine the npm dist-tag based on the git tag.
+      # - vX.Y.Z        → latest  (production release)
+      # - vX.Y.Z-rc.N   → next    (release candidate; NOT the default install)
+      # - anything else → next    (fail-safe; never overwrite latest accidentally)
+      - name: Determine npm dist-tag
+        id: npm-tag
+        run: |
+          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+            echo "Publishing as 'latest' (production release)"
+          else
+            echo "tag=next" >> "$GITHUB_OUTPUT"
+            echo "Publishing as 'next' (pre-release: ${RELEASE_REF_NAME})"
+          fi
+
+      # Left out, "Publish to npm (Trusted Publishing / OIDC)": it publishes to npm, as the OIDC identity.
+
+      # Left out, "Attest npm SBOM": it writes an attestation, as the OIDC identity.
+
+  # The npm libraries (@iris-eval/sdk, @iris-eval/langchain) and the
+  # `iris-eval` launcher ship from the same release as the server, with the
+  # same guarantees: built and packed here with no identity, published by a
+  # job that runs nothing but npm, with provenance. Only the packages
+  # RELEASED_WITH_SERVER (scripts/claims/packages.mjs) marks as ones this
+  # workflow can publish are packed, published and verified; the list may be
+  # empty, and then the release publishes the server alone instead of
+  # failing after it is public. A listed package is published when its
+  # version is not on npm yet and skipped when it is, so a release carries a
+  # library only when the library's own version moved.
+  # scripts/check-npm-packages.mjs refuses a set of packages that disagree
+  # (a handler whose SDK range excludes the SDK beside it) before anything is
+  # packed. Production tags only, like the registry: a release candidate
+  # never publishes a library.
+  build-packages:
+    needs: [validate, identity]
+    if: ${{ !contains(needs.identity.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: The packages can be published, and agree with each other
+        run: node scripts/check-npm-packages.mjs
+      # The handler builds against the SDK beside it (a file: devDependency),
+      # so the SDK builds first.
+      - name: Build and typecheck the SDK, then the LangChain.js handler
+        run: |
+          (cd packages/sdk && npm ci --no-audit --no-fund && npm run build && npm run typecheck)
+          (cd packages/langchain && npm ci --no-audit --no-fund && npm run build && npm run typecheck)
+      - name: Pack each package, in publish order
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/npm-packages"
+          mkdir -p "$out"
+          : > "$out/order.txt"
+          for dir in $(node scripts/check-npm-packages.mjs --order); do
+            file=$(cd "$dir" && npm pack --pack-destination "$out" --json | jq -r '.[0].filename')
+            want=$(jq -r '"\(.name)@\(.version)"' "$dir/package.json")
+            got=$(tar -xOzf "$out/$file" package/package.json | jq -r '"\(.name)@\(.version)"')
+            [ "$got" = "$want" ] || { echo "FATAL: $dir packed $got, its package.json says $want" && exit 1; }
+            echo "$file" >> "$out/order.txt"
+            echo "Packed $want as $file"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/npm-packages/
+          if-no-files-found: error
+          retention-days: 90
+
+  # Publishes what build-packages packed, in its order, after the server.
+  # Authentication is npm Trusted Publishing, as in publish-npm: each
+  # package names this repository and release.yml as its trusted publisher
+  # on npmjs.com. npm lets a trusted publisher be added only to a package
+  # that already exists, so a package's FIRST version cannot use it. For
+  # that one publish, a short-lived granular token may be stored as the
+  # NPM_FIRST_PUBLISH_TOKEN secret: this job uses it only when it is set,
+  # and still publishes with --provenance (the provenance statement is
+  # signed with this run's OIDC identity whichever credential authorised the
+  # upload). Once each package exists, its trusted publisher is added and
+  # the secret deleted, and every later version goes through OIDC alone.
+  publish-packages:
+    needs: [build-packages, publish-npm, identity]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      # No checkout and no npm ci: besides the runner audit above, only npm,
+      # on the tarballs build-packages packed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-packages
+          path: npm-packages
+      # Left out, "Publish each new version (Trusted Publishing / OIDC, provenance)": it publishes to npm, as the OIDC identity or with a secret.
+
+  publish-docker:
+    needs: [validate, identity]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout
+    outputs:
+      image-digest: ${{ steps.build.outputs.digest }}
+    env:
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      # Left out, "docker/login-action": it needs a secret, the token GHCR takes for the push.
+
+      # Determine Docker tag strategy: pre-releases don't get :latest
+      # so `docker pull ghcr.io/...:latest` keeps returning the previous
+      # production release, not an RC. Exactly mirrors the npm dist-tag
+      # decision above.
+      - name: Determine Docker tags
+        id: docker-tags
+        run: |
+          TAGS="ghcr.io/${{ github.repository }}:${RELEASE_REF_NAME}"
+          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TAGS="${TAGS}
+          ghcr.io/${{ github.repository }}:latest"
+            echo "Tagging as :${RELEASE_REF_NAME} + :latest (production)"
+          else
+            echo "Tagging as :${RELEASE_REF_NAME} only (pre-release — :latest untouched)"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "$TAGS"
+            echo "EOF"
+            # The bare version for the OCI version label (v0.15.0 -> 0.15.0)
+            # and the build instant for the created label, RFC 3339.
+            echo "version=${RELEASE_REF_NAME#v}"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build + push multi-arch image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ steps.docker-tags.outputs.tags }}
+          # OCI labels the Dockerfile cannot know: the static
+          # ones — title, description, source, url, licenses — are LABEL
+          # lines in the Dockerfile so every build carries them; these
+          # three are the release's own facts.
+          labels: |
+            org.opencontainers.image.version=${{ steps.docker-tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.docker-tags.outputs.created }}
+          # Attach provenance + SBOM attestations to the manifest so
+          # `docker buildx imagetools inspect` shows them. Redundant with
+          # the cosign signature below but gives two independent trust
+          # paths (docker-native + sigstore).
+          provenance: mode=max
+          sbom: true
+
+      # Cosign keyless signing (audit item #8). Uses the workflow's GitHub
+      # OIDC identity — no long-lived signing key to manage. Verified via
+      # `cosign verify ghcr.io/iris-eval/mcp-server:vX.Y.Z
+      #    --certificate-identity=https://github.com/iris-eval/mcp-server/.github/workflows/release.yml@refs/tags/vX.Y.Z
+      #    --certificate-oidc-issuer=https://token.actions.githubusercontent.com`.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      # Left out, "Sign Docker image by digest": it signs the pushed image, as the OIDC identity.
+
+      # Per-image SBOM. We already inlined `sbom: true` on the buildx
+      # action above (image-attached SBOM), but a standalone SPDX file
+      # is what enterprise procurement usually asks for.
+      - name: Generate Docker image SBOM
+        id: sbom-docker
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ghcr.io/${{ github.repository }}:${{ needs.identity.outputs.last }}
+          format: spdx-json
+          output-file: iris-docker-sbom.spdx.json
+          upload-artifact: true
+          artifact-name: iris-docker-${{ needs.identity.outputs.last }}.spdx.json
+
+      # Left out, "Attest Docker SBOM": it writes an attestation to GHCR, as the OIDC identity.
+
+      - name: Upload Docker SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: docker-sbom
+          path: iris-docker-sbom.spdx.json
+          retention-days: 90
+
+  github-release:
+    needs: [publish-npm, publish-docker, build-mcpb, identity]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pull SBOMs from the publish jobs so the release page exposes them
+      # as downloadable assets for security / procurement diligence.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-sbom
+          path: ./release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: docker-sbom
+          path: ./release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: mcpb-bundle
+          path: ./release-assets
+      # The file signed and attached is the file build-mcpb built and tested:
+      # the hash it recorded must be the hash of what arrived here.
+      - name: The MCPB bundle is the one build-mcpb built
+        env:
+          WANT: ${{ needs.build-mcpb.outputs.sha256 }}
+        run: |
+          got="$(sha256sum release-assets/iris-eval.mcpb | cut -d' ' -f1)"
+          [ -n "$WANT" ] && [ "$got" = "$WANT" ] || { echo "FATAL: iris-eval.mcpb is $got here, build-mcpb recorded '$WANT'" && exit 1; }
+          echo "iris-eval.mcpb sha256 $got"
+
+      # Cosign sign-blob both SBOMs and attach a .sigstore.json per SBOM to
+      # the GitHub Release. Closes Scorecard Signed-Releases — auditors
+      # (and `cosign verify-blob`) can verify the SBOMs are the bytes we
+      # shipped, not a mutated copy attacker-served from the release page.
+      # Uses the same keyless OIDC flow as the Docker image signing in
+      # publish-docker (no long-lived signing key).
+      #
+      # cosign v3+ deprecated --output-signature/--output-certificate and
+      # ignores them under the default new bundle format (writing to an empty
+      # --bundle path → "create bundle file: open : no such file or directory",
+      # which silently broke SBOM signing from the v4.1.2 installer bump until
+      # v0.4.4 surfaced it). The single .sigstore.json carries signature +
+      # cert + Rekor entry; verify with `cosign verify-blob --bundle`. The
+      # suffix is .sigstore.json, not the previous cosign-flavoured one: same bytes (a Sigstore
+      # bundle), but OpenSSF Scorecard's Signed-Releases check only counts
+      # assets whose name it recognises (.sig, .sigstore, .sigstore.json,
+      # .intoto.jsonl …) — with the old suffix every release scored 0 there
+      # while carrying a valid signature. tests/release-workflow-consistency
+      # pins the suffix at every site in this file.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      # Left out, "Sign SBOMs with cosign (keyless)": it signs, as the OIDC identity.
+
+      # Left out, "Sign the MCPB bundle with cosign (keyless)": it signs, as the OIDC identity.
+
+      # In place of "Attest the MCPB bundle and the SBOMs": it writes an attestation, as the OIDC identity. The last release's attached provenance stands in for it, so the next step's checks run on a real one.
+      - name: "Rehearsal: the last release's provenance, in place of a new attestation"
+        id: provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAST: ${{ needs.identity.outputs.last }}
+        run: |
+          gh release download "$LAST" -R "$GITHUB_REPOSITORY" -p iris-eval.intoto.jsonl -D "$RUNNER_TEMP/provenance"
+          echo "bundle-path=$RUNNER_TEMP/provenance/iris-eval.intoto.jsonl" >> "$GITHUB_OUTPUT"
+
+      # The provenance as a release asset, iris-eval.intoto.jsonl: one
+      # Sigstore bundle per line, the form `gh attestation download` writes
+      # and `gh attestation verify --bundle` reads, so a downloaded release
+      # can be checked against the file beside it. The .intoto.jsonl name is
+      # the one SLSA tooling and OpenSSF Scorecard look for on a release.
+      - name: Attach the provenance to the release assets
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE" || { echo "FATAL: attest-build-provenance wrote no bundle at '$BUNDLE'" && exit 1; }
+          cp "$BUNDLE" release-assets/iris-eval.intoto.jsonl
+          while IFS= read -r line; do
+            printf '%s' "$line" | jq -e '.dsseEnvelope.payloadType == "application/vnd.in-toto+json"' > /dev/null \
+              || { echo "FATAL: iris-eval.intoto.jsonl holds a line that is not a Sigstore bundle with an in-toto statement" && exit 1; }
+          done < release-assets/iris-eval.intoto.jsonl
+          jq -r '.dsseEnvelope.payload | @base64d | fromjson | .predicateType, (.subject[] | "  \(.name) sha256:\(.digest.sha256)")' release-assets/iris-eval.intoto.jsonl
+
+      # Pre-release detection: any tag NOT matching strict vX.Y.Z (e.g.
+      # vX.Y.Z-rc.N) is published as a GitHub pre-release so it doesn't
+      # appear on the "latest release" sort + so users browsing the
+      # repo see the production v0.4.0 not the v0.4.0-rc.1.
+      - name: Determine release type
+        id: release-type
+        run: |
+          if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The release body, in order: this version's CHANGELOG.md section
+      # (where "Check before upgrading" and every BREAKING entry live), the
+      # supply-chain block, then the auto-generated PR list (which
+      # generate_release_notes appends after body_path). v0.5.0's page
+      # carried only the last two — a reader upgrading from it could not
+      # learn that `passed` had changed meaning. The changelog IS the notes;
+      # there is no second copy here to drift.
+      - name: Compose release body from CHANGELOG.md
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.identity.outputs.tag }}
+          PRERELEASE: ${{ steps.release-type.outputs.prerelease }}
+        run: |
+          VERSION="${TAG#v}"
+          if node scripts/changelog-section.mjs "$VERSION" --fit 90000 > notes.md; then
+            echo "Using CHANGELOG.md section for ${VERSION}"
+          elif [ "$PRERELEASE" = "true" ]; then
+            printf '## %s\n\nPre-release build. What is queued for the next version is listed under [Unreleased] in CHANGELOG.md.\n' "$TAG" > notes.md
+          else
+            echo "FATAL: CHANGELOG.md has no section for ${VERSION} (the validate job should have caught this)" && exit 1
+          fi
+          # Quoted heredoc: the block contains backticks, which an unquoted
+          # heredoc would run as command substitution. Placeholders are
+          # substituted afterwards.
+          cat > supply-chain.md <<'EOF'
+          ## Supply-chain transparency
+
+          - **SBOMs**: `iris-npm-sbom.spdx.json` + `iris-docker-sbom.spdx.json` (attached below). Both are SPDX 2.3 JSON, cover direct + transitive dependencies.
+          - **SBOM signatures**: each SBOM has a companion `.sigstore.json` (Sigstore bundle — signature + cert + Rekor entry) attached to this release. The release workflow runs this exact verification itself before it reports success. Verify with:
+            ```
+            cosign verify-blob \
+              --bundle iris-npm-sbom.spdx.json.sigstore.json \
+              --certificate-identity='https://github.com/__REPO__/.github/workflows/release.yml@refs/tags/__TAG__' \
+              --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+              iris-npm-sbom.spdx.json
+            ```
+          - **npm provenance**: published with `--provenance` (verifiable via `npm audit signatures` or on the package page). Any npm library or launcher version this workflow publishes beside the server carries provenance too.
+          - **Docker signature**: image signed with cosign keyless (Sigstore). Verify with:
+            ```
+            cosign verify ghcr.io/__REPO__:__TAG__ \
+              --certificate-identity='https://github.com/__REPO__/.github/workflows/release.yml@refs/tags/__TAG__' \
+              --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
+            ```
+          - **Build attestation**: the npm SBOM, the Docker SBOM, the MCPB bundle and the Docker image manifest carry GitHub-signed build-provenance attestations. Inspect with `gh attestation verify` or `cosign verify-attestation`.
+          - **MCPB bundle**: `iris-eval.mcpb` (open it to install in Claude Desktop) is built from the npm tarball above plus the production dependencies in this tag's `package-lock.json`, and holds the tarball's files byte for byte. It is signed (`iris-eval.mcpb.sigstore.json`) and carries a build-provenance attestation. Verify with:
+            ```
+            cosign verify-blob \
+              --bundle iris-eval.mcpb.sigstore.json \
+              --certificate-identity='https://github.com/__REPO__/.github/workflows/release.yml@refs/tags/__TAG__' \
+              --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+              iris-eval.mcpb
+            gh attestation verify iris-eval.mcpb -R __REPO__
+            ```
+          - **Build provenance, attached**: `iris-eval.intoto.jsonl` is the SLSA build-provenance statement for `iris-eval.mcpb` and both SBOMs, signed by this workflow run (a Sigstore bundle, one per line). Verify a downloaded file against it without querying GitHub's attestation API:
+            ```
+            gh attestation verify iris-eval.mcpb -R __REPO__ \
+              --bundle iris-eval.intoto.jsonl \
+              --signer-workflow __REPO__/.github/workflows/release.yml
+            ```
+          EOF
+          sed -i "s|__REPO__|${REPO}|g; s|__TAG__|${TAG}|g" supply-chain.md
+          { cat notes.md; echo; cat supply-chain.md; } > release-body.md
+          echo "----- release body -----"
+          cat release-body.md
+
+      # Left out, "softprops/action-gh-release": it creates the GitHub release.
+
+      # Left out, "Publish the release candidate's draft": it publishes the GitHub release.
+
+  publish-registry:
+    # The Official MCP Registry (registry.modelcontextprotocol.io) is the
+    # upstream feed for PulseMCP, mcp.so and the other directories: whatever
+    # it says is what the ecosystem sees. Until now it was a manual checkbox
+    # on docs/launch/release-checklist.md, and the checkbox was missed on
+    # 0.4.6 AND 0.5.0 — the registry advertised 0.4.5 (pre-veto,
+    # pre-sandbox) for three weeks while npm said 0.5.0. Every
+    # version-carrying FILE was gated at release time; the live ENDPOINT was
+    # not. This job is that gate. It authenticates with the workflow's own
+    # GitHub OIDC identity (no secret to rotate or leak — the registry
+    # grants the io.github.<owner>/* namespace to workflows running in that
+    # owner's repos), publishes server.json, then reads the registry back
+    # and FAILS unless `latest` is this tag.
+    # And after github-release: server.json names the MCPB bundle by its
+    # release URL, and the registry fetches that URL when it accepts the
+    # version, so the asset must already be attached.
+    needs: [publish-npm, build-mcpb, github-release, identity]
+    # Production tags only. The registry has one "latest" per server and no
+    # dist-tag concept, so an RC published here would become the version
+    # every downstream directory advertises. RCs stay on npm's `next`.
+    if: ${{ !contains(needs.identity.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout (server.json)
+    env:
+      REGISTRY_API: https://registry.modelcontextprotocol.io/v0.1
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned and checksummed — NOT the `releases/latest/download` one-liner
+      # the registry's own guide shows. An unpinned binary fetched at tag
+      # time, inside the one job that holds a publishing identity, is the
+      # same supply-chain hole publish-npm closed by refusing `npm install -g`.
+      # Bump version + sha256 together; the sha256 is the linux_amd64 line of
+      # registry_<version>_checksums.txt on the registry's release page. If
+      # login ever fails with "invalid audience", the pin has fallen behind
+      # the registry deployment — bump it (release-checklist quarterly item).
+      - name: Install mcp-publisher (pinned)
+        env:
+          MCP_PUBLISHER_VERSION: 1.8.1
+          MCP_PUBLISHER_SHA256: a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc  # mcp-publisher_linux_amd64.tar.gz
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+          ./mcp-publisher --version
+
+      - name: Resolve server name + version from server.json
+        id: server
+        run: |
+          NAME="$(jq -r '.name' server.json)"
+          VERSION="$(jq -r '.version' server.json)"
+          TAG_VERSION="${RELEASE_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG_VERSION" ]; then
+            echo "FATAL: server.json version $VERSION != tag $TAG_VERSION" && exit 1
+          fi
+          {
+            echo "name=$NAME"
+            echo "version=$VERSION"
+            echo "encoded=$(jq -rn --arg s "$NAME" '$s | @uri')"
+          } >> "$GITHUB_OUTPUT"
+
+      # In place of "Stamp the MCPB bundle's hash into server.json": it downloads the bundle this release attached. The hash of the bundle build-mcpb built stands in, after the same check of the URL server.json names.
+      - name: "Rehearsal: stamp the hash of the bundle build-mcpb built into server.json"
+        env:
+          WANT: ${{ needs.build-mcpb.outputs.sha256 }}
+        run: |
+          url="$(jq -r '[.packages[] | select(.registryType == "mcpb")] | if length == 1 then .[0].identifier else error("expected one mcpb package") end' server.json)"
+          expected="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_REF_NAME}/iris-eval.mcpb"
+          [ "$url" = "$expected" ] || { echo "FATAL: server.json names $url, this release would attach $expected" && exit 1; }
+          [ -n "$WANT" ] || { echo "FATAL: build-mcpb recorded no hash" && exit 1; }
+          jq --arg h "$WANT" '(.packages[] | select(.registryType == "mcpb")).fileSha256 = $h' server.json > "$RUNNER_TEMP/server.json"
+          mv "$RUNNER_TEMP/server.json" server.json
+          jq '.packages[] | select(.registryType == "mcpb")' server.json
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate server.json
+
+      # Left out, "Wait for npm to serve this version": it waits for a version a publish makes. verify-release reads npm back, against the last release.
+
+      # Idempotent re-runs (workflow_dispatch on a tag whose earlier run
+      # failed after this point): a version already on the registry is not
+      # republished — the registry rejects duplicate versions, and that
+      # rejection must not read as "publish failed". Any other answer from
+      # the registry is a real failure.
+      - name: Check whether this version is already on the registry
+        id: existing
+        env:
+          ENCODED: ${{ steps.server.outputs.encoded }}
+          VERSION: ${{ steps.server.outputs.version }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "${REGISTRY_API}/servers/${ENCODED}/versions/${VERSION}")
+          case "$code" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT"
+                 echo "Already on the registry — skipping publish (idempotent re-run)" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "FATAL: registry answered HTTP $code for the version lookup" && exit 1 ;;
+          esac
+
+      # Left out, "Authenticate to the MCP Registry (GitHub OIDC)": it needs the OIDC identity.
+
+      # Left out, "Publish server.json to the MCP Registry": it publishes to the MCP Registry.
+
+      # Left out, "Verify the registry's latest IS this version": it reads back a version a publish makes. verify-release reads the registry back, against the last release.
+
+  verify-release:
+    # The end-to-end gate. Each job above verifies its own step; this one
+    # reads every external surface a release is supposed to move and
+    # compares it with the tag. In this repo's history "the workflow was
+    # green" has meant an npm 404 swallowed as success (0.4.3), a registry
+    # two versions stale (0.4.6, 0.5.0) and a `:latest` image that exited
+    # on start (0.5.0). A red verify-release is a release that did not
+    # happen, whatever the earlier jobs said.
+    needs: [publish-npm, publish-docker, github-release, publish-registry, publish-packages, identity]
+    # publish-registry and publish-packages are skipped on pre-release tags,
+    # which under the default success() rule would skip this job too — so the
+    # condition is spelled out: run unless cancelled, and only when every
+    # publishing job succeeded or (registry and packages, pre-release only)
+    # was skipped.
+    if: ${{ !cancelled() && needs.publish-npm.result == 'success' && needs.publish-docker.result == 'success' && needs.github-release.result == 'success' && (needs.publish-registry.result == 'success' || needs.publish-registry.result == 'skipped') && (needs.publish-packages.result == 'success' || needs.publish-packages.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read         # checkout (server.json) + gh release view
+      attestations: read     # gh attestation verify on the MCPB bundle
+    env:
+      RELEASE_REF_NAME: ${{ needs.identity.outputs.last }}
+      RELEASE_REF: ${{ needs.identity.outputs.last-ref }}
+    steps:
+      - name: Harden the runner (audit outbound network calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.identity.outputs.last }}
+          persist-credentials: false
+
+      - name: Determine release type
+        id: rt
+        run: |
+          {
+            echo "version=${RELEASE_REF_NAME#v}"
+            if [[ "${RELEASE_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "prerelease=false"
+              echo "dist_tag=latest"
+            else
+              echo "prerelease=true"
+              echo "dist_tag=next"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: npm — the dist-tag resolves to this version
+        env:
+          WANT: ${{ steps.rt.outputs.version }}
+          TAG: ${{ steps.rt.outputs.dist_tag }}
+        run: |
+          for i in $(seq 1 12); do
+            got=$(curl -fsSL "https://registry.npmjs.org/-/package/@iris-eval%2Fmcp-server/dist-tags" | jq -r --arg t "$TAG" '.[$t] // empty')
+            if [ "$got" = "$WANT" ]; then
+              echo "✓ npm dist-tag '$TAG' = $got" && exit 0
+            fi
+            echo "npm dist-tag '$TAG' = '${got:-?}' ($i/12) — waiting 10s" && sleep 10
+          done
+          echo "✗ FATAL: npm dist-tag '$TAG' is not $WANT" && exit 1
+
+      # Each library and the launcher, at the version this commit carries, is
+      # on npm with an SLSA provenance statement: new versions were published
+      # by publish-packages, and a version skipped there as already published
+      # must carry provenance too, or it went out some other way.
+      - name: npm — each library and launcher this release publishes, at this commit's versions, with provenance
+        if: steps.rt.outputs.prerelease == 'false'
+        run: |
+          for dir in $(node scripts/check-npm-packages.mjs --order); do
+            name=$(jq -r '.name' "$dir/package.json")
+            version=$(jq -r '.version' "$dir/package.json")
+            encoded=$(jq -rn --arg s "$name" '$s | @uri')
+            got=""
+            for i in $(seq 1 12); do
+              got=$(curl -fsSL "https://registry.npmjs.org/${encoded}/${version}" 2>/dev/null | jq -r '.dist.attestations.provenance.predicateType // empty' || true)
+              [ -n "$got" ] && break
+              echo "$name@$version: no provenance yet ($i/12) — waiting 10s" && sleep 10
+            done
+            if [ "$got" = "https://slsa.dev/provenance/v1" ]; then
+              echo "✓ $name@$version on npm with provenance ($got)"
+            else
+              echo "✗ FATAL: $name@$version is not on npm with SLSA provenance (predicateType '${got:-none}')" && exit 1
+            fi
+          done
+
+      # Anonymous pull token + a HEAD on the manifest: no docker daemon, no
+      # login. The digest must be the one publish-docker pushed, for the
+      # version tag AND (production only) for :latest.
+      - name: GHCR — the version tag and :latest resolve to the pushed digest
+        env:
+          EXPECTED: ${{ needs.identity.outputs.last-digest }}
+          IMAGE_PATH: ${{ github.repository }}
+          PRERELEASE: ${{ steps.rt.outputs.prerelease }}
+        run: |
+          [ -n "$EXPECTED" ] || { echo "✗ FATAL: publish-docker exposed no image digest" && exit 1; }
+          TOKEN=$(curl -fsSL "https://ghcr.io/token?scope=repository:${IMAGE_PATH}:pull" | jq -r '.token')
+          check() {
+            got=$(curl -fsSL -I -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${IMAGE_PATH}/manifests/$1" | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}')
+            if [ "$got" = "$EXPECTED" ]; then
+              echo "✓ ghcr.io/${IMAGE_PATH}:$1 = $got"
+            else
+              echo "✗ ghcr.io/${IMAGE_PATH}:$1 = '${got:-missing}', expected $EXPECTED" && return 1
+            fi
+          }
+          check "${RELEASE_REF_NAME}"
+          if [ "$PRERELEASE" = "false" ]; then
+            check latest
+          fi
+
+      # The digest being right does not mean the image starts: 0.5.0's exited
+      # on its default command. Pull exactly what was pushed and run its
+      # self-test, the check the release checklist used to ask for by hand.
+      - name: GHCR — the pushed image starts and passes its self-test
+        env:
+          DIGEST: ${{ needs.identity.outputs.last-digest }}
+          IMAGE_PATH: ${{ github.repository }}
+        run: docker run --rm "ghcr.io/${IMAGE_PATH}@${DIGEST}" node dist/index.js --self-test
+
+      - name: GitHub release — published, right type, SBOMs and notes attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ steps.rt.outputs.prerelease }}
+          VERSION: ${{ steps.rt.outputs.version }}
+        run: |
+          gh release view "$RELEASE_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,assets,body > release.json
+          jq -e '.isDraft == false' release.json > /dev/null || { echo "✗ release is still a draft" && exit 1; }
+          jq -e --argjson p "$PRERELEASE" '.isPrerelease == $p' release.json > /dev/null || { echo "✗ prerelease flag does not match the tag" && exit 1; }
+          for a in iris-npm-sbom.spdx.json iris-npm-sbom.spdx.json.sigstore.json \
+                   iris-docker-sbom.spdx.json iris-docker-sbom.spdx.json.sigstore.json \
+                   iris-eval.mcpb iris-eval.mcpb.sigstore.json \
+                   iris-eval.intoto.jsonl; do
+            jq -e --arg a "$a" '.assets[] | select(.name == $a)' release.json > /dev/null || { echo "✗ release asset $a is missing" && exit 1; }
+          done
+          if [ "$PRERELEASE" = "false" ]; then
+            jq -e --arg v "$VERSION" '.body | contains("[" + $v + "]")' release.json > /dev/null \
+              || { echo "✗ release body does not carry the CHANGELOG section for $VERSION" && exit 1; }
+            # The two blocks that come after the notes: a page cut short loses them first.
+            jq -e '.body | contains("## Supply-chain transparency")' release.json > /dev/null \
+              || { echo "✗ release body has no supply-chain block: it was cut short" && exit 1; }
+            jq -e '.body | contains("**Full Changelog**")' release.json > /dev/null \
+              || { echo "✗ release body ends before GitHub's list of merged pull requests: it was cut short" && exit 1; }
+          fi
+          echo "✓ GitHub release $RELEASE_REF_NAME: published, assets + notes present"
+
+      # The notes tell readers to run `cosign verify-blob`; until now nothing
+      # in this workflow ever ran it — the step above checked that a bundle
+      # was ATTACHED, which is not a signature that verifies. Download the
+      # assets from the release just checked and verify each SBOM against its
+      # bundle under the identity this workflow signs with.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: GitHub release — the SBOM signatures verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p verify-assets && cd verify-assets
+          gh release download "$RELEASE_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            -p 'iris-*-sbom.spdx.json' -p 'iris-*-sbom.spdx.json.sigstore.json'
+          for sbom in iris-npm-sbom.spdx.json iris-docker-sbom.spdx.json; do
+            cosign verify-blob \
+              --bundle "${sbom}.sigstore.json" \
+              --certificate-identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${RELEASE_REF}" \
+              --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+              "$sbom" || { echo "✗ ${sbom}: the signature does not verify" && exit 1; }
+            echo "✓ ${sbom}: signed by https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${RELEASE_REF}"
+          done
+
+      # The MCPB bundle, read back from the release page: its signature
+      # verifies under this workflow's identity, its attestation verifies, and
+      # it holds the files of the package npm now serves for this version,
+      # byte for byte — "built from the published package", checked from
+      # outside.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: GitHub release — the MCPB bundle verifies and holds the published package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.rt.outputs.version }}
+        run: |
+          mkdir -p verify-mcpb && cd verify-mcpb
+          gh release download "$RELEASE_REF_NAME" -R "$GITHUB_REPOSITORY" -p iris-eval.mcpb -p iris-eval.mcpb.sigstore.json -p iris-eval.intoto.jsonl
+          cosign verify-blob \
+            --bundle iris-eval.mcpb.sigstore.json \
+            --certificate-identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${RELEASE_REF}" \
+            --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
+            iris-eval.mcpb || { echo "✗ iris-eval.mcpb: the signature does not verify" && exit 1; }
+          gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            || { echo "✗ iris-eval.mcpb: the build-provenance attestation does not verify" && exit 1; }
+          # The same statement, read from the release asset instead of the attestation store.
+          gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY" \
+            --bundle iris-eval.intoto.jsonl \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            || { echo "✗ iris-eval.intoto.jsonl: the attached provenance does not verify iris-eval.mcpb" && exit 1; }
+          curl -fsSL -o package.tgz "$(curl -fsSL "https://registry.npmjs.org/@iris-eval%2Fmcp-server/${VERSION}" | jq -r '.dist.tarball')"
+          node ../scripts/mcpb/verify.mjs --bundle iris-eval.mcpb --tarball package.tgz
+          echo "✓ iris-eval.mcpb: signed and attested by this workflow; sha256 $(sha256sum iris-eval.mcpb | cut -d' ' -f1)"
+
+      - name: MCP Registry — latest is this version
+        if: steps.rt.outputs.prerelease == 'false'
+        env:
+          WANT: ${{ steps.rt.outputs.version }}
+        run: |
+          ENCODED=$(jq -r '.name' server.json | jq -rR '. | @uri')
+          body=$(curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers/${ENCODED}/versions/latest")
+          got=$(printf '%s' "$body" | jq -r '.server.version // empty')
+          is_latest=$(printf '%s' "$body" | jq -r '._meta["io.modelcontextprotocol.registry/official"].isLatest // empty')
+          if [ "$got" = "$WANT" ] && [ "$is_latest" = "true" ]; then
+            echo "✓ registry latest = $got"
+          else
+            echo "✗ registry latest = '${got:-?}' (isLatest='${is_latest:-?}'), expected $WANT" && exit 1
+          fi
+          # The registry's MCPB entry names this release's bundle, with the hash of the file attached to it.
+          bundle_url=$(printf '%s' "$body" | jq -r '.server.packages[] | select(.registryType == "mcpb") | .identifier')
+          bundle_sha=$(printf '%s' "$body" | jq -r '.server.packages[] | select(.registryType == "mcpb") | .fileSha256')
+          attached_sha=$(sha256sum verify-mcpb/iris-eval.mcpb | cut -d' ' -f1)
+          if [ "$bundle_url" = "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_REF_NAME}/iris-eval.mcpb" ] && [ "$bundle_sha" = "$attached_sha" ]; then
+            echo "✓ registry MCPB entry = the attached bundle (sha256 $bundle_sha)"
+          else
+            echo "✗ registry MCPB entry = '${bundle_url:-missing}' sha256 '${bundle_sha:-missing}'; attached bundle sha256 $attached_sha" && exit 1
+          fi
+
+      # F5 — the website. THE ONE SURFACE NOTHING WAS CHECKING.
+      #
+      # The site redeploys when a commit lands on main, and until 0.11.0 the
+      # release trusted that. On 2026-09-06 it silently did not fire: twelve
+      # merges that day each produced a Vercel Production deployment and the
+      # release commit produced none, so npm, GHCR, the signed release and the
+      # registry were all correct and current while iris-eval.com kept serving
+      # the previous build. Nothing here noticed; it was found by hand
+      # afterwards.
+      #
+      # That is worse than a stale page. The site renders whatever is on main,
+      # so a frozen deploy leaves the PUBLIC numbers describing one commit
+      # under another commit's version — the claims law's exact failure mode.
+      #
+      # A third party has to build and propagate, so this waits rather than
+      # sampling once, and it names the clearing action when it gives up.
+      # `?rel=` busts the CDN cache; the file is served with must-revalidate
+      # but an edge that already answered can hold an old copy for minutes.
+      - name: Website — the live pages carry this version (F5)
+        if: steps.rt.outputs.prerelease == 'false'
+        env:
+          WANT: ${{ steps.rt.outputs.version }}
+        run: |
+          deadline=$(( $(date +%s) + 900 ))
+          got=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            got=$(curl -fsSL --max-time 20 "https://iris-eval.com/.well-known/mcp.json?rel=${WANT}" 2>/dev/null | jq -r '.version // empty')
+            [ "$got" = "$WANT" ] && break
+            sleep 20
+          done
+          if [ "$got" != "$WANT" ]; then
+            echo "✗ iris-eval.com/.well-known/mcp.json = '${got:-unreachable}', expected $WANT after 15 minutes"
+            echo ""
+            echo "  The package, the image, the signatures and the registry are already verified above;"
+            echo "  this is the website alone. The site deploys from main and that deploy did not land."
+            echo ""
+            echo "  CAUSAL FACT to check first — is there a Production deployment for this commit?"
+            echo "    gh api repos/$GITHUB_REPOSITORY/deployments?environment=Production --jq '.[0] | \"\\(.sha) \\(.created_at)\"'"
+            echo "  If it names an older commit, the deploy was never created and the fix is a redeploy"
+            echo "  from the Vercel dashboard (Deployments → Redeploy, build cache OFF). Do NOT reach for"
+            echo "  the vercel CLI: this repo deploys by merge to main, and that rule is not suspended by"
+            echo "  an incident."
+            echo ""
+            echo "  CLEARING EVIDENCE: this step green, or the same URL returning $WANT by hand."
+            exit 1
+          fi
+          echo "✓ iris-eval.com serves $got"
+          for path in llms.txt proof capabilities; do
+            if curl -fsSL --max-time 20 "https://iris-eval.com/$path?rel=${WANT}" 2>/dev/null | grep -qF "$WANT"; then
+              echo "✓ /$path names $WANT"
+            else
+              echo "✗ /$path does not name $WANT — the deploy landed but a page disagrees with it" && exit 1
+            fi
+          done
+      - name: All external surfaces agree
+        if: steps.rt.outputs.prerelease == 'false'
+        run: |
+          echo "npm, GHCR, the signed release, the registry AND the website all agree with $RELEASE_REF_NAME."
+          echo "Human follow-ups: docs/launch/release-checklist.md → Post-release."
+
+  # The check that sums the run: it fails when a job above failed or was
+  # cancelled, and passes when each one passed or was skipped (on a change
+  # that does not reach the release, every one is skipped).
+  rehearsal:
+    name: Release rehearsal
+    needs: [changes, identity, validate, build-npm, build-mcpb, publish-npm, build-packages, publish-packages, publish-docker, github-release, publish-registry, verify-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed, or was skipped
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")')"
+          [ -z "$failed" ] || { echo "FATAL: $failed" && exit 1; }

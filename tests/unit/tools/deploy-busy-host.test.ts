@@ -30,7 +30,7 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (importOriginal) => {
       const ms = sandbox.answers === 'slow' ? 47 / 20 : 0.01;
       const until = performance.now() + ms;
       while (performance.now() < until);
-      return { kind: 'match', matched: false, durationMs: ms, ranMs: ms };
+      return { kind: 'match', matched: false, ranMs: ms, cpuMs: ms };
     },
   };
 });

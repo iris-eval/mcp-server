@@ -13,6 +13,7 @@
  * only storage is stubbed.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerRuleRoutes } from '../../../../src/dashboard/routes/rules.js';
 import { createTenantMiddleware } from '../../../../src/middleware/tenant.js';
@@ -90,10 +91,11 @@ async function preview(
   extra: Record<string, unknown> = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const app = makeApp();
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}/api/v1/rules/custom/preview`, {
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/rules/custom/preview`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ definition, ...extra }),
@@ -236,11 +238,12 @@ describe('POST /rules/custom/preview — definition rejection', () => {
       { customRuleStore: stubStore, evalEngine: stubEngine },
     );
     app.use('/api/v1', router);
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
     try {
       sandbox.timeouts = 0;
-      const res = await fetch(`http://localhost:${addr.port}/api/v1/rules/custom/preview`, {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/rules/custom/preview`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

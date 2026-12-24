@@ -10,11 +10,21 @@
  *
  * The two required macOS checks keep their own rule, unchanged: decide() in
  * ./macos-gate.mjs answers `macos`. Every other required check runs on every
- * pull request, with no `needs:` on this job.
+ * pull request, with no `needs:` on this job. macosRunner() below answers
+ * `macos-label`, the runner Real clients (macos-latest) runs on: Intel on a
+ * pull request that does not change what npm builds for each architecture,
+ * Apple Silicon on every other run. test (22, macOS) runs on Apple Silicon
+ * on every run.
+ *
+ * The root suite on Windows answers `windows`: it runs where macOS runs, and
+ * where a changed source file holds or takes out code Windows answers in its
+ * own way (WINDOWS_CODE). Its two jobs, test (22, windows, 1/2) and (2/2),
+ * are not required checks.
  *
  * ci.yml's `changes` job runs this script. It writes one output per gated job,
  * `true` or `false`, and for a matrix that runs some of its legs, the matrix
- * key's narrowed list. A gated job runs unless its output is `false`, and a
+ * key's narrowed list. It also writes `release`, the answer the release
+ * rehearsal's own `changes` job reads (.github/workflows/release-rehearsal.yml). A gated job runs unless its output is `false`, and a
  * matrix falls back to its full list when the list output is empty, so a gate
  * that failed, and gave no answer, runs everything. This writes `false` only
  * when it read the whole file list and every file is one a row below names.
@@ -52,6 +62,46 @@ export const named = (list, path) => list.some((p) => names(p, path));
  * The files package.json's install-time scripts name run everything too.
  */
 export const EVERYTHING = ['.github/workflows/ci.yml', 'scripts/ci/', 'package.json', 'package-lock.json', '.npmrc', '.nvmrc', '.gitattributes'];
+
+/**
+ * The two runners Real clients (macos-latest) runs on: Apple Silicon, what
+ * most Macs run, and Intel, the same macOS on the other architecture, whose
+ * runners GitHub hands out sooner (ci.yml, above real-clients-macos, has the
+ * figures).
+ */
+export const MACOS = { appleSilicon: 'macos-latest', intel: 'macos-26-intel' };
+
+/**
+ * What npm builds for each architecture, for Real clients (macos-latest): the root
+ * manifest and lockfile, npm's settings and the Node version file (the native
+ * SQLite driver's prebuilt binary is one per architecture), and the real
+ * clients' manifest and lockfile, which pin each client's binary per
+ * architecture. The files package.json's install-time scripts name count too.
+ * A pull request that changes one runs it on Apple Silicon.
+ */
+export const BUILT_PER_ARCHITECTURE = ['package.json', 'package-lock.json', '.npmrc', '.nvmrc', 'tests/real-clients/clients/package.json', 'tests/real-clients/clients/package-lock.json'];
+
+/**
+ * The runner Real clients (macos-latest) runs on, and why: Apple Silicon on every
+ * event but a pull request, on a pull request whose file list it cannot read
+ * whole, and on one that changes what npm builds for each architecture; Intel
+ * on every other pull request. ci.yml runs Apple Silicon on any answer but
+ * Intel, so a gate that failed tests Apple Silicon.
+ * @param {{ event?: string, files?: unknown, error?: string, installFiles?: string[] | null }} input
+ * @returns {{ label: string, why: string }}
+ */
+export function macosRunner({ event, files, error, installFiles = [] }) {
+  const appleSilicon = (why) => ({ label: MACOS.appleSilicon, why });
+  if (event !== 'pull_request') return appleSilicon(`a ${event || 'run with no event name'} tests Apple Silicon`);
+  if (error || !Array.isArray(files) || files.length === 0 || files.length >= FILE_LIST_CAP || !Array.isArray(installFiles)) return appleSilicon('the file list could not be read whole');
+  for (const f of files) {
+    const n = [f?.filename, f?.previous_filename].filter((x) => typeof x === 'string' && x !== '');
+    if (n.length === 0) return appleSilicon('a changed file the list gives no name for');
+    const built = n.find((p) => named(BUILT_PER_ARCHITECTURE, p) || installFiles.includes(p));
+    if (built) return appleSilicon(`${built}: what npm builds for each architecture`);
+  }
+  return { label: MACOS.intel, why: 'no changed file changes what npm builds for each architecture' };
+}
 
 /**
  * Server code: what the package is built from, and the harness its suites run
@@ -196,12 +246,56 @@ export const ALWAYS_RUN_ONLY = [
   ['the user acceptance script, which no CI job runs', ['tests/uat/']],
 ];
 
-/** Every output the gate writes, in the order ci.yml's `changes` job lists them. */
-export const OUTPUTS = ['macos', ...Object.keys(GATED).flatMap((job) => [job, ...(GATED[job].key ? [`${job}-${GATED[job].key}`] : [])])];
+/**
+ * What the release rehearsal reads: release.yml, its rehearsal and the script
+ * that derives one from the other; the scripts release.yml runs, and what they
+ * import; and the files those open for the release: the bundle's manifest and
+ * test, server.json, the image's Dockerfile and context, and the manifests and
+ * lockfiles the release installs and packs from. A change to one of these runs
+ * the rehearsal, and so does every change that runs every job.
+ *
+ * Read by the release (tests/change-gate.test.ts names each), and left out:
+ *   - server code, dashboard code and the tests: ci.yml builds, tests and packs
+ *     them on every pull request that changes them (build, test (22) and
+ *     test (24), docker-build, mcpb, sdk-js, langchain-js);
+ *   - the files scripts/check-version.sh compares: lint-and-typecheck runs the
+ *     same script on every pull request;
+ *   - CHANGELOG.md: the release reads the section for the version package.json
+ *     carries, and a pull request that names a new version changes
+ *     package.json, which runs the rehearsal. Nearly half of all pull requests
+ *     change CHANGELOG.md.
+ * @type {Path[]}
+ */
+export const RELEASE = [
+  '.github/workflows/release.yml',
+  '.github/workflows/release-rehearsal.yml',
+  'scripts/ci/release-rehearsal.mjs',
+  'scripts/check-version.sh',
+  'scripts/changelog-section.mjs',
+  'scripts/check-npm-packages.mjs',
+  'scripts/claims/packages.mjs',
+  'scripts/check-pack.mjs',
+  'scripts/mcpb/',
+  'tests/mcpb/',
+  'mcpb/',
+  'server.json',
+  'Dockerfile',
+  '.dockerignore',
+  'dashboard/package.json',
+  'dashboard/package-lock.json',
+  'packages/sdk/package.json',
+  'packages/sdk/package-lock.json',
+  'packages/langchain/package.json',
+  'packages/langchain/package-lock.json',
+  'packages/iris-eval/package.json',
+];
+
+/** Every output the gate writes for ci.yml, in the order ci.yml's `changes` job lists them. `release` follows them. */
+export const OUTPUTS = ['macos', 'macos-label', 'windows', ...Object.keys(GATED).flatMap((job) => [job, ...(GATED[job].key ? [`${job}-${GATED[job].key}`] : [])])];
 
 /** Whether a file is one some row of this file names. */
 export function known(path, installFiles = []) {
-  return named(EVERYTHING, path) || installFiles.includes(path) || named(SERVER, path) || Object.values(GATED).some((g) => named(g.reads, path)) || ALWAYS_RUN_ONLY.some(([, paths]) => named(paths, path));
+  return named(EVERYTHING, path) || installFiles.includes(path) || named(SERVER, path) || named(RELEASE, path) || Object.values(GATED).some((g) => named(g.reads, path)) || ALWAYS_RUN_ONLY.some(([, paths]) => named(paths, path));
 }
 
 /** Why one changed file reaches Windows in its own way, or null. */
@@ -214,17 +308,47 @@ function windowsReason(file, textAt) {
 }
 
 /**
- * Which gated jobs a run runs, which legs, and why. The input is decide()'s:
- * the event, the pull request's file list as the API gives it, an error, the
- * text of a file in the commit under test, and package.json's install-time
- * files. `jobs[id].legs` is null for every leg, or the matrix key's narrowed list.
+ * A file's text, read once for one plan. decide() reads each changed source
+ * and test file, and the Windows rule reads a changed source file again; in
+ * CI each read is a file on disk. Each plan makes its own, so the next plan,
+ * in this process or another, reads the commit's files afresh.
+ * @param {(path: string) => string | null} textAt
+ * @returns {(path: string) => string | null}
+ */
+function readOnce(textAt) {
+  const read = new Map();
+  return (path) => {
+    if (!read.has(path)) read.set(path, textAt(path));
+    return read.get(path);
+  };
+}
+
+/**
+ * Which gated jobs a run runs, which legs, and why, and whether the root suite
+ * runs on Windows. The input is decide()'s: the event, the pull request's file
+ * list as the API gives it, an error, the text of a file in the commit under
+ * test, and package.json's install-time files. `jobs[id].legs` is null for
+ * every leg, or the matrix key's narrowed list. `release` is the release
+ * rehearsal's answer.
  * @param {{ event?: string, files?: unknown, error?: string, textAt?: (path: string) => string | null, installFiles?: string[] | null }} input
- * @returns {{ macos: boolean, macosWhy: string[], everything: string | null, jobs: Record<string, { runs: boolean, legs: (string | number)[] | null, why: string }> }}
+ * @returns {{ macos: boolean, macosWhy: string[], macosLabel: string, macosLabelWhy: string, windows: boolean, windowsWhy: string, everything: string | null, jobs: Record<string, { runs: boolean, legs: (string | number)[] | null, why: string }>, release: { runs: boolean, why: string } }}
  */
 export function plan(input) {
-  const { event, files, error, textAt = () => null, installFiles = [] } = input;
-  const mac = decide(input);
-  const every = (why) => ({ macos: mac.macos, macosWhy: mac.why, everything: why, jobs: Object.fromEntries(Object.keys(GATED).map((id) => [id, { runs: true, legs: null, why }])) });
+  const { event, files, error, installFiles = [] } = input;
+  const textAt = readOnce(input.textAt ?? (() => null));
+  const mac = decide({ ...input, textAt });
+  const runner = macosRunner(input);
+  const every = (why) => ({
+    macos: mac.macos,
+    macosWhy: mac.why,
+    macosLabel: runner.label,
+    macosLabelWhy: runner.why,
+    windows: true,
+    windowsWhy: why,
+    everything: why,
+    jobs: Object.fromEntries(Object.keys(GATED).map((id) => [id, { runs: true, legs: null, why }])),
+    release: { runs: true, why },
+  });
   if (event !== 'pull_request') return every(`a ${event || 'run with no event name'} runs every job`);
   if (error) return every(`the file list could not be read (${error})`);
   if (!Array.isArray(files) || files.length === 0) return every('the file list is empty or unreadable');
@@ -260,29 +384,37 @@ export function plan(input) {
     const by = g.needs.filter((n) => jobs[n].runs);
     jobs[id] = by.length ? { runs: true, legs: null, why: `${by.join(' and ')} ${by.length > 1 ? 'need' : 'needs'} what it builds` } : { runs: false, legs: null, why: 'no job that needs it runs' };
   }
-  return { macos: mac.macos, macosWhy: mac.why, everything: null, jobs };
+  const rel = paths.find((p) => named(RELEASE, p));
+  const release = rel ? { runs: true, why: `${rel}: a file the release reads` } : { runs: false, why: 'no file the release reads changed' };
+  return { macos: mac.macos, macosWhy: mac.why, macosLabel: runner.label, macosLabelWhy: runner.why, windows: windowsWhy !== null, windowsWhy: windowsWhy ?? 'no changed file reaches Windows or macOS in its own way', everything: null, jobs, release };
 }
 
-/** The `name=value` lines for GITHUB_OUTPUT: every job's answer, and a list only where it is narrowed. */
+/** The `name=value` lines for GITHUB_OUTPUT: the macOS answer and its runner, every job's answer, a list only where it is narrowed, and the release rehearsal's answer. */
 export function outputLines(p) {
-  const lines = [`macos=${p.macos}`];
+  const lines = [`macos=${p.macos}`, `macos-label=${p.macosLabel}`, `windows=${p.windows}`];
   for (const [id, g] of Object.entries(GATED)) {
     const j = p.jobs[id];
     lines.push(`${id}=${j.runs}`);
     if (g.key && j.runs && j.legs) lines.push(`${id}-${g.key}=${JSON.stringify(j.legs)}`);
   }
+  lines.push(`release=${p.release.runs}`);
   return lines;
 }
 
 /** The plan, as lines a person reads. */
 export function describe(p) {
-  const lines = [p.macos ? `macOS: test (22, macOS) and Real clients (macos-latest) run: ${p.macosWhy[0]}` : `macOS: the two macOS checks are skipped: ${p.macosWhy[0]}`];
-  if (p.everything) return [...lines, `every job runs: ${p.everything}`];
+  const lines = [
+    p.macos ? `macOS: test (22, macOS) and Real clients (macos-latest) run: ${p.macosWhy[0]}` : `macOS: the two macOS checks are skipped: ${p.macosWhy[0]}`,
+    p.windows ? `Windows: test (22, windows, 1/2) and (2/2) run: ${p.windowsWhy}` : `Windows: the root suite on Windows is skipped: ${p.windowsWhy}`,
+  ];
+  if (p.macos) lines.push(`Real clients (macos-latest) runs on ${p.macosLabel}: ${p.macosLabelWhy}`);
+  if (p.everything) return [...lines, `every job runs, and the release rehearsal: ${p.everything}`];
   for (const [id, g] of Object.entries(GATED)) {
     const j = p.jobs[id];
     const legs = j.legs ? ` (${g.key} ${j.legs.join(', ')} only)` : '';
     lines.push(`${j.runs ? 'runs ' : 'skips'} ${id}${legs}: ${j.why}`);
   }
+  lines.push(`${p.release.runs ? 'runs ' : 'skips'} the release rehearsal (release-rehearsal.yml): ${p.release.why}`);
   return [...lines, 'every required check and the jobs they need run on every pull request'];
 }
 

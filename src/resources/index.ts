@@ -7,14 +7,17 @@
  * body with an "error" key a client would have to sniff for.
  */
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { IStorageAdapter } from '../types/query.js';
+import type { Span, Trace } from '../types/trace.js';
+import type { EvalResult } from '../types/eval.js';
 import type { Capabilities } from '../capabilities.js';
 import { ruleProof } from '../capabilities.js';
 import { publishedProvenance, publishedRuleNames } from '../eval/accuracy.js';
 import { toEvaluationResponse } from '../eval/response.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { readAuditLog } from '../audit-log-reader.js';
+import { StoredValueTooDeepError } from '../storage/stored-depth.js';
 import { fenceEvaluation, fenceRecord, fenceValue, newFence, TRACE_OWN_FIELDS, untrustedHeader } from '../tools/untrusted.js';
 import {
   AUDIT_RESOURCE_URI,
@@ -30,6 +33,24 @@ export const RESOURCE_NOT_FOUND = -32002;
 
 function notFound(uri: string, what: string): McpError {
   return new McpError(RESOURCE_NOT_FOUND, `Resource not found: ${uri} — no ${what} with that id is stored for this tenant`, { uri });
+}
+
+/**
+ * One stored trace with its spans and evaluations. No such trace is the
+ * resource-not-found error. A trace that holds a value nested too deep to
+ * read back (storage/stored-depth.ts) is an invalid trace id, answered with
+ * the sentence that says why and with the limit.
+ */
+async function readTrace(storage: IStorageAdapter, uri: string, traceId: string): Promise<[Trace, Span[], EvalResult[]]> {
+  try {
+    const trace = await storage.getTrace(LOCAL_TENANT, traceId);
+    if (!trace) throw notFound(uri, 'trace');
+    const [spans, evals] = await Promise.all([storage.getSpansByTraceId(LOCAL_TENANT, traceId), storage.getEvalsByTraceId(LOCAL_TENANT, traceId)]);
+    return [trace, spans, evals];
+  } catch (err) {
+    if (err instanceof StoredValueTooDeepError) throw new McpError(ErrorCode.InvalidParams, err.message, { uri, limit: err.limit });
+    throw err;
+  }
 }
 
 const json = (uri: string, body: unknown) => ({
@@ -121,12 +142,7 @@ export function registerAllResources(
     { title: 'Trace', description: 'One stored trace with its spans and every evaluation linked to it', mimeType: 'application/json' },
     async (uri, variables) => {
       const traceId = String(variables.trace_id ?? '');
-      const trace = await storage.getTrace(LOCAL_TENANT, traceId);
-      if (!trace) throw notFound(uri.href, 'trace');
-      const [spans, evals] = await Promise.all([
-        storage.getSpansByTraceId(LOCAL_TENANT, traceId),
-        storage.getEvalsByTraceId(LOCAL_TENANT, traceId),
-      ]);
+      const [trace, spans, evals] = await readTrace(storage, uri.href, traceId);
       // Everything the trace and its spans carry was written outside Iris; of the evaluations, only what a caller or a judge wrote (tools/untrusted.ts).
       const fence = newFence();
       const body = {

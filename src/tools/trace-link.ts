@@ -4,6 +4,7 @@ import type { Trace } from '../types/trace.js';
 import type { WrittenAfter } from '../storage/sqlite-adapter.js';
 import type { TenantId } from '../types/tenant.js';
 import { irisError } from './errors.js';
+import { StoredValueTooDeepError } from '../storage/stored-depth.js';
 
 /*
  * Linking an evaluation to a trace that does not exist.
@@ -62,7 +63,21 @@ export async function assertTraceExists(
   tenantId: TenantId,
   traceId: string,
 ): Promise<void> {
-  await getTraceOrThrow(storage, tenantId, traceId);
+  if (!(await traceIsStored(storage, tenantId, traceId))) throw unknownTraceError(traceId);
+}
+
+/**
+ * Whether a trace is stored. One that holds a value nested too deep to read
+ * back (storage/stored-depth.ts) is stored: it can be linked to and deleted,
+ * though it is not returned.
+ */
+export async function traceIsStored(storage: IStorageAdapter, tenantId: TenantId, traceId: string): Promise<boolean> {
+  try {
+    return (await storage.getTrace(tenantId, traceId)) !== null;
+  } catch (err) {
+    if (err instanceof StoredValueTooDeepError) return true;
+    throw err;
+  }
 }
 
 /** What a store's failure says, as text: an error's message, or the value itself, made a string; nothing where it is nothing or reading it throws. */

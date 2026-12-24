@@ -11,7 +11,7 @@ import { generateTraceId, generateSpanId } from '../../utils/ids.js';
 import { bestEffortExport } from '../../otel/lazy.js';
 import { traceQuerySchema, traceExportQuerySchema, ingestTraceSchema } from '../validation.js';
 import { sendExport } from '../export-response.js';
-import { traceEncoder } from '../../export/format.js';
+import { traceEncoder, withHeldBackNotes } from '../../export/format.js';
 import { searchOf } from '../../tools/get-traces.js';
 import { costFieldsOf, resolveTraceCost } from '../../cost/trace-cost.js';
 import { canonicalCapture } from '../../eval/evidence.js';
@@ -163,20 +163,24 @@ export function registerTraceRoutes(
       const tenantId = requireTenant(req);
       const query = traceExportQuerySchema.parse(req.query);
       const search = searchOf(query.q);
-      const batches = storage.exportTraces(tenantId, {
-        ...(search !== undefined ? { search } : {}),
-        filter: {
-          agent_name: query.agent_name,
-          framework: query.framework,
-          session_id: query.session,
-          since: query.since,
-          until: query.until,
-          min_score: query.min_score,
-          max_score: query.max_score,
-        },
-        ...(query.sort_by !== undefined ? { sort_by: query.sort_by } : {}),
-        sort_order: query.sort_order,
-      });
+      // A note in the place of each trace held back (export/format.ts).
+      const batches = withHeldBackNotes((onHeldBack) =>
+        storage.exportTraces(tenantId, {
+          ...(search !== undefined ? { search } : {}),
+          filter: {
+            agent_name: query.agent_name,
+            framework: query.framework,
+            session_id: query.session,
+            since: query.since,
+            until: query.until,
+            min_score: query.min_score,
+            max_score: query.max_score,
+          },
+          ...(query.sort_by !== undefined ? { sort_by: query.sort_by } : {}),
+          sort_order: query.sort_order,
+          onHeldBack,
+        }),
+      );
       await sendExport(res, 'traces', query.format, traceEncoder(query.format), batches);
     } catch (err) {
       if (err instanceof Error && err.name === 'ZodError') {

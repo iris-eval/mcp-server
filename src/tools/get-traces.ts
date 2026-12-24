@@ -6,7 +6,7 @@ import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
-import { fenceRecord, fenceValue, newFence, TRACE_OWN_FIELDS, untrustedHeader } from './untrusted.js';
+import { fenceRecord, fenceValue, HELD_BACK_OWN_FIELDS, newFence, TRACE_OWN_FIELDS, untrustedHeader } from './untrusted.js';
 
 /** How much of each stored text a page carries unless include_text is true: enough to recognise a trace, not enough to carry a document. */
 export const SNIPPET_CHARS = 500;
@@ -212,6 +212,8 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
       // Every stored text comes back fenced, and cut to a snippet unless the caller asked for it whole (untrusted.ts).
       const fence = newFence(args.include_text ? undefined : SNIPPET_CHARS);
       const traces = result.traces.map((t) => fenceRecord(fence, t, TRACE_OWN_FIELDS));
+      // A trace that holds a value nested too deep to read back is left out of the page and named here, with why (storage/stored-depth.ts).
+      const heldBack = result.held_back?.map((h) => fenceRecord(fence, h, HELD_BACK_OWN_FIELDS));
       const summary = args.include_summary ? fenceValue(fence, 'summary', await storage.getDashboardSummary(LOCAL_TENANT)) : undefined;
 
       return respond(getTracesOutputSchema, {
@@ -220,6 +222,7 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
         total: result.total,
         limit: result.limit,
         offset: result.offset,
+        ...(heldBack !== undefined ? { held_back: heldBack } : {}),
         ...(result.search ? { search: result.search } : {}),
         ...(summary !== undefined ? { summary } : {}),
       });
