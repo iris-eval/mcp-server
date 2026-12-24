@@ -3008,6 +3008,8 @@ export const groundedInReads: EvalRule = {
    *   or fewer; a cited location longer than 128 characters, its marks
    *   trimmed, is read on both sides, and one the reads do not hold leaves
    *   the rule not judged rather than reported.
+   * - a sentence that proposes a location exempts what it names on its own
+   *   line; a list on the lines after it is checked.
    */
   version: 3,
   /*
@@ -3101,7 +3103,7 @@ export const groundedInReads: EvalRule = {
     }
 
     const folded = normalise(context.output);
-    const proposed = insideSpans(proposalSpans(folded.text, sentencesOf(folded.text)));
+    const proposed = insideSpans(proposalSpans(folded.text, sentencesOf));
     const seen = new Set<string>();
     const claims: Token[] = [];
     // The distinct locations the output cites, each once, up to MAX_CLAIMS_CHECKED: the plain ones first, then the others, each in the order the output cites them.

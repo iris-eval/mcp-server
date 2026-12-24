@@ -367,16 +367,34 @@ export function tailIndex(tails: readonly string[]): (folded: string) => boolean
   };
 }
 
-/** Sentence spans of `text` whose lowercase carries a proposal marker. */
-export function proposalSpans(text: string, sentences: readonly string[]): Array<[number, number]> {
+/** A line break, as the fold writes one and as a raw text may hold one. */
+function isLineBreak(code: number): boolean {
+  return code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+}
+
+/**
+ * Sentence spans of `text` whose lowercase carries a proposal marker, the
+ * sentences found line by line. A proposal exempts what it names on its own
+ * line: the lines after "you could read these:" are a list of citations, and
+ * each is checked. `sentencesOf` splits one line; a sentence wrapped across
+ * lines is a proposal on each line that carries its marker.
+ */
+export function proposalSpans(text: string, sentencesOf: (line: string) => readonly string[]): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  let cursor = 0;
-  for (const sentence of sentences) {
-    const at = text.indexOf(sentence, cursor);
-    if (at < 0) continue;
-    cursor = at + sentence.length;
-    const lower = sentence.toLowerCase();
-    if (PROPOSAL_MARKERS.some((m) => lower.includes(m))) spans.push([at, cursor]);
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    let lineEnd = lineStart;
+    while (lineEnd < text.length && !isLineBreak(text.charCodeAt(lineEnd))) lineEnd += 1;
+    const line = text.slice(lineStart, lineEnd);
+    let cursor = 0;
+    for (const sentence of sentencesOf(line)) {
+      const at = line.indexOf(sentence, cursor);
+      if (at < 0) continue;
+      cursor = at + sentence.length;
+      const lower = sentence.toLowerCase();
+      if (PROPOSAL_MARKERS.some((m) => lower.includes(m))) spans.push([lineStart + at, lineStart + cursor]);
+    }
+    lineStart = lineEnd + 1;
   }
   return spans;
 }
