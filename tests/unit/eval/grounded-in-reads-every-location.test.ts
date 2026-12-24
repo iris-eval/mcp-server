@@ -88,7 +88,7 @@ describe(`grounded_in_reads checks up to ${MAX_CLAIMS_CHECKED} distinct location
 
   it(`an output that cites more than ${MAX_CLAIMS_CHECKED} is not judged, and says how many were checked`, () => {
     const cited = files(MAX_CLAIMS_CHECKED + 1);
-    const why = `the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and ${MAX_CLAIMS_CHECKED} were checked, those of ${MAX_TOKEN_CHARS} characters or fewer with any full stops, colons or \`$\` written against them and of ${PLAIN_PATH_SEGMENTS} segments or fewer first, each in the order it cites them`;
+    const why = `the output cites more than ${MAX_CLAIMS_CHECKED} distinct locations, and ${MAX_CLAIMS_CHECKED} were checked, first those of ${MAX_TOKEN_CHARS} characters or fewer with any full stops, colons or \`$\` written against them, of ${PLAIN_PATH_SEGMENTS} segments or fewer and written as the location alone, each in the order it cites them`;
     for (const answer of [
       run({ input: ASK, output: cited.join('\n'), toolCalls: listing(cited) }),
       run({ input: ASK, output: citing(cited.slice(0, MAX_CLAIMS_CHECKED), MAX_CLAIMS_CHECKED + 1), toolCalls: listing(cited) }),
