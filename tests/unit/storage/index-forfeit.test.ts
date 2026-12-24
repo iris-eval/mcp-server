@@ -31,11 +31,16 @@ const MARKED = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
 const SPANS = 'c'.repeat(32);
 const now = () => new Date().toISOString();
+/*
+ * A minute old: a sweep with no window (`sweep`, 0 days) deletes a trace
+ * whose timestamp is earlier than the sweep's own now, and a trace sent and
+ * swept within one millisecond would otherwise be kept.
+ */
 const trace = (id: string, output: string, spans = false): Trace => ({
   trace_id: id,
   agent_name: 'forfeit-agent',
   output,
-  timestamp: now(),
+  timestamp: new Date(Date.now() - 60_000).toISOString(),
   ...(spans ? { spans: [{ span_id: `s-${id.slice(0, 8)}-${Date.now()}`, trace_id: id, name: 'tool', kind: 'TOOL', status_code: 'OK', start_time: now(), attributes: { result: output } }] } : {}),
 });
 

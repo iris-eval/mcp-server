@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,14 @@ import type { EvalResult } from '../../../src/types/eval.js';
  * trace sweep left every evaluation behind forever, and deleting rows by
  * any path left their bytes readable in the file and in iris.db-wal.
  */
+
+/*
+ * The cases that erase an index a file kept seed it, start a second store
+ * on it and wait for the erasure and its checkpoint: up to 3.0 s each with
+ * this file run two at a time on a laptop, more than half of the 5 s a test
+ * gets in CI by default.
+ */
+vi.setConfig({ testTimeout: 15_000 });
 
 const SENTINEL = 'SENTINEL-536-22-8145-quarterly-leak';
 
