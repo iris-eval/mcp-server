@@ -98,8 +98,9 @@ async function building(path: string): Promise<{ store: SqliteAdapter; began: nu
 /**
  * A connection in another process that tries the write lock without
  * waiting, every few milliseconds, until stopped: each try's time and
- * whether the lock was free. A process, not a thread: on macOS a thread's
- * connection did not see the store's lock.
+ * whether the lock was free. A process, as the inserting and starting
+ * processes beside it are, so it sees the lock as another process's write
+ * does.
  */
 async function lockWatcher(path: string): Promise<{ stop: () => Promise<Array<[number, boolean]>> }> {
   const script = `
