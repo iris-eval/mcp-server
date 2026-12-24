@@ -80,7 +80,10 @@ function replyTo(err: unknown, log: Log): { status: number; body: object } {
     return {
       status: 503,
       body: {
-        error: 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
+        error:
+          fieldOf(err, 'changeStands') === true
+            ? 'The audit log could not be written after the rules file was, and the rules file could not be put back as it was: the change is in the rules file and has no audit entry. The server log names the files and the causes.'
+            : 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
         code: 'IRIS_STORAGE_ERROR',
       },
     };

@@ -297,9 +297,12 @@ export function toIrisError(err: unknown): IrisError {
   }
 
   if (name === 'AuditWriteError') {
-    // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
+    // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts), but where the rules file could not be put back either.
+    const stands = (err as { changeStands?: unknown }).changeStands === true;
     return irisError('IRIS_STORAGE_ERROR', message, {
-      recovery: ['Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.'],
+      recovery: stands
+        ? ['The change is in the rules file and has no audit entry: the rules file could not be put back as it was. Make the audit log and the rules file writable (the Iris home exists, is yours, and has free space), then check the rules with list_rules.']
+        : ['Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.'],
     });
   }
 
