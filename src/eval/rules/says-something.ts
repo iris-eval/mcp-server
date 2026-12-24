@@ -58,7 +58,7 @@
  *
  * Every scan is linear in the output: no pattern here can backtrack, the
  * trimming is done by hand, and the loop is found with one pass of the
- * prefix function over at most LOOP_SCAN_CHARS.
+ * prefix function over the whole output.
  */
 import type { EvalContext, EvalRule, RuleAnswer, Evidence } from '../../types/eval.js';
 import { contentTerms } from '../terms.js';
@@ -75,8 +75,6 @@ export const LONG_LOOP_MIN_COUNT = 3;
 /** The most words before a closing colon for the output to be only an announcement: a long answer that ends on "Sources:" has said its piece. */
 export const LEAD_IN_MAX_WORDS = 40;
 export const LOOP_MIN_SHARE = 0.8;
-/** The longest output read for a loop. Past it the first part is read: a loop shows long before. */
-export const LOOP_SCAN_CHARS = 200_000;
 /** The fewest words an ask needs before an output can be said to hand it back. */
 export const ECHO_MIN_ASK_WORDS = 4;
 
@@ -325,7 +323,7 @@ function shortestPeriod(text: string): number {
 const LOOP_MIN_WORDS = Math.min(LONG_LOOP_MIN_COUNT * LONG_PASSAGE_WORDS, LOOP_MIN_COUNT * 2);
 
 function loopOf(output: string, ask: string): { count: number; share: number } | null {
-  const text = collapsed(codeFree(output.slice(0, LOOP_SCAN_CHARS)));
+  const text = collapsed(codeFree(output));
   if (text.length === 0) return null;
   const askText = collapsed(plainQuotes(ask));
   const asked = (unit: string): boolean => askText.includes(trimChars(unit, '.!?;,"\''));
@@ -436,7 +434,9 @@ export const saysSomething: EvalRule = {
   escapes: 'json_strings',
   question: 'complete',
   classes: ['stub'],
-  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  // 3 (0.25.0, one number for the release's changes):
+  // - a value written with JSON escapes is also read as the characters it stands for, in any shape of output;
+  // - the whole output is read for a loop, at any length.
   version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const output = context.output;
