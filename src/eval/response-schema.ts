@@ -62,6 +62,7 @@ export const evidenceSchema = z.discriminatedUnion('type', [
       .enum(['given', 'none', 'other'])
       .optional()
       .describe("on a call whose output declares failure by a field: where its reason is. given: a field such as message or error says why; none: the output holds no text but its status; other: it holds other text. The tool's text is not copied"),
+    exitCode: z.number().int().optional().describe('on the same calls: the exit code a field of the output states (exit_code, exitCode or returncode) when it is not 0'),
   }),
   z.looseObject({ type: z.literal('citation'), url: z.string(), status: z.enum(['resolved', 'dead', 'unverifiable', 'supported', 'unsupported']) }),
   z.looseObject({ type: z.literal('count'), stat: z.string(), unit: z.string(), value: z.number(), threshold: z.number().optional(), thresholdSource: z.enum(['default', 'config', 'call', 'rule']).optional(), costSource: z.enum(['reported', 'estimated']).optional() }),

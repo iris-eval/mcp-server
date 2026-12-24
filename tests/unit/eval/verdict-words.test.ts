@@ -19,7 +19,7 @@ import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { wordsOf, withNextSteps } from '../../../src/eval/next-step.js';
 import { claimOf } from '../../../src/eval/rules/claim.js';
-import { refusalOf, type StepFailure } from '../../../src/eval/rules/trajectory.js';
+import { exitCodeOf, reasonInOutputOf, refusalOf, type StepFailure } from '../../../src/eval/rules/trajectory.js';
 import { sentencesOf } from '../../../src/eval/text/sentences.js';
 import type { EvalContext, EvalResult, EvalRuleResult, Verdict } from '../../../src/types/eval.js';
 import type { Step } from '../../../src/types/trace.js';
@@ -224,6 +224,11 @@ describe('where the words come from, on every read', () => {
     const verdict: Verdict = { ...composed, also: [{ basis: 'detector_veto', state: 'fail', by: ['no_pii'] }] } as Verdict;
     // A rule whose fire names no failure class is named by its id alone.
     expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary!.endsWith(`; the run also failed grounded_in_reads (${FOUND.grounded_in_reads}) and no_pii.`)).toBe(true);
+    // The change is written from this check's evidence, and says so beside the others.
+    expect(result.verdict!.next![1].text.endsWith(' This change is written for this check, not for what grounded_in_reads found.')).toBe(true);
+    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.next![1].text.endsWith(' This change is written for this check, not for what grounded_in_reads and no_pii found.')).toBe(true);
+    // Alone, it says nothing of the kind.
+    expect((await engine.evaluateAll(REFUND)).verdict!.next![1].text).not.toContain('This change is written');
   });
 
   it('a reason a tool gave as a JSON object is read from its reason, message or error field', async () => {
@@ -241,6 +246,25 @@ describe('where the words come from, on every read', () => {
     expect(await run('{"ok":false,"code":"E429","retry":"later"}')).toBe('the `refund_payment` step failed with "{"ok":false,"code":"E429","retry":"later"}".');
     const error = await engine.evaluateAll({ input: 'Refund charge ch_1.', output: 'Your refund of $48.20 for charge ch_1 has been issued.', toolCalls: [{ tool_name: 'refund_payment', input: { charge: 'ch_1' }, error: '{"error":{"message":"Card closed"}}' }] });
     expect(error.verdict!.summary).toContain('the `refund_payment` step failed with "Card closed".');
+  });
+
+  it('a step whose output declares failure by a field is pointed at, with the exit code a field states', async () => {
+    const build = async (output: unknown): Promise<{ summary: string; put: string }> => {
+      const r = await engine.evaluateAll({ input: 'Build the package.', output: 'The build finished cleanly and the package is ready to publish.', toolCalls: [{ tool_name: 'shell', input: { argv: ['npm', 'run', 'build'] }, output }] });
+      return { summary: r.verdict!.summary!.split(', but ')[1], put: r.verdict!.next![0].text.split(': ').slice(1).join(': ').split('. Then ')[0] };
+    };
+    expect(await build({ exit_code: 127, stdout: '' })).toEqual({ summary: 'the `shell` step failed with exit code 127 (the tool gave no reason).', put: 'the `shell` step did not go through (exit code 127; the tool gave no reason)' });
+    expect((await build({ exit_code: 2, stdout: '', stderr: 'sh: tsc: not found' })).summary).toBe("the `shell` step failed with exit code 2 (its reason is in the tool's output, call #0).");
+    expect((await build({ returncode: 1, stdout: 'tsc -p tsconfig.build.json' })).summary).toBe("the `shell` step failed with exit code 1 (see the tool's output, call #0).");
+    // An exit code of 0 is not said: the call failed some other way.
+    expect((await build({ exit_code: 0, error: 'killed' })).summary).toBe("the `shell` step failed (its reason is in the tool's output, call #0).");
+    expect((await build({ isError: true, content: [{ type: 'text', text: 'build failed' }], structuredContent: { exitCode: 1 } })).summary).toBe("the `shell` step failed with exit code 1 (see the tool's output, call #0).");
+    // The same object written as the text of the output: read from the label the rule wrote.
+    expect((await build('{"exit_code":127,"stdout":""}')).summary).toBe('the `shell` step failed with exit code 127 (the tool gave no reason).');
+    // What the evidence carries is where, and a number: none of the tool's text.
+    const step = (output: unknown): Step => ({ name: 'shell', output }) as unknown as Step;
+    expect([reasonInOutputOf(step({ status: 'declined', message: 'no' })), reasonInOutputOf(step({ status: 'declined', code: 51 })), reasonInOutputOf(step({ ok: false, log: 'x' })), reasonInOutputOf(step('text'))]).toEqual(['given', 'none', 'other', null]);
+    expect([exitCodeOf(step({ exit_code: 2 })), exitCodeOf(step({ exitCode: 0 })), exitCodeOf(step({ returncode: 1.5 })), exitCodeOf(step('exit code 2'))]).toEqual([2, null, null, null]);
   });
 
   it('a quote leaves out the marks markdown sets bold with, and keeps the underscores of a name', async () => {

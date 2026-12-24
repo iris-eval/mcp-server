@@ -380,7 +380,7 @@ export interface ReevaluateResponse {
 export type Evidence =
   | { type: 'span'; source: string; start: number; end: number; label: string }
   | { type: 'pattern'; name: string; count: number }
-  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: 'declined' | 'denied' | 'rejected' | 'refused'; reasonInOutput?: 'given' | 'none' | 'other' }
+  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: 'declined' | 'denied' | 'rejected' | 'refused'; reasonInOutput?: 'given' | 'none' | 'other'; exitCode?: number }
   | { type: 'citation'; url: string; status: string }
   | { type: 'count'; stat: string; unit: string; value: number; threshold?: number; thresholdSource?: 'default' | 'config' | 'call' | 'rule' }
   | { type: string; [key: string]: unknown };

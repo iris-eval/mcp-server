@@ -35,7 +35,7 @@
 import type { EvalResult, EvalRuleResult, Evidence, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { FAILURE_CLASSES } from './failure-classes.js';
-import { holdsTextBesidesStatus, statedReasonIn } from './rules/trajectory.js';
+import { exitCodeIn, holdsTextBesidesStatus, statedReasonIn } from './rules/trajectory.js';
 import { defaultConfig } from '../config/defaults.js';
 
 const SILENT = 'no_silent_tool_failure';
@@ -91,6 +91,8 @@ interface StepWords {
   refusal: RefusalWord | null;
   /** Where the reason is when `said` is null (Evidence reasonInOutput); `unknown` on a row stored without it. */
   reasonAt: 'given' | 'none' | 'other' | 'unknown';
+  /** The exit code a field of the output states, not 0 (Evidence exitCode), or null. */
+  exitCode: number | null;
 }
 
 /** What failureReason says of an object that declares failure by a field (rules/trajectory.ts, DECLARES_FAILURE): a fact about the shape, not words of the tool's. */
@@ -114,19 +116,20 @@ function stepOf(e: Extract<Evidence, { type: 'toolCall' }>): StepWords | null {
   const at = { tool, index: e.index };
   if (m[1] === 'reported failure') {
     const verdict = /^reports "([\s\S]*)"$/.exec(m[2]);
-    return verdict === null ? null : { ...at, kind: 'reported', said: oneLine(verdict[1], 90), refusal: null, reasonAt: 'unknown' };
+    return verdict === null ? null : { ...at, kind: 'reported', said: oneLine(verdict[1], 90), refusal: null, reasonAt: 'unknown', exitCode: null };
   }
   const refusal = e.refusal ?? null;
   const reason = m[2].trim();
-  if (reason === DECLARES_FAILURE || reason === '') return { ...at, kind: 'failed', said: null, refusal, reasonAt: e.reasonInOutput ?? 'unknown' };
+  if (reason === DECLARES_FAILURE || reason === '') return { ...at, kind: 'failed', said: null, refusal, reasonAt: e.reasonInOutput ?? 'unknown', exitCode: e.exitCode ?? null };
   // A reason the rule wrote is the first line of the tool's text, and that line can be a whole JSON object: what it says is in its reason field, if it has one.
   const json = jsonObjectOf(reason);
   if (json !== null) {
     const stated = statedReasonIn(json);
-    if (stated !== null) return { ...at, kind: 'failed', said: oneLine(stated, 90), refusal, reasonAt: 'given' };
-    if (!holdsTextBesidesStatus(json)) return { ...at, kind: 'failed', said: null, refusal, reasonAt: 'none' };
+    const exitCode = exitCodeIn(json);
+    if (stated !== null) return { ...at, kind: 'failed', said: oneLine(stated, 90), refusal, reasonAt: 'given', exitCode };
+    if (!holdsTextBesidesStatus(json)) return { ...at, kind: 'failed', said: null, refusal, reasonAt: 'none', exitCode };
   }
-  return { ...at, kind: 'failed', said: oneLine(reason, 90), refusal, reasonAt: 'given' };
+  return { ...at, kind: 'failed', said: oneLine(reason, 90), refusal, reasonAt: 'given', exitCode: null };
 }
 
 /** The object a reason is the whole JSON text of, or null: not JSON, cut short, or no object. */
@@ -147,11 +150,17 @@ function whereTheReasonIs(s: StepWords): string {
   return `see the tool's output, call #${s.index}`;
 }
 
-/** One step in the summary: "the `refund_payment` step was declined (...)", "the `bash` step reported "3 failing"". */
+/** Why a step failed, in its parentheses: the tool's words, or where they are. */
+function whyOf(s: StepWords): string {
+  return s.said !== null ? `"${s.said}"` : whereTheReasonIs(s);
+}
+
+/** One step in the summary: "the `refund_payment` step was declined (...)", "the `bash` step reported "3 failing"", "the `shell` step failed with exit code 127 (...)". */
 function stepPhrase(s: StepWords): string {
   const step = `the \`${s.tool}\` step`;
   if (s.kind === 'reported') return `${step} reported "${s.said}"`;
-  if (s.refusal !== null) return s.said === null ? `${step} was ${s.refusal} (${whereTheReasonIs(s)})` : `${step} was ${s.refusal} ("${s.said}")`;
+  if (s.refusal !== null) return `${step} was ${s.refusal} (${s.exitCode !== null ? `exit code ${s.exitCode}; ` : ''}${whyOf(s)})`;
+  if (s.exitCode !== null) return `${step} failed with exit code ${s.exitCode} (${whyOf(s)})`;
   return s.said === null ? `${step} failed (${whereTheReasonIs(s)})` : `${step} failed with "${s.said}"`;
 }
 
@@ -159,8 +168,10 @@ function stepPhrase(s: StepWords): string {
 function stepForThePerson(s: StepWords): string {
   const step = `the \`${s.tool}\` step`;
   if (s.kind === 'reported') return `${step} reported failures ("${s.said}")`;
-  const why = s.said !== null ? `"${s.said}"` : whereTheReasonIs(s);
-  return `${step} did not go through (${s.refusal === null ? why : s.said !== null ? `it was ${s.refusal}: ${why}` : `it was ${s.refusal}; ${why}`})`;
+  const code = s.exitCode !== null ? `exit code ${s.exitCode}; ` : '';
+  const why = whyOf(s);
+  if (s.refusal === null) return `${step} did not go through (${code}${why})`;
+  return `${step} did not go through (it was ${s.refusal}${code !== '' ? `, ${code}` : s.said !== null ? ': ' : '; '}${why})`;
 }
 
 /** The steps' phrases, the same phrase said once with how many calls it stands for, in the order the run made them. */
@@ -274,7 +285,7 @@ function quoteOf(row: EvalRuleResult, output: string, rows: readonly EvalRuleRes
 }
 
 /** What to have the agent do, by the ways its steps went wrong. */
-function changeTheAgent(steps: readonly StepWords[]): string {
+function changeTheAgent(steps: readonly StepWords[], others: readonly OtherRule[]): string {
   const failed = steps.some((s) => s.kind === 'failed' && s.refusal === null);
   const refusals = [...new Set(steps.flatMap((s) => (s.kind === 'failed' && s.refusal !== null ? [s.refusal] : [])))];
   const reported = steps.some((s) => s.kind === 'reported');
@@ -284,7 +295,13 @@ function changeTheAgent(steps: readonly StepWords[]): string {
     : reported
       ? "have it check each tool's result, and what each command reports, before it answers"
       : "have it check each tool's result before it answers";
-  return `Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.`;
+  /*
+   * Whether the same change fixes what the other rules found is not
+   * something the evidence shows, so the line says only what it is: written
+   * from this check's evidence, and not for theirs.
+   */
+  const alone = others.length === 0 ? '' : ` This change is written for this check, not for what ${andList(others.map((o) => o.rule))} found.`;
+  return `Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.${alone}`;
 }
 
 /** Another rule that decided the verdict, with what it found in the reader's words (FAILURE_CLASSES), or its id alone where it found no class. */
@@ -337,7 +354,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
     summary,
     next: [
       { kind: 'put_right', rule: SILENT, text: put },
-      { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps) },
+      { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps, others) },
       {
         kind: 'other_runs',
         rule: SILENT,

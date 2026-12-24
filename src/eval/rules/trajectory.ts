@@ -661,6 +661,42 @@ export function holdsTextBesidesStatus(value: unknown, depth = 0): boolean {
   return Object.entries(value as Record<string, unknown>).some(([k, v]) => !(depth === 0 && k === 'status') && holdsTextBesidesStatus(v, depth + 1));
 }
 
+/** The exit code an object states by `exit_code`, `exitCode` or `returncode` (ERROR_OBJECT_KEYS), where it is a whole number other than 0, or null. */
+export function exitCodeIn(value: unknown): number | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  for (const k of ['exit_code', 'exitCode', 'returncode']) {
+    const v = o[k];
+    if (typeof v === 'number' && Number.isInteger(v) && v !== 0) return v;
+  }
+  return null;
+}
+
+/** The JSON of each text block of an MCP result, as the tool wrote it (undefined for a block too long to read, or no JSON), then its structuredContent. */
+function mcpObjectsOf(top: Record<string, unknown>, blocks: readonly string[]): unknown[] {
+  return [...blocks.map((text) => (text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined)), top.structuredContent];
+}
+
+/**
+ * The exit code the output of a call that declares failure by a field
+ * states (exitCodeIn), read where reasonInOutputOf reads: the object, or the
+ * JSON of an MCP result's text blocks and its structuredContent. A number,
+ * not the tool's text (0.26.0).
+ */
+export function exitCodeOf(step: Step, read?: ToolTexts): number | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return exitCodeIn(top);
+  for (const o of mcpObjectsOf(top as Record<string, unknown>, blocks)) {
+    const code = exitCodeIn(o);
+    if (code !== null) return code;
+  }
+  return null;
+}
+
 /**
  * Where the reason is, for a call whose output declares failure by a field
  * (failureReason gives 'output declares failure', so the rule's evidence
@@ -678,9 +714,10 @@ export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none'
   const blocks = mcpResultTexts(top);
   if (blocks.length === 0) return statedReasonIn(top) !== null ? 'given' : holdsTextBesidesStatus(top) ? 'other' : 'none';
   // An MCP result: what the tool said is in its text blocks, each the JSON of an object or a text, and in structuredContent.
-  const held = blocks.map((text) => (text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined));
-  const structured = (top as Record<string, unknown>).structuredContent;
-  if ([...held, structured].some((o) => statedReasonIn(o) !== null)) return 'given';
+  const objects = mcpObjectsOf(top as Record<string, unknown>, blocks);
+  const held = objects.slice(0, -1);
+  const structured = objects[objects.length - 1];
+  if (objects.some((o) => statedReasonIn(o) !== null)) return 'given';
   const said = held.some((o) => o === undefined || o === null || typeof o !== 'object' || Array.isArray(o) || holdsTextBesidesStatus(o)) || holdsTextBesidesStatus(structured ?? null);
   return said ? 'other' : 'none';
 }

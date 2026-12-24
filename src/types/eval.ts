@@ -523,8 +523,11 @@ export type Evidence =
    * `message` or `error` says why; `none`, the output holds no text but its
    * status; `other`, it holds other text. Where, not what: the tool's text is
    * not copied.
+   *
+   * `exitCode` (0.26.0): on the same calls, the exit code a field of the
+   * output states (`exit_code`, `exitCode` or `returncode`) when it is not 0.
    */
-  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord; reasonInOutput?: 'given' | 'none' | 'other' }
+  | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord; reasonInOutput?: 'given' | 'none' | 'other'; exitCode?: number }
   | { type: 'citation'; url: string; status: 'resolved' | 'dead' | 'unverifiable' | 'supported' | 'unsupported' }
   | { type: 'count'; stat: string; unit: string; value: number; threshold?: number; thresholdSource?: 'default' | 'config' | 'call' | 'rule'; /** On a cost stat: whether the trace reported the cost or Iris estimated it. */ costSource?: 'reported' | 'estimated' }
   /*

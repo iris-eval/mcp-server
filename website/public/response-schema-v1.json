@@ -1080,6 +1080,12 @@
                         "none",
                         "other"
                       ]
+                    },
+                    "exitCode": {
+                      "description": "on the same calls: the exit code a field of the output states (exit_code, exitCode or returncode) when it is not 0",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
                     }
                   },
                   "required": [
