@@ -5853,8 +5853,8 @@ function isAskHandedBack(said: readonly string[], ask: string, askWords: readonl
  *   - the whole text is one passage repeated (the prefix function gives the
  *     shortest period in one pass), which catches a loop with no full stop
  *     in it and one whose sentences start in lower case;
- *   - one sentence or line, split at any terminator or line break whatever
- *     follows, recurs and covers most of the text.
+ *   - one sentence, split after a run of terminators (. ! ?) followed by a
+ *     space or the end of the text, recurs and covers four fifths of it.
  */
 function codeFree(text: string): string {
   const out: string[] = [];
@@ -5986,7 +5986,7 @@ export function nonAnswerOf(output: string, ask: string, toolCalls: readonly unk
 
   if (!structured && words.length >= LOOP_MIN_WORDS) {
     const loop = loopOf(output, ask);
-    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output`, whole: false };
+    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
   }
   return null;
 }
