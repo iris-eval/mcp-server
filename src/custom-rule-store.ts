@@ -589,6 +589,27 @@ export class AuditWriteError extends Error {
 }
 
 /**
+ * Another process held the rules file's lock for the whole of a change's
+ * wait (withFileLock), so the change was not made. The store was busy, not
+ * at fault, so it is one to send again: a lock released ends the wait, and
+ * one left by a process that died is taken over once it is
+ * `takenOverAfterMs` old. Named so a caller can answer it so.
+ */
+export class RulesFileLockedError extends Error {
+  readonly waitedMs: number;
+  readonly takenOverAfterMs: number;
+  constructor(rulesPath: string, lock: string, waitedMs: number, takenOverAfterMs: number) {
+    super(
+      `The rules file ${rulesPath} is being changed by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${lock}). ` +
+        'Nothing was changed. Try again; if no other Iris process is running, delete the lock file.',
+    );
+    this.name = 'RulesFileLockedError';
+    this.waitedMs = waitedMs;
+    this.takenOverAfterMs = takenOverAfterMs;
+  }
+}
+
+/**
  * Append one entry to the audit log at its default path. Exported for the
  * actions that are not rule changes but still need a record: delete_trace
  * wrote none, so an agent could remove the evidence against it without a
@@ -824,12 +845,7 @@ function withFileLock<T>(rulesPath: string, change: () => T): T {
       } catch {
         continue; // released between the open and the stat
       }
-      if (Date.now() > deadline) {
-        throw new Error(
-          `The rules file ${rulesPath} is being changed by another Iris process and stayed locked for ${LOCK_WAIT_MS / 1000} seconds (${lock}). ` +
-            'Nothing was changed. Try again; if no other Iris process is running, delete the lock file.',
-        );
-      }
+      if (Date.now() > deadline) throw new RulesFileLockedError(rulesPath, lock, LOCK_WAIT_MS, LOCK_STALE_MS);
       sleepSync(15);
     }
   }
