@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import type { Logger } from '../utils/logger.js';
 import { validationErrorBody } from '../utils/validation-errors.js';
+import { isBusyError } from '../storage/driver.js';
 
 /** A field that threw as it was read. */
 const UNREADABLE = Symbol('unreadable');
@@ -59,7 +60,7 @@ export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   };
 }
 
-/** Seconds a client refused for a held rules file is told to wait, as the store's own gate tells it (store-ready.ts). */
+/** Seconds a client refused for a held rules file or a held database is told to wait, as the store's own gate tells it (store-ready.ts). */
 const LOCKED_RETRY_AFTER_S = 5;
 
 /** The status and body that answer `err`, and any header beside them, with its line in the log. */
@@ -109,6 +110,31 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
     };
   }
 
+  /*
+   * The database's write lock, held by another connection past the wait
+   * (BUSY_TIMEOUT_MS): another process writing the same file, or a
+   * checkpoint copying its log. Busy, not broken, so 503 with a
+   * Retry-After and one to send again, as the held rules file is: the
+   * write that was refused changed nothing (each write is one
+   * transaction), and an OTLP exporter sends a batch answered 503 again,
+   * where one answered 500 is not (the OTLP specification, "Retryable
+   * Response Codes"). Read from the fields as read once here
+   * (storage/driver.ts, isBusyError).
+   */
+  const code = fieldOf(err, 'code');
+  if (isBusyError({ code: code === UNREADABLE ? undefined : code, errcode: fieldOf(err, 'errcode'), message: text })) {
+    log(`Request error: ${text}`, { status: 503 });
+    return {
+      status: 503,
+      headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
+      body: {
+        error: 'The database was busy with another writer for longer than a request waits, so this request was not completed. Send it again in a few seconds.',
+        code: 'IRIS_STORAGE_ERROR',
+        retryable: true,
+      },
+    };
+  }
+
   // A status a failure names is kept where it is one an error can carry (400 to 599); any other, or none, is 500.
   const named = either(fieldOf(err, 'status'), fieldOf(err, 'statusCode'));
   const status = typeof named === 'number' && Number.isInteger(named) && named >= 400 && named <= 599 ? named : 500;
@@ -127,7 +153,6 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    * miss cases and mangle legitimate messages. A field that cannot be read
    * is no sign that the value is not one, so it counts as one that could be.
    */
-  const code = fieldOf(err, 'code');
   const syscall = fieldOf(err, 'syscall');
   const isSystemError = (typeof code === 'string' || code === UNREADABLE) && (typeof syscall === 'string' || syscall === UNREADABLE);
   const message = status >= 500 ? 'Internal server error' : isSystemError ? 'Not found' : text;

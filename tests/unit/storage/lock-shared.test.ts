@@ -1,0 +1,230 @@
+/*
+ * A store's background write steps (the index build, an erase, a sweep)
+ * share the write lock with another process on the same file
+ * (sqlite-adapter.ts, LOCK_SHARE_MS). Each step holds the lock for about
+ * STEP_TARGET_MS, and another process waits for it in SQLite's busy
+ * handler, which sleeps between tries, 100 ms at most. With a turn of the
+ * event loop between steps and nothing more, the lock was free for well
+ * under a millisecond at a time: during a 17 s rebuild of 100,000 traces,
+ * another process's insert failed "database is locked" after its 5 s.
+ *
+ * Here an index is built over TRACES traces of 150 words each from a shared
+ * vocabulary, for some seconds. A connection on another thread looks for
+ * the lock free while it runs, and another process stores a trace, or
+ * starts a store, beside it.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { LOCK_REST_MS, LOCK_SHARE_MS, SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
+import type { Driver } from '../../../src/storage/driver.js';
+import { LOCAL_TENANT } from '../../../src/types/tenant.js';
+import { SEARCH_DRIVER } from './fts5-here.js';
+
+// A build of some seconds, and a process started beside it.
+vi.setConfig({ testTimeout: 120_000 });
+
+/** The traces in the file whose index is built after the start: some seconds of steps. */
+const TRACES = 40_000;
+/** SQLite's busy handler sleeps at most this long between tries (sqliteDefaultBusyCallback). */
+const BUSY_HANDLER_LONGEST_SLEEP_MS = 100;
+/** How long the other process may wait for the lock: a rest comes within about 1.2 s. */
+const WAITS_AT_MOST_MS = 2_500;
+
+const dirs: string[] = [];
+const open: SqliteAdapter[] = [];
+afterEach(async () => {
+  for (const s of open.splice(0)) await s.close().catch(() => undefined);
+});
+afterAll(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+/** One clock for this thread, the watcher's thread and the fixture's process: the wall clock, to the fraction of a millisecond. */
+const now = () => performance.timeOrigin + performance.now();
+const dbOf = (s: SqliteAdapter) => (s as unknown as { db: Driver }).db;
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-lock-shared-'));
+  dirs.push(dir);
+  return dir;
+}
+
+/** The file every test copies: TRACES traces and no search index, so a start with FTS5 builds one in steps after it. */
+let seeded = '';
+beforeAll(async () => {
+  seeded = join(tempDir(), 'iris.db');
+  const s = new SqliteAdapter(seeded, { driver: SEARCH_DRIVER, fts5: false, backup: false });
+  await s.initialize();
+  dbOf(s).exec('CREATE TEMP TABLE w (j INTEGER PRIMARY KEY); WITH RECURSIVE r(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM r WHERE j < 150) INSERT INTO w SELECT j FROM r');
+  dbOf(s).exec(`
+    WITH RECURSIVE i(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM i WHERE k < ${TRACES})
+    INSERT INTO traces (trace_id, agent_name, output, timestamp)
+    SELECT 't' || k, 'bot', 'refund ticket ' || k || ' approved ' || (SELECT group_concat('voc' || ((k * 7919 + j * 104729 + j * j * 31) % 60000), ' ') FROM w), '2026-12-01T00:00:00.000Z' FROM i
+  `);
+  await s.close();
+});
+
+function copyOfTheFile(): { dir: string; path: string } {
+  const dir = tempDir();
+  const path = join(dir, 'iris.db');
+  copyFileSync(seeded, path);
+  return { dir, path };
+}
+
+/** A store started on the file, building its index after the start and under way; and when the build was done. */
+async function building(path: string): Promise<{ store: SqliteAdapter; began: number; built: Promise<number> }> {
+  const began = now();
+  const store = new SqliteAdapter(path, { driver: SEARCH_DRIVER, backup: false });
+  open.push(store);
+  await store.initialize();
+  const built = store.whenSearchIndexReady().then(() => now());
+  for (let status = await store.searchStatus(); (status.indexed ?? 0) === 0; status = await store.searchStatus()) {
+    expect(status.state).toBe('building');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return { store, began, built };
+}
+
+/**
+ * A connection on a thread of its own that tries the write lock without
+ * waiting, every few milliseconds, until stopped: each try's time and
+ * whether the lock was free.
+ */
+async function lockWatcher(path: string): Promise<{ stop: () => Promise<Array<[number, boolean]>> }> {
+  const stopFlag = new SharedArrayBuffer(4);
+  const worker = new Worker(
+    `
+    const { parentPort, workerData } = require('node:worker_threads');
+    const db = workerData.driver === 'native'
+      ? new (require(workerData.betterSqlite3))(workerData.path, { timeout: 0 })
+      : new (require('node:sqlite').DatabaseSync)(workerData.path, { timeout: 0 });
+    const stop = new Int32Array(workerData.stop);
+    const tries = [];
+    parentPort.postMessage('up');
+    while (Atomics.load(stop, 0) === 0) {
+      let free = false;
+      try { db.exec('BEGIN IMMEDIATE'); free = true; db.exec('ROLLBACK'); } catch {}
+      tries.push([performance.timeOrigin + performance.now(), free]);
+      Atomics.wait(stop, 0, 0, 2);
+    }
+    db.close();
+    parentPort.postMessage(tries);
+    `,
+    { eval: true, workerData: { driver: SEARCH_DRIVER, path, stop: stopFlag, betterSqlite3: createRequire(import.meta.url).resolve('better-sqlite3') } },
+  );
+  await new Promise((r) => worker.once('message', r));
+  return {
+    stop: async () => {
+      const tries = new Promise<Array<[number, boolean]>>((r) => worker.once('message', r));
+      Atomics.store(new Int32Array(stopFlag), 0, 1);
+      Atomics.notify(new Int32Array(stopFlag), 0);
+      const out = await tries;
+      await worker.terminate();
+      return out;
+    },
+  };
+}
+
+type Beside = { began: number; through: number | null; error: string | null };
+
+/**
+ * The fixture in a process of its own, loaded and waiting: `go` sets it
+ * off, and `result` is when it began and when it was through.
+ */
+async function beside(mode: 'insert' | 'start', dir: string, path: string): Promise<{ go: () => void; result: Promise<Beside> }> {
+  const fixture = resolve(import.meta.dirname, '../../fixtures/beside-the-steps.ts');
+  const child = spawn(process.execPath, ['--import', 'tsx', fixture, mode, path, SEARCH_DRIVER], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, IRIS_HOME: dir, IRIS_DB_PATH: path, IRIS_NO_AUTO_LAUNCH: '1' },
+  });
+  let out = '';
+  const loaded = new Promise<void>((ready, fail) => {
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      if (out.startsWith('ready\n')) ready();
+    });
+    child.on('error', fail);
+    child.on('exit', (code) => fail(new Error(`the fixture exited ${code} before it was ready: ${out}`)));
+  });
+  const result = new Promise<Beside>((done, fail) => {
+    child.on('error', fail);
+    child.on('exit', (code) => (code === 0 ? done(JSON.parse(out.trim().split('\n').pop() ?? '{}') as Beside) : fail(new Error(`the fixture exited ${code}: ${out}`))));
+  });
+  await loaded;
+  return { go: () => void child.stdin.end('go\n'), result };
+}
+
+/** What a failed assertion reports: the build's time, and the other process's from the build's start. */
+const timings = (began: number, builtAt: number, other: Beside): string =>
+  JSON.stringify({ buildMs: Math.round(builtAt - began), otherBeganAt: Math.round(other.began - began), otherWaitedMs: other.through === null ? null : Math.round(other.through - other.began), error: other.error });
+
+describe('background steps share the write lock with another process', () => {
+  it("the lock is free for longer than the busy handler's longest sleep after each LOCK_SHARE_MS of steps", async () => {
+    const { path } = copyOfTheFile();
+    const watcher = await lockWatcher(path);
+    const { store, began, built } = await building(path);
+    const builtAt = await built;
+    const tries = (await watcher.stop()).filter(([at]) => at >= began && at <= builtAt);
+    // Runs of tries that found the lock free: the free windows, each at least as long as from the try that opened it to the one that closed it.
+    const free: Array<{ from: number; to: number }> = [];
+    let run: { from: number; to: number } | null = null;
+    for (const [at, ok] of tries) {
+      if (ok) run = run === null ? { from: at, to: at } : { from: run.from, to: at };
+      else if (run !== null) {
+        free.push(run);
+        run = null;
+      }
+    }
+    if (run !== null) free.push(run);
+    const rests = free.filter((w) => w.to - w.from >= BUSY_HANDLER_LONGEST_SLEEP_MS);
+    // The longest stretch of the build with no window that long.
+    let longest = 0;
+    let since = began;
+    for (const w of rests) {
+      longest = Math.max(longest, w.from - since);
+      since = w.to;
+    }
+    longest = Math.max(longest, builtAt - since);
+    const seen = JSON.stringify({ buildMs: Math.round(builtAt - began), tries: tries.length, rests: rests.length, longestWithoutRestMs: Math.round(longest), longestFreeMs: Math.round(Math.max(0, ...free.map((w) => w.to - w.from))) });
+    // Long enough to need rests: several shares of the lock.
+    expect(builtAt - began, seen).toBeGreaterThan(2 * (LOCK_SHARE_MS + LOCK_REST_MS));
+    expect(longest, seen).toBeLessThan(LOCK_SHARE_MS + 500);
+    expect((await store.searchStatus()).state).toBe('ready');
+    expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(TRACES);
+  });
+
+  it("another process's insert goes through while the index is built, and the build goes on", async () => {
+    const { dir, path } = copyOfTheFile();
+    const other = await beside('insert', dir, path);
+    const { store, began, built } = await building(path);
+    other.go();
+    const result = await other.result;
+    const builtAt = await built;
+    const seen = timings(began, builtAt, result);
+    expect(result.error, seen).toBeNull();
+    // Through within a rest, and before the build was done: it did not wait for the build's end.
+    expect(result.through! - result.began, seen).toBeLessThan(WAITS_AT_MOST_MS);
+    expect(result.through!, seen).toBeLessThan(builtAt);
+    expect((await store.searchStatus()).state).toBe('ready');
+    // The trace it stored is in the store and in the index the build went on to finish.
+    expect((await store.queryTraces(LOCAL_TENANT, { search: 'beside the steps', limit: 5 })).traces.map((t) => t.trace_id)).toEqual(['beside']);
+  });
+
+  it("another process's start goes through while the index is built", async () => {
+    const { dir, path } = copyOfTheFile();
+    const other = await beside('start', dir, path);
+    const { began, built } = await building(path);
+    other.go();
+    const result = await other.result;
+    const builtAt = await built;
+    const seen = timings(began, builtAt, result);
+    expect(result.error, seen).toBeNull();
+    expect(result.through! - result.began, seen).toBeLessThan(WAITS_AT_MOST_MS);
+    expect(result.through!, seen).toBeLessThan(builtAt);
+  });
+});

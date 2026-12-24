@@ -440,6 +440,9 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
       a.exec('ROLLBACK');
       expect(toIrisError(missing).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false, message: 'Iris storage failed: no such table: missing' });
       expect(toIrisError(locked).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true, message: 'Iris storage failed: database is locked' });
+      // Held, not broken: sent again, not checked for a full disk.
+      expect(toIrisError(locked).envelope.recovery[0]).toContain('Send the same call again in a few seconds.');
+      expect(toIrisError(missing).envelope.recovery[0]).toContain('the disk is not full');
     } finally {
       a.close();
       b.close();

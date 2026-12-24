@@ -323,10 +323,14 @@ export function toIrisError(err: unknown): IrisError {
   }
 
   if (isSqliteError(err)) {
+    const busy = isSqliteBusy(err);
     return irisError('IRIS_STORAGE_ERROR', message === '' ? 'Iris storage failed.' : `Iris storage failed: ${message}`, {
-      retryable: isSqliteBusy(err),
+      retryable: busy,
       recovery: [
-        'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
+        // Held, not broken: another connection kept the write lock past the wait, and the write it refused stored nothing.
+        busy
+          ? 'The database was busy with another writer (another Iris process on the same file, say) for longer than a call waits. Send the same call again in a few seconds.'
+          : 'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
         'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.',
       ],
     });
