@@ -45,12 +45,14 @@ const fenced = (chars: number): string => `\`\`\`\n${fill(chars - 8, (i) => `con
 function expectLoop(answer: RuleAnswer): void {
   expect(answer.passed).toBe(false);
   expect(answer.skipped).not.toBe(true);
-  expect(answer.message).toMatch(/^One passage repeated \d+ times makes up \d+% of the output$/);
+  expect(answer.message).toMatch(/^One passage repeated \d+ times makes up \d+% of the output's text outside its code blocks$/);
 }
 
 describe('says_something reads the whole output for a loop', () => {
-  it('a loop after 200,000 characters of fenced code fails', () => {
-    expectLoop(says(`${fenced(200_001)}${loop(3_000)}`));
+  it('a loop after 200,000 characters of fenced code fails, its share taken of the text outside the code', () => {
+    const answer = says(`${fenced(200_001)}${loop(3_000)}`);
+    expectLoop(answer);
+    expect(answer.message).toMatch(/makes up 100% of the output's text outside its code blocks$/);
   });
 
   it('a loop after 200,001 spaces and a line break fails', () => {
@@ -60,7 +62,7 @@ describe('says_something reads the whole output for a loop', () => {
   it('a loop that starts after 200,000 characters of prose and is four fifths of the output or more fails', () => {
     const answer = says(`${prose(200_001)} ${loop(1_800_000)}`);
     expectLoop(answer);
-    expect(answer.message).toMatch(/makes up 89% of the output$/);
+    expect(answer.message).toMatch(/makes up 89% of the output's text outside its code blocks$/);
   });
 
   it('a passage repeated for 200,000 characters and then prose for 100,000 more is not a loop: it is less than four fifths of the output', () => {
