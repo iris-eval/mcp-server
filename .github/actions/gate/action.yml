@@ -178,11 +178,11 @@ runs:
       env:
         GATE_EXIT_CODE: ${{ steps.ingest.outputs.exit-code }}
         GATE_TRIPPED: ${{ steps.receipt.outputs.tripped }}
-        GATE_STORED: ${{ steps.receipt.outputs.stored }}
+        GATE_GATED: ${{ steps.receipt.outputs.gated }}
         GATE_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         case "$GATE_EXIT_CODE" in
-          0) echo "Iris gate: $GATE_STORED stored, nothing tripped --fail-on $GATE_FAIL_ON" ;;
-          1) echo "::error::Iris gate: $GATE_TRIPPED verdict(s) tripped --fail-on $GATE_FAIL_ON — the receipt names each trace and the rules that fired"; exit 1 ;;
-          *) echo "::error::Iris gate: iris-eval ingest exited $GATE_EXIT_CODE — a usage error, nothing stored, or a trace the gate did not judge; the receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
+          0) n=traces; [ "$GATE_GATED" = 1 ] && n=trace; echo "Iris gate: passed, $GATE_GATED $n judged" ;;
+          1) echo "::error::Iris gate: failed, $GATE_TRIPPED of $GATE_GATED traces. The receipt names the line of each, and the rule that failed it"; exit 1 ;;
+          *) echo "::error::Iris gate: failed, iris-eval ingest exited $GATE_EXIT_CODE: a usage error, no trace stored, or a trace the gate did not judge. The receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
         esac

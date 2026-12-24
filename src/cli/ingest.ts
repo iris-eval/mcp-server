@@ -13,14 +13,14 @@
  * retention policy nobody set.
  */
 import { createInterface } from 'node:readline';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { z } from 'zod';
 import { configFilePath, loadConfig, type CliArgs } from '../config/index.js';
 import { irisHome } from '../utils/iris-home.js';
 import { createStorage } from '../storage/index.js';
 import { announceUpgrade } from './upgrade-notice.js';
-import { createCustomRuleStore, RULE_NAME_PATTERN } from '../custom-rule-store.js';
+import { createCustomRuleStore, RULE_NAME_PATTERN, storedEntryProblems } from '../custom-rule-store.js';
 import { createCustomRule } from '../eval/rules/custom.js';
 import { builtInNameKept, isBuiltInRuleName } from '../eval/built-in-names.js';
 import { EvalEngine } from '../eval/engine.js';
@@ -36,7 +36,7 @@ import { resolveCaseKey } from '../eval/case-key.js';
 import { registerPlugins } from '../eval/plugins.js';
 import { costFieldsOf, resolveTraceCost } from '../cost/trace-cost.js';
 import { canonicalCapture } from '../eval/evidence.js';
-import { maxInputDepthOf } from '../config/defaults.js';
+import { maxInputDepthOf, PKG_VERSION } from '../config/defaults.js';
 import { nestingDepth } from '../utils/element-count.js';
 
 export const FAIL_ON = ['policy_gate', 'detector_veto', 'critical_unknown', 'required_evidence_missing', 'risk_over_loss', 'fail', 'unknown', 'any'] as const;
@@ -105,9 +105,15 @@ export function ruleLabel(name: unknown, id?: unknown): string {
 
 /** What a read sentence is made from: the rules by their labels (ruleLabel). */
 export interface ReadOfRules {
+  /** The Iris version that read them. */
+  version: string;
   home: string;
   configPath: string;
   configFound: boolean;
+  /** The custom-rules.json read, and what was found there: no file, a file that is not one Iris can read, or a file and how many entries it holds. */
+  rulesPath: string;
+  rulesFile: 'missing' | 'unreadable' | 'read';
+  inFile: number;
   /** The custom rules loaded, each with its severity. */
   custom: ReadonlyArray<{ name: string; severity: string }>;
   /** The plugins loaded, by their rule's name. */
@@ -120,19 +126,44 @@ export interface ReadOfRules {
 
 /**
  * The sentence that says what this ingest read before it judged anything:
- * the Iris home, whether a settings file was there, each rule of your own it
+ * the Iris version, the Iris home, whether a settings file was there, the
+ * custom-rules.json and how many entries it holds, each rule of your own it
  * loaded (a custom rule with its severity), and each it did not run, with
  * why. The gate's receipt opens with it (.github/actions/gate/receipt.mjs
  * reads it by this shape), so a job that ran none of your rules, or ran one
- * that cannot fail a run, says so where its result is read.
+ * that cannot fail a trace, says so where its result is read.
  */
 export function readSentence(o: ReadOfRules): string {
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const settings = o.configFound ? `settings from ${o.configPath}` : `no ${o.configPath}, so default settings`;
+  const rules = o.rulesFile === 'missing' ? `no ${o.rulesPath}` : o.rulesFile === 'unreadable' ? `${o.rulesPath} is not a rules file Iris can read` : `rules from ${o.rulesPath}, ${o.inFile} in the file`;
   const custom = `${count(o.custom.length, 'custom rule')} loaded${o.custom.length > 0 ? `: ${o.custom.map((r) => `${r.name} (${r.severity})`).join(', ')}` : ''}`;
   const plugins = `${count(o.plugins.length, 'plugin')} loaded${o.plugins.length > 0 ? `: ${o.plugins.join(', ')}` : ''}`;
   const notRun = [...o.off.map((n) => `${n} (turned off)`), ...o.quarantined.map((n) => `${n} (in quarantine)`)];
-  return `${COMMAND} ingest: read the Iris home ${o.home}: ${settings}; ${custom}; ${plugins}${notRun.length > 0 ? `; not run: ${notRun.join(', ')}` : ''}`;
+  return `${COMMAND} ingest: Iris ${o.version} read the Iris home ${o.home}: ${settings}; ${rules}; ${custom}; ${plugins}${notRun.length > 0 ? `; not run: ${notRun.join(', ')}` : ''}`;
+}
+
+/**
+ * The sentence for an entry in quarantine: what is wrong with it, as
+ * deploy_rule's check reads it (storedEntryProblems), up to three problems.
+ * The receipt names the entry with it, so a person fixes the file.
+ */
+export function setAsideSentence(o: { label: string; rulesPath: string; version: string; problems: readonly string[] }): string {
+  const shown = o.problems.slice(0, 3).map((p) => p.replace(/\s+/g, ' '));
+  const more = o.problems.length > 3 ? `; and ${o.problems.length - 3} more` : '';
+  const why = shown.length > 0 ? `its entry does not validate in Iris ${o.version}: ${shown.join('; ')}${more}` : `Iris ${o.version} did not accept its entry when it read the file`;
+  return `${COMMAND} ingest: set aside ${o.label} in ${o.rulesPath}: ${why}`;
+}
+
+/** Whether custom-rules.json is there, and whether it is a file the rule store can read (JSON, an object, `rules` an array when present). */
+function rulesFileAt(path: string): 'missing' | 'unreadable' | 'read' {
+  if (!isFile(path)) return 'missing';
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return z.object({ rules: z.array(z.unknown()).optional() }).safeParse(parsed).success ? 'read' : 'unreadable';
+  } catch {
+    return 'unreadable';
+  }
 }
 
 interface Layer {
@@ -182,23 +213,28 @@ export function trips(failOn: FailOn, verdict: Layer & { also?: ReadonlyArray<La
  * parsed as the "document". Found by the dataset gate's test,
  * which was the first to pipe three.
  */
-async function* readTraces(source: Readable): AsyncGenerator<unknown> {
+async function* readTraces(source: Readable): AsyncGenerator<{ value: unknown; line: number }> {
   const rl = createInterface({ input: source, crlfDelay: Infinity });
   let buffered = '';
+  // The line each trace starts on, counted from 1, so a receipt names it in the file the person holds.
+  let at = 0;
+  let startedAt = 0;
   for await (const line of rl) {
+    at++;
     const trimmed = line.trim();
     if (trimmed === '') continue;
     if (buffered === '' && trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
-        yield JSON.parse(trimmed);
+        yield { value: JSON.parse(trimmed), line: at };
         continue;
       } catch {
         /* fall through to buffering: a one-line prefix of a pretty-printed document */
       }
     }
+    if (buffered === '') startedAt = at;
     buffered += line + '\n';
   }
-  if (buffered.trim() !== '') yield JSON.parse(buffered);
+  if (buffered.trim() !== '') yield { value: JSON.parse(buffered), line: startedAt };
 }
 
 export async function runIngest(o: IngestOptions): Promise<number> {
@@ -256,11 +292,19 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     }
     // What was read, before any trace is: the receipt opens with it.
     const configPath = configFilePath(o.cliArgs);
+    const rulesPath = customRuleStore.pathFor(LOCAL_TENANT);
+    const rulesFile = rulesFileAt(rulesPath);
+    const quarantinedEntries = customRuleStore.quarantined(LOCAL_TENANT);
+    const labelOf = (q: unknown) => ruleLabel((q as { name?: unknown } | null)?.name, (q as { id?: unknown } | null)?.id);
     o.stderr.write(
       `${readSentence({
+        version: PKG_VERSION,
         home: irisHome(),
         configPath,
         configFound: isFile(configPath),
+        rulesPath,
+        rulesFile,
+        inFile: customRuleStore.list(LOCAL_TENANT).length + quarantinedEntries.length,
         // By the name the rule's result carries (its definition's), so the receipt finds the severity of a rule that fired.
         custom: enabled.map((r) => ({ name: ruleLabel(r.definition.name, r.id), severity: r.severity })),
         plugins,
@@ -268,9 +312,11 @@ export async function runIngest(o: IngestOptions): Promise<number> {
           .list(LOCAL_TENANT)
           .filter((r) => !r.enabled)
           .map((r) => ruleLabel(r.name, r.id)),
-        quarantined: customRuleStore.quarantined(LOCAL_TENANT).map((q) => ruleLabel((q as { name?: unknown } | null)?.name, (q as { id?: unknown } | null)?.id)),
+        quarantined: quarantinedEntries.map(labelOf),
       })}\n`,
     );
+    // Each entry in quarantine, with what deploy_rule's check finds wrong in it: read, not written.
+    for (const q of quarantinedEntries.slice(0, 10)) o.stderr.write(`${setAsideSentence({ label: labelOf(q), rulesPath, version: PKG_VERSION, problems: storedEntryProblems(q) })}\n`);
     const dormant = () => dormantRulesFrom(customRuleStore.quarantined(LOCAL_TENANT));
     // The gate's cases: read once; an unknown dataset is a usage error before any trace is read.
     let gate: { label: string; keys: Set<string> } | null = null;
@@ -287,7 +333,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     // The nesting limit every other door holds a trace to (security.maxInputDepth, #1040): a line nested deeper is rejected by name before anything reads it.
     const maxDepth = maxInputDepthOf(config.security);
 
-    for await (const raw of readTraces(input)) {
+    for await (const { value: raw, line: lineNo } of readTraces(input)) {
       if (nestingDepth(raw, maxDepth) > maxDepth) {
         rejected++;
         o.stderr.write(`${COMMAND} ingest: rejected a trace — it nests more than ${maxDepth} levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it\n`);
@@ -302,6 +348,9 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       }
       const body = parsed.data;
       const traceId = generateTraceId();
+      // The case key the person set, as it is stored (trimmed, capped): a derived one is a hash they never saw, and is left off.
+      const supplied = typeof body.case_key === 'string' ? resolveCaseKey(body.case_key, undefined) : null;
+      const ownKey = supplied !== null ? { case_key: supplied } : {};
       // Settled before it is stored or scored, as on every other door (src/cost/trace-cost.ts).
       const trace: Trace & { output?: string } = resolveTraceCost({
         trace_id: traceId,
@@ -331,7 +380,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       await storage.insertTrace(LOCAL_TENANT, trace);
       stored++;
       if (!wantEvaluate) {
-        o.stdout.write(JSON.stringify({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace) }) + '\n');
+        o.stdout.write(JSON.stringify({ trace_id: traceId, line: lineNo, ...ownKey, status: 'stored', ...costFieldsOf(trace) }) + '\n');
         continue;
       }
       const { result, response } = await evaluateStoredTrace(engine, storage, LOCAL_TENANT, trace as Trace & { output: string }, {
@@ -344,6 +393,8 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       const reported = reportedOf(result.rule_results);
       const line: Record<string, unknown> = {
         trace_id: traceId,
+        line: lineNo,
+        ...ownKey,
         evaluation_id: result.id,
         passed: result.passed,
         verdict: { state: verdict.state, basis: verdict.basis, by: verdict.by, ...(verdict.also ? { also: verdict.also } : {}) },
