@@ -147,6 +147,7 @@ export const deployRuleOutputSchema = z.looseObject({
   rule: z.looseObject({ id: z.string(), name: z.string() }).describe('the rule as persisted: id (rule-<hex>, keep it for delete_rule), name, description, evalType, severity, definition, enabled, createdAt, updatedAt, version, sourceMomentId'),
   replaced: z.array(z.looseObject({ id: z.string() })).optional().describe('with replace: true, the earlier rule(s) of the same name that were retired'),
   warning: z.string().optional().describe('with replace: true, one sentence naming what was retired'),
+  effect: z.string().describe("what the rule does to a run, in one sentence, from its severity and the settings this server runs with: whether it fails runs or only reports"),
 });
 
 export function registerDeployRuleTool(
@@ -250,6 +251,8 @@ export function registerDeployRuleTool(
         return respond(deployRuleOutputSchema, {
           rule,
           ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(args.name, replaced) } : {}),
+          // What the rule just deployed does to a run (rule-effect.ts): a rule stored at `medium` reports, and this says so where it was deployed.
+          effect: evalEngine.customRuleEffect(rule),
         });
       } finally {
         endTurn();

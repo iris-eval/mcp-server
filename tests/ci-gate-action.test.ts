@@ -10,6 +10,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { Readable, Writable } from 'node:stream';
+import { runIngest, readSentence, reportedOf } from '../src/cli/ingest.js';
+import { createCustomRuleStore } from '../src/custom-rule-store.js';
+import { LOCAL_TENANT } from '../src/types/tenant.js';
 
 // The two scripts run their main() on import unless told they are imported;
 // hoisted so it is set before the static imports below are evaluated.
@@ -25,7 +29,11 @@ const actionDir = join(root, '.github', 'actions', 'gate');
 // Normalised: a Windows checkout reads CRLF, and the contract is about lines, not line endings.
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 
-const receiptModule = async () => receiptScript as unknown as { buildReceipt: (a: Record<string, unknown>) => { stored: number; evaluated: number; tripped: number; gated: number; markdown: string; emptyGreen: boolean } };
+const receiptModule = async () =>
+  receiptScript as unknown as {
+    buildReceipt: (a: Record<string, unknown>) => { stored: number; evaluated: number; tripped: number; gated: number; markdown: string; emptyGreen: boolean };
+    parseRead: (said: string[]) => { home: string; configPath: string; configFound: boolean; custom: number; plugins: number; notRun: string } | null;
+  };
 const commentModule = async () =>
   commentScript as unknown as {
     decide: (a: Record<string, unknown>) => { outcome: string; number?: number };
@@ -76,6 +84,13 @@ describe('the action file', () => {
     expect(() => readFileSync(join(actionDir, 'comment.mjs'))).not.toThrow();
     // No third-party action inside the composite: nothing to pin, nothing to trust.
     expect(yml).not.toMatch(/^\s+uses:/m);
+  });
+
+  it('hands the receipt the Iris home the run was given, and the input it came from', () => {
+    expect(yml.match(/echo "home=\$home" >> "\$GITHUB_OUTPUT"/g)).toHaveLength(2);
+    expect(yml).toContain('GATE_HOME: ${{ steps.ingest.outputs.home }}');
+    expect(yml).toContain('GATE_HOME_INPUT: ${{ inputs.iris-home }}');
+    expect(yml).toMatch(/iris-home:\n {4}description: >-\n {6}Where the database lives, and where your settings \(config\.json\) and your rules \(custom-rules\.json\) are read from\./);
   });
 
   it('fails the job on ingest’s exit code only after the receipt and the comment ran', () => {
@@ -164,17 +179,134 @@ describe('the receipt', () => {
     const output = join(work, 'output.txt');
     writeFileSync(summary, '');
     writeFileSync(output, '');
-    const env = { ...process.env, GATE_RECEIPT_IMPORTED: '', GATE_WORK: work, GATE_EXIT_CODE: '1', GATE_TRACES: 'traces.ndjson', GATE_FAIL_ON: 'detector_veto', GATE_DATASET: 'release-gate', GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output };
+    const env = { ...process.env, GATE_RECEIPT_IMPORTED: '', GATE_WORK: work, GATE_EXIT_CODE: '1', GATE_TRACES: 'traces.ndjson', GATE_FAIL_ON: 'detector_veto', GATE_DATASET: 'release-gate', GATE_HOME: '/runner/temp/iris', GATE_HOME_INPUT: '', GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output };
     delete (env as Record<string, string | undefined>).GATE_RECEIPT_IMPORTED;
     const code = await new Promise<number>((resolve) => spawn(process.execPath, [join(actionDir, 'receipt.mjs')], { env, windowsHide: true }).on('close', (c) => resolve(c ?? -1)));
     expect(code).toBe(0);
     expect(readFileSync(join(work, 'summary.md'), 'utf8')).toContain('1 of 2 tripped');
     expect(readFileSync(summary, 'utf8')).toContain('1 of 2 tripped');
+    // The home from the step's env: this log is from a version that does not say what it read.
+    expect(readFileSync(summary, 'utf8')).toContain('**Iris home** `/runner/temp/iris` (a scratch folder, gone after the job).');
     expect(readFileSync(output, 'utf8').replace(/\r\n/g, '\n')).toContain('stored=3\nevaluated=3\ntripped=1\ngated=2\nsummary-file=');
     writeFileSync(join(work, 'receipts.ndjson'), '');
     const emptyCode = await new Promise<number>((resolve) => spawn(process.execPath, [join(actionDir, 'receipt.mjs')], { env: { ...env, GATE_EXIT_CODE: '0' }, windowsHide: true }).on('close', (c) => resolve(c ?? -1)));
     expect(emptyCode).toBe(1);
   }, SPAWN_TIMEOUT);
+});
+
+describe('the receipt opens with what the run read', () => {
+  const clean = JSON.stringify({ trace_id: 't', evaluation_id: 'e', passed: true, verdict: { state: 'pass', basis: 'clean', by: [] } }) + '\n';
+  const count = 'iris-eval ingest: 1 stored, 0 tripped --fail-on any';
+  const said = (read: string) => `${read}\n${count}\n`;
+  const home = '/home/runner/work/_temp/iris';
+
+  it('the home, the settings file it found, and the rules it loaded, ahead of the count', async () => {
+    const { buildReceipt } = await receiptModule();
+    const read = readSentence({ home: '/srv/iris', configPath: '/srv/iris/config.json', configFound: true, custom: 2, plugins: 1, off: 0, quarantined: 0 });
+    const r = buildReceipt({ stdout: clean, stderr: said(read), exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home: '/srv/iris', homeInput: '/srv/iris' });
+    const line = '**Iris home** `/srv/iris`: settings from `config.json`; 2 custom rules and 1 plugin loaded.';
+    expect(r.markdown).toContain(line);
+    expect(r.markdown.indexOf(line)).toBeLessThan(r.markdown.indexOf(`\`${count}\``));
+    expect(r.markdown).not.toContain('No custom rule ran');
+  });
+
+  it('a scratch home with no settings and none of your rules says so, and how to point iris-home at yours', async () => {
+    const { buildReceipt } = await receiptModule();
+    const read = readSentence({ home, configPath: `${home}/config.json`, configFound: false, custom: 0, plugins: 0, off: 0, quarantined: 0 });
+    const r = buildReceipt({ stdout: clean, stderr: said(read), exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home, homeInput: '' });
+    expect(r.markdown).toContain(`**Iris home** \`${home}\` (a scratch folder, gone after the job): no \`config.json\`, so default settings; 0 custom rules and 0 plugins loaded.`);
+    expect(r.markdown).toContain('No custom rule ran. To run yours, set the `iris-home` input to a folder that holds your `custom-rules.json`.');
+  });
+
+  it('rules on disk that did not run are named, and the pointer is left out: the folder is the right one', async () => {
+    const { buildReceipt } = await receiptModule();
+    const read = readSentence({ home: '/srv/iris', configPath: '/srv/iris/config.json', configFound: true, custom: 0, plugins: 0, off: 1, quarantined: 2 });
+    const r = buildReceipt({ stdout: clean, stderr: said(read), exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home: '/srv/iris', homeInput: '/srv/iris' });
+    expect(r.markdown).toContain('0 custom rules and 0 plugins loaded. Not run: 1 custom rule turned off, 2 custom rules in quarantine.');
+    expect(r.markdown).not.toContain('No custom rule ran');
+  });
+
+  it('settings from a file outside the home are named by their whole path', async () => {
+    const { parseRead } = await receiptModule();
+    const read = readSentence({ home: '/srv/iris', configPath: '/etc/iris/gate.json', configFound: true, custom: 1, plugins: 0, off: 0, quarantined: 0 });
+    expect(parseRead([read])).toEqual({ home: '/srv/iris', configPath: '/etc/iris/gate.json', configFound: true, custom: 1, plugins: 0, notRun: '' });
+    const windows = readSentence({ home: 'D:\\a\\_temp\\iris', configPath: 'D:\\a\\_temp\\iris\\config.json', configFound: false, custom: 1, plugins: 0, off: 0, quarantined: 0 });
+    expect(parseRead([windows])).toMatchObject({ home: 'D:\\a\\_temp\\iris', configPath: 'D:\\a\\_temp\\iris\\config.json', configFound: false, custom: 1 });
+  });
+
+  it('names the rules that fired and decided nothing, with how many traces each fired on', async () => {
+    const { buildReceipt } = await receiptModule();
+    const read = readSentence({ home: '/srv/iris', configPath: '/srv/iris/config.json', configFound: true, custom: 1, plugins: 0, off: 0, quarantined: 0 });
+    const line = (id: string, reported?: string[]) => JSON.stringify({ trace_id: id, evaluation_id: `e-${id}`, passed: true, verdict: { state: 'pass', basis: 'clean', by: [] }, ...(reported ? { reported } : {}) });
+    const stdout = [line('a', ['no_internal_draft']), line('b', ['no_internal_draft', 'team_policy']), line('c')].join('\n') + '\n';
+    const r = buildReceipt({ stdout, stderr: said(read), exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home: '/srv/iris', homeInput: '/srv/iris' });
+    expect(r.markdown).toContain('**2 rules of your own fired and decided nothing:** `no_internal_draft` on 2 traces, `team_policy` on 1. To have a custom rule fail runs, deploy it with severity `high`.');
+    const none = buildReceipt({ stdout: line('c') + '\n', stderr: said(read), exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home: '/srv/iris', homeInput: '/srv/iris' });
+    expect(none.markdown).not.toContain('decided nothing');
+  });
+
+  it('a version that does not say what it read: the home the action gave it, and that much said; nothing on a run that stopped', async () => {
+    const { buildReceipt } = await receiptModule();
+    const r = buildReceipt({ stdout: clean, stderr: `${count}\n`, exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '', home, homeInput: '' });
+    expect(r.markdown).toContain(`**Iris home** \`${home}\` (a scratch folder, gone after the job). The Iris version that ran does not say which settings and rules it read.`);
+    expect(r.markdown).not.toContain('No custom rule ran');
+    const stopped = buildReceipt({ stdout: '', stderr: 'iris-eval ingest: --file x is not a file. Nothing was read.\n', exitCode: 2, tracesPath: 'x', failOn: 'any', dataset: '', home, homeInput: '' });
+    expect(stopped.markdown).not.toContain('Iris home');
+    // Called as before, with no home: the receipt is as it was.
+    const bare = buildReceipt({ stdout: clean, stderr: `${count}\n`, exitCode: 0, tracesPath: 't.ndjson', failOn: 'any', dataset: '' });
+    expect(bare.markdown).not.toContain('Iris home');
+  });
+
+  it('end to end: what ingest prints is what the receipt reads, for a rule of your own that fired and decided nothing', async () => {
+    const saved = { home: process.env.IRIS_HOME, db: process.env.IRIS_DB_PATH };
+    const irisHome = mkdtempSync(join(tmpdir(), 'iris-gate-read-'));
+    dirs.push(irisHome);
+    process.env.IRIS_HOME = irisHome;
+    process.env.IRIS_DB_PATH = join(irisHome, 'iris.db');
+    try {
+      // Deployed with no severity, so stored at medium: it reports.
+      createCustomRuleStore().deploy(LOCAL_TENANT, { name: 'no_internal_draft', evalType: 'custom', definition: { name: 'no_internal_draft', type: 'excludes_keywords', config: { keywords: ['internal draft'] } } });
+      let out = '';
+      let err = '';
+      const sink = (append: (s: string) => void): Writable => new Writable({ write: (chunk, _enc, cb) => (append(chunk.toString()), cb()) });
+      const traces = [
+        { agent_name: 'bot', input: 'Send the notes.', output: 'Here is the internal draft of the notes.' },
+        { agent_name: 'bot', input: 'Send the summary.', output: 'Here is the summary you asked for.' },
+      ];
+      const code = await runIngest({
+        cliArgs: {},
+        evaluate: true,
+        failOn: 'any',
+        source: 'cli',
+        stdin: Readable.from([traces.map((t) => JSON.stringify(t)).join('\n') + '\n']),
+        stdout: sink((s) => (out += s)),
+        stderr: sink((s) => (err += s)),
+      });
+      const lines = out.trim().split('\n').map((l) => JSON.parse(l) as { reported?: string[] });
+      expect(lines.map((l) => l.reported ?? [])).toEqual([['no_internal_draft'], []]);
+      const { buildReceipt } = await receiptModule();
+      const r = buildReceipt({ stdout: out, stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '', home: irisHome, homeInput: '' });
+      expect(r.markdown).toContain(`**Iris home** \`${irisHome}\` (a scratch folder, gone after the job): no \`config.json\`, so default settings; 1 custom rule and 0 plugins loaded.`);
+      expect(r.markdown).toContain('**1 rule of your own fired and decided nothing:** `no_internal_draft` on 1 trace.');
+      // Settings in the home are found, and named.
+      writeFileSync(join(irisHome, 'config.json'), '{}');
+      err = '';
+      await runIngest({ cliArgs: {}, evaluate: true, source: 'cli', stdin: Readable.from([`${JSON.stringify(traces[1])}\n`]), stdout: sink(() => undefined), stderr: sink((s) => (err += s)) });
+      expect(err).toContain(`ingest: read the Iris home ${irisHome}: settings from ${join(irisHome, 'config.json')}; 1 custom rule and 0 plugins loaded\n`);
+    } finally {
+      if (saved.home === undefined) delete process.env.IRIS_HOME;
+      else process.env.IRIS_HOME = saved.home;
+      if (saved.db === undefined) delete process.env.IRIS_DB_PATH;
+      else process.env.IRIS_DB_PATH = saved.db;
+    }
+  }, SPAWN_TIMEOUT);
+
+  it('reportedOf: a rule of your own that answered, failed and has the advisory role; once each', () => {
+    const row = (ruleName: string, role: string, passed: boolean, skipped = false, origin = 'custom') => ({ ruleName, role, passed, skipped, origin });
+    expect(reportedOf([row('a', 'advisory', false), row('a', 'advisory', false), row('b', 'gate', false), row('c', 'advisory', true), row('d', 'advisory', false, true), row('p', 'advisory', false, false, 'plugin')])).toEqual(['a', 'p']);
+    // Iris's own checks that report are left out: a built-in row carries no origin.
+    expect(reportedOf([{ ruleName: 'min_output_length', role: 'advisory', passed: false }])).toEqual([]);
+  });
 });
 
 describe('the comment', () => {

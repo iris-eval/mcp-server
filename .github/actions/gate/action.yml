@@ -50,7 +50,8 @@ inputs:
     default: ''
   iris-home:
     description: >-
-      Where the database lives. Empty: a scratch directory under the runner's temp, gone after the job.
+      Where the database lives, and where your settings (config.json) and your rules (custom-rules.json) are read from.
+      Empty: a scratch directory under the runner's temp, gone after the job, so default settings and none of your rules.
       A cached directory keeps history across runs (and holds the dataset the gate reads).
     required: false
     default: ''
@@ -123,6 +124,7 @@ runs:
           echo "::error::traces: $INPUT_TRACES is not a file"
           echo "exit-code=2" >> "$GITHUB_OUTPUT"
           echo "work=$work" >> "$GITHUB_OUTPUT"
+          echo "home=$home" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         args=(ingest --file "$INPUT_TRACES" --evaluate --fail-on "$INPUT_FAIL_ON")
@@ -143,6 +145,7 @@ runs:
         cat "$work/ingest.log" >&2
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         echo "work=$work" >> "$GITHUB_OUTPUT"
+        echo "home=$home" >> "$GITHUB_OUTPUT"
 
     - name: The receipt
       id: receipt
@@ -154,6 +157,8 @@ runs:
         GATE_FAIL_ON: ${{ inputs.fail-on }}
         GATE_DATASET: ${{ inputs.dataset }}
         GATE_ALLOW_EMPTY: ${{ inputs.allow-empty }}
+        GATE_HOME: ${{ steps.ingest.outputs.home }}
+        GATE_HOME_INPUT: ${{ inputs.iris-home }}
       run: node "$GITHUB_ACTION_PATH/receipt.mjs"
 
     - name: The comment

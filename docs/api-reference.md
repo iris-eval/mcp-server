@@ -596,12 +596,15 @@ Enumerate deployed custom eval rules. Read-only; returns the full rule catalog w
       "severity": "medium",
       "enabled": true,
       "createdAt": "2026-04-22T14:00:00Z",
-      "definition": { "name": "min-length-40", "type": "min_length", "config": { "min_length": 40 } }
+      "definition": { "name": "min-length-40", "type": "min_length", "config": { "min_length": 40 } },
+      "effect": "This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`."
     }
   ],
   "total": 1
 }
 ```
+
+Each row's `effect` is what the rule does to a run, as [`deploy_rule`](#deploy_rule) answers it.
 
 ---
 
@@ -629,11 +632,23 @@ Register a new custom eval rule so it fires automatically on every evaluation th
 {
   "rule": { "id": "rule-abc123", "name": "...", "enabled": true, ... },
   "replaced": [ { "id": "rule-9f8e7d", "evalType": "safety", "severity": "high" } ],
-  "warning": "Replaced 1 previously deployed rule(s) named \"...\" (rule-9f8e7d); they no longer fire. Their audit rows are preserved."
+  "warning": "Replaced 1 previously deployed rule(s) named \"...\" (rule-9f8e7d); they no longer fire. Their audit rows are preserved.",
+  "effect": "This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`."
 }
 ```
 
 `replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`. The dashboard's [`POST /api/v1/rules/custom`](#post-apiv1rulescustom) route has the same contract.
+
+**`effect` says what the rule does to a run**, in one sentence, from its severity and the settings the server runs with. A rule deployed without a severity is stored at `medium`, and a `medium` rule reports: its failure lowers the score and is shown on the evaluation with `role: "advisory"`, and it fails no run. The same sentence is on each row of `list_rules` and of `GET /api/v1/rules/custom`, and on the rule's card on the dashboard's Rules page. It is made each time it is read and is not stored, so it follows the server's settings:
+
+| Severity | `eval.onCriticalSkipped` | `effect` |
+|---|---|---|
+| `low`, `medium` (and none: stored at `medium`) | any | This rule reports and fails no run. To have it fail runs, deploy it again with severity `high`. |
+| `high`, `critical` | `unknown` (the default) | This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer. |
+| `high`, `critical` | `fail` | This rule fails a run it fires on, and fails one where it cannot answer. |
+| `high`, `critical` | `pass` | This rule fails a run it fires on, and lets one through where it cannot answer. |
+
+`eval.defaultsGate` changes none of these: it is about the numbers Iris ships, and a rule of your own has none.
 
 **Deploys sent together share one request's time.** Before a rule is stored, its schema is compiled and its pattern probed for backtracking. Deploys sent in one `POST /mcp` as a JSON-RPC batch share the 2 s one request may spend on that, each in a turn of its own. A probe pays what its matches run in the sandbox worker, as a rule's match does when it is evaluated, and not the wait for the worker to start them, so a busy host does not spend the time for honest patterns; together those probes wait at most five seconds for it. A match not started by then is given up, its wait paid, and each later deploy of the request that has a pattern to probe is refused as one to send again. Past the request's time each deploy has its first 20 ms, as each evaluation does, while the matcher runs; once a pattern's probe has stopped the matcher, a later deploy is not probed; one that finds the time spent is refused with `IRIS_REQUEST_TIME_SPENT` and `retryable: true`, nothing stored, and its message says so and to deploy it again in a request of its own. A deploy with no request's time of its own, over stdio or through the dashboard, whose probe or compile the sandbox could not start in five seconds is refused with the same code (the dashboard answers `503`): a rule is stored only once its own checks have run. There, and in a request with time left, the refusal says the host was too busy and to deploy it again. That code says nothing is wrong with the rule; `IRIS_INVALID_RULE_CONFIG` is kept for a rule that is.
 
@@ -1774,7 +1789,7 @@ List the deployed custom rules (`custom-rules.json` under your Iris home). Same 
 #### Response
 
 ```json
-{ "rules": [ { "id": "rule-588823d0", "name": "...", "evalType": "safety", "severity": "critical", "enabled": true, "definition": { ... }, "version": 1, "createdAt": "...", "updatedAt": "..." } ] }
+{ "rules": [ { "id": "rule-588823d0", "name": "...", "evalType": "safety", "severity": "critical", "enabled": true, "definition": { ... }, "version": 1, "createdAt": "...", "updatedAt": "...", "effect": "This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer." } ] }
 ```
 
 ---
@@ -1801,11 +1816,12 @@ Deploy a custom rule — the HTTP twin of [`deploy_rule`](#deploy_rule), same st
 {
   "rule": { "id": "rule-588823d0", "name": "no_internal_hostnames", "evalType": "safety", "severity": "critical", "enabled": true, "version": 1, "definition": { "..." : "..." } },
   "replaced": [ { "id": "rule-1a2b3c4d", "evalType": "safety", "severity": "high" } ],
-  "warning": "Replaced 1 previously deployed rule(s) named \"no_internal_hostnames\" (rule-1a2b3c4d); they no longer fire. Their audit rows are preserved."
+  "warning": "Replaced 1 previously deployed rule(s) named \"no_internal_hostnames\" (rule-1a2b3c4d); they no longer fire. Their audit rows are preserved.",
+  "effect": "This rule fails a run it fires on, and leaves the verdict `unknown` where it cannot answer."
 }
 ```
 
-`replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`.
+`replaced` and `warning` appear only when `replace: true` retired an earlier rule. An entry that was in quarantine carries `"quarantined": true`. `effect` is what the rule does to a run, as [`deploy_rule`](#deploy_rule) answers it.
 
 #### Error Responses
 

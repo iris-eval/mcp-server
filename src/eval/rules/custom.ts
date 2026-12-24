@@ -474,6 +474,16 @@ export function ruleContentHash(definition: CustomRuleDefinition, severity?: Rul
   return createHash('sha256').update(canonical({ definition, severity: severity ?? null })).digest('hex');
 }
 
+/**
+ * Whether a custom rule at this severity is critical: `high` and `critical`
+ * are, so the gate lets its fire fail the run (gate.ts, decides); `low`,
+ * `medium` and none report. The one reading of a severity: the rule built
+ * here and the sentence rule-effect.ts says about it both come from it.
+ */
+export function severityIsCritical(severity?: RuleSeverity): boolean {
+  return severity === 'high' || severity === 'critical';
+}
+
 export function createCustomRule(definition: CustomRuleDefinition, severity?: RuleSeverity): EvalRule {
   const meta = CUSTOM_TYPE_META[definition.type];
   const decodes = readsDecoded(definition);
@@ -483,7 +493,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
     description: `Custom rule: ${definition.name}`,
     evalType: 'custom',
     weight: definition.weight ?? 1,
-    critical: severity === 'high' || severity === 'critical',
+    critical: severityIsCritical(severity),
     kind: 'policy',
     origin: 'custom',
     mechanism: meta?.mechanism ?? 'formula',

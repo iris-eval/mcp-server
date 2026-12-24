@@ -11,7 +11,7 @@ echo '{"agent_name":"release-bot","input":"...","output":"...","tool_calls":[...
 npx -y @iris-eval/mcp-server ingest --file traces.ndjson --evaluate --fail-on detector_veto
 ```
 
-Each line printed is `{ "trace_id", "evaluation_id", "passed", "verdict": { "state", "basis", "by", "also"?: [{ "basis", "state", "by" }] }, "unjudged"?: [...], "spans"?: [{ "rule", "label", "source", "start", "end" }] }` and, when a verdict tripped the gate, `"tripped": "<basis>"`. Exit codes: **0** every trace read was judged and nothing tripped · **1** at least one verdict tripped `--fail-on` · **2** usage error, nothing was stored, or a gate that did not judge every trace it read ([below](#what-exit-0-means)).
+Each line printed is `{ "trace_id", "evaluation_id", "passed", "verdict": { "state", "basis", "by", "also"?: [{ "basis", "state", "by" }] }, "unjudged"?: [...], "reported"?: [...], "spans"?: [{ "rule", "label", "source", "start", "end" }] }` and, when a verdict tripped the gate, `"tripped": "<basis>"`. `reported` names the rules of your own (custom rules and plugins) that fired on the trace and decided nothing, such as a custom rule below severity `high`. Before it reads a trace, `ingest` says on stderr what it read: `iris-eval ingest: read the Iris home /home/runner/work/_temp/iris: no /home/runner/work/_temp/iris/config.json, so default settings; 0 custom rules and 0 plugins loaded`, and, when the home holds rules that do not run, `; not run: 1 custom rule turned off`. Exit codes: **0** every trace read was judged and nothing tripped · **1** at least one verdict tripped `--fail-on` · **2** usage error, nothing was stored, or a gate that did not judge every trace it read ([below](#what-exit-0-means)).
 
 ## `--fail-on`
 
@@ -89,7 +89,7 @@ From 0.20.0 that runs `iris-eval ingest --file traces.ndjson --evaluate --fail-o
 | `allow-empty` | `false` | Pass the job when no trace was in the gate: an empty file, or a run with none of the dataset's cases |
 | `eval-type` | every bundle | `completeness` · `relevance` · `safety` · `cost` · `custom` · `all` |
 | `redact` | the server's default | `none` · `critical_spans` |
-| `iris-home` | a scratch directory | Where the database lives; a cached directory keeps history across runs and holds the dataset |
+| `iris-home` | a scratch directory | Where the database lives, and where your settings (`config.json`) and your rules (`custom-rules.json`) are read from. Empty: default settings and none of your rules. A cached directory keeps history across runs and holds the dataset |
 | `version` | the version this action was released with | The `@iris-eval/mcp-server` version `npx` runs. Pinned, so a workflow on `@vX.Y.Z` runs server X.Y.Z until you move the tag |
 | `command` | `npx -y @iris-eval/mcp-server@<version>` | Advanced: the command that runs `iris-eval` instead — `node dist/index.js` in a checkout of this repo |
 | `comment` | `true` | On a pull request, the comment |
@@ -97,7 +97,7 @@ From 0.20.0 that runs `iris-eval ingest --file traces.ndjson --evaluate --fail-o
 
 Outputs: `exit-code` (ingest's own: 0 · 1 · 2), `stored`, `evaluated`, `tripped`, `gated`, `summary-file`, and `comment` — `posted` · `updated` · `skipped-not-pr` · `skipped-fork` · `skipped-off` · `skipped-no-token` · `skipped-error`.
 
-The receipt is the trace ids, the verdict bases, the rules that fired and the span labels — never the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
+The receipt opens with what the run read: the Iris home, whether a `config.json` was there, and how many custom rules and plugins it loaded; with no custom rule, it says how to point `iris-home` at yours. It then names the rules of your own that fired and decided nothing, with how many traces each fired on. The receipt is the trace ids, the verdict bases, the rules that fired and the span labels — never the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
 
 ```yaml
 permissions:

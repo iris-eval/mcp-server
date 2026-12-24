@@ -16,7 +16,8 @@ import { createInterface } from 'node:readline';
 import { createReadStream, statSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { z } from 'zod';
-import { loadConfig, type CliArgs } from '../config/index.js';
+import { configFilePath, loadConfig, type CliArgs } from '../config/index.js';
+import { irisHome } from '../utils/iris-home.js';
 import { createStorage } from '../storage/index.js';
 import { announceUpgrade } from './upgrade-notice.js';
 import { createCustomRuleStore } from '../custom-rule-store.js';
@@ -75,6 +76,34 @@ export function spansOf(
     }
   }
   return out;
+}
+
+/**
+ * The rules of the deployment's own that fired on a trace and decided
+ * nothing: a custom or plugin row whose role is `advisory` (compose.ts,
+ * roleOf) that answered and failed. A custom rule below severity `high` is
+ * one. Iris's own checks that report (a length or a count against a number
+ * Iris ships) are left out: they report on most traces, and the line is for
+ * a person who meant a rule of theirs to fail runs and needs to see that it
+ * fired and did not. Names only, once each: the receipt counts them.
+ */
+export function reportedOf(ruleResults: ReadonlyArray<{ ruleName: string; role?: string; origin?: string; skipped?: boolean; passed: boolean }>): string[] {
+  const own = (r: { origin?: string }) => r.origin === 'custom' || r.origin === 'plugin';
+  return [...new Set(ruleResults.filter((r) => own(r) && r.role === 'advisory' && r.skipped !== true && r.passed === false).map((r) => r.ruleName))];
+}
+
+/**
+ * The sentence that says what this ingest read before it judged anything:
+ * the Iris home, whether a settings file was there, and the rules of your
+ * own it loaded. The gate's receipt opens with it (.github/actions/gate/
+ * receipt.mjs reads it by this shape), so a job that ran none of your rules,
+ * or ran on default settings, says so where its result is read.
+ */
+export function readSentence(o: { home: string; configPath: string; configFound: boolean; custom: number; plugins: number; off: number; quarantined: number }): string {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const settings = o.configFound ? `settings from ${o.configPath}` : `no ${o.configPath}, so default settings`;
+  const notRun = [o.off > 0 ? `${count(o.off, 'custom rule')} turned off` : '', o.quarantined > 0 ? `${count(o.quarantined, 'custom rule')} in quarantine` : ''].filter(Boolean);
+  return `${COMMAND} ingest: read the Iris home ${o.home}: ${settings}; ${count(o.custom, 'custom rule')} and ${count(o.plugins, 'plugin')} loaded${notRun.length > 0 ? `; not run: ${notRun.join(', ')}` : ''}`;
 }
 
 interface Layer {
@@ -181,19 +210,34 @@ export async function runIngest(o: IngestOptions): Promise<number> {
      */
     engine.setRelevanceJudge(relevanceJudgeFromEnv({ ledger: storage.judgeSpendLedger(), log: (line) => o.stderr.write(`${line}\n`) }));
     for (const line of relevanceJudgeStartupWarnings(engine.relevanceJudgeInForce())) o.stderr.write(`${line}\n`);
-    for (const rule of customRuleStore.enabledRules(LOCAL_TENANT)) {
+    const enabled = customRuleStore.enabledRules(LOCAL_TENANT);
+    for (const rule of enabled) {
       engine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
       if (isBuiltInRuleName(rule.name)) o.stderr.write(`${builtInNameKept(rule)}\n`);
     }
     // Plugin rules: the same loader the server boots with; a
     // file Iris cannot verify is a usage error before any trace is read.
+    let plugins = 0;
     try {
-      await registerPlugins(engine, config);
+      plugins = (await registerPlugins(engine, config)).length;
     } catch (err) {
       o.stderr.write(`${COMMAND} ingest: ${err instanceof Error ? err.message : String(err)}
 `);
       return 2;
     }
+    // What was read, before any trace is: the receipt opens with it.
+    const configPath = configFilePath(o.cliArgs);
+    o.stderr.write(
+      `${readSentence({
+        home: irisHome(),
+        configPath,
+        configFound: isFile(configPath),
+        custom: enabled.length,
+        plugins,
+        off: customRuleStore.list(LOCAL_TENANT).length - enabled.length,
+        quarantined: customRuleStore.quarantined(LOCAL_TENANT).length,
+      })}\n`,
+    );
     const dormant = () => dormantRulesFrom(customRuleStore.quarantined(LOCAL_TENANT));
     // The gate's cases: read once; an unknown dataset is a usage error before any trace is read.
     let gate: { label: string; keys: Set<string> } | null = null;
@@ -264,12 +308,14 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       const verdict = result.verdict!;
       const coverage = (response as { coverage?: { questions?: Array<{ id: string; status: string }> } }).coverage;
       const unjudged = (coverage?.questions ?? []).filter((q) => q.status === 'unjudged').map((q) => q.id);
+      const reported = reportedOf(result.rule_results);
       const line: Record<string, unknown> = {
         trace_id: traceId,
         evaluation_id: result.id,
         passed: result.passed,
         verdict: { state: verdict.state, basis: verdict.basis, by: verdict.by, ...(verdict.also ? { also: verdict.also } : {}) },
         ...(unjudged.length > 0 ? { unjudged } : {}),
+        ...(reported.length > 0 ? { reported } : {}),
         ...costFieldsOf(trace),
       };
       evaluated++;

@@ -8,8 +8,16 @@
  * trace ids, verdict bases, rule names and span labels only, the way the
  * receipt lines themselves are built.
  *
+ * It opens with what the run read before it judged anything: the Iris
+ * home, whether a settings file was there, and how many rules of your own
+ * it loaded (ingest's "read the Iris home" sentence); then the rules of
+ * your own that fired and decided nothing. A job that ran none of your rules, or ran
+ * your rule without letting it fail a run, says so where its result is read.
+ *
  * Env: GATE_WORK (the directory with receipts.ndjson and ingest.log),
- * GATE_EXIT_CODE, GATE_TRACES, GATE_FAIL_ON, GATE_DATASET, GATE_ALLOW_EMPTY; GITHUB_OUTPUT and
+ * GATE_EXIT_CODE, GATE_TRACES, GATE_FAIL_ON, GATE_DATASET, GATE_ALLOW_EMPTY,
+ * GATE_HOME (the Iris home the run was given), GATE_HOME_INPUT (the
+ * `iris-home` input; empty is the scratch default); GITHUB_OUTPUT and
  * GITHUB_STEP_SUMMARY as the runner sets them. Exit 0 always — the verdict
  * step reads the exit code; this one only describes.
  */
@@ -22,6 +30,8 @@ const tracesPath = process.env.GATE_TRACES ?? '';
 const failOn = process.env.GATE_FAIL_ON ?? '';
 const dataset = process.env.GATE_DATASET ?? '';
 const allowEmpty = process.env.GATE_ALLOW_EMPTY === 'true';
+const home = process.env.GATE_HOME ?? '';
+const homeInput = process.env.GATE_HOME_INPUT ?? '';
 
 const read = (name) => {
   const p = join(work, name);
@@ -49,8 +59,47 @@ export function parseReceipts(stdout) {
   return { receipts, other };
 }
 
+/**
+ * What `ingest` said it read (src/cli/ingest.ts, readSentence): the home,
+ * the settings file, the rules loaded and those not run. Null from a
+ * version that does not say.
+ */
+export function parseRead(said) {
+  for (const l of said) {
+    const m = /\bingest: read the Iris home (.+?): (?:settings from (.+?)|no (.+?), so default settings); (\d+) custom rules? and (\d+) plugins? loaded(?:; not run: (.+))?$/.exec(l);
+    if (m) return { home: m[1], configPath: m[2] ?? m[3], configFound: m[2] !== undefined, custom: Number(m[4]), plugins: Number(m[5]), notRun: m[6] ?? '' };
+  }
+  return null;
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The lines that open the receipt: what was read, and the rules that fired and decided nothing. */
+function readLines({ read, receipts, exitCode, home, homeInput }) {
+  const out = [];
+  const where = read?.home || home;
+  const scratch = where && !homeInput ? ' (a scratch folder, gone after the job)' : '';
+  if (read) {
+    // The settings file by its name when it sits in the home, as it does unless the run was given --config.
+    const inHome = read.configPath.startsWith(read.home) ? read.configPath.slice(read.home.length).replace(/^[\\/]/, '') : read.configPath;
+    const settings = read.configFound ? `settings from \`${inHome}\`` : `no \`${inHome}\`, so default settings`;
+    const notRun = read.notRun ? ` Not run: ${read.notRun}.` : '';
+    out.push(`**Iris home** \`${read.home}\`${scratch}: ${settings}; ${plural(read.custom, 'custom rule')} and ${plural(read.plugins, 'plugin')} loaded.${notRun}`, '');
+    if (read.custom === 0 && !read.notRun) out.push('No custom rule ran. To run yours, set the `iris-home` input to a folder that holds your `custom-rules.json`.', '');
+    const reported = new Map();
+    for (const r of receipts) if (Array.isArray(r.reported)) for (const n of r.reported) reported.set(n, (reported.get(n) ?? 0) + 1);
+    if (reported.size > 0) {
+      const named = [...reported.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([n, c], i) => `\`${n}\` on ${i === 0 ? plural(c, 'trace') : c}`);
+      out.push(`**${plural(reported.size, 'rule of your own', 'rules of your own')} fired and decided nothing:** ${named.join(', ')}. To have a custom rule fail runs, deploy it with severity \`high\`.`, '');
+    }
+  } else if (where && exitCode !== 2) {
+    out.push(`**Iris home** \`${where}\`${scratch}. The Iris version that ran does not say which settings and rules it read.`, '');
+  }
+  return out;
+}
+
 /** The counts and the Markdown. Pure, so a test can hand it strings. */
-export function buildReceipt({ stdout, stderr, exitCode, tracesPath, failOn, dataset, allowEmpty = false }) {
+export function buildReceipt({ stdout, stderr, exitCode, tracesPath, failOn, dataset, allowEmpty = false, home = '', homeInput = '' }) {
   const { receipts } = parseReceipts(stdout);
   const stored = receipts.length;
   const evaluated = receipts.filter((r) => typeof r.evaluation_id === 'string').length;
@@ -77,6 +126,7 @@ export function buildReceipt({ stdout, stderr, exitCode, tracesPath, failOn, dat
         ? `### Iris gate — ${tripped.length} of ${gated} tripped \`--fail-on ${failOn}\``
         : `### Iris gate — \`iris-eval ingest\` exited ${exitCode}`;
   lines.push(title, '');
+  lines.push(...readLines({ read: parseRead(said), receipts, exitCode, home, homeInput }));
   if (sentence) lines.push(`\`${sentence}\``, '');
   if (refusal) lines.push(`**The gate did not pass.** \`${refusal}\``, '');
   if (stored === 0 && !refusal) {
@@ -120,7 +170,7 @@ export function buildReceipt({ stdout, stderr, exitCode, tracesPath, failOn, dat
 }
 
 function main() {
-  const out = buildReceipt({ stdout: read('receipts.ndjson'), stderr: read('ingest.log'), exitCode, tracesPath, failOn, dataset, allowEmpty });
+  const out = buildReceipt({ stdout: read('receipts.ndjson'), stderr: read('ingest.log'), exitCode, tracesPath, failOn, dataset, allowEmpty, home, homeInput });
   const summaryFile = join(work, 'summary.md');
   writeFileSync(summaryFile, out.markdown);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.markdown + '\n');
