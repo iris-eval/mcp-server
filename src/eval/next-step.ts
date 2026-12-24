@@ -424,7 +424,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
           `For this check alone, open http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}: it groups the failures by the tool and reason of the first step that went wrong, each group with its count, its agents and example evaluation and trace ids, and has no filter for one agent. ` +
           `Port ${port} unless --dashboard-port or IRIS_DASHBOARD_PORT sets another; started with an API key, it wants it: curl -H "Authorization: Bearer <key>" "http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}". ` +
           `It reads the database at ~/.iris/iris.db, the one the server that judged your runs writes to, unless --db-path, IRIS_DB_PATH, IRIS_HOME or storage.path in config.json gave either of them another. ` +
-          `An example evaluation opens over MCP as the resource iris://evaluations/<id>, and its trace at http://127.0.0.1:${port}/traces/<trace id>.`,
+          `An example evaluation opens over MCP as the resource iris://evaluations/{id}, and its trace at http://127.0.0.1:${port}/traces/<trace id>.`,
       },
     ],
   };
