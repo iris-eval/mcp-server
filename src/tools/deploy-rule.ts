@@ -111,7 +111,7 @@ const inputSchema = {
   severity: z
     .enum(['low', 'medium', 'high', 'critical'])
     .default('medium')
-    .describe('What a failure does: low/medium lower the weighted score; high/critical force passed=false'),
+    .describe('What a FAILURE of this rule means. low/medium: informational — contributes to the weighted score only (plus dashboard sort + audit alerts). high/critical: hard-fail — a failing evaluation of this rule forces the overall passed=false regardless of the weighted score'),
   definition: CustomRuleDefinitionSchema.describe('The check: type, config and optional weight; an unknown key is rejected'),
   source_moment_id: z
     .string()

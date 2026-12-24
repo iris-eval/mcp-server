@@ -81,7 +81,7 @@ const inputSchema = {
     prompt_tokens: z.number().optional(),
     completion_tokens: z.number().optional(),
     total_tokens: z.number().optional(),
-  }).optional().describe('Token usage breakdown — only consulted by the cost bundle (eval_type="cost" or "all"; used for token-budget rules). Loaded from trace_id when stored'),
+  }).optional().describe('Token usage, for the cost bundle\'s token-budget rules. Loaded from trace_id when stored'),
   // Same schema log_trace validates tool_calls with, imported rather than
   // restated: the trajectory rules read `error`, and a second declaration
   // is how that field goes missing on one path and not the other.

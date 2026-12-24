@@ -83,6 +83,8 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
         'What the agent was expected to DO: tool_calls [{ tool_name, input? }] with a mode (strict | unordered | subset | superset | ordered_subset, default ordered_subset) and args (exact | subset, default subset) for tool_sequence; step_budget and tolerance (default 1.5) for step_budget',
       trace_id:
         'A stored trace (from log_trace / get_traces). Alone, it scores the trace as stored and the result is the trace\'s verdict. With output, input, tool_calls, tools, cost_usd or token_usage that differ from the record, or one eval_type, the result is kept beside the trace (reference_trace_id) and the trace keeps its verdict. An unknown id is rejected ahead of any rule, and nothing is evaluated',
+      token_usage:
+        'Token usage (prompt, completion and total tokens), read by the cost bundle (eval_type="cost" or "all") for its token-budget rules. Loaded from trace_id when stored',
       expected:
         'Expected output for comparison, read by the completeness bundle\'s expected_coverage rule. The relevance rules compare the output against `input`, and do not read expected',
       input:
@@ -207,8 +209,6 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
         'Eval category this rule belongs to; the rule runs on every evaluation that runs it, from evaluate_output, log_trace, HTTP or OpenTelemetry (eval_type="all", the default, runs every category). Canonical snake_case spelling — pass exactly one of eval_type / evalType',
       definition:
         'Check definition (regex, length, keyword, cost, or schema). Accepts exactly type, config, weight and an optional name — an unknown key is rejected',
-      severity:
-        'What a FAILURE of this rule means. low and medium inform: a failure lowers the weighted score, sorts the dashboard and raises audit alerts. high and critical gate: a failing evaluation of this rule sets the overall passed to false, whatever the weighted score',
       source_moment_id:
         'Optional Decision Moment ID the rule was derived from (kept for the audit log). Canonical snake_case — pass exactly one of source_moment_id / sourceMomentId',
       replace:
@@ -254,6 +254,8 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
     parameters: {
       template:
         'Judge dimension: accuracy (factual correctness), helpfulness (does it address the ask), safety (harm potential), correctness (vs reference answer — requires `expected`), faithfulness (RAG grounding — requires `source_material`), task_completed (did the task actually complete — pass the trajectory as `source_material` when you have it), relevance (does it address THIS request rather than another — requires `input`; the judge answers_the_ask gates on when IRIS_RELEVANCE_JUDGE_MODEL is set).',
+      trace_id:
+        'Keep this evaluation beside a stored trace (id from log_trace / get_traces). It is listed with the trace, and the trace keeps its verdict; an unknown id is rejected ahead of the judge call, and nothing is spent',
       agent_model:
         'The model that produced the output, for the same-family check, when no linked trace records it (a trace carries it as metadata.model or a span\'s gen_ai.request.model). A judge from the agent\'s own family is warned about, never refused',
     },
