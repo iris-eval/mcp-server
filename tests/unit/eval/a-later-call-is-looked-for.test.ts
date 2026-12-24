@@ -290,8 +290,8 @@ describe('the search stops at its bound, and the rule answers as it does without
   /*
    * The search stops at its bound, so a record longer than the bound gives it
    * no more to read: on a developer's machine it took about 110 ms at 10,500
-   * calls and at 400,000 alike. A bound in milliseconds held the machine as
-   * well: with coverage, an arm64 macOS runner took 408 ms and an Intel one
+   * calls and at 400,000 alike. A bound in milliseconds measures the machine
+   * as well: with coverage, an arm64 macOS runner took 408 ms and an Intel one
    * 1,221 against a bound of 1,000. So the record is read at a quarter of its
    * length and at the whole (tests/helpers/cpu-time.ts), both past the bound,
    * and four times the record may cost at most twice the CPU. A search that
