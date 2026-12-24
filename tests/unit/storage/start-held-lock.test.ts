@@ -6,7 +6,9 @@
  * START_LOCK_WAIT_MS has passed, and the log says the start is waiting. A
  * start held for all of that wait stops with DatabaseHeldError, whose
  * message names the file, why, and what to do. A start held past one
- * statement's wait stopped with a bare "database is locked".
+ * statement's wait stopped with a bare "database is locked". The upgrade a
+ * server runs after its start, on the checkpoint worker's connection,
+ * waits the same way, and applies each migration once.
  *
  * The lock is held by another process, as the writers it stands for hold
  * it: this thread waits in SQLite's busy handler, so it could not let go of
@@ -16,13 +18,17 @@
  * macOS runner it outlasted a 7 s hold, so the start came up inside it.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import Database from 'better-sqlite3';
 import { BUSY_TIMEOUT_MS, DatabaseHeldError, SqliteAdapter, START_LOCK_WAIT_MS } from '../../../src/storage/sqlite-adapter.js';
+import { Checkpointer } from '../../../src/storage/checkpointer.js';
+import { KNOWN_MIGRATION_IDS } from '../../../src/storage/migrations/index.js';
 import { isBusyError } from '../../../src/storage/driver.js';
+import { CELL_DRIVER } from './fts5-here.js';
 import { fatalLine } from '../../../src/cli/upgrade-notice.js';
 import { COMMAND } from '../../../src/identity.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
@@ -124,7 +130,7 @@ describe('a start on a file whose write lock another connection holds', () => {
       const up = now();
       const released = await holder.released;
       expect(lines.filter((l) => l.includes('is locked by another connection'))).toEqual([
-        `warn: ${path} is locked by another connection writing it; the start waits for it, at most ${START_LOCK_WAIT_MS / 1000} s.`,
+        `warn: ${path} is locked by another connection writing it; the start tries again for ${START_LOCK_WAIT_MS / 1000} s.`,
       ]);
       // Refused once, after one statement's wait; up after the lock was let go, within a pause and a try of it.
       expect(released - began).toBeGreaterThanOrEqual(BUSY_TIMEOUT_MS - 100);
@@ -160,5 +166,54 @@ describe('a start on a file whose write lock another connection holds', () => {
     const again = new SqliteAdapter(path, { backup: false });
     await again.initialize();
     await again.close();
+  });
+
+  it("a server's upgrade on the checkpoint worker waits for it as the start does, and applies each migration once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'iris-start-held-'));
+    dirs.push(dir);
+    const path = join(dir, 'iris.db');
+    copyFileSync(resolve(import.meta.dirname, '../../fixtures/db/iris-0.19.0.db'), path);
+    // A file 0.19.0 served, with a trace: in WAL mode, as every Iris store keeps its file (the fixture was saved out of it).
+    const before = new Database(path);
+    before.pragma('journal_mode = WAL');
+    before.prepare("INSERT INTO traces (tenant_id, trace_id, agent_name, output, timestamp) VALUES ('local', 't-1', 'a', 'kept through the upgrade', ?)").run(new Date().toISOString());
+    before.close();
+    const holder = await holdTheLock(path, CELL_DRIVER);
+    // The adapter's upgrade line goes to stderr; quiet it.
+    vi.spyOn(process.stderr, 'write').mockImplementation((() => true) as typeof process.stderr.write);
+    const migrate = vi.spyOn(Checkpointer.prototype, 'migrate');
+    const lines: string[] = [];
+    const store = new SqliteAdapter(path, {
+      driver: CELL_DRIVER,
+      upgradeAfterStart: true,
+      log: (level, line) => {
+        lines.push(`${level}: ${line}`);
+        if (line.includes('is locked by another connection')) holder.letGo();
+      },
+    });
+    try {
+      // Up at once, the upgrade behind it; it serves once the lock was let go and the migrations ran.
+      await store.initialize();
+      await store.whenReady();
+      const released = await holder.released;
+      expect(released).toBeGreaterThan(0);
+      expect(lines.filter((l) => l.includes('is locked by another connection'))).toEqual([
+        `warn: ${path} is locked by another connection writing it; the start tries again for ${START_LOCK_WAIT_MS / 1000} s.`,
+      ]);
+      // Refused on the worker, and tried again there.
+      expect(migrate.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect((await store.getTrace(LOCAL_TENANT, 't-1'))?.output).toBe('kept through the upgrade');
+    } finally {
+      holder.letGo();
+      await store.close();
+      vi.restoreAllMocks();
+    }
+    const after = new Database(path, { readonly: true });
+    try {
+      const ids = (after.prepare('SELECT id FROM _iris_migrations ORDER BY id').all() as Array<{ id: string }>).map((r) => r.id);
+      expect(ids).toEqual([...KNOWN_MIGRATION_IDS].sort());
+    } finally {
+      after.close();
+    }
   });
 });

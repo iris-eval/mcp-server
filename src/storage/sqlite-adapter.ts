@@ -28,12 +28,15 @@ import { caseRunOf } from '../eval/case-history.js';
 /** How long a statement waits on another connection's lock before SQLITE_BUSY — on the connection and as the pragma, one number. */
 export const BUSY_TIMEOUT_MS = 5000;
 /**
- * How long a start waits in all for a write lock another connection holds
+ * How long a start tries again for a write lock another connection holds
  * (another Iris process's background step, another program's long write):
- * its migrations and the search index's reconcile are tried again, after a
- * pause, until this much time has passed. Each try waits BUSY_TIMEOUT_MS
- * itself, so this is about five tries. As long as a request waits for a
- * store that is upgrading (STORE_READY_WAIT_MS).
+ * its migrations, on the adapter's connection or the checkpoint worker's,
+ * and the search index's reconcile are tried again, after a pause, until
+ * this much time has passed. Each try waits BUSY_TIMEOUT_MS itself, by
+ * SQLite's count of its busy handler's sleeps, which on a loaded machine
+ * run long in real time; so this is about five tries, and the last can end
+ * one try's wait after it. As long as a request waits for a store that is
+ * upgrading (STORE_READY_WAIT_MS).
  */
 export const START_LOCK_WAIT_MS = 30_000;
 
@@ -913,7 +916,7 @@ export class SqliteAdapter implements IStorageAdapter {
       const held = this.whileLockHeld();
       if (onWorker) {
         try {
-          await worker.migrate();
+          await held(() => worker.migrate());
         } catch (err) {
           // A migration that failed fails here as it would at the start; a worker that stopped mid-way leaves the rest to this connection.
           if (worker.active) throw err;
@@ -933,24 +936,27 @@ export class SqliteAdapter implements IStorageAdapter {
 
   /**
    * A start's writes tried again while another connection holds the write
-   * lock past BUSY_TIMEOUT_MS. Each is safe to run again: a migration
-   * checks whether it is applied under the write lock it takes, and the
-   * search index is reconciled in one transaction. The log says when the
-   * start begins to wait; past START_LOCK_WAIT_MS in all, DatabaseHeldError
-   * says why the start stopped and what to do.
+   * lock past BUSY_TIMEOUT_MS: on the adapter's connection, or the
+   * migrations on the checkpoint worker's (the upgrade after the start).
+   * Each is safe to run again: a migration checks whether it is applied
+   * under the write lock it takes, the bookkeeping after them sets what is
+   * unset, and the search index is reconciled in one transaction that reads
+   * what it repairs under its lock. The log says when the start begins to
+   * wait; past START_LOCK_WAIT_MS in all, DatabaseHeldError says why the
+   * start stopped and what to do.
    */
-  private whileLockHeld(): <T>(write: () => T) => Promise<T> {
+  private whileLockHeld(): <T>(write: () => T | Promise<T>) => Promise<T> {
     const began = performance.now();
     let said = false;
-    return async <T>(write: () => T): Promise<T> => {
+    return async <T>(write: () => T | Promise<T>): Promise<T> => {
       for (let pause = 250; ; pause = Math.min(pause * 2, 2_000)) {
         try {
-          return write();
+          return await write();
         } catch (err) {
           if (!isBusyError(err)) throw err;
           const waited = performance.now() - began;
           if (waited + pause >= this.startLockWaitMs) throw new DatabaseHeldError(this.dbPath, waited, err);
-          if (!said) this.log('warn', `${this.dbPath} is locked by another connection writing it; the start waits for it, at most ${Math.round(this.startLockWaitMs / 1000)} s.`);
+          if (!said) this.log('warn', `${this.dbPath} is locked by another connection writing it; the start tries again for ${Math.round(this.startLockWaitMs / 1000)} s.`);
           said = true;
           await new Promise((resolve) => setTimeout(resolve, pause));
         }
