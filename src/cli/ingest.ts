@@ -336,14 +336,14 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     for await (const { value: raw, line: lineNo } of readTraces(input)) {
       if (nestingDepth(raw, maxDepth) > maxDepth) {
         rejected++;
-        o.stderr.write(`${COMMAND} ingest: rejected a trace — it nests more than ${maxDepth} levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it\n`);
+        o.stderr.write(`${COMMAND} ingest: rejected the trace at line ${lineNo}: it nests more than ${maxDepth} levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it\n`);
         continue;
       }
       const parsed = ingestTraceSchema.safeParse(raw);
       if (!parsed.success) {
         rejected++;
         const issues = parsed.error.issues.slice(0, 3).map((i) => `${i.path.map(String).join('.') || '(root)'}: ${i.message}`).join('; ');
-        o.stderr.write(`${COMMAND} ingest: rejected a trace — ${issues}\n`);
+        o.stderr.write(`${COMMAND} ingest: rejected the trace at line ${lineNo}: ${issues}\n`);
         continue;
       }
       const body = parsed.data;
@@ -374,7 +374,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       const wantEvaluate = o.evaluate || body.evaluate === true;
       if (wantEvaluate && trace.output === undefined) {
         rejected++;
-        o.stderr.write(`${COMMAND} ingest: rejected a trace — evaluate needs an output to score; nothing was stored for it\n`);
+        o.stderr.write(`${COMMAND} ingest: rejected the trace at line ${lineNo}: evaluate needs an output to score; nothing was stored for it\n`);
         continue;
       }
       await storage.insertTrace(LOCAL_TENANT, trace);

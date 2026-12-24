@@ -157,7 +157,7 @@ describe('the receipt', () => {
     const { buildReceipt } = await receiptModule();
     const line = JSON.stringify({ trace_id: 't', line: 1, evaluation_id: 'e', passed: true, verdict: { state: 'pass', basis: 'clean', by: [] } }) + '\n';
     const stderr = [
-      'iris-eval ingest: rejected a trace — evaluate needs an output to score; nothing was stored for it',
+      'iris-eval ingest: rejected the trace at line 2: evaluate needs an output to score; nothing was stored for it',
       'iris-eval ingest: 1 stored, 0 tripped --fail-on any, 1 rejected',
       'iris-eval ingest: 1 trace was rejected and never judged, so --fail-on any cannot pass. Fix the trace named above, or leave it out.',
       '',
@@ -289,8 +289,8 @@ describe('the receipt opens with the state of your own rules', () => {
     expect(titleOf(empty.markdown)).toBe('### Iris gate: passed, no trace to judge · your rules: 1 loaded, no trace judged');
     const stopped = await receipt({ lines: [], exitCode: 2, stderr: 'iris-eval ingest: --file x is not a file. Nothing was read.\n' });
     expect(titleOf(stopped.markdown)).toBe('### Iris gate: failed, ingest exited 2');
-    // "run" is not a unit anywhere on a receipt.
-    for (const [, input] of cases) expect((await receipt(input)).markdown).not.toMatch(/\bruns?\b(?! it| them| yours|:)/);
+    // "run" is not a unit anywhere on a receipt (the verb is fine: "to run yours", "then run `...`").
+    for (const [, input] of cases) expect((await receipt(input)).markdown).not.toMatch(/\b(?:a|the|no|every|each|this|that|one|\d+) runs?\b|\bfails? (?:no )?runs?\b|\bruns? (?:failed|passed)\b/i);
   });
 
   it('what was read: the Iris version, the home, the settings, and how many of the rules in custom-rules.json loaded and fired', async () => {
@@ -349,7 +349,13 @@ describe('the receipt opens with the state of your own rules', () => {
     const r = await receipt({ read: read({ inFile: 2, custom: [{ name: 'no_drop_table', severity: 'high' }, ...draft] }), lines: [tripped, line(2, { reported: ['no_internal_draft'] })], exitCode: 1 });
     const body = r.markdown.split('\n').slice(2).join('\n');
     expect(body.startsWith('**Your rule `no_drop_table` (severity `high`) failed line 1 (case `sql-reset`) of `traces.ndjson`, and this job failed because of it.**')).toBe(true);
-    expect(r.markdown).toContain('| 1 (case `sql-reset`) | failed (`policy_gate`) | `no_drop_table` (yours, severity `high`) | the rule marks no place in the output |');
+    // The Iris home is a folder the person named, which can be kept after the job: the trace id is there, with how to open it.
+    expect(r.markdown).toContain('| 1 (case `sql-reset`) | `m1` | failed (`policy_gate`) | `no_drop_table` (yours, severity `high`) | the rule marks no place in the output |');
+    expect(r.markdown).toContain('To open one of these traces, keep the `iris-home` folder after the job ([cache it](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160)), then run `IRIS_HOME="/srv/iris" npx @iris-eval/mcp-server --dashboard` and open `http://127.0.0.1:6920/traces/<trace id>`.');
+    // The scratch home is gone after the job, so its ids are left off.
+    const scratch = await receipt({ read: read({ inFile: 1, custom: [{ name: 'no_drop_table', severity: 'high' }] }), lines: [tripped], exitCode: 1, homeInput: '' });
+    expect(scratch.markdown).toContain('| 1 (case `sql-reset`) | failed (`policy_gate`) |');
+    expect(scratch.markdown).not.toMatch(/Trace id|`m1`|To open one/);
     expect(r.markdown.indexOf('| 1 (case')).toBeLessThan(r.markdown.indexOf('**Iris 9.9.9**'));
     expect(r.markdown).toContain('**1 rule of yours fired, and it does not fail this job:**');
     expect(r.markdown).not.toMatch(/\| — \||\|—\|/);

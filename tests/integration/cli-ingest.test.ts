@@ -156,7 +156,7 @@ describe('iris-eval ingest', () => {
     const deep = JSON.stringify({ ...CLEAN, tool_calls: [{ tool_name: 'apply_patch', input: 0 }] }).replace('"input":0', `"input":${'{"a":'.repeat(3_000)}1${'}'.repeat(3_000)}`);
     const { code, stdout, stderr } = await run(['ingest', '--evaluate'], `${deep}\n${JSON.stringify(CLEAN)}\n`);
     expect(code, stderr).toBe(0);
-    expect(stderr).toContain('rejected a trace — it nests more than 256 levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it');
+    expect(stderr).toContain('rejected the trace at line 1: it nests more than 256 levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it');
     expect(stderr).toContain('1 stored, 1 rejected');
     const out = lines(stdout);
     expect(out).toHaveLength(1);

@@ -242,8 +242,8 @@ function ruleCell(name, read) {
  * evidence. Ingest gives the evidence (the span labels, never the text) for a trace that fails the job, so a row of one that does
  * not says that instead.
  */
-function failingTable(rows, read, file, failsJob) {
-  const out = [`| Line in ${file} | Verdict | Rules | Evidence |`, '|---|---|---|---|'];
+function failingTable(rows, read, file, failsJob, kept) {
+  const out = kept ? [`| Line in ${file} | Trace id | Verdict | Rules | Evidence |`, '|---|---|---|---|---|'] : [`| Line in ${file} | Verdict | Rules | Evidence |`, '|---|---|---|---|'];
   for (const r of rows.slice(0, 20)) {
     // Every layer that decided or would have: the basis names one, and the one that tripped may be another.
     const layers = [r.verdict, ...(Array.isArray(r.verdict?.also) ? r.verdict.also : [])].filter((l) => l && typeof l.basis === 'string');
@@ -260,11 +260,23 @@ function failingTable(rows, read, file, failsJob) {
             : by.length === 1
               ? 'the rule marks no place in the output'
               : 'these rules mark no place in the output';
-    out.push(`| ${at(r)} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
+    out.push(`| ${at(r)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
   }
-  if (rows.length > 20) out.push(`| and ${rows.length - 20} more | | | |`);
+  if (rows.length > 20) out.push(`| and ${rows.length - 20} more |${kept ? ' |' : ''} | | |`);
   out.push('');
   return out;
+}
+
+/**
+ * How to open a trace by its id: the id is in the database in the Iris home, so it opens only where that folder is kept
+ * after the job. The scratch home is not, so its ids are left off the receipt.
+ */
+function openLine(input) {
+  const folder = String(input).replace(/["`\r\n]/g, '');
+  return [
+    `To open one of these traces, keep the \`iris-home\` folder after the job ([cache it](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#github-actions--the-action-0160)), then run \`IRIS_HOME="${folder}" npx @iris-eval/mcp-server --dashboard\` and open \`http://127.0.0.1:6920/traces/<trace id>\`.`,
+    '',
+  ];
 }
 
 /** The built-in checks a trace can leave unjudged, in words, and what a trace carries for each. */
@@ -400,7 +412,8 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
       const what = severity.has(name) ? ` (severity \`${severity.get(name)}\`)` : readOf?.plugins.includes(name) ? ' (a plugin)' : '';
       lines_.push(`**Your rule ${code(name)}${what} failed ${lines(rs)} of ${file}, and this job failed because of it.**`, '');
     }
-    lines_.push(...failingTable(tripped, readOf, file, true));
+    lines_.push(...failingTable(tripped, readOf, file, true, Boolean(input)));
+    if (input) lines_.push(...openLine(input));
   }
   lines_.push(...readLines({ read: readOf, own, exitCode: code_, evaluated, home: homeDir, homeInput: input, version: spec, commandSet: command, file }));
   if (refusal) lines_.push(`**The gate did not pass.** \`${refusal}\``, '');
@@ -416,7 +429,7 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
   }
   // Traces that did not pass and do not fail this job (a --fail-on narrower than `any`, or outside the dataset).
   const notPassed = receipts.filter((r) => r.verdict && r.verdict.state !== 'pass' && r.tripped === undefined);
-  if (notPassed.length > 0) lines_.push(`**${plural(notPassed.length, 'trace')} did not pass, and ${notPassed.length === 1 ? 'does' : 'do'} not fail this job:**`, '', ...failingTable(notPassed, readOf, file, false));
+  if (notPassed.length > 0) lines_.push(`**${plural(notPassed.length, 'trace')} did not pass, and ${notPassed.length === 1 ? 'does' : 'do'} not fail this job:**`, '', ...failingTable(notPassed, readOf, file, false, Boolean(input)), ...(input && tripped.length === 0 ? openLine(input) : []));
   lines_.push(...unjudgedLines(receipts, evaluated, file));
   if (gateOn) lines_.push(`\`--fail-on ${gateOn}\`: ${FAILS_ON[gateOn] ?? 'the verdicts this setting names fail this job'}.`, '');
   lines_.push(
