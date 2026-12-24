@@ -402,8 +402,8 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => /\bingest: /.test(l));
-  // Exit 2 from a gate that did not judge every trace: the sentence after the count says which trace and why.
-  const refusal = code_ === 2 ? said_.filter((l) => /cannot pass|is not a file|nothing stored/.test(l)).pop() : undefined;
+  // Exit 2 from a gate that did not judge every trace, or from a run a busy database stopped: the sentence after the count says which trace and why.
+  const refusal = code_ === 2 ? said_.filter((l) => /cannot pass|is not a file|nothing stored|were not stored/.test(l)).pop() : undefined;
   const readOf = parseRead(said_);
   const own = ownRules(readOf, receipts, gateOn);
   const state = ownState({ read: readOf, own, exitCode: code_, evaluated, version: spec, commandSet: command, homeInput: input });

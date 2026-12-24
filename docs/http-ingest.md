@@ -119,12 +119,13 @@ here; run `evaluate_output` with `expected` when you need that one.
 
 | Status | Meaning |
 |---|---|
-| `201` | Stored. Body: `{ "trace_id": "<32-hex>", "status": "stored" }`, plus `"evaluation": { … }` when `evaluate: true` (carrying `critical_failures` / `critical_skipped` when a critical rule failed or skipped, and `categories` when `eval_type` is `all`) |
+| `201` | Stored. Body: `{ "trace_id": "<32-hex>", "status": "stored" }`, plus `"evaluation": { … }` when `evaluate: true` (carrying `critical_failures` / `critical_skipped` when a critical rule failed or skipped, and `categories` when `eval_type` is `all`). A stored trace whose evaluation found the database busy with another writer past its wait has `"evaluation": null` and an `evaluation_error`: score it with `evaluate_output` and the `trace_id`, and do not send it again, which would store a second copy |
 | `400` | Invalid body — a missing `agent_name`, a malformed span, an unknown or misspelled key, or a client-supplied `trace_id`. `{ "error": "Invalid trace payload", "details": [ …zod issues… ] }` |
 | `401` / `403` | Missing / wrong `Authorization: Bearer <key>` when the server was started with an API key. `403` is also the rebinding guard rejecting a hostile `Origin`/`Host`, and the answer in `--demo` mode, which refuses ingest |
 | `413` | Body over the configured request size limit (default `1mb`) |
 | `429` | Shared API rate limit exceeded — back off and retry |
 | `501` | `evaluate: true` on a server with no eval engine wired (embedders). The trace is **not** stored — retry without `evaluate` |
+| `503` | The database stayed busy with another writer (another Iris process on the same file, say) for longer than a write waits, and nothing was stored: `{ "error": "The database was busy with another writer for longer than a request waits, so nothing was changed. Send it again in a few seconds.", "code": "IRIS_STORAGE_ERROR", "retryable": true }`, with `Retry-After: 5`. Send it again |
 
 ## Discovery
 

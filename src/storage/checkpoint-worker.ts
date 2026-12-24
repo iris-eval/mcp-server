@@ -93,7 +93,7 @@ port.on('message', (m: Request) => {
         runMigrations(db);
         port.postMessage({ id: m.id });
       })
-      .catch((err: unknown) => port.postMessage({ id: m.id, error: err instanceof Error ? err.message : String(err) }));
+      .catch((err: unknown) => port.postMessage({ id: m.id, error: err instanceof Error ? err.message : String(err), ...sqliteCodeOf(err) }));
     return;
   }
   try {
@@ -109,3 +109,10 @@ port.on('message', (m: Request) => {
   }
 });
 port.postMessage({ ready: true });
+
+/** The code and number SQLite gave a failure, as either driver carries them: what tells the adapter a held lock from a failed migration. */
+function sqliteCodeOf(err: unknown): { code?: string; errcode?: number } {
+  if (!err || typeof err !== 'object') return {};
+  const { code, errcode } = err as { code?: unknown; errcode?: unknown };
+  return { ...(typeof code === 'string' ? { code } : {}), ...(typeof errcode === 'number' ? { errcode } : {}) };
+}
