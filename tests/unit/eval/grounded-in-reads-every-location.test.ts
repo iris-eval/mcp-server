@@ -271,12 +271,14 @@ describe('grounded_in_reads: the cost grows with the length, not with its square
     expectGrewEvenly('deep locations', measured);
   }, 60_000);
 
-  it('a location followed by a run of full stops, in the output and in the reads', () => {
+  it('a run that ends in full stops, its first dot far into it, in the output and in the reads', () => {
+    // Each full stop trimmed asks whether what is left holds a dot or a slash: asked of the whole run again each time, that is the square of its length.
     const measured = cpuAtAQuarterAndWhole(
-      (n) => `docs/guide.md${'.'.repeat(n)}`,
+      (n) => `${'x'.repeat(Math.floor(n / 2))}${'.'.repeat(Math.floor(n / 2))} and docs/guide.md`,
       SIZE,
       (text) => run({ input: ASK, output: text, toolCalls: listing([text]) }),
     );
+    expect(measured.whole.result.passed).toBe(true);
     expectGrewEvenly('full stops', measured);
   }, 60_000);
 });
