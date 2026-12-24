@@ -435,9 +435,12 @@ const logger = createLogger(config);
  * --purge (#372): the retention sweep only ever trimmed by age, and
  * deleting iris.db by hand left every row readable in iris.db-wal. This
  * is the one-command answer to "remove everything Iris stored about my
- * agents" — every trace, span and evaluation for the local tenant,
- * followed by VACUUM + a TRUNCATE checkpoint so the text is gone from the
- * main file and the write-ahead log alike. Rules, audit log and
+ * agents": every trace, span and evaluation in the file, every
+ * tenant's, followed by VACUUM + a TRUNCATE checkpoint so the text is gone
+ * from the main file and the write-ahead log alike. Every tenant's, because
+ * a file an embedder writes through the storage adapter can hold more than
+ * one tenant's rows, and the flag deletes every stored trace (through
+ * 0.24.0 it deleted the local tenant's alone). Rules, audit log and
  * preferences are not storage rows and stay. Prints what it removed and
  * exits 0; runs against the configured database, never the demo one
  * (--demo-clear handles that).
@@ -447,12 +450,14 @@ async function runPurge(): Promise<void> {
   await storage.initialize();
   announceUpgrade(storage.upgradeReport?.());
   try {
-    const { traces, evalResults } = await storage.purge(LOCAL_TENANT);
+    if (!storage.purgeEveryTenant) throw new Error('this storage adapter cannot delete every tenant’s rows, so nothing was deleted');
+    const { traces, evalResults, tenants } = await storage.purgeEveryTenant();
     // The copies taken before a migration hold the same traces (storage/backup.ts).
     const backups = config.storage.path === ':memory:' ? [] : pruneBackups(config.storage.path, { keep: 0 });
     process.stderr.write(
       `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${config.storage.path}" ` +
         `(database compacted, write-ahead log truncated${backups.length > 0 ? `; ${backups.length} copy(ies) of it taken before an upgrade deleted` : ''}). ` +
+        `Every tenant's traces, spans and evaluations were deleted${tenants > 1 ? ` (${tenants} tenants)` : ''}. ` +
         'Deployed rules, audit log and preferences were kept.\n',
     );
   } finally {

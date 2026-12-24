@@ -2333,6 +2333,8 @@ Iris uses a pluggable storage backend. The default (and currently only) implemen
 
 **Every method takes a `tenantId: TenantId` as its first parameter** — reads and writes alike. This is not optional and is enforced at four layers (branded type, runtime guard, SQL scope, composite index); see [architecture.md](./architecture.md) §8. OSS deployments always resolve to a single local tenant.
 
+The one exception is `purgeEveryTenant()`, which `--purge` runs: it deletes the rows of every tenant in the file, since a file an embedder writes through this interface can hold more than one tenant's.
+
 | Method | Description |
 |--------|-------------|
 | `insertTrace(tenantId, trace)` | Store a new trace |
@@ -2345,6 +2347,8 @@ Iris uses a pluggable storage backend. The default (and currently only) implemen
 | `queryEvalResults(tenantId, options)` | Query eval results with filters |
 | `getDashboardSummary(tenantId, sinceHours?)` | Aggregate metrics for the dashboard (default: 24h) |
 | `deleteTracesOlderThan(tenantId, days)` | Purge old traces. Returns count of deleted rows |
+| `purge(tenantId)` | Delete one tenant's traces, spans and evaluations, then compact the file and truncate the write-ahead log. Other tenants' rows stay. Returns `{ traces, evalResults }` |
+| `purgeEveryTenant()` | The same for every tenant in the file, in one transaction, with one compaction after it: what `--purge` runs. Returns `{ traces, evalResults, tenants }`, `tenants` being how many held a trace, span or evaluation. Optional on the interface, so an adapter written before it existed still implements it |
 | `getDistinctValues(tenantId, column)` | Get distinct values for a column (used by filter dropdowns) |
 | `getEvalStats(tenantId, period)` | Aggregate eval stats (pass rate, cost, safety violations) |
 

@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
+import type { Driver } from '../../../src/storage/driver.js';
+import { driverHasFts5 } from './fts5-here.js';
 import { generateEvalId } from '../../../src/utils/ids.js';
 import { LOCAL_TENANT, asTenantId } from '../../../src/types/tenant.js';
 import type { Trace } from '../../../src/types/trace.js';
@@ -166,6 +168,7 @@ describe('purge + checkpoint on a file-backed database', () => {
     expect(fileHolds(`${dbPath}-wal`, SENTINEL)).toBe(false);
   });
 
+  // purge(tenantId) is the embedder's per-tenant call and stays scoped; --purge calls purgeEveryTenant (below).
   it('purge is tenant-scoped', async () => {
     const other = asTenantId('other-tenant');
     await adapter.insertTrace(LOCAL_TENANT, trace('t-local', new Date().toISOString()));
@@ -175,6 +178,115 @@ describe('purge + checkpoint on a file-backed database', () => {
     expect(await adapter.purge(LOCAL_TENANT)).toEqual({ traces: 1, evalResults: 0 });
     expect((await adapter.queryTraces(other, {})).total).toBe(1);
     expect((await adapter.queryEvalResults(other, {})).total).toBe(1);
+  });
+});
+
+/*
+ * What --purge runs. The README says it deletes every stored trace, span
+ * and evaluation; through 0.24.0 it called purge(LOCAL_TENANT), and a
+ * second tenant's rows (an embedder writes them through the adapter)
+ * survived it, text and all. Both drivers, each with the search index when
+ * its SQLite has FTS5.
+ */
+describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (driver) => {
+  const ACME = asTenantId('acme');
+  // One word to the index's tokenizer. The tail is what the file is searched for: FTS5 can store a word as what follows the prefix it shares with the word before it.
+  const MARK = 'zq7xwacmeonly4417';
+  const TAIL = 'acmeonly4417';
+  const CJK = '退款已经批准了';
+  const indexed = driverHasFts5(driver);
+  let dir: string;
+  let dbPath: string;
+  let adapter: SqliteAdapter;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'iris-purge-every-'));
+    dbPath = join(dir, 'iris.db');
+    adapter = new SqliteAdapter(dbPath, { driver });
+    await adapter.initialize();
+    await adapter.whenSearchIndexReady();
+  });
+
+  afterEach(async () => {
+    await adapter.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+
+  const db = () => (adapter as unknown as { db: Driver }).db;
+  const count = (sql: string, ...args: string[]) => Number((db().prepare(sql).get(...args) as { n: number }).n);
+  const pragma = (name: string) => Number((db().prepare(`PRAGMA ${name}`).get() as Record<string, number>)[name]);
+  const fileHolds = (path: string, needle: string): boolean => existsSync(path) && readFileSync(path).includes(Buffer.from(needle, 'utf8'));
+  const SEARCH_ROWS = ['trace_search_docs', 'trace_search_queue', 'trace_search_cjk_docs', 'trace_search_cjk_pending'];
+
+  async function seed(tenant: typeof ACME, id: string, output: string): Promise<EvalResult> {
+    const now = new Date().toISOString();
+    await adapter.insertTrace(tenant, {
+      trace_id: id,
+      agent_name: 'purge-agent',
+      output,
+      timestamp: now,
+      run_id: `run-${tenant}`,
+      case_key: `case-${tenant}`,
+      spans: [{ span_id: `s-${id}`, trace_id: id, name: 'tool', kind: 'TOOL', status_code: 'OK', start_time: now, attributes: { result: output } }],
+    });
+    const row = evalRow(id, output);
+    await adapter.insertEvalResult(tenant, row);
+    return row;
+  }
+
+  it('deletes every tenant’s traces, spans, evaluations, search-index and case rows, compacts the file, and leaves no copy of the second tenant’s text on disk', async () => {
+    const localId = 'a'.repeat(32);
+    const acmeId = 'b'.repeat(32);
+    await seed(LOCAL_TENANT, localId, 'the local refund was approved');
+    // Large enough to take pages of its own, so deleting it frees them and the compaction has something to drop.
+    const acmeEval = await seed(ACME, acmeId, `acme ticket ${MARK} ${CJK} ${'acme filler text '.repeat(2000)}`);
+    await adapter.insertEvalResult(ACME, evalRow(undefined, `unlinked ${MARK}`));
+    // What a purge keeps, for one tenant as for every tenant: a label, a dataset, the pin.
+    await adapter.insertVerdictLabel(ACME, { id: 'label-acme', evalId: acmeEval.id, ruleName: 'no_pii', label: 'right', note: null });
+    await adapter.createDataset(ACME, { label: 'acme-gate', cases: [{ caseKey: `case-${ACME}`, expected: null }] });
+    await adapter.setRunBaseline(ACME, `run-${ACME}`, true);
+
+    // Anti-theater: both tenants' rows are there, the second tenant's in the search index too, and its text is on disk.
+    expect((await adapter.queryTraces(ACME, { search: MARK })).traces.map((t) => t.trace_id)).toEqual([acmeId]);
+    expect((await adapter.queryTraces(LOCAL_TENANT, {})).total).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM case_runs WHERE tenant_id = ?', ACME)).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM spans WHERE tenant_id = ?', ACME)).toBe(1);
+    if (indexed) {
+      expect(count('SELECT COUNT(*) AS n FROM trace_search_docs WHERE tenant_id = ?', ACME)).toBe(1);
+      expect(count('SELECT COUNT(*) AS n FROM trace_search_cjk_docs')).toBe(1);
+    }
+    await adapter.checkpoint();
+    expect(fileHolds(dbPath, TAIL)).toBe(true);
+    const pagesBefore = pragma('page_count');
+
+    expect(await adapter.purgeEveryTenant()).toEqual({ traces: 2, evalResults: 3, tenants: 2 });
+
+    for (const tenant of [LOCAL_TENANT, ACME]) {
+      expect((await adapter.queryTraces(tenant, {})).total, tenant).toBe(0);
+      expect((await adapter.queryEvalResults(tenant, {})).total, tenant).toBe(0);
+    }
+    for (const table of ['traces', 'spans', 'eval_results', 'case_runs']) expect(count(`SELECT COUNT(*) AS n FROM ${table}`), table).toBe(0);
+    if (indexed) for (const table of SEARCH_ROWS) expect(count(`SELECT COUNT(*) AS n FROM ${table}`), table).toBe(0);
+    // Compacted: no free page left, and the file is smaller than it was.
+    expect(pragma('freelist_count')).toBe(0);
+    expect(pragma('page_count')).toBeLessThan(pagesBefore);
+    for (const needle of [TAIL, CJK]) {
+      expect(fileHolds(dbPath, needle), needle).toBe(false);
+      expect(fileHolds(`${dbPath}-wal`, needle), needle).toBe(false);
+    }
+
+    // Kept, as purge keeps them for one tenant.
+    expect(count('SELECT COUNT(*) AS n FROM verdict_labels WHERE tenant_id = ?', ACME)).toBe(1);
+    expect(await adapter.getDataset(ACME, 'acme-gate')).not.toBeNull();
+    expect(await adapter.getBaselineRun(ACME)).toBe(`run-${ACME}`);
+  });
+
+  it('counts the tenants that held anything, and answers zero on an empty file', async () => {
+    expect(await adapter.purgeEveryTenant()).toEqual({ traces: 0, evalResults: 0, tenants: 0 });
+    // An evaluation alone is a tenant's stored data too.
+    await adapter.insertEvalResult(ACME, evalRow(undefined, 'unlinked'));
+    await adapter.insertTrace(LOCAL_TENANT, trace('t-local', new Date().toISOString()));
+    expect(await adapter.purgeEveryTenant()).toEqual({ traces: 1, evalResults: 1, tenants: 2 });
   });
 });
 

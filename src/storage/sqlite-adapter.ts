@@ -55,6 +55,7 @@ import type {
   RuleFireStat,
   VerdictLabel,
   FileRewrite,
+  PurgeEveryTenantResult,
 } from '../types/query.js';
 import type { Trace, Span, TraceCapture } from '../types/trace.js';
 import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence, JudgedUnder, Unfinished } from '../types/eval.js';
@@ -3872,19 +3873,51 @@ export class SqliteAdapter implements IStorageAdapter {
       return { traces, evalResults };
     });
     const counts = deleteAll();
-    /*
-     * VACUUM rebuilds the file from the live rows only — the freed pages
-     * (already zeroed by secure_delete) are dropped rather than kept as
-     * free-list slack — and the TRUNCATE checkpoint then folds the WAL into
-     * the main file and cuts it to zero bytes, so neither iris.db nor
-     * iris.db-wal keeps a copy of what was just deleted. Skipped for
-     * :memory: (nothing on disk to clean).
-     */
+    await this.compactAfterPurge();
+    return counts;
+  }
+
+  /**
+   * What `--purge` runs: the delete purge makes for one tenant, made for
+   * every tenant in the file, in one transaction, and the file compacted
+   * once after it. Every indexed trace is going, so bulkIndexDelete empties
+   * the search index outright ('delete-all'); spans and case_runs cascade
+   * with their traces, and the index's triggers take a queued trace off the
+   * queue.
+   */
+  async purgeEveryTenant(): Promise<PurgeEveryTenantResult> {
+    // After any TRUNCATE in flight (insertTraces says why).
+    while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
+    const deleteAll = this.db.transaction((): PurgeEveryTenantResult => {
+      // Counted before anything goes. A span carries its own tenant_id, which need not be its trace's.
+      const tenants = Number(
+        (this.db.prepare('SELECT COUNT(*) AS n FROM (SELECT tenant_id FROM traces UNION SELECT tenant_id FROM spans UNION SELECT tenant_id FROM eval_results)').get() as { n: number }).n,
+      );
+      const evalResults = this.db.prepare('DELETE FROM eval_results').run().changes;
+      // spans and case_runs cascade (FK ON DELETE CASCADE).
+      const remove = () => this.db.prepare('DELETE FROM traces').run().changes;
+      const indexed = this.indexKept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE}`).get() as { n: number }).n) : 0;
+      const traces = this.indexKept ? bulkIndexDelete(this.db, indexed, remove) : remove();
+      return { traces, evalResults, tenants };
+    });
+    const counts = deleteAll();
+    await this.compactAfterPurge();
+    return counts;
+  }
+
+  /*
+   * VACUUM rebuilds the file from the rows that are left, so the freed
+   * pages (already zeroed by secure_delete) are dropped rather than kept as
+   * free-list slack, and the TRUNCATE checkpoint then folds the WAL into
+   * the main file and cuts it to zero bytes, so neither iris.db nor
+   * iris.db-wal keeps a copy of what was just deleted. Skipped for
+   * :memory: (nothing on disk to clean).
+   */
+  private async compactAfterPurge(): Promise<void> {
     if (this.dbPath !== ':memory:') {
       this.db.exec('VACUUM');
     }
     await this.checkpoint();
-    return counts;
   }
 
   /**
