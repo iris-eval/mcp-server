@@ -1,0 +1,570 @@
+/*
+ * A change recorded in the audit log and then not made is recorded as not
+ * made (custom-rule-store.ts, persistChange; tools/delete-trace.ts).
+ *
+ * The entry is written before the change, so a change that cannot be
+ * recorded is not made. The rules file could then fail to be written, and
+ * the entries stayed, for a deploy, a replace, a delete or a toggle that
+ * was not made: nothing in the log said it was not. Now a second line of
+ * the same action says so, naming the first by its ts, and the reader reads
+ * it into the first as `notMade`.
+ *
+ * Each change here is made while one write fails in turn: the audit entry's
+ * (refused, nothing written), the rules file's (refused, recorded as not
+ * made), and the rules file's and then the log's (refused, and the reply
+ * says the log holds the entry with no outcome). After each, what the log
+ * lists as made, replayed onto what the file held before, must be what the
+ * file holds now. The store is checked on its own, and through the MCP
+ * tools and the dashboard's routes.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Server } from 'node:http';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { AuditWriteError, ChangeNotMadeError, createCustomRuleStore, type CustomRuleStore } from '../../src/custom-rule-store.js';
+import { readAuditLog } from '../../src/audit-log-reader.js';
+import { createIrisServer } from '../../src/server.js';
+import { createDashboardServer } from '../../src/dashboard/server.js';
+import { EvalEngine } from '../../src/eval/engine.js';
+import { ruleContentHash } from '../../src/eval/rules/custom.js';
+import { defaultConfig } from '../../src/config/defaults.js';
+import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
+import { errorEnvelopeSchema } from '../../src/tools/respond.js';
+import { LOCAL_TENANT } from '../../src/types/tenant.js';
+import type { AuditLogEntry } from '../../src/types/custom-rule.js';
+import type { IrisConfig } from '../../src/types/config.js';
+import type { CustomRuleDefinition } from '../../src/types/eval.js';
+import { textOf, type ToolResult } from '../helpers/mcp-results.js';
+
+/** The writes made to fail. Reset before each test. */
+const fault = vi.hoisted(() => ({
+  /** A rename onto this path fails with ENOSPC; with `shutsLog`, the audit log can be opened no more from then on. */
+  renameOnto: undefined as string | undefined,
+  shutsLog: false,
+  /** Opens of this path fail with ENOSPC. */
+  openOf: undefined as string | undefined,
+  /** The audit log, for `shutsLog`. */
+  log: '',
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const enospc = (syscall: string, path: string): Error => Object.assign(new Error(`ENOSPC: no space left on device, ${syscall} '${path}'`), { code: 'ENOSPC', errno: -28, syscall, path });
+  return {
+    ...fs,
+    renameSync: (from: import('node:fs').PathLike, to: import('node:fs').PathLike): void => {
+      if (fault.renameOnto !== undefined && String(to) === fault.renameOnto) {
+        if (fault.shutsLog) fault.openOf = fault.log;
+        throw enospc('rename', String(to));
+      }
+      fs.renameSync(from, to);
+    },
+    openSync: (...args: Parameters<typeof fs.openSync>): number => {
+      if (fault.openOf !== undefined && String(args[0]) === fault.openOf) throw enospc('open', String(args[0]));
+      return fs.openSync(...args);
+    },
+  };
+});
+
+/** An entry this version puts in quarantine on sight (nested quantifiers), with an id and a name. */
+const QUARANTINED = {
+  id: 'rule-q1',
+  name: 'shape',
+  description: '',
+  evalType: 'custom',
+  severity: 'high',
+  definition: { name: 'shape', type: 'regex_match', config: { pattern: '(a+)+$' } },
+  enabled: true,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+  version: 1,
+};
+const definition = (name: string, pattern = 'Acme'): CustomRuleDefinition => ({ name, type: 'regex_no_match', config: { pattern } });
+const input = (name: string, pattern?: string) => ({ name, evalType: 'custom' as const, severity: 'high' as const, definition: definition(name, pattern) });
+
+let dir: string;
+let rulesPath: string;
+let auditPath: string;
+/** The deployed rule a replace, a delete or a toggle is sent for. */
+let storedId: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'iris-audit-not-made-'));
+  rulesPath = join(dir, 'custom-rules.json');
+  auditPath = join(dir, 'audit.log');
+  writeFileSync(rulesPath, JSON.stringify({ version: 1, rules: [QUARANTINED] }));
+  storedId = createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('stored')).id;
+  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined, log: auditPath });
+});
+
+afterEach(() => {
+  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+function heal(): void {
+  Object.assign(fault, { renameOnto: undefined, shutsLog: false, openOf: undefined });
+}
+
+/** What the rules file holds: each entry's id, the hash of what it is, and whether it is on. */
+function heldByFile(): Map<string, string> {
+  const held = new Map<string, string>();
+  const file = JSON.parse(readFileSync(rulesPath, 'utf-8')) as { rules: Array<{ id: string; definition: unknown; severity: string; enabled?: boolean }> };
+  for (const r of file.rules) held.set(r.id, `${ruleContentHash(r.definition as CustomRuleDefinition, r.severity as 'high')}:${r.enabled !== false}`);
+  return held;
+}
+
+/** The audit log before a change: its bytes, the rules file's, what the file holds, and how many entries the reader lists. */
+function before(): { log: string; file: string; held: Map<string, string>; listed: number } {
+  return { log: readFileSync(auditPath, 'utf-8'), file: readFileSync(rulesPath, 'utf-8'), held: heldByFile(), listed: readAuditLog({ filePath: auditPath, limit: 1000 }).total };
+}
+
+/** The lines written since `then`, each a whole entry. */
+function linesSince(then: { log: string }): AuditLogEntry[] {
+  const now = readFileSync(auditPath, 'utf-8');
+  expect(now.startsWith(then.log), 'the audit log only grows').toBe(true);
+  return now
+    .slice(then.log.length)
+    .split('\n')
+    .filter((l) => l !== '')
+    .map((l) => JSON.parse(l) as AuditLogEntry);
+}
+
+/** The entries the reader lists since `then`, oldest first. */
+function listedSince(then: { listed: number }): AuditLogEntry[] {
+  const { entries, total } = readAuditLog({ filePath: auditPath, limit: 1000 });
+  return entries.slice(0, total - then.listed).reverse();
+}
+
+/** What the log lists as made, replayed onto what the file held before. */
+function replayed(held: Map<string, string>, entries: AuditLogEntry[]): Map<string, string> {
+  const out = new Map(held);
+  for (const e of entries) {
+    if (e.notMade !== undefined || e.ruleId === undefined) continue;
+    const d = e.details as { contentSha256?: string; enabled?: boolean };
+    if (e.action === 'rule.deploy') out.set(e.ruleId, `${d.contentSha256}:true`);
+    else if (e.action === 'rule.toggle') out.set(e.ruleId, `${d.contentSha256}:${d.enabled}`);
+    else if (e.action === 'rule.delete') out.delete(e.ruleId);
+  }
+  return out;
+}
+
+/** What the log lists as made since `then` is what the file holds now. The entries it lists. */
+function expectLogMatchesFile(then: { held: Map<string, string>; listed: number }): AuditLogEntry[] {
+  const listed = listedSince(then);
+  expect(replayed(then.held, listed)).toEqual(heldByFile());
+  return listed;
+}
+
+/**
+ * The lines a change not made leaves: its entries, then one line for each
+ * of the same action, rule and user, saying it was not made and naming it
+ * by its ts. The reader lists each entry once, marked not made.
+ */
+function expectRecordedNotMade(then: ReturnType<typeof before>): void {
+  const lines = linesSince(then);
+  expect(lines.length % 2).toBe(0);
+  const firsts = lines.slice(0, lines.length / 2);
+  const outcomes = lines.slice(lines.length / 2);
+  expect(firsts.length).toBeGreaterThan(0);
+  outcomes.forEach((o, i) => {
+    const first = firsts[i]!;
+    expect(o).toEqual({
+      ts: o.ts,
+      tenantId: first.tenantId,
+      action: first.action,
+      user: first.user,
+      ruleId: first.ruleId,
+      ...(first.ruleName !== undefined ? { ruleName: first.ruleName } : {}),
+      details: { outcome: 'not made', of: first.ts, reason: 'the rules file could not be written (ENOSPC)' },
+    });
+    expect(o.ts >= first.ts).toBe(true);
+  });
+  const listed = expectLogMatchesFile(then);
+  // Entries of one change share their ts, and the reader keeps them in the order written: compared as a set.
+  const byText = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+  expect(listed.map(({ notMade, ...e }) => [e, notMade?.reason]).sort(byText)).toEqual(firsts.map((f) => [f, 'the rules file could not be written (ENOSPC)']).sort(byText));
+}
+
+/** A change's entries and nothing after them: the log could not take the line saying it was not made. Each is listed as it was written. */
+function expectEntriesWithNoOutcome(then: ReturnType<typeof before>): void {
+  const lines = linesSince(then);
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.every((l) => (l.details as { outcome?: unknown } | undefined)?.outcome === undefined)).toBe(true);
+  expect(listedSince(then).every((e) => e.notMade === undefined)).toBe(true);
+}
+
+/** Each failure, set up for one change. */
+const FAULTS = {
+  'the audit entry cannot be written': () => {
+    fault.openOf = auditPath;
+  },
+  'the rules file cannot be written': () => {
+    fault.renameOnto = rulesPath;
+  },
+  'the rules file and then the line saying so cannot be written': () => {
+    fault.renameOnto = rulesPath;
+    fault.shutsLog = true;
+  },
+} as const;
+
+/** Every change the store makes, as the store is called for it. */
+const CHANGES: Record<string, (store: CustomRuleStore) => unknown> = {
+  deploy: (s) => s.deploy(LOCAL_TENANT, input('fresh')),
+  'deploy in place of a deployed rule': (s) => s.deployReplacing(LOCAL_TENANT, { ...input('stored', 'Other'), replace: true }),
+  'deploy in place of an entry in quarantine': (s) => s.deployReplacing(LOCAL_TENANT, { ...input('shape', '^shape$'), replace: true }),
+  delete: (s) => s.delete(LOCAL_TENANT, storedId),
+  'delete of an entry in quarantine': (s) => s.delete(LOCAL_TENANT, QUARANTINED.id),
+  toggle: (s) => s.setEnabled(LOCAL_TENANT, storedId, false),
+};
+
+describe('the store: a change recorded and not made is recorded as not made', () => {
+  for (const [change, make] of Object.entries(CHANGES)) {
+    it(`${change}, with every write working: one entry for each change it made, none marked`, () => {
+      const then = before();
+      make(createCustomRuleStore({ pathFor: () => rulesPath, auditPath }));
+      const listed = expectLogMatchesFile(then);
+      expect(listed.length).toBeGreaterThan(0);
+      expect(listed.every((e) => e.notMade === undefined)).toBe(true);
+      expect(heldByFile()).not.toEqual(then.held);
+    });
+
+    it(`${change}, when the audit entry cannot be written: refused, with no line and the file as it was`, () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      FAULTS['the audit entry cannot be written']();
+      expect(() => make(store)).toThrow(AuditWriteError);
+      heal();
+      expect(readFileSync(auditPath, 'utf-8')).toBe(then.log);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+    });
+
+    it(`${change}, when the rules file cannot be written: refused, the file as it was, and a line for each entry saying it was not made`, () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      FAULTS['the rules file cannot be written']();
+      let thrown: unknown;
+      try {
+        make(store);
+      } catch (err) {
+        thrown = err;
+      }
+      heal();
+      expect(thrown).toBeInstanceOf(ChangeNotMadeError);
+      expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(true);
+      expect((thrown as Error).message).toMatch(/^The rules file could not be written, so the change was not made: ENOSPC.*The audit log records that it was not made\./);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+      expectRecordedNotMade(then);
+      // What the store holds is the file: once the write works again, the same change through it is made and recorded.
+      const again = before();
+      make(store);
+      expect(expectLogMatchesFile(again).every((e) => e.notMade === undefined)).toBe(true);
+      expect(heldByFile()).not.toEqual(then.held);
+    });
+
+    it(`${change}, when the rules file and then the line saying so cannot be written: refused, the file as it was, and the error says the log holds the entry with no outcome`, () => {
+      const store = createCustomRuleStore({ pathFor: () => rulesPath, auditPath });
+      store.list(LOCAL_TENANT);
+      const then = before();
+      FAULTS['the rules file and then the line saying so cannot be written']();
+      let thrown: unknown;
+      try {
+        make(store);
+      } catch (err) {
+        thrown = err;
+      }
+      heal();
+      expect(thrown).toBeInstanceOf(ChangeNotMadeError);
+      expect((thrown as ChangeNotMadeError).outcomeRecorded).toBe(false);
+      expect((thrown as Error).message).toMatch(/The audit log could not record that it was not made: it holds the change's entry with no entry saying so, and the rules file is the record of what changed\./);
+      expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+      expectEntriesWithNoOutcome(then);
+    });
+  }
+
+  it('a log that ends part way through a line: the next entry is written on a line of its own, and read', () => {
+    appendFileSync(auditPath, '{"ts":"2026-12-02T00:00:00.000Z","action":"rule.de');
+    const then = before();
+    createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('after-a-torn-line'));
+    const now = readFileSync(auditPath, 'utf-8');
+    expect(now.slice(then.log.length).startsWith('\n{')).toBe(true);
+    expect(readAuditLog({ filePath: auditPath, limit: 1000 }).entries[0]).toMatchObject({ action: 'rule.deploy', ruleName: 'after-a-torn-line' });
+  });
+
+  it('a rules file that cannot be read: a change is refused before its entry is written', () => {
+    writeFileSync(rulesPath, '{ not json');
+    const log = readFileSync(auditPath, 'utf-8');
+    expect(() => createCustomRuleStore({ pathFor: () => rulesPath, auditPath }).deploy(LOCAL_TENANT, input('fresh'))).toThrow(/could not be parsed/);
+    expect(readFileSync(auditPath, 'utf-8')).toBe(log);
+  });
+});
+
+describe('the reader: a line saying a change was not made', () => {
+  const at = (s: number) => `2026-12-03T00:00:0${s}.000Z`;
+  const deploy = { tenantId: 'local', action: 'rule.deploy', user: 'local', ruleId: 'rule-a', ruleName: 'a', details: { severity: 'high' } };
+  const write = (...lines: object[]) => writeFileSync(auditPath, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  const notMade = (of: string, ts: string, extra: object = {}) => ({ ...deploy, ts, details: { outcome: 'not made', of, reason: 'the rules file could not be written (ENOSPC)' }, ...extra });
+
+  it('is read into the entry it names, which is listed once', () => {
+    write({ ...deploy, ts: at(1) }, notMade(at(1), at(2)));
+    const { entries, total } = readAuditLog({ filePath: auditPath });
+    expect(total).toBe(1);
+    expect(entries[0]).toEqual({ ...deploy, ts: at(1), notMade: { ts: at(2), reason: 'the rules file could not be written (ENOSPC)' } });
+  });
+
+  it('names one entry: a later change of the same rule, made, is not marked', () => {
+    write({ ...deploy, ts: at(1) }, notMade(at(1), at(2)), { ...deploy, action: 'rule.toggle', ts: at(3) }, { ...deploy, ts: at(4) });
+    const { entries } = readAuditLog({ filePath: auditPath });
+    expect(entries.map((e) => [e.ts, e.notMade !== undefined])).toEqual([
+      [at(4), false],
+      [at(3), false],
+      [at(1), true],
+    ]);
+  });
+
+  it('of another rule, action or tenant marks nothing, and is listed on its own', () => {
+    write({ ...deploy, ts: at(1) }, notMade(at(1), at(2), { ruleId: 'rule-b' }), notMade(at(1), at(3), { action: 'rule.delete' }), notMade(at(1), at(4), { tenantId: 'other' }));
+    const { entries } = readAuditLog({ filePath: auditPath });
+    expect(entries.map((e) => [e.ts, e.notMade !== undefined])).toEqual([
+      [at(4), false],
+      [at(3), false],
+      [at(2), false],
+      [at(1), false],
+    ]);
+  });
+
+  it('before the entry it names marks nothing: a line is read only into an entry above it', () => {
+    write(notMade(at(1), at(2)), { ...deploy, ts: at(1) });
+    expect(readAuditLog({ filePath: auditPath }).entries.every((e) => e.notMade === undefined)).toBe(true);
+  });
+
+  it('a `notMade` field written into a line is not read: only a line saying so marks an entry', () => {
+    write({ ...deploy, ts: at(1), notMade: { ts: at(2), reason: 'forged' } });
+    expect(readAuditLog({ filePath: auditPath }).entries[0]?.notMade).toBeUndefined();
+  });
+});
+
+/** The error envelope of a refused tool call. */
+function refusal(r: ToolResult) {
+  expect(r.isError).toBe(true);
+  const parsed = errorEnvelopeSchema.safeParse(JSON.parse(textOf(r)));
+  expect(parsed.success, textOf(r)).toBe(true);
+  return parsed.success ? parsed.data.error : (undefined as never);
+}
+
+const DEPLOY_ARGS = (name: string, replace?: boolean) => ({ name, eval_type: 'custom', severity: 'high', definition: { type: 'regex_no_match', config: { pattern: 'Other' } }, ...(replace ? { replace } : {}) });
+
+describe('over the MCP tools: a change recorded and not made is recorded as not made', () => {
+  const CALLS: Record<string, () => { name: string; arguments: Record<string, unknown> }> = {
+    deploy_rule: () => ({ name: 'deploy_rule', arguments: DEPLOY_ARGS('fresh') }),
+    'deploy_rule with replace': () => ({ name: 'deploy_rule', arguments: DEPLOY_ARGS('stored', true) }),
+    delete_rule: () => ({ name: 'delete_rule', arguments: { rule_id: storedId } }),
+    'delete_rule with enabled': () => ({ name: 'delete_rule', arguments: { rule_id: storedId, enabled: false } }),
+  };
+
+  async function connect(): Promise<{ client: Client; storage: SqliteAdapter; close: () => Promise<void> }> {
+    const storage = new SqliteAdapter(':memory:');
+    await storage.initialize();
+    const { mcpServer } = createIrisServer(defaultConfig, storage, createCustomRuleStore({ pathFor: () => rulesPath, auditPath }));
+    const [c, s] = InMemoryTransport.createLinkedPair();
+    await mcpServer.connect(s);
+    const client = new Client({ name: 'audit-not-made', version: '0.1.0' });
+    await client.connect(c);
+    return {
+      client,
+      storage,
+      close: async () => {
+        await client.close();
+        await storage.close();
+      },
+    };
+  }
+
+  for (const [door, call] of Object.entries(CALLS)) {
+    it(`${door}, when the rules file cannot be written: IRIS_STORAGE_ERROR, the file as it was, and a line saying it was not made`, async () => {
+      const { client, close } = await connect();
+      try {
+        const then = before();
+        FAULTS['the rules file cannot be written']();
+        const error = refusal(await client.callTool(call()));
+        heal();
+        expect(error).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
+        expect(error.message).toMatch(/^The rules file could not be written, so the change was not made: ENOSPC.*\. The audit log records that it was not made\.$/);
+        expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, and the audit log says so\./);
+        expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+        expectRecordedNotMade(then);
+      } finally {
+        await close();
+      }
+    });
+
+    it(`${door}, when the rules file and then the line saying so cannot be written: the recovery says the log holds the entry with no outcome`, async () => {
+      const { client, close } = await connect();
+      try {
+        const then = before();
+        FAULTS['the rules file and then the line saying so cannot be written']();
+        const error = refusal(await client.callTool(call()));
+        heal();
+        expect(error.code).toBe('IRIS_STORAGE_ERROR');
+        expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made\./);
+        expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+        expectEntriesWithNoOutcome(then);
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  describe('delete_trace', () => {
+    async function withTrace(): Promise<Awaited<ReturnType<typeof connect>> & { traceId: string }> {
+      const conn = await connect();
+      const traceId = 'd'.repeat(32);
+      await conn.storage.insertTrace(LOCAL_TENANT, { trace_id: traceId, agent_name: 'a', output: 'x', timestamp: new Date().toISOString() });
+      return { ...conn, traceId };
+    }
+
+    it('when the store cannot delete it: IRIS_STORAGE_ERROR, the trace kept, and a line saying it was not deleted', async () => {
+      const { client, storage, close, traceId } = await withTrace();
+      try {
+        const then = before();
+        vi.spyOn(storage, 'deleteTrace').mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+        const error = refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
+        expect(error).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+        expect(error.message).toBe('The trace store could not be written, so the change was not made: database is locked. The audit log records that it was not made.');
+        expect(error.recovery).toEqual(['Nothing was changed, and the audit log says so. Retry the same call in a few seconds.']);
+        expect(await storage.getTrace(LOCAL_TENANT, traceId)).not.toBeNull();
+        const lines = linesSince(then);
+        expect(lines).toEqual([
+          { ts: lines[0]!.ts, tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId },
+          { ts: lines[1]!.ts, tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId, details: { outcome: 'not made', of: lines[0]!.ts, reason: 'the trace could not be deleted from the store (SQLITE_BUSY)' } },
+        ]);
+        expect(listedSince(then)).toEqual([{ ...lines[0], notMade: { ts: lines[1]!.ts, reason: 'the trace could not be deleted from the store (SQLITE_BUSY)' } }]);
+      } finally {
+        await close();
+      }
+    });
+
+    it('when the store throws after deleting it: the error, and its entry with no line saying it was not made', async () => {
+      const { client, storage, close, traceId } = await withTrace();
+      try {
+        const then = before();
+        const real = storage.deleteTrace.bind(storage);
+        vi.spyOn(storage, 'deleteTrace').mockImplementationOnce(async (tenant, id) => {
+          await real(tenant, id);
+          throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+        });
+        refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
+        expect(await storage.getTrace(LOCAL_TENANT, traceId)).toBeNull();
+        expect(linesSince(then).map((l) => l.details)).toEqual([undefined]);
+      } finally {
+        await close();
+      }
+    });
+
+    it('when another call deleted it first: deleted is false, and a line says this one was not made', async () => {
+      const { client, storage, close, traceId } = await withTrace();
+      try {
+        const then = before();
+        vi.spyOn(storage, 'deleteTrace').mockResolvedValueOnce(false);
+        const r = (await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } })) as ToolResult;
+        expect(r.isError).toBeFalsy();
+        expect(JSON.parse(textOf(r))).toMatchObject({ deleted: false, trace_id: traceId });
+        expect(listedSince(then).map((e) => e.notMade?.reason)).toEqual(['no trace had this id when it was deleted: another call deleted it first']);
+      } finally {
+        await close();
+      }
+    });
+
+    it('when the store cannot delete it and the line saying so cannot be written: the error says the log holds the entry with no outcome', async () => {
+      const { client, storage, close, traceId } = await withTrace();
+      try {
+        const then = before();
+        vi.spyOn(storage, 'deleteTrace').mockImplementationOnce(async () => {
+          fault.openOf = auditPath;
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        });
+        const error = refusal(await client.callTool({ name: 'delete_trace', arguments: { trace_id: traceId } }));
+        heal();
+        expect(error.message).toMatch(/The audit log could not record that it was not made: it holds the change's entry with no entry saying so, and the trace store is the record of what changed\./);
+        expect(error.recovery.join(' ')).toMatch(/^Nothing was changed, but the audit log holds the change's entry/);
+        expect(await storage.getTrace(LOCAL_TENANT, traceId)).not.toBeNull();
+        expect(linesSince(then).map((l) => l.details)).toEqual([undefined]);
+      } finally {
+        await close();
+      }
+    });
+  });
+});
+
+describe("over the dashboard's routes: a change recorded and not made is recorded as not made", () => {
+  const json = { 'content-type': 'application/json' };
+  const REQUESTS: Record<string, () => { path: string; init: RequestInit }> = {
+    POST: () => ({ path: '', init: { method: 'POST', headers: json, body: JSON.stringify({ name: 'fresh', evalType: 'custom', severity: 'high', definition: { type: 'regex_no_match', config: { pattern: 'Other' } } }) } }),
+    'POST with replace': () => ({ path: '', init: { method: 'POST', headers: json, body: JSON.stringify({ name: 'stored', evalType: 'custom', severity: 'high', replace: true, definition: { type: 'regex_no_match', config: { pattern: 'Other' } } }) } }),
+    PATCH: () => ({ path: `/${storedId}`, init: { method: 'PATCH', headers: json, body: JSON.stringify({ enabled: false }) } }),
+    DELETE: () => ({ path: `/${storedId}`, init: { method: 'DELETE' } }),
+  };
+
+  async function serve(): Promise<{ base: string; close: () => Promise<void> }> {
+    const storage = new SqliteAdapter(':memory:');
+    await storage.initialize();
+    const config: IrisConfig = { ...defaultConfig, dashboard: { ...defaultConfig.dashboard, host: '127.0.0.1', port: 0 } };
+    const engine = new EvalEngine(config.eval.defaultThreshold, config.eval.ruleThresholds, config.eval);
+    const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+    const server: Server = createDashboardServer(storage, config, quiet, { evalEngine: engine, customRuleStore: createCustomRuleStore({ pathFor: () => rulesPath, auditPath }) }).start();
+    await new Promise((r) => server.once('listening', r));
+    return {
+      base: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`,
+      close: async () => {
+        await new Promise((r) => server.close(r));
+        await storage.close();
+      },
+    };
+  }
+
+  for (const [door, request] of Object.entries(REQUESTS)) {
+    it(`${door}, when the rules file cannot be written: 503, the file as it was, and a line saying it was not made, which the audit route reads in`, async () => {
+      const { base, close } = await serve();
+      try {
+        const then = before();
+        const { path, init } = request();
+        FAULTS['the rules file cannot be written']();
+        const r = await fetch(`${base}/rules/custom${path}`, init);
+        heal();
+        expect(r.status).toBe(503);
+        expect(await r.json()).toEqual({ error: 'The rules file could not be written, so the change was not made. The audit log records that it was not made. The server log names the file and the cause.', code: 'IRIS_STORAGE_ERROR' });
+        expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+        expectRecordedNotMade(then);
+        const audit = (await (await fetch(`${base}/audit?limit=1000`)).json()) as { entries: AuditLogEntry[] };
+        expect(audit.entries.filter((e) => e.notMade !== undefined).length).toBe(linesSince(then).length / 2);
+      } finally {
+        await close();
+      }
+    });
+
+    it(`${door}, when the rules file and then the line saying so cannot be written: 503, and the body says the log holds the entry with no outcome`, async () => {
+      const { base, close } = await serve();
+      try {
+        const then = before();
+        const { path, init } = request();
+        FAULTS['the rules file and then the line saying so cannot be written']();
+        const r = await fetch(`${base}/rules/custom${path}`, init);
+        heal();
+        expect(r.status).toBe(503);
+        expect(await r.json()).toEqual({
+          error: "The rules file could not be written, so the change was not made. The audit log could not record that it was not made: it holds the change's entry with no entry saying so. The server log names the files and the causes.",
+          code: 'IRIS_STORAGE_ERROR',
+        });
+        expect(readFileSync(rulesPath, 'utf-8')).toBe(then.file);
+        expectEntriesWithNoOutcome(then);
+      } finally {
+        await close();
+      }
+    });
+  }
+});

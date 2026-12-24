@@ -855,6 +855,12 @@ export interface AuditLogEntry {
   traceId?: string;
   ruleName?: string;
   details?: Record<string, unknown>;
+  /**
+   * Present where the change was recorded and then not made: the rules file
+   * or the trace store could not be written. `ts` is when that was recorded,
+   * and `reason` the cause by its code.
+   */
+  notMade?: { ts: string; reason: string };
 }
 
 export interface AuditQueryResult {

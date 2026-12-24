@@ -67,6 +67,14 @@ export interface AuditLogEntry {
   ruleName?: string;
   /** Optional detail: source moment id, prior version, etc. */
   details?: Record<string, unknown>;
+  /**
+   * Set by the reader where the change was not made: the rules file or the
+   * trace store could not be written after the entry was. `ts` is when that
+   * was recorded, and `reason` the cause by its code. The log holds it as a
+   * second entry of the same action, with `details.outcome: "not made"` and
+   * `details.of` this entry's `ts`.
+   */
+  notMade?: { ts: string; reason: string };
 }
 
 export interface RulePreviewResult {

@@ -109,6 +109,25 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
     };
   }
 
+  /*
+   * A change recorded in the audit log, then not made: the rules file could
+   * not be written. The log says so in a second entry, unless it could not
+   * take that either. In words, for the same reason as above.
+   */
+  if (name === 'ChangeNotMadeError') {
+    log(`Request error: ${text}`, { status: 503 });
+    return {
+      status: 503,
+      body: {
+        error:
+          fieldOf(err, 'outcomeRecorded') === true
+            ? 'The rules file could not be written, so the change was not made. The audit log records that it was not made. The server log names the file and the cause.'
+            : "The rules file could not be written, so the change was not made. The audit log could not record that it was not made: it holds the change's entry with no entry saying so. The server log names the files and the causes.",
+        code: 'IRIS_STORAGE_ERROR',
+      },
+    };
+  }
+
   // A status a failure names is kept where it is one an error can carry (400 to 599); any other, or none, is 500.
   const named = either(fieldOf(err, 'status'), fieldOf(err, 'statusCode'));
   const status = typeof named === 'number' && Number.isInteger(named) && named >= 400 && named <= 599 ? named : 500;

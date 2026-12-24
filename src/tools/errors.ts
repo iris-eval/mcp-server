@@ -322,6 +322,16 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
+  if (name === 'ChangeNotMadeError') {
+    // Recorded, then not made: the rules file or the trace store could not be written (custom-rule-store.ts). Its sentence says whether the log records that; a store that was busy can be tried again as it is.
+    const said = (err as { outcomeRecorded?: unknown }).outcomeRecorded === true ? 'Nothing was changed, and the audit log says so.' : "Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made.";
+    const busy = isSqliteBusy((err as { cause?: unknown }).cause);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: busy,
+      recovery: [busy ? `${said} Retry the same call in a few seconds.` : `${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`],
+    });
+  }
+
   if (isSqliteError(err)) {
     return irisError('IRIS_STORAGE_ERROR', message === '' ? 'Iris storage failed.' : `Iris storage failed: ${message}`, {
       retryable: isSqliteBusy(err),
