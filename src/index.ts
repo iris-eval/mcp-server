@@ -220,8 +220,6 @@ Options:
                            isolated temp home. Exit code 0 = healthy, 1 = a check failed.
   --purge                  Delete EVERY stored trace, span and evaluation from the configured
                            database, compact the file and truncate the write-ahead log so the
-  --purge                  Delete EVERY stored trace, span and evaluation from the configured
-                           database, compact the file and truncate the write-ahead log so the
                            deleted text does not linger on disk, then exit. The copies of the
                            database taken before an upgrade or a restore, and the backups of it
                            \`${COMMAND} backup\` wrote to the backups folder in your Iris home, are
