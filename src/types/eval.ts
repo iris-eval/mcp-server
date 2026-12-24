@@ -944,14 +944,26 @@ export interface EvalRuleResult {
   // evaluate. Lets surfaces holding the whole definition — rule preview —
   // reject it outright instead of reporting every trace as "would skip".
   configInvalid?: boolean;
-  // Set when the rule skipped because its regex exceeded the sandbox
-  // matching budget ON THIS OUTPUT (or the per-evaluation circuit breaker
-  // was already open). Distinct from configInvalid and from missing-context
-  // skips on purpose: an output CRAFTED to stall a policy pattern lands
-  // here, so a consumer that must fail closed can treat budgetExceeded
-  // skips as failures on its own terms. Without this flag, "the pattern
-  // was defeated" is indistinguishable from "nothing to evaluate".
+  // Set when the rule skipped because its regex was stopped at the sandbox
+  // matching deadline ON THIS OUTPUT, whatever held it there (or the
+  // per-evaluation circuit breaker was already open, or a match before it
+  // in the request was stopped at its deadline held up by a busy host).
+  // Distinct from configInvalid and from missing-context skips on purpose:
+  // an output CRAFTED to stall a policy pattern lands here, so a consumer
+  // that must fail closed can treat budgetExceeded skips as failures on
+  // its own terms. Without this flag, "the pattern was defeated" is
+  // indistinguishable from "nothing to evaluate".
   budgetExceeded?: boolean;
+  /**
+   * On a `budgetExceeded` result: the host held the match up. It was
+   * stopped at its deadline having run less than half of it on the CPU, or
+   * it was not run because a match before it in the request was. Not the
+   * pattern's cost: not a breach of the circuit breaker, never called
+   * backtracking, and the row's `unfinished` mark is not final, so
+   * evaluate_runs judges it again. A stall a caller crafted on a loaded
+   * host can read so as well, which is why `budgetExceeded` is set beside it.
+   */
+  hostHeldUp?: boolean;
 
   /**
    * The rule was asked, and the evidence it needed was incomplete.

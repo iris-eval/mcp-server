@@ -123,6 +123,7 @@ export const evalRuleResultSchema = z.looseObject({
     skipReason: z.string().optional(),
     configInvalid: z.boolean().optional(),
     budgetExceeded: z.boolean().optional(),
+    hostHeldUp: z.boolean().optional().describe('a busy host held the match up, so the pattern was not judged and is not called backtracking; budgetExceeded is set beside it'),
     threw: z.boolean().optional().describe('the rule threw while it judged this output and gave no answer; its skipClass is defeated'),
     unfinished: z
       .looseObject({ undone: z.number().int(), whole: z.boolean(), final: z.boolean(), heldUp: z.literal(true).optional() })

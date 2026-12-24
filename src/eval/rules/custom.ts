@@ -5,7 +5,7 @@ import type { RuleSeverity } from '../../types/custom-rule.js';
 import { readNumericConfig, describeKeys } from './config-keys.js';
 import { regexSandboxRunning, sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
-import { HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
+import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
 import { checkArguments, compileRuleSchema, patternOutOfTime, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
 import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
@@ -237,11 +237,38 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
  */
 const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
 
+/**
+ * A match stopped at its deadline that the host held up, and the patterns
+ * not run after it in the request (AFTER_A_HELD_UP_MATCH). Not the
+ * pattern's cost, so not a breach and never called backtracking, and
+ * `hostHeldUp` says so, for what reads the pattern's own cost: the coverage
+ * line's words (verdict.ts) and what evaluate_runs counts. But it is a stop
+ * at the match's deadline, and the reading that tells the two apart can be
+ * made by load a caller adds: an output crafted to stall the pattern on a
+ * loaded host reads as held up. So it carries `budgetExceeded`, as every
+ * stop at the deadline does: a gate that fails closed on that fails closed
+ * here too.
+ */
+function heldUpResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
+  const message = `${why}. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`;
+  return {
+    ruleName: definition.name,
+    passed: false,
+    score: 0,
+    message,
+    skipped: true,
+    skipClass: 'defeated',
+    skipReason: message,
+    budgetExceeded: true,
+    hostHeldUp: true,
+  };
+}
+
 /** Why a stopped match is not judged, where the host held it up. */
 const heldUpBy = (cpuMs: number): string =>
   `Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
 
-/** A pattern the evaluation had no time to match, or to match to its end, or that the host held up: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
+/** A pattern the evaluation had no time to match, or to match to its end, or that the host did not start: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
 function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
   const message = `${why}. The rule did not judge this output.`;
   return {
@@ -281,7 +308,13 @@ function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAn
  * the waits are spent, as where the host does not start a match: the
  * request's later patterns are not run, which bounds what a host that holds
  * each match up costs a request at one stopped match, as the breaker bounds
- * what backtracking costs one evaluation.
+ * what backtracking costs one evaluation. That one stop may spend the waits
+ * of a whole request: each match a host holds up holds the server's one
+ * thread for the 100 ms of its deadline, and a request over a thousand
+ * patterns would hold it for a hundred seconds, where the request's total
+ * holds it to one stop. The stop and the patterns not run after it carry
+ * `budgetExceeded`, as a stop at the deadline does, and `hostHeldUp`
+ * (heldUpResult).
  */
 function runSandboxed(
   definition: CustomRuleDefinition,
@@ -319,9 +352,9 @@ function runSandboxed(
     return notMatchedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`);
   }
   if (outcome.kind === 'timeout' && outcome.cpuMs < HELD_UP_UNDER_MS) {
-    time?.startWaits.gaveUp();
+    time?.startWaits.heldUp();
     time?.leftUndone();
-    return notMatchedResult(definition, heldUpBy(outcome.cpuMs));
+    return heldUpResult(definition, heldUpBy(outcome.cpuMs));
   }
   if (outcome.kind === 'timeout') {
     if (budget) {
@@ -332,6 +365,7 @@ function runSandboxed(
   }
   if (outcome.kind === 'not_started') {
     time?.leftUndone();
+    if (time?.startWaits.afterAHeldUpMatch === true) return heldUpResult(definition, `Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run`);
     return notMatchedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`);
   }
   if (outcome.kind === 'error') {

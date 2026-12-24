@@ -36,11 +36,14 @@ import { publishedProvenance } from './accuracy.js';
  */
 function defeatedBy(rows: readonly EvalRuleResult[]): string {
   const defeated = rows.filter((r) => r.skipClass === 'defeated');
+  // A match the host held up carries budgetExceeded, the gate's signal, and was not the pattern's cost: its words say so (rules/custom.ts, heldUpResult).
+  const heldUp = (r: EvalRuleResult): boolean => r.hostHeldUp === true && r.threw !== true && r.evidenceIncomplete !== true;
   const flagged = (r: EvalRuleResult): boolean => r.threw === true || r.evidenceIncomplete === true || r.budgetExceeded === true;
   const causes = [
     ...(defeated.some((r) => r.threw === true) ? ['the rule threw'] : []),
     ...(defeated.some((r) => r.evidenceIncomplete === true) ? ['the evidence it reads was cut'] : []),
-    ...(defeated.some((r) => r.budgetExceeded === true && r.threw !== true && r.evidenceIncomplete !== true) ? ['sandbox budget'] : []),
+    ...(defeated.some((r) => r.budgetExceeded === true && r.threw !== true && r.evidenceIncomplete !== true && !heldUp(r)) ? ['sandbox budget'] : []),
+    ...(defeated.some(heldUp) ? ['the host was too busy to run its match'] : []),
     ...(defeated.some((r) => !flagged(r)) ? ['the rule could not judge this input'] : []),
   ];
   return causes.join('; ');

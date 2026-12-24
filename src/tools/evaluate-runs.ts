@@ -384,8 +384,10 @@ export function registerEvaluateRunsTool(
         if (written.every((v) => v.passed)) passed += 1;
         else if (written.every((v) => v.passed || v.verdict?.state === 'unknown')) notChecked += 1;
         const marked = written.flatMap((v) => v.rule_results.filter((r) => r.unfinished !== undefined));
-        if (marked.some((r) => r.budgetExceeded !== true)) leftUnchecked += 1;
-        if (marked.some((r) => r.unfinished!.final === false && r.budgetExceeded === true)) stoppedOnce += 1;
+        // A match the host held up carries budgetExceeded as a stop at the deadline does, and is left unchecked for the host, not stopped for its pattern (rules/custom.ts, heldUpResult).
+        const stoppedForItsPattern = (r: (typeof marked)[number]): boolean => r.budgetExceeded === true && r.hostHeldUp !== true;
+        if (marked.some((r) => !stoppedForItsPattern(r))) leftUnchecked += 1;
+        if (marked.some((r) => r.unfinished!.final === false && stoppedForItsPattern(r))) stoppedOnce += 1;
       }
       // The target, unless it holds none of these traces' verdicts, each having its own where it was scored as it was stored or where another call put it. A repeat names the same, wherever this one finished some.
       const settled = state.filter((s) => !s.toScore);

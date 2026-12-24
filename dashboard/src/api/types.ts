@@ -115,6 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
+  /** On a budgetExceeded result: a busy host held the match up (src/types/eval.ts). */
+  hostHeldUp?: boolean;
   /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
   unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**

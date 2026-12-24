@@ -526,6 +526,10 @@
           "budgetExceeded": {
             "type": "boolean"
           },
+          "hostHeldUp": {
+            "description": "a busy host held the match up, so the pattern was not judged and is not called backtracking; budgetExceeded is set beside it",
+            "type": "boolean"
+          },
           "threw": {
             "description": "the rule threw while it judged this output and gave no answer; its skipClass is defeated",
             "type": "boolean"

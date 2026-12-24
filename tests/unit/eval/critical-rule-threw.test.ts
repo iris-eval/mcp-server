@@ -132,6 +132,9 @@ describe('a rule that throws while it judges', () => {
     // A row with no flag is a rule that said it could not judge (0.22.0): its skip reason says why.
     expect(why([row({ ruleName: 'e' })])).toMatchObject({ status: 'unjudged', why: 'defeated: e could not judge this output (the rule could not judge this input)' });
     expect(why([row({ ruleName: 'a', threw: true }), row({ ruleName: 'c', budgetExceeded: true })])).toMatchObject({ why: 'defeated: a, c could not judge this output (the rule threw; sandbox budget)' });
+    // A match the host held up carries budgetExceeded, a gate's signal, and was not the pattern's cost: it is not called the budget's.
+    expect(why([row({ ruleName: 'h', budgetExceeded: true, hostHeldUp: true })])).toMatchObject({ status: 'unjudged', why: 'defeated: h could not judge this output (the host was too busy to run its match)' });
+    expect(why([row({ ruleName: 'c', budgetExceeded: true }), row({ ruleName: 'h', budgetExceeded: true, hostHeldUp: true })])).toMatchObject({ why: 'defeated: c, h could not judge this output (sandbox budget; the host was too busy to run its match)' });
   });
 });
 
