@@ -273,9 +273,9 @@ function backtrackingIssue(source: string, flags: string): Issue | null | undefi
     if (typeof found === 'symbol') return verdicts?.atRead === true ? undefined : heldUpByTheHost('Regex pattern not checked for backtracking');
     return found === null ? null : { message: found, outOfTime: false };
   }
-  // As at evaluation (custom.ts, runSandboxed): the matcher a pattern stopped is started again only on the request's own time, never on a deploy's first milliseconds, or each deploy past the request's time would pay a start that time does not count.
+  // As at evaluation (custom.ts, runSandboxed): the matcher, not yet started or stopped by a pattern, is started only on the request's own time, never on a deploy's first milliseconds, or each deploy past the request's time would pay a start that time does not count.
   if (!regexSandboxRunning() && time.countedLeftMs < 1) {
-    return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
+    return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}, and starting the matcher, which is not running, is paid from that time. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
   }
   const verdict = probePattern(source, flags, () => time.leftMs, time.startWaits, (ms) => time.charge(ms));
   if (verdict === null) return null;

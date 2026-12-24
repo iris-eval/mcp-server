@@ -259,7 +259,7 @@ describe('a deploy\'s pattern probe, paid by what its matches run in the worker'
       const refused = refusalOf(() => store.deploy(LOCAL_TENANT, { ...rule('stopped', '^stopped$'), checkTime: schemaTimeForEvaluation(post) }));
       expect(refused).toBeInstanceOf(RequestTimeSpentError);
       expect((refused as Error).message).toBe(
-        'The rule was not deployed: Regex pattern not checked for backtracking: the time one request may spend on schemas and patterns, shared by everything it checks, was spent, and starting the matcher again, stopped by a pattern before this one, is paid from that time. Deploy it again in a request of its own.',
+        'The rule was not deployed: Regex pattern not checked for backtracking: the time one request may spend on schemas and patterns, shared by everything it checks, was spent, and starting the matcher, which is not running, is paid from that time. Deploy it again in a request of its own.',
       );
       expect(regexSandboxRunning()).toBe(false);
       expect(store.list(LOCAL_TENANT).map((r) => r.name)).toEqual(['alive']);
