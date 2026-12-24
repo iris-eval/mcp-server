@@ -90,9 +90,11 @@ export const CUSTOM_READ_VALUES: readonly CustomRuleRead[] = ['as_sent', 'decode
  * (readsDecoded): a deny type reads the output as sent and decoded, a
  * stricter reading than 0.24.0's, and every other type reads it as sent, as
  * in 0.24.0. A rule that ran on 0.24.0 keeps running and gives the same
- * answer or a stricter one. Refused when it runs, it would answer unknown
- * at high and critical and lose its weight at low and medium, both weaker
- * than the fail it gave.
+ * answer or a stricter one, save where the decoded text cannot be read
+ * whole: there a deny rule is not judged (skipped as defeated), at low and
+ * medium where 0.24.0 passed it, and unknown at high and critical. Refused
+ * when it runs, it would answer unknown at high and critical and lose its
+ * weight at low and medium, both weaker than the fail it gave.
  */
 export function readConfigIssue(type: CustomRuleType, config: Record<string, unknown>): string | undefined {
   const read = config.read;

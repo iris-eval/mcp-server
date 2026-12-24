@@ -40,7 +40,7 @@ const inputSchema = {
   input: z.string().optional().describe('User question / prompt that produced the output (required for relevance; improves helpfulness and safety)'),
   expected: z.string().optional().describe('Reference answer (required for correctness template)'),
   source_material: z.string().optional().describe('Provided RAG sources (required for faithfulness template)'),
-  trace_id: z.string().optional().describe('A stored trace (from log_trace / get_traces) to keep this evaluation beside (reference_trace_id)'),
+  trace_id: z.string().optional().describe('A stored trace (from log_trace / get_traces) to keep this evaluation beside (reference_trace_id); an unknown id is refused with nothing spent'),
   agent_model: z
     .string()
     .min(1)
