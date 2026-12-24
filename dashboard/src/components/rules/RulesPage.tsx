@@ -25,7 +25,7 @@ import { Link } from 'react-router';
 import { Sparkles } from 'lucide-react';
 import { useCustomRules } from '../../api/hooks';
 import { api } from '../../api/client';
-import type { DeployedCustomRule, RuleSeverity } from '../../api/types';
+import type { CustomRuleRead, DeployedCustomRule, RuleSeverity } from '../../api/types';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { QueryError } from '../shared/QueryError';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
@@ -50,6 +50,12 @@ const SEVERITY_BADGE_STYLE: Record<RuleSeverity, { background: string; color: st
   high: { background: 'oklch(28% 0.10 80 / 0.20)', color: 'var(--eval-warn)' },
   critical: { background: 'oklch(28% 0.10 25 / 0.20)', color: 'var(--eval-fail)' },
 };
+
+/** How a deny rule reads the output (config.read; absent is "decoded"), or undefined for a type that reads it as sent and takes no `read`. */
+function readOf(rule: DeployedCustomRule): CustomRuleRead | undefined {
+  if (rule.definition.type !== 'regex_no_match' && rule.definition.type !== 'excludes_keywords') return undefined;
+  return rule.definition.config.read === 'as_sent' ? 'as_sent' : 'decoded';
+}
 
 export function RulesPage() {
   const { data, loading, error, refetch } = useCustomRules();
@@ -217,6 +223,13 @@ export function RulesPage() {
                     <Tooltip content={`Underlying check: ${rule.definition.type.replace(/_/g, ' ')}.`}>
                       <span className="rule-card__badge" tabIndex={0}>{rule.definition.type}</span>
                     </Tooltip>
+                    {readOf(rule) !== undefined && (
+                      <Tooltip content={readOf(rule) === 'as_sent' ? TT.ruleReadAsSent : TT.ruleReadDecoded}>
+                        <span className="rule-card__badge" tabIndex={0}>
+                          {readOf(rule) === 'as_sent' ? 'reads as sent' : 'reads escapes decoded'}
+                        </span>
+                      </Tooltip>
+                    )}
                   </div>
                   {rule.description && <p className="rule-card__description">{rule.description}</p>}
                   <div className="rule-card__meta">

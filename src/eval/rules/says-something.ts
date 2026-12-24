@@ -433,9 +433,11 @@ export const saysSomething: EvalRule = {
   mechanism: 'pattern',
   needs: ['output', 'input', 'tool_calls'],
   outputView: 'values',
+  escapes: 'json_strings',
   question: 'complete',
   classes: ['stub'],
-  version: 2,
+  // 3 (0.25.0): a value written with JSON escapes is also read as the characters it stands for, in any shape of output.
+  version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     const output = context.output;
     if (output.trim().length === 0) {

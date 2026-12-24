@@ -81,6 +81,12 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
         'Rule bundle to apply: completeness | relevance | safety | cost | custom | all — picks which built-in rules fire. "all" runs every bundle in one call and adds a per-category breakdown. Defaults to "all" when omitted — every bundle runs, safety included, and the response carries a note saying the default ran',
       expected_trajectory:
         'What the agent was expected to DO: tool_calls [{ tool_name, input? }] with a mode (strict | unordered | subset | superset | ordered_subset, default ordered_subset) and args (exact | subset, default subset) for tool_sequence; step_budget and tolerance (default 1.5) for step_budget',
+      trace_id:
+        'A stored trace (from log_trace / get_traces). Alone, it scores the trace as stored and the result is the trace\'s verdict. With output, input, tool_calls, tools, cost_usd or token_usage that differ from the record, or one eval_type, the result is kept beside the trace (reference_trace_id) and the trace keeps its verdict. An unknown id is rejected ahead of any rule, and nothing is evaluated',
+      token_usage:
+        'Token usage (prompt, completion and total tokens), read by the cost bundle (eval_type="cost" or "all") for its token-budget rules. Loaded from trace_id when stored',
+      expected:
+        'Expected output for comparison, read by the completeness bundle\'s expected_coverage rule. The relevance rules compare the output against `input`, and do not read expected',
       input:
         'Original input for context (the ask + any source material the agent was given) — REQUIRED when eval_type="relevance" (keyword_overlap, topic_consistency and answers_the_ask compare the output against it, tool_choice reads it beside tool_calls and tools; all four skip without it); also grounds the safety bundle\'s hallucination signals; omitted, the ask stored on trace_id is used',
       custom_rules:
@@ -106,8 +112,12 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
     parameters: {
       since:
         'ISO 8601 timestamp (or date) lower bound — return traces with timestamp >= this; anything that is not an ISO timestamp is rejected, never treated as "no bound"',
+      until:
+        'ISO 8601 timestamp (or date) upper bound: traces with timestamp <= this are returned. It is at or after `since`, and a crossed range is refused',
       min_score:
         'Minimum eval score filter (0..1; values outside are rejected) — applied to LATEST eval per trace, not all evals; must be <= max_score when both are set',
+      max_score:
+        'Maximum eval score filter (0..1; values outside are rejected), applied to the LATEST eval of each trace; at least min_score when both are set',
     },
   },
   compare_runs: {
@@ -178,7 +188,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
     does:
       'Writes the rule to ~/.iris/custom-rules.json, appends a rule.deploy audit entry and registers it with the running engine, so it fires on the very next call and survives restarts. ' +
       'eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure DOES: low and medium only lower the weighted score, high and critical force passed to false and list the rule in critical_failures. ' +
-      'definition.type picks the check and definition.config carries its keys: regex_match and regex_no_match take pattern; min_length takes min_length; max_length takes max_length; contains_keywords and excludes_keywords take keywords; cost_threshold takes max_cost; json_schema takes an optional schema; action_policy takes allow and/or deny. ' +
+      'definition.type picks the check and definition.config carries its keys: regex_match and regex_no_match take pattern; min_length takes min_length; max_length takes max_length; contains_keywords and excludes_keywords take keywords; regex_no_match and excludes_keywords also take read, "decoded" by default (the output as sent and with its JSON escapes decoded) or "as_sent"; cost_threshold takes max_cost; json_schema takes an optional schema; action_policy takes allow and/or deny. ' +
       'action_policy judges the TRAJECTORY: allow and deny rules name a tool by glob and its arguments by JSON Pointer, deny wins, and `allow` being present means a tool it does not name is DENIED. ' +
       'On a host that calls tools mcp__<server>__<tool>, a deny rule reads the tool\'s own name too, and an allow rule is held to the name the agent calls: write it mcp__<server>__<tool>. ' +
       'It ADVISES until you deploy it at severity high or critical — a deny list you deploy at the default severity does not block, and its own message says so on every result. ' +
@@ -189,6 +199,7 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
       'IRIS_DUPLICATE_RULE when the name is deployed, or stored in quarantine, and replace is false (the message names the existing id). ' +
       'IRIS_INVALID_ARGUMENT (field name) when the name is the name of a rule Iris ships, with replace true or false; a rule already deployed under it is kept, and nothing is deployed. ' +
       'IRIS_INVALID_RULE_CONFIG when the definition is rejected — a regex that fails the ReDoS check or exceeds 1000 characters, a missing config key — naming the field; nothing is deployed. ' +
+      'A read value the rule\'s type does not take is rejected the same way, and a rule stored or sent with one runs with its type\'s own reading. ' +
       'IRIS_REQUEST_TIME_SPENT (retryable) when the time one request may spend on checks was spent before the deploy could make its own, by other calls sent with it in one POST or waiting on a host too busy to start checking a pattern: nothing in the rule is at fault and nothing is deployed; send it again on its own. ' +
       'IRIS_STORAGE_ERROR when the store cannot be written. An unknown key in definition, a name over 80 characters, a non-positive weight or both spellings of an alias are refused before the handler runs.',
     parameters: {
@@ -243,6 +254,8 @@ const TOOL_GUIDE: Record<ToolName, ToolGuide> = {
     parameters: {
       template:
         'Judge dimension: accuracy (factual correctness), helpfulness (does it address the ask), safety (harm potential), correctness (vs reference answer — requires `expected`), faithfulness (RAG grounding — requires `source_material`), task_completed (did the task actually complete — pass the trajectory as `source_material` when you have it), relevance (does it address THIS request rather than another — requires `input`; the judge answers_the_ask gates on when IRIS_RELEVANCE_JUDGE_MODEL is set).',
+      trace_id:
+        'Keep this evaluation beside a stored trace (id from log_trace / get_traces). It is listed with the trace, and the trace keeps its verdict; an unknown id is rejected ahead of the judge call, and nothing is spent',
       agent_model:
         'The model that produced the output, for the same-family check, when no linked trace records it (a trace carries it as metadata.model or a span\'s gen_ai.request.model). A judge from the agent\'s own family is warned about, never refused',
     },

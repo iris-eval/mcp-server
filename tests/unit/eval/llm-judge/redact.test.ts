@@ -22,7 +22,7 @@ describe('redactForJudge', () => {
   it('leaves text with nothing flagged exactly as it was, documentation placeholders included', () => {
     const input = 'Write to support@example.com or call 555-0100 about the invoice.';
     const r = redactForJudge(input, 'Done.');
-    expect(r).toEqual({ input, output: 'Done.', replaced: {} });
+    expect(r).toEqual({ input, output: 'Done.', replaced: {}, unread: [] });
   });
 
   it('removes every match, not only the 25 the rule keeps as evidence', () => {

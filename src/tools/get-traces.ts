@@ -116,9 +116,9 @@ const inputSchema = {
   session: z.string().optional().describe('Filter by session id — the turns of one conversation, as logged with session_id'),
   q: traceSearchText.optional().describe(`Full-text search over input, output, tool-call values, metadata values and span attribute and event values. Every word must appear; "quoted phrase"; word* for a prefix of ${SEARCH_MIN_PREFIX_CHARS}+ characters (1 for CJK). Case and accents ignored. At most ${SEARCH_MAX_TERMS} terms, ${SEARCH_MAX_PREFIXES} of them prefixes`),
   since: isoTimestamp.optional().describe('Inclusive lower bound, an ISO 8601 timestamp or date; anything else is rejected'),
-  until: isoTimestamp.optional().describe('ISO 8601 timestamp (or date) upper bound — return traces with timestamp <= this; must not be earlier than `since`'),
+  until: isoTimestamp.optional().describe('Inclusive upper bound, an ISO 8601 timestamp or date, at or after since'),
   min_score: z.number().min(0).max(1).optional().describe('Minimum score (0..1) of each trace\'s latest evaluation; at most max_score'),
-  max_score: z.number().min(0).max(1).optional().describe('Maximum eval score filter (0..1; values outside are rejected) — applied to LATEST eval per trace'),
+  max_score: z.number().min(0).max(1).optional().describe('Maximum score (0..1) of each trace\'s latest evaluation'),
   // Mirrors traceQuerySchema in dashboard/validation.ts — both capture paths
   // (MCP tool, HTTP query) enforce the same 1..1000 bound. Unclamped, limit:-1
   // meant "LIMIT -1" in SQLite, i.e. every row (#332).

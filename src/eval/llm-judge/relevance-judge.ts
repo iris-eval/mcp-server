@@ -29,9 +29,11 @@
  *     judge tools, that a call's worst case must fit before it is made;
  *   - a cap on judge calls per request, so one batch cannot spend the day;
  *   - what leaves the machine is the ask and the answer with every span
- *     no_pii flags replaced by a marker, unless the deployment opts out.
- * A call the first two stop is a judgment with `error` and `withheld` set
- * and nothing spent, and answers_the_ask reads the ask lexically instead.
+ *     no_pii flags replaced by a marker, unless the deployment opts out; a
+ *     text no_pii could not read whole (its JSON escapes nest deeper than it
+ *     decodes) is not sent at all.
+ * A call these stop is a judgment with `error` and `withheld` set and
+ * nothing spent, and answers_the_ask reads the ask lexically instead.
  */
 import { evaluateWithLLMJudge, worstCaseJudgeCostUsd, CostCapError, type LLMJudgeEvaluateParams, type LLMJudgeEvaluationResult } from './evaluator.js';
 import { findPricing } from './pricing.js';
@@ -55,7 +57,8 @@ import {
   type JudgeRequest,
   type Setting,
 } from './budget.js';
-import { redactForJudge } from './redact.js';
+import { redactForJudge, type RedactedPair } from './redact.js';
+import { ESCAPE_LEVELS } from '../text/escapes.js';
 
 export const RELEVANCE_JUDGE_MODEL_VAR = 'IRIS_RELEVANCE_JUDGE_MODEL';
 export const RELEVANCE_JUDGE_REDACT_VAR = 'IRIS_RELEVANCE_JUDGE_REDACT';
@@ -176,7 +179,18 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
         };
       }
       // What leaves the machine: the ask and the answer, with what no_pii flags replaced unless the deployment opted out.
-      const sent = redact ? redactForJudge(q.input, q.output) : { input: q.input, output: q.output, replaced: {} };
+      const sent: RedactedPair = redact ? redactForJudge(q.input, q.output) : { input: q.input, output: q.output, replaced: {}, unread: [] };
+      if (sent.unread.length > 0) {
+        // A value no_pii could not read may be one it would have cut: the text is kept from the provider whole.
+        const texts = sent.unread.length === 2 ? 'the ask and the answer write' : sent.unread[0] === 'input' ? 'the ask writes' : 'the answer writes';
+        return {
+          ...base(),
+          ...nothingSpent,
+          ...agent,
+          withheld: 'escape_levels',
+          error: `${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge`,
+        };
+      }
       const egress = redact ? (Object.keys(sent.replaced).length > 0 ? { redacted: sent.replaced } : {}) : { sentUnredacted: true as const };
       /*
        * The daily budget admits the call's worst case, priced exactly as the
