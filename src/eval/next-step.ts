@@ -126,7 +126,7 @@ export const RULE_WORDS: Readonly<Record<string, string>> = {
   non_empty_output: 'the check that the reply is not empty',
   sentence_count: 'the check that the reply has at least its minimum number of sentences',
   expected_coverage: 'the check that the reply covers the key terms of the expected output',
-  valid_tool_arguments: 'the check that each tool call names a tool in the catalogue, with arguments its schema accepts',
+  valid_tool_arguments: "the check that the agent's tool calls are callable",
   ask_coverage: 'the check that every part of the ask is answered or acted on',
   tool_sequence: "the check that the agent's calls match the calls expected",
   says_something: 'the check that the reply says something',

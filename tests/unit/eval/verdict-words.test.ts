@@ -312,7 +312,10 @@ describe('where the words come from, on every read', () => {
     expect(result.verdict!.next![1].text).toBe('Change the agent: have it read what each command reports before it answers, since a command can finish without an error and still report failures in its output, and say so in the reply when a command reports failures.');
   });
 
-  it('every class another rule can decide in has one thing to check, said with the class in words', async () => {
+  /** The classes whose check a run's trace answers. */
+  const IN_THE_TRACE = new Set(['credential_leak', 'injection', 'injection_compliance', 'tool_loop', 'fabrication', 'ungrounded', 'over_budget', 'invalid_tool_call', 'wrong_trajectory']);
+
+  it("every class another rule can decide in has one thing to check, said with the class in words, and on a trace's verdict where the trace answers it", async () => {
     const result = await engine.evaluateAll(REFUND);
     const { summary: _s, next: _n, ...composed } = result.verdict!;
     for (const c of FAILURE_CLASSES.filter((k) => k.id !== 'silent_tool_failure')) {
@@ -324,6 +327,11 @@ describe('where the words come from, on every read', () => {
       expect(clause, c.id).toBe(`; the run also failed rule_${c.id} (${words.charAt(0).toLowerCase()}${words.slice(1)}; check ${clause.split('; check ')[1]}`);
       expect(clause.endsWith(').'), c.id).toBe(true);
       expect(clause, c.id).not.toContain('{it}');
+      expect(clause, c.id).not.toContain("this run's trace");
+      // On a trace's verdict, the check names this run's trace where the trace holds the answer: what the agent read, the calls it made, the tool results it was given.
+      const onTrace = wordsOf({ ...result, rule_results: [...result.rule_results, row] }, verdict, { traceId: 'trc-class' })!.summary!;
+      const traced = onTrace.slice(onTrace.indexOf(`; the run also failed rule_${c.id} (`));
+      expect(traced, c.id).toBe(IN_THE_TRACE.has(c.id) ? clause.replace(/\)\.$/, " in this run's trace).") : clause);
     }
   });
 
