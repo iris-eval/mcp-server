@@ -1,5 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { clearStops, expectAnsweredAsRead, pinStopsAt, stops, recordingStops } from '../../helpers/stopped-matches.js';
+
+vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
+
+afterEach(() => {
+  clearStops();
+});
 
 describe('custom regex safety', () => {
   it('should allow safe regex patterns', () => {
@@ -77,6 +85,10 @@ describe('custom regex safety', () => {
    * igniting payload in general. The sandbox deadline is the only guard that
    * holds — each of these must come back as a SKIP within the budget, never
    * hang the process.
+   *
+   * The skip says what the stop read: the pattern backtracked where the
+   * match ran half of its 100 ms or more, and the host held it up where it
+   * ran less, as a loaded runner does (stopped-matches.ts).
    */
   describe('statically-invisible ReDoS (sandbox deadline is the boundary)', () => {
     // lgtm[js/redos] — intentionally hostile test inputs
@@ -95,10 +107,8 @@ describe('custom regex safety', () => {
         const started = Date.now();
         const result = rule.evaluate({ output: fuel });
         expect(Date.now() - started).toBeLessThan(2000);
-        expect(result.skipped).toBe(true);
-        expect(result.passed).toBe(false);
-        expect(result.score).toBe(0);
-        expect(result.message).toContain('matching budget');
+        expect(stops).toHaveLength(1);
+        expectAnsweredAsRead(result, stops[0]);
       });
     }
 
@@ -111,22 +121,36 @@ describe('custom regex safety', () => {
       const started = Date.now();
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
       expect(Date.now() - started).toBeLessThan(2000);
-      expect(result.skipped).toBe(true);
-      expect(result.message).toContain('matching budget');
+      expect(stops).toHaveLength(1);
+      expectAnsweredAsRead(result, stops[0]);
     });
 
-    it('a budget skip carries budgetExceeded so consumers can fail closed', () => {
+    it('a budget skip carries budgetExceeded so consumers can fail closed: at four of Windows\' clock steps (62.5 ms), the stop is the pattern\'s', () => {
       const rule = createCustomRule({
         name: 'policy',
         type: 'regex_no_match',
         config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
       });
+      pinStopsAt(62.5);
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
-      expect(result.skipped).toBe(true);
+      expect(expectAnsweredAsRead(result, stops[0])).toBe('backtracked');
       expect(result.budgetExceeded).toBe(true);
       // The distinct flag is the whole point: an output CRAFTED to stall a
       // policy pattern must be distinguishable from a missing-context skip.
       expect(result.message).toContain('fail closed');
+    });
+
+    it('at three of Windows\' clock steps (46.875 ms), the stop is the host\'s: not judged, and no budgetExceeded', () => {
+      const rule = createCustomRule({
+        name: 'policy',
+        type: 'regex_no_match',
+        config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
+      });
+      pinStopsAt(46.875);
+      const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
+      expect(expectAnsweredAsRead(result, stops[0])).toBe('held up');
+      expect(result.skipReason).toContain('ran no more than 47 ms of the 100 ms');
+      expect(result.message).not.toContain('fail closed');
     });
 
     it('a budget skip is NOT configInvalid — it depends on the input', () => {

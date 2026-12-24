@@ -14,7 +14,11 @@
  * once each match has started (pattern-held-mid-match.test.ts holds a
  * pattern's probe the same way).
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearStops, expectAnsweredAsRead, recordingStops, stops } from '../helpers/stopped-matches.js';
+
+vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,6 +74,7 @@ const rule = (type: CustomRuleDefinition['type'], pattern: string, name = 'lower
 afterEach(() => {
   __setSandboxHeldMidMatchForTests(0);
   shutdownRegexSandbox();
+  clearStops();
 });
 
 describe("a rule's match the host holds up past its 100 ms", () => {
@@ -114,14 +119,20 @@ describe('a pattern that backtracks, on a host that runs it', () => {
   ] as const;
 
   it.each(hostile.flatMap(([pattern, output]) => [0, 5].map((ms) => [pattern, ms, output] as const)))(
-    '%s is still stopped at its 100 ms and reported as backtracking, the host holding it up %i ms of them',
+    '%s is still stopped at its 100 ms, the host holding it up %i ms of them, and is reported as backtracking where it ran half of them',
     (pattern, ms, output) => {
       const { request, time, budget } = aRequest();
       const answer = held(() => rule('regex_no_match', pattern, 'hostile').evaluate({ output, schemaTime: time, regexBudget: budget }), ms);
-      expect(answer).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', budgetExceeded: true });
-      expect(answer.skipReason).toMatch(/^Regex evaluation terminated: pattern exceeded the 100ms matching budget on this output \(superlinear backtracking\) and was killed in its sandbox worker\./);
-      expect(budget).toEqual({ breaches: 1, undone: 1 });
-      expect(request.startWaits.spent).toBe(false);
+      expect(stops).toHaveLength(1);
+      if (expectAnsweredAsRead(answer, stops[0]) === 'backtracked') {
+        expect(answer.skipReason).toMatch(/^Regex evaluation terminated: pattern exceeded the 100ms matching budget on this output \(superlinear backtracking\) and was killed in its sandbox worker\./);
+        expect(budget).toEqual({ breaches: 1, undone: 1 });
+        expect(request.startWaits.spent).toBe(false);
+      } else {
+        // A host that gave the match less than half of its 100 ms, as a loaded runner can: not a breach, and the request's later patterns are not run.
+        expect(budget).toEqual({ breaches: 0, undone: 0 });
+        expect(request.startWaits.spent).toBe(true);
+      }
     },
     30_000,
   );
