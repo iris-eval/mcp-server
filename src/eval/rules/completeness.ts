@@ -610,7 +610,8 @@ export const askCoverage: EvalRule = {
    *   part stays covered (#1013).
    * - every part of an ask is read: one past its 12th that the answer is
    *   not found to address leaves the ask not judged rather than reported,
-   *   and one at its 12th place or earlier is reported.
+   *   and one at its 12th place or earlier is reported; a fail's score is
+   *   over the parts it judges.
    */
   version: 4,
   /*
@@ -776,10 +777,12 @@ export const askCoverage: EvalRule = {
     const partial = notJudgedPastTheRead('ask_coverage', context, `a call that covers ${reported.length === 1 ? 'the part' : `the ${reported.length} parts`} the answer leaves out`);
     if (partial) return partial;
     const named = reported.slice(0, 2).map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text}"`).join('; ');
+    // The score is over the parts judged: one past the 12th that is not found addressed is not reported, so it counts neither way.
+    const judged = measurable.length - unjudged;
     return {
       ruleName: 'ask_coverage',
       passed: false,
-      score: measurable.length === 0 ? 0 : covered / measurable.length,
+      score: judged === 0 ? 0 : covered / judged,
       value,
       evidence,
       message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}${unjudged > 0 ? `; ${pastNote}, not reported` : ''}. Unaddressed: ${named}`,

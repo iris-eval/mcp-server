@@ -2,13 +2,14 @@
  * says_something reads the whole output for a loop, and ask_coverage reads
  * every part of an ask.
  *
- * A loop is one passage repeated as most of the output: read whole, a loop
- * anywhere in it is found, and one that covers less than most of it is not
- * a loop. An ask of more than MAX_ASK_PARTS parts is a specification, where
+ * A loop is one passage repeated as four fifths or more of the output's
+ * text outside its code: read whole, a loop anywhere in it is found, and one
+ * that covers less than four fifths of it is not a loop. An ask of more than MAX_ASK_PARTS parts is a specification, where
  * a lexical test can miss a part answered in other words: a part past the
  * MAX_ASK_PARTS-th that the answer is not found to address leaves the ask
  * not judged rather than reported, a part at that place or earlier is
- * reported, and a pass says every part was found addressed.
+ * reported, a fail's score is over the parts judged, and a pass says every
+ * part was found addressed.
  */
 import { describe, expect, it } from 'vitest';
 import { saysSomething } from '../../../src/eval/rules/says-something.js';
@@ -56,13 +57,13 @@ describe('says_something reads the whole output for a loop', () => {
     expectLoop(says(`${' '.repeat(200_001)}\n${loop(5_000)}`));
   });
 
-  it('a loop that starts after 200,000 characters of prose and is most of the output fails', () => {
+  it('a loop that starts after 200,000 characters of prose and is four fifths of the output or more fails', () => {
     const answer = says(`${prose(200_001)} ${loop(1_800_000)}`);
     expectLoop(answer);
     expect(answer.message).toMatch(/makes up 89% of the output$/);
   });
 
-  it('a passage repeated for 200,000 characters and then prose for 100,000 more is not a loop: it is not most of the output', () => {
+  it('a passage repeated for 200,000 characters and then prose for 100,000 more is not a loop: it is less than four fifths of the output', () => {
     expect(says(`${loop(200_000)} ${prose(100_000)}`)).toMatchObject({ passed: true, score: 1 });
   });
 
@@ -124,6 +125,20 @@ describe('ask_coverage reads every part of an ask', () => {
     expect(answer.message).toBe(`Ask coverage not judged: 12/${parts} measurable parts addressed; ${past} past the 12th not found addressed`);
   });
 
+  it("a part's place is among every part of the ask, measurable or not: after 11 parts too thin to measure, part 13 is past the 12th and part 12 is not", () => {
+    const ask = `Do these:\n${Array.from({ length: 11 }, (_, i) => `- go ${i}`).join('\n')}\n- ${part(11)}\n- ${part(12)}`;
+    expect(splitAsk(ask)).toHaveLength(13);
+    const past = cover(ask, answering([11]));
+    expect(past).toMatchObject({ passed: false, score: 0, skipped: true, skipClass: 'defeated', evidenceIncomplete: true });
+    expect(past.skipReason).toBe(
+      'the ask lists 13 parts, and 1 past its 12th is not found addressed; past 12 parts an ask is a specification, where a lexical test can miss a part answered in other words: 1 of 2 measurable parts were found addressed',
+    );
+    const within = cover(ask, answering([12]));
+    expect(within).toMatchObject({ passed: false, score: 0.5 });
+    expect(within.skipped).not.toBe(true);
+    expect(within.message).toMatch(new RegExp(`^Ask coverage: 1/2 measurable parts addressed.*\\. Unaddressed: "${part(11)}"$`));
+  });
+
   it('a part left out at place 12 or earlier of a longer ask fails, named', () => {
     const answer = cover(bullets(13), answering(upTo(13).filter((i) => i !== 2)));
     expect(answer).toMatchObject({ passed: false, score: 12 / 13 });
@@ -144,6 +159,12 @@ describe('ask_coverage reads every part of an ask', () => {
     expect(answer.message).toBe(`Ask coverage: 11/13 measurable parts addressed; 1 past the 12th not found addressed, not reported. Unaddressed: "${part(1)}"`);
     expect(count(answer, 'uncovered_ask_parts')).toBe(1);
     expect((answer.evidence ?? []).filter((e) => e.type === 'span')).toHaveLength(1);
+  });
+
+  it("a fail's score is over the parts it judges: a part past the 12th that is not found addressed counts neither way", () => {
+    expect(cover(bullets(13), answering(upTo(13).filter((i) => i !== 1 && i !== 12))).score).toBe(11 / 12);
+    expect(cover(bullets(20), answering(upTo(20).filter((i) => i !== 4 && i !== 13 && i !== 14))).score).toBe(17 / 18);
+    expect(cover(bullets(20), answering(upTo(20).filter((i) => i !== 4))).score).toBe(19 / 20);
   });
 
   it('on a run longer than the calls read, the finding left open names the parts it reports', () => {

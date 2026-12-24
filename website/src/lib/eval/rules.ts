@@ -5482,11 +5482,13 @@ function askCoverage(ctx: EvalContext): EvalRuleResult {
   if (reported.length === 0) {
     return { ruleName: 'ask_coverage', category: 'completeness', passed: false, score: 0, message: `Ask coverage not judged: ${covered}/${measurable.length} measurable parts addressed; ${uncovered.length} past the ${MAX_ASK_PARTS}th not found addressed`, skipped: true, skipReason: `every part not found addressed is past the ask's ${MAX_ASK_PARTS}th, where an ask is a specification` };
   }
+  // The score is over the parts judged, as on the server: one past the 12th that is not found addressed counts neither way.
+  const judged = measurable.length - (uncovered.length - reported.length);
   return {
     ruleName: 'ask_coverage',
     category: 'completeness',
     passed: false,
-    score: covered / measurable.length,
+    score: covered / judged,
     message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed`,
   };
 }

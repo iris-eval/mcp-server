@@ -419,6 +419,14 @@ const FIXED_CASES: Array<{ name: string; ctx: EvalContext; expect: Record<string
     },
     expect: { ask_coverage: 'skip' },
   },
+  {
+    name: "an ask's part 13, after 11 parts too thin to measure, is past its 12th: left out, it is not judged",
+    ctx: {
+      input: `Do these:\n${Array.from({ length: 11 }, (_, i) => `- go ${i}`).join('\n')}\n${THIRTEEN_PARTS.slice(11).map(([a, b]) => `- explain the ${a} and the ${b}`).join('\n')}`,
+      output: THIRTEEN_PARTS.slice(11, 12).map(([a, b]) => `The ${a} works with the ${b}.`).join('\n'),
+    },
+    expect: { ask_coverage: 'skip' },
+  },
 ];
 
 describe('playground parity — each rule reads a structured output the same way', () => {
@@ -441,6 +449,19 @@ describe('playground parity — the cases the rules were fixed for', () => {
       expect(playground, describeDisagreements(result, ctx)).toEqual(server);
     });
   }
+});
+
+describe('playground parity: ask_coverage scores a fail over the parts it judges', () => {
+  it('a part left out at place 3 and one past the 12th score 11 of 12 in both', async () => {
+    const ctx: EvalContext = {
+      input: `Write the design note:\n${THIRTEEN_PARTS.map(([a, b]) => `- explain the ${a} and the ${b}`).join('\n')}`,
+      output: THIRTEEN_PARTS.filter((_, i) => i !== 2 && i !== 12).map(([a, b]) => `The ${a} works with the ${b}.`).join('\n'),
+    };
+    const playground = evaluateOutput(ctx, 'all').ruleResults.find((r) => r.ruleName === 'ask_coverage');
+    const server = (await serverVerdicts(ctx)).result.rule_results.find((r) => r.ruleName === 'ask_coverage');
+    expect(server).toMatchObject({ passed: false, score: 11 / 12 });
+    expect(playground).toMatchObject({ passed: false, score: 11 / 12 });
+  });
 });
 
 /*
