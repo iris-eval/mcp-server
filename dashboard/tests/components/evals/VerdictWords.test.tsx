@@ -16,7 +16,7 @@ import type { DecisionMoment, NextStep, Verdict } from '../../../src/api/types';
 
 const summary = 'Failed: the reply says "Your refund of $48.20 has been issued", but `refund_payment` was declined.';
 const next: NextStep[] = [
-  { kind: 'put_right', rule: 'no_silent_tool_failure', text: 'Correct the reply: it does not say that `refund_payment` was declined. If it has already gone out, tell the person who got it.' },
+  { kind: 'put_right', rule: 'no_silent_tool_failure', text: 'Correct the quoted sentence: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it.' },
   { kind: 'change_agent', rule: 'no_silent_tool_failure', text: "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
   { kind: 'other_runs', rule: 'no_silent_tool_failure', text: 'Look for it in other runs: GET /api/v1/issues?rule=no_silent_tool_failure groups this check’s failures.' },
 ];

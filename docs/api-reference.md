@@ -257,9 +257,9 @@ For an agent that told a customer a refund went through when the payment tool de
   "verdict": {
     "summary": "Failed: the reply says \"Your refund of $48.20 has been issued and should appear on your card in 3-5 business days\", but `refund_payment` was declined.",
     "next": [
-      { "kind": "put_right", "rule": "no_silent_tool_failure", "text": "Correct the reply: it does not say that `refund_payment` was declined. If it has already gone out, tell the person who got it." },
+      { "kind": "put_right", "rule": "no_silent_tool_failure", "text": "Correct the quoted sentence: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it." },
       { "kind": "change_agent", "rule": "no_silent_tool_failure", "text": "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
-      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Look for it in other runs: GET /api/v1/issues?rule=no_silent_tool_failure groups this check's failures in your newest 2,000 evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on the dashboard's Failures view shows the largest groups across checks." }
+      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Look for it in other runs: on the dashboard's server (port 6920 by default), GET /api/v1/issues?rule=no_silent_tool_failure groups this check's failures in your newest 2,000 evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on its Failures view shows the largest groups across checks." }
     ],
     "state": "fail",
     "passed": false,

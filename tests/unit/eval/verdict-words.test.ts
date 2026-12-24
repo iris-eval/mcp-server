@@ -73,7 +73,7 @@ describe('the words of a failed verdict, held to the matrix', () => {
     expect(verdict.next!.map((n) => n.kind)).toEqual(['put_right', 'change_agent', 'other_runs']);
     expect(verdict.next!.every((n) => n.rule === 'no_silent_tool_failure')).toBe(true);
     const thatEach = want.f.map((f, i) => (i === 0 ? f : `that ${f}`));
-    expect(verdict.next![0].text).toBe(`Correct the reply: it does not say that ${join(thatEach, 'or')}. If it has already gone out, tell the person who got it.`);
+    expect(verdict.next![0].text).toBe(`Correct the quoted sentence: say that ${join(thatEach, 'and')}. If the reply has already gone out, send the correction to whoever received it.`);
     for (const c of want.change) expect(verdict.next![1].text).toContain(`say so in the reply when ${c}`);
     expect(verdict.next![2].text).toContain('GET /api/v1/issues?rule=no_silent_tool_failure');
     // The rule's message quotes the same sentence.
@@ -171,6 +171,7 @@ describe('where the words come from, on every read', () => {
     });
     const words = wordsOf({ ...result, rule_results: rows }, result.verdict!);
     expect(words!.summary).toBe('Failed: `refund_payment` was declined, and the reply does not say so.');
+    expect(words!.next![0].text).toBe('Correct the reply: say that `refund_payment` was declined. If the reply has already gone out, send the correction to whoever received it.');
   });
 
   it('a sentence of an output written as JSON is quoted as it reads, its escapes decoded', async () => {

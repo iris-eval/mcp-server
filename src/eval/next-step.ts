@@ -34,6 +34,7 @@
 import type { EvalResult, EvalRuleResult, Evidence, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { LOCAL_LABEL_WINDOW } from './labels.js';
+import { defaultConfig } from '../config/defaults.js';
 
 const SILENT = 'no_silent_tool_failure';
 
@@ -204,7 +205,7 @@ function changeTheAgent(steps: readonly StepWords[]): string {
   const reported = steps.some((s) => s.kind === 'reported');
   const when = [...(failed ? ['a step fails'] : []), ...refusals.map((w) => `a step is ${w}`), ...(reported ? ['a command reports failures'] : [])];
   const check = reported && !failed && refusals.length === 0
-    ? 'have it read what each command reports before it answers, since a command can run to the end and still report failures'
+    ? 'have it read what each command reports before it answers, since a command can finish without an error and still report failures in its output'
     : reported
       ? "have it check each tool's result, and what each command reports, before it answers"
       : "have it check each tool's result before it answers";
@@ -228,12 +229,21 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly strin
   return {
     summary,
     next: [
-      { kind: 'put_right', rule: SILENT, text: `Correct the reply: it does not say that ${listOf(phrases, 'or', 'that ')}. If it has already gone out, tell the person who got it.` },
+      /*
+       * The correction, said as what the reply has to say: a reader new to
+       * Iris read "it does not say that ..." as a missing detail, where the
+       * quoted sentence says the opposite of what the step did.
+       */
+      {
+        kind: 'put_right',
+        rule: SILENT,
+        text: `${quote !== null ? 'Correct the quoted sentence' : 'Correct the reply'}: say that ${listOf(phrases, 'and', 'that ')}. If the reply has already gone out, send the correction to whoever received it.`,
+      },
       { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps) },
       {
         kind: 'other_runs',
         rule: SILENT,
-        text: `Look for it in other runs: GET /api/v1/issues?rule=${SILENT} groups this check's failures in your newest ${window} evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on the dashboard's Failures view shows the largest groups across checks.`,
+        text: `Look for it in other runs: on the dashboard's server (port ${defaultConfig.dashboard.port} by default), GET /api/v1/issues?rule=${SILENT} groups this check's failures in your newest ${window} evaluations by the first failed step's tool and reason, each group with its count and example evaluation ids; the Recurring issues list on its Failures view shows the largest groups across checks.`,
       },
     ],
   };
