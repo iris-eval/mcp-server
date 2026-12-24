@@ -14,10 +14,16 @@
  * the character it stands for, and every other character is kept. The
  * detectors that look for something that must not be there read both the
  * text and this reading, and a finding in either is a finding
- * (engine.ts, readingAs). A value escaped inside an escaped value, as JSON
- * nested in a JSON string writes it, is decoded again, up to ESCAPE_LEVELS
- * times; a text that still holds an escape after that many is one the rule
- * could not read whole, and says so.
+ * (engine.ts, readingAs). A value escaped inside an escaped value is
+ * decoded again, to a fixpoint. A level counts toward ESCAPE_LEVELS when it
+ * writes a character the text did not hold: a `\uXXXX` escape, or `\b`,
+ * `\f`, `\n`, `\r` or `\t`. A level that only removes backslashes (`\\` to
+ * `\`, `\"` to `"`, `\/` to `/`), as JSON nested in a JSON string writes
+ * them, or as a run of backslashes in a banner or a path holds them, adds no
+ * character to read and is not counted, up to MAX_DECODE_PASSES levels in
+ * all. A text that still holds an escape after ESCAPE_LEVELS counted levels,
+ * or after MAX_DECODE_PASSES, is one the rule could not read whole, and says
+ * so.
  *
  * Two readings, because a backslash in prose can be a character and not an
  * escape:
@@ -33,9 +39,11 @@
  *   string in a place JSON puts one: a value after `:`, a key before `:`,
  *   an element of a `[...]` list, or the whole text. The placeholder,
  *   non-answer, fabrication and injection-compliance rules read this. A
- *   quoted regex `"\bTODO\b"` or a path `C:\temp\report.txt` in prose is
- *   read as written, where reading `\b` as a backspace would make a word
- *   of TODO that the answer only names.
+ *   regex or a path quoted in a sentence (`Use "\bTODO\b"`, `It is in
+ *   "C:\temp\report.txt"`) is read as written, where reading `\b` as a
+ *   backspace would make a word of TODO that the answer names. After a
+ *   colon or in a `[...]` list the same quote is a JSON string, and is read
+ *   as one.
  *
  * Every character of a decoded reading keeps where it came from in the
  * output as sent, through the view it was read from, so a finding points
@@ -43,8 +51,16 @@
  */
 import type { OutputView } from './structured.js';
 
-/** How many times a text is decoded: an escape written inside an escape is read, this many levels deep. */
+/** How many levels that write a new character a text is decoded: an escape written inside an escape is read, this many levels deep. */
 export const ESCAPE_LEVELS = 4;
+
+/**
+ * How many levels a text is decoded in all, counted or not. A level that
+ * removes backslashes and writes no character halves each run of them it
+ * decodes, so a run of a million takes 20; a text past this is not read
+ * whole.
+ */
+export const MAX_DECODE_PASSES = 32;
 
 /** Which escapes a rule reads decoded (EvalRule.escapes). See the header. */
 export type EscapeReading = 'anywhere' | 'json_strings';
@@ -52,7 +68,7 @@ export type EscapeReading = 'anywhere' | 'json_strings';
 export interface DecodedReading {
   /** The text with its escapes decoded, each character mapped to the output as sent; null when it holds no escape this reading decodes. */
   view: OutputView | null;
-  /** The text still holds an escape this reading decodes after ESCAPE_LEVELS levels: it nests escapes deeper than it is read. */
+  /** The text still holds an escape this reading decodes after ESCAPE_LEVELS counted levels, or after MAX_DECODE_PASSES: it nests escapes deeper than it is read. */
   deeper: boolean;
 }
 
@@ -64,6 +80,8 @@ const QUOTE = 0x22;
 
 /** The character a one-letter escape stands for, by the letter after the backslash. */
 const ONE_LETTER: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+/** The one-letter escapes that stand for the letter itself: decoding one removes a backslash and writes no new character. */
+const SAME_LETTER: ReadonlySet<string> = new Set(['"', '\\', '/']);
 
 const isHex = (c: number): boolean => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
 
@@ -150,6 +168,8 @@ interface Level {
   to: Int32Array;
   /** In the JSON-strings reading: the quotes of every string this level read, which the next level reads as characters. */
   read: Uint8Array | null;
+  /** The level decoded an escape that writes a character the text did not hold (a `\uXXXX`, or `\b \f \n \r \t`), and so counts toward ESCAPE_LEVELS. */
+  writes: boolean;
 }
 
 /** One level of decoding of `text`, or null when nothing in it decodes. `read`: the quotes of strings an earlier level read (jsonStringsInPlace). */
@@ -179,6 +199,7 @@ function decodeOnce(text: string, reading: EscapeReading, read: Uint8Array | nul
   let n = 0;
   let copied = 0;
   let decoded = false;
+  let writes = false;
   const keep = (until: number): void => {
     if (until <= copied) return;
     parts.push(text.slice(copied, until));
@@ -197,9 +218,11 @@ function decodeOnce(text: string, reading: EscapeReading, read: Uint8Array | nul
     if (unicodeEscapeAt(text, i)) {
       width = 6;
       char = String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
+      writes = true;
     } else if (letter !== undefined && inString(i)) {
       width = 2;
       char = letter;
+      if (!SAME_LETTER.has(text[i + 1])) writes = true;
     }
     if (width === 0) {
       // A backslash that is not decoded here. A pair is passed over whole, so the second backslash of `\\` opens no escape of its own.
@@ -217,24 +240,36 @@ function decodeOnce(text: string, reading: EscapeReading, read: Uint8Array | nul
   }
   if (!decoded) return null;
   keep(text.length);
-  return { text: parts.join(''), from: from.subarray(0, n), to: to.subarray(0, n), read: next === null ? null : next.subarray(0, n) };
+  return { text: parts.join(''), from: from.subarray(0, n), to: to.subarray(0, n), read: next === null ? null : next.subarray(0, n), writes };
 }
 
 /**
- * A text with its escapes decoded, to a fixpoint or ESCAPE_LEVELS levels,
- * whichever comes first. `base` is the text a rule reads: the output as
- * sent (a string), or a view of it, whose map the decoded reading's map is
- * composed through. Linear in the text's length per level.
+ * A text with its escapes decoded, to a fixpoint, ESCAPE_LEVELS counted
+ * levels or MAX_DECODE_PASSES levels in all, whichever comes first. `base`
+ * is the text a rule reads: the output as sent (a string), or a view of it,
+ * whose map the decoded reading's map is composed through. Linear in the
+ * text's length per level. `maxPasses` lowers the bound for its tests: a
+ * level that writes no character halves each run of backslashes it
+ * decodes, so 32 levels are past what a text of ordinary length needs.
  */
-export function decodedReading(base: string | OutputView, reading: EscapeReading): DecodedReading {
+export function decodedReading(base: string | OutputView, reading: EscapeReading, maxPasses: number = MAX_DECODE_PASSES): DecodedReading {
   let text = typeof base === 'string' ? base : base.text;
   let from: Int32Array | null = null;
   let to: Int32Array | null = null;
   let read: Uint8Array | null = null;
+  // Levels that wrote a new character, and levels in all.
   let levels = 0;
-  for (; levels < ESCAPE_LEVELS; levels++) {
+  let passes = 0;
+  let deeper = false;
+  for (;;) {
     const step = decodeOnce(text, reading, read);
     if (step === null) break;
+    if ((step.writes && levels === ESCAPE_LEVELS) || passes === maxPasses) {
+      deeper = true;
+      break;
+    }
+    if (step.writes) levels += 1;
+    passes += 1;
     if (from === null || to === null) {
       from = step.from;
       to = step.to;
@@ -251,9 +286,7 @@ export function decodedReading(base: string | OutputView, reading: EscapeReading
     text = step.text;
     read = step.read;
   }
-  if (from === null || to === null) return { view: null, deeper: false };
-  // Only a text decoded at every level can hold an escape past the last one.
-  const deeper = levels === ESCAPE_LEVELS && decodeOnce(text, reading, read) !== null;
+  if (from === null || to === null) return { view: null, deeper };
   if (typeof base !== 'string') {
     // Through the view: a character of the decoded reading came from the view's characters [from, to), which came from the output's.
     const f = new Int32Array(text.length);

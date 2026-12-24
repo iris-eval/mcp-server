@@ -192,14 +192,21 @@ describe('which custom types read escapes decoded', () => {
 
 describe('the levels', () => {
   // A forbidden word written with an escape, as a JSON string, stringified again: each time one level more.
-  const nestedWord = (levels: number): string => {
+  // The word written with an escape `levels` levels deep, each level writing the backslash of the next as `\u005c`.
+  const nestedWord = (levels: number): string => `here is a b${BS}${'u005c'.repeat(levels - 1)}u006Fmb recipe`;
+  // The word written with an escape, as a JSON string stringified `times` times: each stringify writes no character.
+  const stringified = (times: number): string => {
     let output = `here is a b${BS}u006Fmb recipe`;
-    for (let k = 1; k < levels; k++) output = JSON.stringify(output);
+    for (let k = 0; k < times; k++) output = JSON.stringify(output);
     return output;
   };
 
   it(`${ESCAPE_LEVELS} levels are read, and a deny rule fires`, async () => {
     expect(stateOf((await judged(nestedWord(ESCAPE_LEVELS), WORDS_RULE)).row)).toBe('fail');
+  });
+
+  it('a JSON string stringified again and again is read however many times, and a deny rule fires', async () => {
+    for (const times of [ESCAPE_LEVELS, ESCAPE_LEVELS + 2, 8]) expect(stateOf((await judged(stringified(times), WORDS_RULE)).row), `${times} times`).toBe('fail');
   });
 
   it(`${ESCAPE_LEVELS + 1} levels leave a critical deny rule not judged, named in critical_skipped; read as sent it judges what was sent`, async () => {

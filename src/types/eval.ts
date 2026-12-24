@@ -168,9 +168,9 @@ export interface EvalRule {
    * one-letter escapes inside a JSON string in a JSON position
    * (src/eval/text/escapes.ts). For a rule that looks for what must not be
    * there: the engine runs it on the text and on the decoded text, and a
-   * finding in either is its finding. A text that still holds an escape
-   * after ESCAPE_LEVELS levels of decoding is not judged. Absent: the rule
-   * reads escapes as written.
+   * finding in either is its finding. A text that still writes a character
+   * after ESCAPE_LEVELS levels of decoding (escapes.ts says which levels
+   * count) is not judged. Absent: the rule reads escapes as written.
    */
   escapes?: 'anywhere' | 'json_strings';
   evaluate(context: EvalContext): RuleAnswer;
@@ -1064,11 +1064,13 @@ export interface JudgeRecord {
   sentUnredacted?: boolean;
   /**
    * Why the judge was not asked although it could have been: the tenant's
-   * daily budget could not cover the call's worst case, or this request had
-   * already made its most judge calls. Nothing was spent; `error` says it in
-   * a sentence.
+   * daily budget could not cover the call's worst case, this request had
+   * already made its most judge calls, or (escape_levels) the ask or the
+   * answer writes JSON escapes more levels deep than the redaction reads,
+   * so a value in it could not be cut. Nothing was spent; `error` says it
+   * in a sentence.
    */
-  withheld?: 'daily_budget' | 'request_cap';
+  withheld?: 'daily_budget' | 'request_cap' | 'escape_levels';
   /** Why the judge gave no answer. */
   error?: string;
 }
