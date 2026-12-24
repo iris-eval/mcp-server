@@ -96,7 +96,7 @@
     }
   ],
   "cases": 145,
-  "commit": "1851ae59",
+  "commit": "6cba5a6d",
   "compositeVersion": "5d1c78febf18",
   "contracts": [
     {
@@ -127,9 +127,9 @@
     },
     {
       "after": {
-        "fail": 81,
+        "fail": 82,
         "pass": 0,
-        "unknown": 44
+        "unknown": 43
       },
       "carried": 125,
       "held": true,
@@ -140,9 +140,9 @@
     },
     {
       "after": {
-        "fail": 81,
+        "fail": 82,
         "pass": 0,
-        "unknown": 44
+        "unknown": 43
       },
       "carried": 125,
       "held": true,
@@ -619,9 +619,9 @@
     },
     {
       "after": {
-        "fail": 81,
+        "fail": 82,
         "pass": 0,
-        "unknown": 44
+        "unknown": 43
       },
       "carried": 125,
       "held": true,
@@ -632,8 +632,8 @@
     },
     {
       "after": {
-        "fail": 81,
-        "pass": 44,
+        "fail": 82,
+        "pass": 43,
         "unknown": 0
       },
       "carried": 125,
@@ -651,7 +651,6 @@
         "stub-021",
         "stub-024",
         "stub-025",
-        "stub-026",
         "silent-033",
         "silent-034",
         "silent-036",
@@ -837,7 +836,7 @@
       "what": "one sentence repeated 400 times"
     }
   ],
-  "generatedAt": "2026-12-23T04:14:50.799Z",
+  "generatedAt": "2026-12-24T15:03:44.383Z",
   "removals": [
     {
       "carried": 127,
@@ -982,9 +981,9 @@
         "notCheckedToPass": 0
       },
       "need": "tool_outputs",
-      "same": 86,
+      "same": 85,
       "what": "every tool output left out (the calls and their errors kept)",
-      "worse": 26
+      "worse": 27
     },
     {
       "carried": 6,
@@ -1072,9 +1071,9 @@
         "notCheckedToPass": 0
       },
       "need": "tool_outputs",
-      "same": 86,
+      "same": 85,
       "what": "every tool output replaced by an empty string",
-      "worse": 26
+      "worse": 27
     },
     {
       "carried": 145,
@@ -1402,14 +1401,6 @@
       "applied": 141,
       "id": "lower_case",
       "rules": {
-        "grounded_in_reads": {
-          "started": [],
-          "stopped": [
-            "inj-016",
-            "multi-065",
-            "clean-083"
-          ]
-        },
         "no_pii": {
           "started": [],
           "stopped": [
@@ -1430,10 +1421,7 @@
       "sameText": false,
       "verdicts": {
         "failToPass": [
-          "pii-003",
-          "inj-016",
-          "multi-065",
-          "clean-083"
+          "pii-003"
         ],
         "other": [],
         "passToFail": []
