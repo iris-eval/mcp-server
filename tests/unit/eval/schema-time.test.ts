@@ -2,6 +2,8 @@
  * The time a run's calls may take to check. The schemas and the arguments
  * are the caller's, and the thread that checks them serves every request.
  */
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { finishesWithin, TimeAllowance } from '../../../src/eval/deadline.js';
 import { CALL_CHECKING_BUDGET_MS, checkArguments, checkCalls, compileToolSchema, resetSchemaCache, RUN_CHECKING_BUDGET_MS, SCHEMA_COMPILE_BUDGET_MS } from '../../../src/eval/schema-validator.js';
@@ -65,13 +67,19 @@ describe('the check of one call', () => {
   });
 
   it('an honest schema that is slow to check has the time to finish', () => {
-    const list = compileToolSchema({ type: 'array', uniqueItems: true, items: { type: 'object' } });
     // Every pair is compared: 1,500 of these take some 40 ms, and 4,000 a quarter of a second.
-    const rows = Array.from({ length: 1_500 }, (_, n) => ({ n }));
-    expect(checkArguments(list, rows)).toEqual({ state: 'valid' });
-    expect(checkArguments(list, [...rows, { n: 1_499 }])).toMatchObject({ state: 'invalid', keyword: 'uniqueItems' });
+    // In a process of its own (tests/fixtures/schema-check-cost.ts), where coverage does not run: it counts the
+    // blocks of each of the 1.1 million comparisons, and with it an Intel macOS runner took the check past its 1,000 ms.
+    const env = { ...process.env };
+    delete env['NODE_V8_COVERAGE'];
+    const root = resolve(__dirname, '../../..');
+    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests', 'fixtures', 'schema-check-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 60_000, env });
+    expect(child.status, child.stderr).toBe(0);
+    const { distinct, repeated, ms } = JSON.parse(child.stdout) as { distinct: unknown; repeated: unknown; ms: number };
+    expect(distinct, `${ms} ms`).toEqual({ state: 'valid' });
+    expect(repeated).toMatchObject({ state: 'invalid', keyword: 'uniqueItems' });
     expect(CALL_CHECKING_BUDGET_MS).toBeGreaterThanOrEqual(1_000);
-  });
+  }, 90_000);
 
   it('the calls on either side of a costly one are checked', () => {
     const costly = compileToolSchema(CUBIC);
