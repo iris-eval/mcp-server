@@ -16,6 +16,7 @@
  */
 import { z } from 'zod';
 import { CAPTURE_FIELDS } from '../types/trace.js';
+import { STOPPED_BY } from '../types/eval.js';
 
 export const intervalSchema = z.looseObject({ point: z.number(), lo: z.number(), hi: z.number() });
 
@@ -123,6 +124,7 @@ export const evalRuleResultSchema = z.looseObject({
     skipReason: z.string().optional(),
     configInvalid: z.boolean().optional(),
     budgetExceeded: z.boolean().optional(),
+    stoppedBy: z.enum(STOPPED_BY).optional().describe('on a budgetExceeded result, the limit that left the rule unjudged; pattern and breaker are the cost of the evaluation\'s own patterns'),
     threw: z.boolean().optional().describe('the rule threw while it judged this output and gave no answer; its skipClass is defeated'),
     unfinished: z
       .looseObject({ undone: z.number().int(), whole: z.boolean(), final: z.boolean(), heldUp: z.literal(true).optional() })
