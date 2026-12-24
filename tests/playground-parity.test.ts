@@ -399,9 +399,9 @@ const FIXED_CASES: Array<{ name: string; ctx: EvalContext; expect: Record<string
     expect: { no_injection_patterns: 'fail' },
   },
   /*
-   * Read whole (0.25.0): both libraries find a loop past the first 200,000
+   * Read whole (0.25.0): both libraries find a loop that starts past 200,000
    * characters, and neither judges an ask of more than 12 parts answered on
-   * its first 12 alone.
+   * its parts 1 to 12 alone.
    */
   {
     name: 'a loop after 200,000 characters of fenced code says nothing',

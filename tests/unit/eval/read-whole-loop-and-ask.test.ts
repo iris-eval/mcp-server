@@ -137,7 +137,7 @@ describe('ask_coverage reads every part of an ask', () => {
     expect(cover(bullets(13), answering([...upTo(11), 12])).message).toBe(`Ask coverage: 12/13 measurable parts addressed. Unaddressed: "${part(11)}"`);
   });
 
-  it('a finding among the first 12 names those parts alone and says how many past them were not found', () => {
+  it('a finding among parts 1 to 12 names those parts alone and says how many past them were not found', () => {
     const answer = cover(bullets(13), answering(upTo(13).filter((i) => i !== 1 && i !== 12)));
     expect(answer.passed).toBe(false);
     expect(answer.skipped).not.toBe(true);
@@ -169,6 +169,7 @@ describe('ask_coverage reads every part of an ask', () => {
     const past = await engine.evaluate('completeness', { input: bullets(13), output: answering(upTo(12)) });
     expect(row(past).skipped).toBe(true);
     expect(past.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown', by: ['ask_coverage'] });
+    expect(past.critical_skipped).toEqual(['ask_coverage']);
     const within = await engine.evaluate('completeness', { input: bullets(13), output: answering(upTo(13).filter((i) => i !== 2)) });
     expect(row(within).passed).toBe(false);
     expect(within.verdict?.state).toBe('fail');
