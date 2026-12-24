@@ -3,13 +3,14 @@
  * share the write lock with another process on the same file
  * (sqlite-adapter.ts, LOCK_SHARE_MS). Each step holds the lock for about
  * STEP_TARGET_MS, and another process waits for it in SQLite's busy
- * handler, which sleeps between tries, 100 ms at most. With a turn of the
- * event loop between steps and nothing more, the lock was free for well
- * under a millisecond at a time: during a 17 s rebuild of 100,000 traces,
- * another process's insert failed "database is locked" after its 5 s.
+ * handler, which sleeps between tries, asking for 100 ms at most. With a
+ * turn of the event loop between steps and nothing more, the lock was free
+ * for well under a millisecond at a time: during a 17 s rebuild of 100,000
+ * traces, another process's insert failed "database is locked" after its
+ * wait.
  *
  * Here an index is built over TRACES traces of 150 words each from a shared
- * vocabulary, for some seconds. A connection on another thread looks for
+ * vocabulary, for some seconds. A connection in another process looks for
  * the lock free while it runs, and another process stores a trace, or
  * starts a store, beside it.
  */
@@ -29,10 +30,13 @@ vi.setConfig({ testTimeout: 120_000 });
 
 /** The traces in the file whose index is built after the start: some seconds of steps. */
 const TRACES = 40_000;
-/** SQLite's busy handler sleeps at most this long between tries (sqliteDefaultBusyCallback). */
-const BUSY_HANDLER_LONGEST_SLEEP_MS = 100;
-/** How long the other process may wait for the lock: a rest comes within about 1.2 s. */
-const WAITS_AT_MOST_MS = 2_500;
+/**
+ * How long the other process may wait for the lock: two shares of it, one
+ * for the share it began in and one for steps that run long on a loaded
+ * machine. Inside the 5 s it waits (BUSY_TIMEOUT_MS, by SQLite's count), so
+ * a write through by this time was let in by a rest, not by its wait's end.
+ */
+const WAITS_AT_MOST_MS = 2 * LOCK_SHARE_MS;
 
 const dirs: string[] = [];
 const open: SqliteAdapter[] = [];
@@ -182,7 +186,7 @@ const timings = (began: number, builtAt: number, other: Beside): string =>
   JSON.stringify({ buildMs: Math.round(builtAt - began), otherBeganAt: Math.round(other.began - began), otherWaitedMs: other.through === null ? null : Math.round(other.through - other.began), error: other.error });
 
 describe('background steps share the write lock with another process', () => {
-  it("the lock is free for longer than the busy handler's longest sleep after each LOCK_SHARE_MS of steps", async () => {
+  it('the lock is free for LOCK_REST_MS after each LOCK_SHARE_MS of steps', async () => {
     const { path } = copyOfTheFile();
     const watcher = await lockWatcher(path);
     const { store, began, built } = await building(path);
@@ -199,8 +203,14 @@ describe('background steps share the write lock with another process', () => {
       }
     }
     if (run !== null) free.push(run);
-    const rests = free.filter((w) => w.to - w.from >= BUSY_HANDLER_LONGEST_SLEEP_MS);
-    // The stretches of the build between windows that long.
+    /*
+     * A rest is a window about LOCK_REST_MS long: from half of it, for a
+     * watcher whose tries a loaded machine spaces out, to twice it. A window
+     * of another length is not counted: the lock is also free, now and then,
+     * where a loaded machine holds back the store's next step.
+     */
+    const rests = free.filter((w) => w.to - w.from >= LOCK_REST_MS / 2 && w.to - w.from <= 2 * LOCK_REST_MS);
+    // The stretches of the build between them.
     const stretches: number[] = [];
     let since = began;
     for (const w of rests) {
@@ -211,17 +221,25 @@ describe('background steps share the write lock with another process', () => {
     const middle = [...stretches].sort((a, b) => a - b)[Math.floor(stretches.length / 2)];
     const buildMs = builtAt - began;
     const cycle = LOCK_SHARE_MS + LOCK_REST_MS;
-    const seen = JSON.stringify({ buildMs: Math.round(buildMs), tries: tries.length, rests: rests.length, medianWithoutRestMs: Math.round(middle), longestWithoutRestMs: Math.round(Math.max(...stretches)), longestFreeMs: Math.round(Math.max(0, ...free.map((w) => w.to - w.from))) });
+    const seen = JSON.stringify({
+      buildMs: Math.round(buildMs),
+      tries: tries.length,
+      rests: rests.length,
+      medianWithoutRestMs: Math.round(middle),
+      longestWithoutRestMs: Math.round(Math.max(...stretches)),
+      freeWindowsOver100Ms: free.map((w) => Math.round(w.to - w.from)).filter((ms) => ms >= 100),
+    });
     // Long enough to need rests: several shares of the lock.
     expect(buildMs, seen).toBeGreaterThan(2 * cycle);
     /*
-     * A rest after each LOCK_SHARE_MS of steps: at least one in every two
-     * shares of the lock, and in the middle stretch less than two shares
-     * without one. A step runs to its end before a rest, so on a loaded
-     * machine, whose steps can run long, one stretch can be longer: this
-     * bounds the rests' number and the usual stretch, not the longest.
+     * A rest after each LOCK_SHARE_MS of steps: one in at least every one and
+     * a half cycles of a share and a rest, and in the middle stretch less
+     * than two cycles without one. A step runs to its end before a rest, so
+     * on a loaded machine, whose steps can run long, one stretch can be
+     * longer: this bounds the rests' number and the usual stretch, not the
+     * longest.
      */
-    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(2, Math.floor(buildMs / (2 * cycle))));
+    expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(2, Math.floor(buildMs / (1.5 * cycle))));
     expect(middle, seen).toBeLessThan(2 * cycle);
     expect((await store.searchStatus()).state).toBe('ready');
     expect((await store.queryTraces(LOCAL_TENANT, { search: 'approved', limit: 1 })).total).toBe(TRACES);

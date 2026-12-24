@@ -1,7 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import type { Logger } from '../utils/logger.js';
 import { validationErrorBody } from '../utils/validation-errors.js';
-import { isBusyError } from '../storage/driver.js';
+import { hasBusyCode } from '../storage/driver.js';
 
 /** A field that threw as it was read. */
 const UNREADABLE = Symbol('unreadable');
@@ -110,6 +110,10 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
     };
   }
 
+  // A status a failure names is kept where it is one an error can carry (400 to 599); any other, or none, is 500.
+  const named = either(fieldOf(err, 'status'), fieldOf(err, 'statusCode'));
+  const status = typeof named === 'number' && Number.isInteger(named) && named >= 400 && named <= 599 ? named : 500;
+
   /*
    * The database's write lock, held by another connection past the wait
    * (BUSY_TIMEOUT_MS): another process writing the same file, or a
@@ -118,26 +122,28 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    * write that was refused changed nothing (each write is one
    * transaction), and an OTLP exporter sends a batch answered 503 again,
    * where one answered 500 is not (the OTLP specification, "Retryable
-   * Response Codes"). Read from the fields as read once here
-   * (storage/driver.ts, isBusyError).
+   * Response Codes"). A door that stored a trace and was refused a later
+   * write for it answers what it stored instead, so a refusal that reaches
+   * here changed nothing.
+   *
+   * Read from SQLite's code, not from the message, and not over a
+   * status the failure names: a request body that is not JSON and reads
+   * "database is locked" is refused 400 with a message that quotes it, and
+   * stays a 400 (storage/driver.ts, hasBusyCode).
    */
   const code = fieldOf(err, 'code');
-  if (isBusyError({ code: code === UNREADABLE ? undefined : code, errcode: fieldOf(err, 'errcode'), message: text })) {
+  if (status >= 500 && hasBusyCode({ code: code === UNREADABLE ? undefined : code, errcode: fieldOf(err, 'errcode') })) {
     log(`Request error: ${text}`, { status: 503 });
     return {
       status: 503,
       headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
       body: {
-        error: 'The database was busy with another writer for longer than a request waits, so this request was not completed. Send it again in a few seconds.',
+        error: 'The database was busy with another writer for longer than a request waits, so nothing was changed. Send it again in a few seconds.',
         code: 'IRIS_STORAGE_ERROR',
         retryable: true,
       },
     };
   }
-
-  // A status a failure names is kept where it is one an error can carry (400 to 599); any other, or none, is 500.
-  const named = either(fieldOf(err, 'status'), fieldOf(err, 'statusCode'));
-  const status = typeof named === 'number' && Number.isInteger(named) && named >= 400 && named <= 599 ? named : 500;
 
   /*
    * Never echo a Node system error to the client. Their messages embed

@@ -295,17 +295,23 @@ const yieldToRequests = () => new Promise<void>((resolve) => setImmediate(resolv
  * the lock is often free for well under a millisecond. Another process's
  * write waits for it in SQLite's busy handler, which sleeps between tries
  * (1, 2, 5, 10, 15, 20, 25, 25, 25, 50 and 50 ms, then 100 ms each, until
- * BUSY_TIMEOUT_MS) and so rarely tries inside one of those gaps: during a
- * 17 s rebuild of 100,000 traces, another process's insert failed
- * "database is locked" after its 5 s. So once the steps have held the lock
- * for LOCK_SHARE_MS they rest for LOCK_REST_MS, longer than the busy
- * handler's longest sleep (100 ms, and up to 120 ms measured on Windows,
- * whose sleeps run over), and a process waiting for the lock tries at
- * least once in each rest. A waiter sees a rest within about 1.2 s, four
- * times inside its 5 s.
+ * the sleeps it asked for add up to BUSY_TIMEOUT_MS) and so rarely tries
+ * inside one of those gaps: during a 17 s rebuild of 100,000 traces,
+ * another process's insert failed "database is locked" after its wait.
+ *
+ * So once the steps have held the lock for LOCK_SHARE_MS they rest for
+ * LOCK_REST_MS, and a process waiting for the lock tries at least once in
+ * each rest that is longer than one of its sleeps. The rest is chosen from
+ * how long a 100 ms sleep really takes, which is longer where a host's
+ * sleeps run long: 92 to 129 ms measured on Windows, and about twice the
+ * asked-for time on a macOS CI runner, where one 5 s wait took about 10 s.
+ * 300 ms is 1.5 times that 200 ms. The share is chosen so the rests stay
+ * about an eighth of a long build (300 of 2,300 ms), and a waiter meets a
+ * rest within about 2.3 s of steps, inside the wait it gets: 5 s by
+ * SQLite's count of its sleeps, longer in real time where they run long.
  */
-export const LOCK_SHARE_MS = 1_000;
-export const LOCK_REST_MS = 150;
+export const LOCK_SHARE_MS = 2_000;
+export const LOCK_REST_MS = 300;
 /** What every text field of an erased evaluation reads afterwards. */
 export const ERASED_MESSAGE = 'erased with the trace';
 

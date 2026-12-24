@@ -7,15 +7,19 @@
  * is stored once. Both answered 500, "Internal server error", which an
  * OTLP exporter does not send again.
  *
+ * A request refused for what it sent is not one of these, even where its
+ * error quotes the words "database is locked": a body that is not JSON and
+ * reads so is refused 400, as it was, and not answered as a held database.
+ *
  * The store's own wait is spent at once (busy_timeout 0 on its
  * connection), so each refusal comes without its 5 s; the lock is held by
  * a second connection to the file, as another process holds it.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createDashboardServer } from '../../src/dashboard/server.js';
 import { defaultConfig } from '../../src/config/defaults.js';
 import { SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
@@ -64,13 +68,17 @@ async function whileHeld(send: () => Promise<Response>): Promise<Response> {
 }
 
 /** A refusal for the held database: 503, retryable, a Retry-After, and the body in words, which name no path. */
+/** The guides that give the body of this answer, word for word. */
+const GUIDES = ['docs/api-reference.md', 'docs/http-ingest.md'].map((f) => readFileSync(resolve(import.meta.dirname, '../..', f), 'utf8'));
+
 async function expectBusy(r: Response): Promise<void> {
   expect(r.status).toBe(503);
   expect(r.headers.get('retry-after')).toBe('5');
   const body = (await r.json()) as { error: string; code: string; retryable: boolean };
   expect(body).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
-  expect(body.error).toContain('Send it again in a few seconds.');
+  expect(body.error).toContain('so nothing was changed. Send it again in a few seconds.');
   expect(JSON.stringify(body)).not.toContain(dir);
+  for (const guide of GUIDES) expect(guide).toContain(`{ "error": ${JSON.stringify(body.error)}, "code": "IRIS_STORAGE_ERROR", "retryable": true }\`, with \`Retry-After: 5\``);
 }
 
 const stored = (sql: string, ...params: unknown[]) => Number((dbOf(storage).prepare(sql).get(...params) as { n: number }).n);
@@ -92,5 +100,16 @@ describe('a trace sent while another connection holds the database is one to sen
     expect(stored('SELECT COUNT(*) AS n FROM traces')).toBe(0);
     expect((await send()).status).toBe(200);
     expect(stored('SELECT COUNT(*) AS n FROM traces')).toBe(1);
+  });
+
+  it('a body that is not JSON and reads "database is locked" is refused 400 at both doors, not answered as a held database', async () => {
+    for (const door of ['/api/v1/traces', '/v1/traces']) {
+      const r = await fetch(`${base}${door}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'database is locked' });
+      expect(r.status, door).toBe(400);
+      expect(r.headers.get('retry-after'), door).toBeNull();
+      const body = (await r.json()) as Record<string, unknown>;
+      expect(body, door).not.toHaveProperty('retryable');
+      expect(JSON.stringify(body), door).not.toContain('busy with another writer');
+    }
   });
 });
