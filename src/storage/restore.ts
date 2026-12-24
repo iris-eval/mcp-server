@@ -27,10 +27,10 @@
  *      SQLite's online backup API (Driver.backupInto): one transaction
  *      through the database's own log, so it holds the old database or the
  *      new one and never a mix (the tests kill it in the middle of the
- *      write and just after it commits), and the file keeps its identity. A rename would not: on Windows it fails
- *      while a process has the file open, and on POSIX a process that opened
- *      it keeps writing to the old file through the log's name, which is how
- *      SQLite files get corrupted.
+ *      write and just after it commits), and the file keeps its identity.
+ *      A rename would not: on Windows it fails while a process has the file
+ *      open, and on POSIX a process that opened it keeps writing to the old
+ *      file through the log's name, which is how SQLite files get corrupted.
  *   6. Read back: the pages written are the staged copy's, the ledger and the
  *      counts match, quick_check passes; the log folded in (TRUNCATE), so it
  *      is on disk. Then the lock tried again: a process that opened the file

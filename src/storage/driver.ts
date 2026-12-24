@@ -116,7 +116,7 @@ export interface BackupStep {
   between?: (progress: { totalPages: number; remainingPages: number }) => void;
 }
 
-/** The file is open in another connection: what an exclusive open (OpenOptions.exclusive) refuses with. */
+/** Another connection holds a lock on the file: what an exclusive open (OpenOptions.exclusive) refuses with. */
 export class DatabaseHeldError extends Error {
   constructor(readonly path: string) {
     super(`${path} is open in another connection`);
@@ -134,14 +134,18 @@ export interface OpenOptions {
   /**
    * Take SQLite's EXCLUSIVE lock on the file as the connection's first act,
    * and hold it until the connection closes; throw DatabaseHeldError at once
-   * when another connection has the file open (restore, storage/restore.ts).
+   * when another connection holds a lock on the file (restore,
+   * storage/restore.ts).
    *
-   * How: `locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE`. Every open
-   * connection to a file holds a SHARED lock on it for as long as it is
-   * open, in WAL mode too, and a write transaction begun in exclusive
-   * locking mode asks for the EXCLUSIVE lock on the file, so it fails busy
-   * while any other connection is open, an idle server's included (both
-   * drivers, measured). The write transaction is what makes it reliable:
+   * How: `locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE`. In WAL mode a
+   * connection holds a SHARED lock on the file from its first read until it
+   * closes, and a write transaction begun in exclusive locking mode asks for
+   * the EXCLUSIVE lock, so it fails busy while another connection that has
+   * read the file is open: every Iris server, idle or writing, from its
+   * start (36 of 36 holders refused, both drivers, measured). A connection
+   * opened but not yet read, or a plain file handle, holds no lock and is
+   * not refused; it reads the restored file when it does read. The write
+   * transaction is what makes it reliable:
    * in WAL mode a read in exclusive mode takes the lock only when that read
    * is what opens the log, and the node driver's schema check (below) reads
    * the file at open, so a probe that only read found nothing while a
