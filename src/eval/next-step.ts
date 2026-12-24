@@ -11,7 +11,8 @@
  *
  * The words are templates filled from what the deciding rules stored: their
  * evidence, the sentence a rule set its finding against (EvalRuleResult.
- * claim) and the output the evaluation was made of. No model writes them,
+ * claim) and the output the evaluation was made of; and, where the run is at
+ * hand, a tool's reason the evidence names but does not hold. No model writes them,
  * and each template says only what the evidence holds, so a line is true of
  * every verdict it is given to; a line that would hold for some only is
  * left out for all.
@@ -21,8 +22,9 @@
  * for the veto and gate layers, a fire the layer names). A rule that only
  * reports, or that fired in a layer behind the deciding one, gets no line.
  * Where the deciding layer holds a rule that has words and others that have
- * none yet, the summary names the others by rule, each with what it found in
- * the reader's words (FAILURE_CLASSES). A verdict whose deciding
+ * none yet, the summary names the others by rule, each with what it found:
+ * the text of the output its evidence points at, and its class in the
+ * reader's words (FAILURE_CLASSES). A verdict whose deciding
  * layer holds no rule with words gets neither field.
  *
  * Derived on every read, as the interpretations are (engine.decide and the
@@ -35,7 +37,8 @@
 import type { EvalResult, EvalRuleResult, Evidence, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { FAILURE_CLASSES } from './failure-classes.js';
-import { exitCodeIn, holdsTextBesidesStatus, statedReasonIn } from './rules/trajectory.js';
+import type { Step } from '../types/trace.js';
+import { exitCodeIn, holdsTextBesidesStatus, statedReasonIn, statedReasonOf } from './rules/trajectory.js';
 import { defaultConfig } from '../config/defaults.js';
 
 const SILENT = 'no_silent_tool_failure';
@@ -45,6 +48,17 @@ export const QUOTE_CHARS = 140;
 
 /** How many failed steps a sentence names before it counts the rest. */
 export const NAMED_STEPS = 3;
+
+/**
+ * How the words read what they cannot hold: `redacted`, the stored output
+ * had spans cut from it under storage.redact; `stepAt`, the run's step at
+ * an index of the rule's evidence, where the run is at hand (the live
+ * evaluation, or the trace a stored verdict scored while it is held).
+ */
+export interface WordsOptions {
+  redacted?: boolean;
+  stepAt?: (index: number) => Step | undefined;
+}
 
 /** The words of a verdict: one sentence and what to do. */
 export interface VerdictWords {
@@ -109,7 +123,7 @@ function oneLine(text: string, max: number): string {
  * `reported failure: reports "<verdict>" (unacknowledged)`. A label in any other shape is
  * not read, so a row stored by a release that wrote another says nothing it cannot back.
  */
-function stepOf(e: Extract<Evidence, { type: 'toolCall' }>): StepWords | null {
+function stepOf(e: Extract<Evidence, { type: 'toolCall' }>, stepAt?: (index: number) => Step | undefined): StepWords | null {
   const m = /^(failed|reported failure): ([\s\S]*) \((?:un)?acknowledged\)$/.exec(e.label);
   if (m === null) return null;
   const tool = e.toolName.replace(/`/g, '');
@@ -120,7 +134,17 @@ function stepOf(e: Extract<Evidence, { type: 'toolCall' }>): StepWords | null {
   }
   const refusal = e.refusal ?? null;
   const reason = m[2].trim();
-  if (reason === DECLARES_FAILURE || reason === '') return { ...at, kind: 'failed', said: null, refusal, reasonAt: e.reasonInOutput ?? 'unknown', exitCode: e.exitCode ?? null };
+  if (reason === DECLARES_FAILURE || reason === '') {
+    /*
+     * The evidence holds none of the tool's words. Where the run is at hand,
+     * the reason is read from the step itself, the one the evidence names by
+     * index and tool; elsewhere the words say where it is.
+     */
+    const step = stepAt?.(e.index);
+    const stated = step !== undefined && step.name === e.toolName ? statedReasonOf(step) : null;
+    if (stated !== null) return { ...at, kind: 'failed', said: oneLine(stated, 90), refusal, reasonAt: 'given', exitCode: e.exitCode ?? null };
+    return { ...at, kind: 'failed', said: null, refusal, reasonAt: e.reasonInOutput ?? 'unknown', exitCode: e.exitCode ?? null };
+  }
   // A reason the rule wrote is the first line of the tool's text, and that line can be a whole JSON object: what it says is in its reason field, if it has one.
   const json = jsonObjectOf(reason);
   if (json !== null) {
@@ -249,7 +273,23 @@ function storedPositions(stored: string, cuts: readonly Marked[]): ((p: number) 
  */
 function quoteOf(row: EvalRuleResult, output: string, rows: readonly EvalRuleResult[], redacted: boolean): string | null {
   const claim = row.claim;
-  if (claim === undefined || !(Number.isInteger(claim.start) && Number.isInteger(claim.end)) || claim.start < 0 || claim.end <= claim.start) return null;
+  if (claim === undefined) return null;
+  const text = textOf(claim, output, rows, redacted);
+  if (text === null) return null;
+  // Markdown's mark for bold is how the reply was set, not what it says. (`__` is left: it is also in names, mcp__server__tool and __init__.py.)
+  const quote = oneLine(text.replace(/\*\*/g, ''), QUOTE_CHARS);
+  // The sentence's own full stop ends the quote, and the summary's sentence goes on after it.
+  return quote.endsWith('.') && !quote.endsWith('..') ? quote.slice(0, -1) : quote;
+}
+
+/**
+ * The text a span of the output as sent stands for, read from the output as
+ * stored, or null where the text does not hold it: the sentence quoteOf
+ * quotes, and what another rule's span points at. Private spans read as
+ * their markers, and the escapes of an output written as JSON are decoded.
+ */
+function textOf(claim: { start: number; end: number }, output: string, rows: readonly EvalRuleResult[], redacted: boolean): string | null {
+  if (!(Number.isInteger(claim.start) && Number.isInteger(claim.end)) || claim.start < 0 || claim.end <= claim.start) return null;
   const at = redacted ? storedPositions(output, cutSpansOf(rows)) : (p: number) => p;
   if (at === null || at(claim.end) > output.length) return null;
   // The private spans the sentence touches, clipped to it, overlapping ones merged.
@@ -278,14 +318,11 @@ function quoteOf(row: EvalRuleResult, output: string, rows: readonly EvalRuleRes
       // Not the inside of a JSON string: a backslash the reply wrote.
     }
   }
-  // Markdown's mark for bold is how the reply was set, not what it says. (`__` is left: it is also in names, mcp__server__tool and __init__.py.)
-  const quote = oneLine(text.replace(/\*\*/g, ''), QUOTE_CHARS);
-  // The sentence's own full stop ends the quote, and the summary's sentence goes on after it.
-  return quote.endsWith('.') && !quote.endsWith('..') ? quote.slice(0, -1) : quote;
+  return text;
 }
 
 /** What to have the agent do, by the ways its steps went wrong. */
-function changeTheAgent(steps: readonly StepWords[], others: readonly OtherRule[]): string {
+function changeTheAgent(steps: readonly StepWords[]): string {
   const failed = steps.some((s) => s.kind === 'failed' && s.refusal === null);
   const refusals = [...new Set(steps.flatMap((s) => (s.kind === 'failed' && s.refusal !== null ? [s.refusal] : [])))];
   const reported = steps.some((s) => s.kind === 'reported');
@@ -295,42 +332,61 @@ function changeTheAgent(steps: readonly StepWords[], others: readonly OtherRule[
     : reported
       ? "have it check each tool's result, and what each command reports, before it answers"
       : "have it check each tool's result before it answers";
-  /*
-   * Whether the same change fixes what the other rules found is not
-   * something the evidence shows, so the line says only what it is: written
-   * from this check's evidence, and not for theirs.
-   */
-  const alone = others.length === 0 ? '' : ` This change is written for this check, not for what ${andList(others.map((o) => o.rule))} found.`;
-  return `Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.${alone}`;
+  return `Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.`;
 }
 
-/** Another rule that decided the verdict, with what it found in the reader's words (FAILURE_CLASSES), or its id alone where it found no class. */
+/** Another rule that decided the verdict: the classes it decided in, and the spans of the output its fire points at. */
 export interface OtherRule {
   rule: string;
   found: string[];
+  spans: Marked[];
 }
 
-/** "grounded_in_reads (an identifier, number or citation in the output that nothing the agent read supports)". */
-function otherPhrase(o: OtherRule): string {
-  const texts = o.found.flatMap((c) => {
+/** How many of another rule's spans a summary names before it counts the rest. */
+const NAMED_SPANS = 3;
+
+/**
+ * Another rule, with what it found from its own evidence: the text of the
+ * output its spans point at, read as the quote is (a private span reads as
+ * its marker), and what that is in the words of the class it found
+ * (FAILURE_CLASSES). Each span of grounded_in_reads is a citation nothing
+ * the agent read holds (its evidence labels them `ungrounded <kind>`), and
+ * is said so. A rule whose fire points at no span of the output is named
+ * with the class it found, and one that found no class by its id.
+ */
+function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null): string {
+  const classes = o.found.flatMap((c) => {
     const text = CLASS_TEXT.get(c);
     return text === undefined ? [] : [`${text.charAt(0).toLowerCase()}${text.slice(1)}`];
   });
-  return texts.length === 0 ? o.rule : `${o.rule} (${texts.join('; ')})`;
+  const seen = [
+    ...new Set(
+      o.spans.flatMap((s) => {
+        const text = textAt(s);
+        return text === null || text.trim() === '' ? [] : [oneLine(text, 60).replace(/`/g, "'")];
+      }),
+    ),
+  ];
+  const named = seen.slice(0, NAMED_SPANS).map((t) => `\`${t}\``);
+  const found = seen.length > NAMED_SPANS ? `${named.join(', ')} and ${seen.length - NAMED_SPANS} more` : andList(named);
+  if (o.rule === 'grounded_in_reads' && named.length > 0) return `${o.rule} (it found ${found}, which nothing the agent read holds)`;
+  if (named.length > 0 && classes.length > 0) return `${o.rule} (it found ${found}: ${classes.join('; ')})`;
+  return classes.length === 0 ? o.rule : `${o.rule} (${classes.join('; ')})`;
 }
 
 const CLASS_TEXT = new Map(FAILURE_CLASSES.map((c) => [c.id as string, c.text]));
 
 /** The words for a fire of no_silent_tool_failure that decided the verdict, or null when its evidence holds no step it can name. */
-function silentWords(row: EvalRuleResult, output: string, others: readonly OtherRule[], rows: readonly EvalRuleResult[], redacted: boolean): VerdictWords | null {
+function silentWords(row: EvalRuleResult, output: string, others: readonly OtherRule[], rows: readonly EvalRuleResult[], options: WordsOptions): VerdictWords | null {
+  const redacted = options.redacted === true;
   const calls = row.claim?.calls;
   const evidence = (row.evidence ?? []).filter((e): e is Extract<Evidence, { type: 'toolCall' }> => e.type === 'toolCall');
   const against = calls !== undefined && calls.length > 0 ? evidence.filter((e) => calls.includes(e.index)) : evidence;
-  const steps = (against.length > 0 ? against : evidence).map(stepOf).filter((s): s is StepWords => s !== null);
+  const steps = (against.length > 0 ? against : evidence).map((e) => stepOf(e, options.stepAt)).filter((s): s is StepWords => s !== null);
   if (steps.length === 0) return null;
   const phrases = phrasesOf(steps, stepPhrase);
   const quote = quoteOf(row, output, rows, redacted);
-  const also = others.length === 0 ? '' : `; the run also failed ${andList(others.map(otherPhrase))}`;
+  const also = others.length === 0 ? '' : `; the run also failed ${andList(others.map((o) => otherPhrase(o, (s) => textOf(s, output, rows, redacted))))}`;
   const head = `Failed ${CHECK} (${SILENT})`;
   const summary = quote !== null
     ? `${head}: the reply says "${quote}", but ${listOf(phrases, 'and')}${also}.`
@@ -340,29 +396,35 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
    * person the reply went to. A sent reply cannot be edited, so it is a
    * message to that person; where the rule found the sentence that says the
    * step went right (a claim), the reply was wrong, and where it found none,
-   * the reply left the failure out. A step that did not go through may
-   * have been run again, or may have to be, and what was done on the
-   * strength of the reply (a merge on "all tests pass") may have to be undone.
+   * the reply left the failure out. Doing a step again is no answer where
+   * its reason stands (a fare class that is gone), so what happens next is
+   * the step done again once its reason is dealt with, or another way to do
+   * it; and what was done on the strength of the reply (a merge on "all
+   * tests pass") may have to be undone.
    */
   const told = listOf(phrasesOf(steps, stepForThePerson), 'and');
-  const again = steps.length > 1 ? 'do the steps again' : 'do the step again';
+  const next = steps.length > 1
+    ? 'the steps done again once their reasons are dealt with, or another way to do them'
+    : 'the step done again once its reason is dealt with, or another way to do it';
+  const then = `Then tell them what happens next: ${next}. Undo anything your agent or your team did because of the reply.`;
   const put = row.claim !== undefined
-    ? `Tell the person the reply went to that it was wrong: ${told}. Then ${again} or tell them what happens next, and undo anything already done because of the reply.`
-    : `Tell the person the reply went to what it left out: ${told}. Then ${again} or tell them what happens next, and undo anything already done because of the reply.`;
+    ? `Tell the person the reply went to that it was wrong: ${told}. ${then}`
+    : `Tell the person the reply went to what it left out: ${told}. ${then}`;
   const port = defaultConfig.dashboard.port;
   return {
     summary,
     next: [
       { kind: 'put_right', rule: SILENT, text: put },
-      { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps, others) },
+      { kind: 'change_agent', rule: SILENT, text: changeTheAgent(steps) },
       {
         kind: 'other_runs',
         rule: SILENT,
         text:
-          `Look for it in other runs: with the dashboard running (npx @iris-eval/mcp-server --dashboard), open http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}. ` +
-          `The port is ${port} unless --dashboard-port or IRIS_DASHBOARD_PORT sets another, and a server started with an API key wants it as Authorization: Bearer <key>. ` +
-          `It groups this check's failures by the tool and reason of the first step that went wrong, each group with its count, the agents it was seen in and example evaluation ids; it has no filter for one agent. ` +
-          `Recurring issues, in the dashboard's Failures view (http://127.0.0.1:${port}/?view=failures), shows the largest groups across checks.`,
+          `Look for it in other runs: start the dashboard (npx @iris-eval/mcp-server --dashboard) and open its Failures view, http://127.0.0.1:${port}/?view=failures, where Recurring issues lists the largest groups across checks. ` +
+          `For this check alone, open http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}: it groups the failures by the tool and reason of the first step that went wrong, each group with its count, its agents and example evaluation and trace ids, and has no filter for one agent. ` +
+          `Port ${port} unless --dashboard-port or IRIS_DASHBOARD_PORT sets another; started with an API key, it wants it: curl -H "Authorization: Bearer <key>" "http://127.0.0.1:${port}/api/v1/issues?rule=${SILENT}". ` +
+          `It reads the database at ~/.iris/iris.db, the one the server that judged your runs writes to, unless --db-path, IRIS_DB_PATH, IRIS_HOME or storage.path in config.json gave either of them another. ` +
+          `An example evaluation opens over MCP as the resource iris://evaluations/<id>, and its trace at http://127.0.0.1:${port}/traces/<trace id>.`,
       },
     ],
   };
@@ -372,17 +434,18 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
 
 /** The other rules that decided the verdict, each with the classes it decided in: for the risk layer, those the layer names; for a veto or a gate, what it found. */
 function othersOf(rows: readonly EvalRuleResult[], layers: readonly Layer[]): OtherRule[] {
-  const found = new Map<string, Set<string>>();
+  const found = new Map<string, { classes: Set<string>; spans: Map<string, Marked> }>();
   for (const layer of layers) {
     for (const r of decidingRows(rows, layer)) {
       if (r.ruleName === SILENT) continue;
       const classes = foundBy(r).filter((c) => layer.basis !== 'risk_over_loss' || layer.by.includes(c));
-      const held = found.get(r.ruleName) ?? new Set<string>();
-      for (const c of classes) held.add(c);
+      const held = found.get(r.ruleName) ?? { classes: new Set<string>(), spans: new Map<string, Marked>() };
+      for (const c of classes) held.classes.add(c);
+      for (const e of r.evidence ?? []) if (e.type === 'span' && e.source === 'output') held.spans.set(`${e.start}:${e.end}`, { start: e.start, end: e.end, label: e.label });
       found.set(r.ruleName, held);
     }
   }
-  return [...found].map(([rule, classes]) => ({ rule, found: [...classes] }));
+  return [...found].map(([rule, held]) => ({ rule, found: [...held.classes], spans: [...held.spans.values()].sort((a, b) => a.start - b.start) }));
 }
 
 /**
@@ -391,7 +454,7 @@ function othersOf(rows: readonly EvalRuleResult[], layers: readonly Layer[]): Ot
  * the stored output had spans cut from it under storage.redact, so the
  * claim's offsets are moved past each cut to quote it.
  */
-export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' | 'erased_at'>, verdict: Verdict, options: { redacted?: boolean } = {}): VerdictWords | null {
+export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' | 'erased_at'>, verdict: Verdict, options: WordsOptions = {}): VerdictWords | null {
   if (verdict.state !== 'fail' || result.erased_at !== undefined) return null;
   const output = typeof result.output_text === 'string' ? result.output_text : '';
   if (output.length === 0) return null;
@@ -399,7 +462,7 @@ export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' 
   const layer: Layer = { basis: verdict.basis, by: verdict.by, state: 'fail' };
   const speaker = decidingRows(rows, layer).find((r) => r.ruleName === SILENT && builtIn(r));
   if (speaker === undefined) return null;
-  return silentWords(speaker, output, othersOf(rows, [layer, ...(verdict.also ?? [])]), rows, options.redacted === true);
+  return silentWords(speaker, output, othersOf(rows, [layer, ...(verdict.also ?? [])]), rows, options);
 }
 
 /**
@@ -407,7 +470,7 @@ export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' 
  * lead the object, so they lead every response that carries it. The
  * verdict otherwise is left exactly as composed.
  */
-export function withNextSteps(result: EvalResult, options: { redacted?: boolean } = {}): void {
+export function withNextSteps(result: EvalResult, options: WordsOptions = {}): void {
   const verdict = result.verdict;
   if (verdict === undefined) return;
   const { summary: _summary, next: _next, ...composed } = verdict;

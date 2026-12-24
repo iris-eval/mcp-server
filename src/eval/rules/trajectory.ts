@@ -722,6 +722,35 @@ export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none'
   return said ? 'other' : 'none';
 }
 
+/**
+ * What a call whose output declares failure by a field says of why, read
+ * from the step itself, or null where it says nothing (reasonInOutputOf
+ * `none` or `other`, or no object). The verdict's words read it from the
+ * run when the response is made (eval/next-step.ts), so the tool's text
+ * stays out of the evidence (0.26.0): a field of REASON_FIELDS of the
+ * object; for an MCP result, of the JSON of a text block or of its
+ * structuredContent, else the first line of its first text block that is
+ * no JSON.
+ */
+export function statedReasonOf(step: Step, read?: ToolTexts): string | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return statedReasonIn(top);
+  for (const o of mcpObjectsOf(top as Record<string, unknown>, blocks)) {
+    const stated = statedReasonIn(o);
+    if (stated !== null) return stated;
+  }
+  for (const text of blocks) {
+    if (text.length <= TOOL_VALUE_CHARS && jsonStructure(text) !== undefined) continue;
+    const line = firstNonEmptyLine(text);
+    if (line.length > 0) return line;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ *
  * The failures an answer has to own
  * ------------------------------------------------------------------ */

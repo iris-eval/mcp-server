@@ -34,6 +34,7 @@ import { withoutNulls } from './without-nulls.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
 import { answersTheAsk } from './rules/relevance.js';
 import { agentModelOf } from './llm-judge/family.js';
+import type { Step } from '../types/trace.js';
 import type { RelevanceJudge } from './llm-judge/relevance-judge.js';
 import type { JudgeBudget } from './llm-judge/budget.js';
 import { PKG_VERSION } from '../config/defaults.js';
@@ -473,7 +474,7 @@ export class EvalEngine {
     return this.decide(result);
   }
 
-  private decide(result: EvalResult): EvalResult {
+  private decide(result: EvalResult, steps?: readonly Step[]): EvalResult {
     // The role each result played, from the composer's own predicates — the
     // one writer, after every stamp and before anything reads it.
     for (const r of result.rule_results) r.role = roleOf(r, this.compose);
@@ -494,8 +495,8 @@ export class EvalEngine {
     }
     const notes = interpretations(result, verdict, cfg);
     if (notes.length > 0) result.interpretations = notes;
-    // What went wrong and what to change, in words, first on the verdict (eval/next-step.ts).
-    withNextSteps(result);
+    // What went wrong and what to change, in words, first on the verdict (eval/next-step.ts), with the run at hand to read a tool's reason from.
+    withNextSteps(result, steps !== undefined ? { stepAt: (index) => steps[index] } : {});
     return result;
   }
 
@@ -691,6 +692,7 @@ export class EvalEngine {
           // What the call that scored it carried, and who recorded it, are facts of the verdict and not of this step.
           present: new Set(by.evidence?.carried),
           provenance: { ...by, supersedes: stored.id, finishes: by.finishes ?? { evalId: stored.id, createdAt: stored.created_at ?? judgedAt }, judgedAt },
+          steps: reading.context.steps,
         });
       };
       const asItWas = (): EvalResult => composed(stored.rule_results.map(withNothingLeft));
@@ -902,7 +904,7 @@ export class EvalEngine {
       evidence: reading.evidence,
       judgedAt: new Date().toISOString(),
     });
-    return this.composed(evalType, rules, rows, { output: call.output, expected: call.expected, present: reading.present, provenance, ...spendOf(judgeSpend) });
+    return this.composed(evalType, rules, rows, { output: call.output, expected: call.expected, present: reading.present, provenance, steps: reading.context.steps, ...spendOf(judgeSpend) });
   }
 
   /** What the rules of one evaluation are to read of `context`, before the first of them runs. */
@@ -1176,9 +1178,9 @@ export class EvalEngine {
     evalType: EvalResultType,
     rules: readonly RuleInBundle[],
     rows: EvalRuleResult[],
-    of: { output: string; expected: string | undefined; present: Set<Need>; provenance: Provenance } & Pick<EvalResult, 'eval_cost_usd' | 'eval_tokens'>,
+    of: { output: string; expected: string | undefined; present: Set<Need>; provenance: Provenance; steps?: readonly Step[] } & Pick<EvalResult, 'eval_cost_usd' | 'eval_tokens'>,
   ): EvalResult {
-    const { output, expected, present, provenance, ...spend } = of;
+    const { output, expected, present, provenance, steps, ...spend } = of;
     const id = provenance.finishes === undefined ? generateEvalId() : generateStepId();
     const overall = this.summarize(rules, rows);
     const perCategory = evalType === 'all' ? this.categorize(rules, rows) : undefined;
@@ -1207,7 +1209,7 @@ export class EvalEngine {
         provenance,
         ...spend,
       };
-      return this.decide(unknown);
+      return this.decide(unknown, steps);
     }
 
     /*
@@ -1240,7 +1242,7 @@ export class EvalEngine {
       provenance,
       ...spend,
     };
-    return this.decide(result);
+    return this.decide(result, steps);
   }
 
   /**

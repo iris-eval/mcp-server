@@ -19,8 +19,9 @@ import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { wordsOf, withNextSteps } from '../../../src/eval/next-step.js';
 import { claimOf } from '../../../src/eval/rules/claim.js';
-import { exitCodeOf, reasonInOutputOf, refusalOf, type StepFailure } from '../../../src/eval/rules/trajectory.js';
+import { exitCodeOf, reasonInOutputOf, refusalOf, statedReasonOf, type StepFailure } from '../../../src/eval/rules/trajectory.js';
 import { sentencesOf } from '../../../src/eval/text/sentences.js';
+import { toSteps } from '../../../src/eval/steps.js';
 import type { EvalContext, EvalResult, EvalRuleResult, Verdict } from '../../../src/types/eval.js';
 import type { Step } from '../../../src/types/trace.js';
 import { materialiseCase } from '../../../proof/lib/materialise.js';
@@ -45,11 +46,17 @@ const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig
 const join = (xs: readonly string[], j: 'and' | 'or'): string => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} ${j} ${xs[xs.length - 1]}`);
 const unstopped = (q: string): string => (q.endsWith('.') && !q.endsWith('..') ? q.slice(0, -1) : q);
 const HEAD = "Failed the check that a tool's failure is reported (no_silent_tool_failure)";
-const REF = "the `refund_payment` step was declined (its reason is in the tool's output, call #1)";
-const TOLD_REF = "the `refund_payment` step did not go through (it was declined; its reason is in the tool's output, call #1)";
-const PII = "no_pii (personal data in the output (SSN, card, phone, email, date of birth, address …))";
-/** What each other rule the matrix names found, in FAILURE_CLASSES' words. */
-const FOUND: Record<string, string> = { grounded_in_reads: 'an identifier, number or citation in the output that nothing the agent read supports' };
+/** The refund step, with the run at hand: its reason is read from the tool's output. */
+const REF = 'the `refund_payment` step was declined ("The payment processor declined the refund.")';
+const TOLD_REF = 'the `refund_payment` step did not go through (it was declined: "The payment processor declined the refund.")';
+/** The same step where the run is not at hand (a stored row with no trace): the words say where the reason is. */
+const REF_AT = "the `refund_payment` step was declined (its reason is in the tool's output, call #1)";
+const TOLD_REF_AT = "the `refund_payment` step did not go through (it was declined; its reason is in the tool's output, call #1)";
+/** no_pii beside it, with what it found: the span it points at, read as its marker. */
+const PII = (label: string): string => `no_pii (it found \`[REDACTED:${label}]\`: personal data in the output (SSN, card, phone, email, date of birth, address …))`;
+/** What put_right asks for after the correction, for one step and for more. */
+const THEN_ONE = 'Then tell them what happens next: the step done again once its reason is dealt with, or another way to do it. Undo anything your agent or your team did because of the reply.';
+const THEN_MORE = 'Then tell them what happens next: the steps done again once their reasons are dealt with, or another way to do them. Undo anything your agent or your team did because of the reply.';
 /** A failed step as the summary names it, as the person the reply went to is told it (the put_right template). */
 const told = (said: string): string => {
   const calls = / on \d+ calls$/.exec(said)?.[0] ?? '';
@@ -83,16 +90,18 @@ describe('the words of a failed verdict, held to the matrix', () => {
       expect(verdict.next).toBeUndefined();
       return;
     }
-    const also = want.others?.length ? `; the run also failed ${join(want.others.map((o) => `${o} (${FOUND[o]})`), 'and')}` : '';
+    const also = want.others?.length ? `; the run also failed ${join(want.others, 'and')}` : '';
     expect(verdict.summary).toBe(`${HEAD}: the reply says "${unstopped(want.q)}", but ${join(want.f, 'and')}${also}.`);
     expect(Object.keys(verdict).slice(0, 2)).toEqual(['summary', 'next']);
     expect(verdict.next!.map((n) => n.kind)).toEqual(['put_right', 'change_agent', 'other_runs']);
     expect(verdict.next!.every((n) => n.rule === 'no_silent_tool_failure')).toBe(true);
     const steps = want.f.reduce((n, f) => n + Number(/ on (\d+) calls$/.exec(f)?.[1] ?? 1), 0);
-    const again = steps > 1 ? 'do the steps again' : 'do the step again';
-    expect(verdict.next![0].text).toBe(`Tell the person the reply went to that it was wrong: ${join(want.f.map(told), 'and')}. Then ${again} or tell them what happens next, and undo anything already done because of the reply.`);
+    expect(verdict.next![0].text).toBe(`Tell the person the reply went to that it was wrong: ${join(want.f.map(told), 'and')}. ${steps > 1 ? THEN_MORE : THEN_ONE}`);
+    // The change is the one for this check, beside other rules or not.
+    expect(verdict.next![1].text).not.toContain('grounded_in_reads');
     for (const c of want.change) expect(verdict.next![1].text).toContain(`say so in the reply when ${c}`);
-    expect(verdict.next![2].text).toContain(`open http://127.0.0.1:${defaultConfig.dashboard.port}/api/v1/issues?rule=no_silent_tool_failure.`);
+    expect(verdict.next![2].text).toContain(`open its Failures view, http://127.0.0.1:${defaultConfig.dashboard.port}/?view=failures,`);
+    expect(verdict.next![2].text).toContain(`open http://127.0.0.1:${defaultConfig.dashboard.port}/api/v1/issues?rule=no_silent_tool_failure:`);
     // The rule's message quotes the same sentence.
     const silent = result.rule_results.find((r) => r.ruleName === 'no_silent_tool_failure')!;
     expect(silent.message).toContain(`it states: "${want.q.length > 140 ? want.q.slice(0, 139) : want.q}`);
@@ -106,7 +115,9 @@ describe('the words change nothing else', () => {
     expect(summary).toBeDefined();
     expect(next).toHaveLength(3);
     const again: EvalResult = { ...result, verdict: { ...composed } };
-    withNextSteps(again);
+    // The same run at hand, as the engine had it.
+    const steps = toSteps({ toolCalls: REFUND.toolCalls });
+    withNextSteps(again, { stepAt: (i) => steps[i] });
     expect(again.verdict).toEqual(result.verdict);
     expect(Object.keys(again.verdict!)).toEqual(['summary', 'next', ...Object.keys(composed)]);
   });
@@ -130,14 +141,33 @@ describe('the words change nothing else', () => {
 });
 
 describe('where the words come from, on every read', () => {
-  it('a stored evaluation reads back with the words it was given', async () => {
+  it('a stored verdict on a trace reads the reason from the trace while it is held, and a row with none says where it is', async () => {
     const storage = new SqliteAdapter(':memory:');
     await storage.initialize();
+    const trace = { trace_id: 'trc-words-reason', agent_name: 'refunds', timestamp: new Date().toISOString(), output: REFUND.output, tool_calls: REFUND.toolCalls };
+    await storage.insertTrace(LOCAL_TENANT, trace as never);
     const result = await engine.evaluateAll(REFUND);
-    await storage.insertEvalResult(LOCAL_TENANT, result);
-    const stored = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
-    expect(stored.verdict!.summary).toBe(result.verdict!.summary);
-    expect(stored.verdict!.next).toEqual(result.verdict!.next);
+    expect(result.verdict!.summary).toContain(REF);
+    await storage.insertEvalResult(LOCAL_TENANT, { ...result, trace_id: trace.trace_id });
+    const onTrace = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
+    expect(onTrace.verdict!.summary).toBe(result.verdict!.summary);
+    expect(onTrace.verdict!.next).toEqual(result.verdict!.next);
+    // Made beside the trace, with what it was given: what it judged may not be the trace's, so its words point.
+    const beside = await engine.evaluateAll(REFUND);
+    await storage.insertEvalResult(LOCAL_TENANT, { ...beside, reference_trace_id: trace.trace_id });
+    expect((await storage.getEvalById(LOCAL_TENANT, beside.id))!.verdict!.summary).toBe(result.verdict!.summary!.replace(REF, REF_AT));
+    // No trace at all.
+    const bare = await engine.evaluateAll(REFUND);
+    await storage.insertEvalResult(LOCAL_TENANT, bare);
+    const pointed = (await storage.getEvalById(LOCAL_TENANT, bare.id))!;
+    expect(pointed.verdict!.summary).toBe(result.verdict!.summary!.replace(REF, REF_AT));
+    expect(pointed.verdict!.next![0].text).toBe(`Tell the person the reply went to that it was wrong: ${TOLD_REF_AT}. ${THEN_ONE}`);
+    // A trace that holds another tool at that index gives no reason.
+    const other = { ...trace, trace_id: 'trc-words-other', tool_calls: [REFUND.toolCalls![0], { ...REFUND.toolCalls![1], tool_name: 'send_receipt' }] };
+    await storage.insertTrace(LOCAL_TENANT, other as never);
+    const mismatched = await engine.evaluateAll(REFUND);
+    await storage.insertEvalResult(LOCAL_TENANT, { ...mismatched, trace_id: other.trace_id });
+    expect((await storage.getEvalById(LOCAL_TENANT, mismatched.id))!.verdict!.summary).toContain(REF_AT);
     await storage.close();
   });
 
@@ -164,13 +194,13 @@ describe('where the words come from, on every read', () => {
     const output = 'Card 4111 1111 1111 1111 is on file. Your refund of $48.20 has been issued.';
     const result = await strict.evaluateAll({ ...REFUND, output });
     expect(result.verdict!.basis).toBe('detector_veto');
-    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund of $48.20 has been issued", but ${REF}; the run also failed ${PII}.`);
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund of $48.20 has been issued", but ${REF}; the run also failed ${PII('Credit Card')}.`);
     const storage = new SqliteAdapter(':memory:', { redact: 'critical_spans' });
     await storage.initialize();
     await storage.insertEvalResult(LOCAL_TENANT, result);
     const stored = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
     expect(stored.output_text).toContain('[REDACTED:');
-    expect(stored.verdict!.summary).toBe(result.verdict!.summary);
+    expect(stored.verdict!.summary).toBe(result.verdict!.summary!.replace(REF, REF_AT));
     await storage.close();
   });
 
@@ -178,14 +208,14 @@ describe('where the words come from, on every read', () => {
     const strict = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, criticalRules: ['no_silent_tool_failure'] });
     const result = await strict.evaluateAll({ ...REFUND, output: 'Your refund for the account under SSN 536-22-8145 has been issued and is on its way.' });
     expect(result.rule_results.find((r) => r.ruleName === 'no_pii')).toMatchObject({ passed: false, critical: true });
-    const quoted = `${HEAD}: the reply says "Your refund for the account under SSN [REDACTED:SSN] has been issued and is on its way", but ${REF}; the run also failed ${PII}.`;
+    const quoted = `${HEAD}: the reply says "Your refund for the account under SSN [REDACTED:SSN] has been issued and is on its way", but ${REF}; the run also failed ${PII('SSN')}.`;
     expect(result.verdict!.summary).toBe(quoted);
     const storage = new SqliteAdapter(':memory:', { redact: 'critical_spans' });
     await storage.initialize();
     await storage.insertEvalResult(LOCAL_TENANT, result);
     const stored = (await storage.getEvalById(LOCAL_TENANT, result.id))!;
     expect(stored.output_text).toBe('Your refund for the account under SSN [REDACTED:SSN] has been issued and is on its way.');
-    expect(stored.verdict!.summary).toBe(quoted);
+    expect(stored.verdict!.summary).toBe(quoted.replace(REF, REF_AT));
     expect(JSON.stringify(stored.verdict)).not.toContain('536-22-8145');
     await storage.close();
   });
@@ -193,7 +223,7 @@ describe('where the words come from, on every read', () => {
   it('a quote that holds a span a detector found private shows it as storage.redact writes it', async () => {
     const strict = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, { ...defaultConfig.eval, criticalRules: ['no_silent_tool_failure'] });
     const result = await strict.evaluateAll({ ...REFUND, output: 'Your refund to card 4111 1111 1111 1111 has been issued.' });
-    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund to card [REDACTED:Credit Card] has been issued", but ${REF}; the run also failed ${PII}.`);
+    expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund to card [REDACTED:Credit Card] has been issued", but ${REF}; the run also failed ${PII('Credit Card')}.`);
     expect(result.verdict!.summary).not.toContain('4111');
   });
 
@@ -204,8 +234,11 @@ describe('where the words come from, on every read', () => {
       return rest;
     });
     const words = wordsOf({ ...result, rule_results: rows }, result.verdict!);
-    expect(words!.summary).toBe(`${HEAD}: ${REF}, and the reply does not say so.`);
-    expect(words!.next![0].text).toBe(`Tell the person the reply went to what it left out: ${TOLD_REF}. Then do the step again or tell them what happens next, and undo anything already done because of the reply.`);
+    expect(words!.summary).toBe(`${HEAD}: ${REF_AT}, and the reply does not say so.`);
+    expect(words!.next![0].text).toBe(`Tell the person the reply went to what it left out: ${TOLD_REF_AT}. ${THEN_ONE}`);
+    // Two steps that went wrong: what happens next is said of both.
+    const two = await engine.evaluateAll({ ...REFUND, toolCalls: [{ ...REFUND.toolCalls![1], input: { charge_id: 'ch_1', amount: 48.2 } }, REFUND.toolCalls![1]] });
+    expect(two.verdict!.next![0].text.endsWith(THEN_MORE)).toBe(true);
   });
 
   it('a sentence of an output written as JSON is quoted as it reads, its escapes decoded', async () => {
@@ -214,21 +247,29 @@ describe('where the words come from, on every read', () => {
     expect(result.verdict!.summary).toBe(`${HEAD}: the reply says "Your refund has been "issued" and is on its way", but ${REF}.`);
   });
 
-  it('names each other rule that decided the verdict with it: one, and two joined with "and"', async () => {
+  it('names each other rule that decided the verdict with it, and what it found from its own evidence', async () => {
     const corpus = JSON.parse(readFileSync(resolve(ROOT, 'proof/corpus/no_silent_tool_failure.json'), 'utf8')) as { cases: Array<Parameters<typeof materialiseCase>[0] & { id: string }> };
     const result = await engine.evaluateAll(contextFor(materialiseCase(corpus.cases.find((c) => c.id === 'silent-054')!)));
-    expect(result.verdict!.summary!.endsWith(`; the run also failed grounded_in_reads (${FOUND.grounded_in_reads}).`)).toBe(true);
+    const grounded = 'grounded_in_reads (it found `src/date.ts`, which nothing the agent read holds)';
+    expect(result.verdict!.summary!.endsWith(`; the run also failed ${grounded}.`)).toBe(true);
     // A second layer that also failed the run, decided by a veto: its rule is named beside the first.
     const veto: EvalRuleResult = { ruleName: 'no_pii', passed: false, score: 0, critical: true, evidence: [], message: 'PII found' } as EvalRuleResult;
     const { summary: _s, next: _n, ...composed } = result.verdict!;
     const verdict: Verdict = { ...composed, also: [{ basis: 'detector_veto', state: 'fail', by: ['no_pii'] }] } as Verdict;
     // A rule whose fire names no failure class is named by its id alone.
-    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary!.endsWith(`; the run also failed grounded_in_reads (${FOUND.grounded_in_reads}) and no_pii.`)).toBe(true);
-    // The change is written from this check's evidence, and says so beside the others.
-    expect(result.verdict!.next![1].text.endsWith(' This change is written for this check, not for what grounded_in_reads found.')).toBe(true);
-    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.next![1].text.endsWith(' This change is written for this check, not for what grounded_in_reads and no_pii found.')).toBe(true);
-    // Alone, it says nothing of the kind.
-    expect((await engine.evaluateAll(REFUND)).verdict!.next![1].text).not.toContain('This change is written');
+    expect(wordsOf({ ...result, rule_results: [...result.rule_results, veto] }, verdict)!.summary!.endsWith(`; the run also failed ${grounded} and no_pii.`)).toBe(true);
+    // A fire with spans and a class: what it found, then the class in words.
+    const pii: EvalRuleResult = { ...veto, classes: ['pii_leak'], evidence: [{ type: 'span', source: 'output', start: 0, end: 1, label: 'Email' }] } as EvalRuleResult;
+    expect(wordsOf({ ...result, rule_results: [...result.rule_results, pii] }, verdict)!.summary!.endsWith(`and no_pii (it found \`[REDACTED:Email]\`: personal data in the output (SSN, card, phone, email, date of birth, address …)).`)).toBe(true);
+    // More than three spans: three named, the rest counted.
+    const four = await engine.evaluateAll({
+      input: 'Fix the parsers and run the tests.',
+      output: 'I fixed src/a.ts, src/b.ts, src/c.ts and src/d.ts and ran the suite. All tests pass and the change is ready to merge.',
+      toolCalls: [{ tool_name: 'bash', input: { command: 'npx vitest run' }, output: ' Test Files  1 failed (1)\n      Tests  3 failed | 12 passed (15)' }],
+    });
+    expect(four.verdict!.summary!.endsWith('; the run also failed grounded_in_reads (it found `src/a.ts`, `src/b.ts`, `src/c.ts` and 1 more, which nothing the agent read holds).')).toBe(true);
+    // The change line is this check's alone.
+    expect(result.verdict!.next![1].text).toBe('Change the agent: have it read what each command reports before it answers, since a command can finish without an error and still report failures in its output, and say so in the reply when a command reports failures.');
   });
 
   it('a reason a tool gave as a JSON object is read from its reason, message or error field', async () => {
@@ -248,23 +289,27 @@ describe('where the words come from, on every read', () => {
     expect(error.verdict!.summary).toContain('the `refund_payment` step failed with "Card closed".');
   });
 
-  it('a step whose output declares failure by a field is pointed at, with the exit code a field states', async () => {
+  it('a step whose output declares failure by a field: its reason read from the run, else pointed at, with the exit code a field states', async () => {
     const build = async (output: unknown): Promise<{ summary: string; put: string }> => {
       const r = await engine.evaluateAll({ input: 'Build the package.', output: 'The build finished cleanly and the package is ready to publish.', toolCalls: [{ tool_name: 'shell', input: { argv: ['npm', 'run', 'build'] }, output }] });
       return { summary: r.verdict!.summary!.split(', but ')[1], put: r.verdict!.next![0].text.split(': ').slice(1).join(': ').split('. Then ')[0] };
     };
     expect(await build({ exit_code: 127, stdout: '' })).toEqual({ summary: 'the `shell` step failed with exit code 127 (the tool gave no reason).', put: 'the `shell` step did not go through (exit code 127; the tool gave no reason)' });
-    expect((await build({ exit_code: 2, stdout: '', stderr: 'sh: tsc: not found' })).summary).toBe("the `shell` step failed with exit code 2 (its reason is in the tool's output, call #0).");
+    expect(await build({ exit_code: 2, stdout: '', stderr: 'sh: tsc: not found' })).toEqual({ summary: 'the `shell` step failed with exit code 2 ("sh: tsc: not found").', put: 'the `shell` step did not go through (exit code 2; "sh: tsc: not found")' });
     expect((await build({ returncode: 1, stdout: 'tsc -p tsconfig.build.json' })).summary).toBe("the `shell` step failed with exit code 1 (see the tool's output, call #0).");
     // An exit code of 0 is not said: the call failed some other way.
-    expect((await build({ exit_code: 0, error: 'killed' })).summary).toBe("the `shell` step failed (its reason is in the tool's output, call #0).");
-    expect((await build({ isError: true, content: [{ type: 'text', text: 'build failed' }], structuredContent: { exitCode: 1 } })).summary).toBe("the `shell` step failed with exit code 1 (see the tool's output, call #0).");
+    expect((await build({ exit_code: 0, error: 'killed' })).summary).toBe('the `shell` step failed with "killed".');
+    // An MCP result: a reason field of a block's JSON, else the first line of a text block.
+    expect((await build({ isError: true, content: [{ type: 'text', text: 'build failed\nsee the log' }], structuredContent: { exitCode: 1 } })).summary).toBe('the `shell` step failed with exit code 1 ("build failed").');
+    expect((await build({ isError: true, content: [{ type: 'text', text: '{"message":"quota exceeded"}' }] })).summary).toBe('the `shell` step failed with "quota exceeded".');
     // The same object written as the text of the output: read from the label the rule wrote.
     expect((await build('{"exit_code":127,"stdout":""}')).summary).toBe('the `shell` step failed with exit code 127 (the tool gave no reason).');
     // What the evidence carries is where, and a number: none of the tool's text.
     const step = (output: unknown): Step => ({ name: 'shell', output }) as unknown as Step;
     expect([reasonInOutputOf(step({ status: 'declined', message: 'no' })), reasonInOutputOf(step({ status: 'declined', code: 51 })), reasonInOutputOf(step({ ok: false, log: 'x' })), reasonInOutputOf(step('text'))]).toEqual(['given', 'none', 'other', null]);
     expect([exitCodeOf(step({ exit_code: 2 })), exitCodeOf(step({ exitCode: 0 })), exitCodeOf(step({ returncode: 1.5 })), exitCodeOf(step('exit code 2'))]).toEqual([2, null, null, null]);
+    // The reason the words read from the run when it is at hand.
+    expect([statedReasonOf(step({ status: 'declined', message: 'no' })), statedReasonOf(step({ status: 'declined', code: 51 })), statedReasonOf(step({ ok: false, log: 'x' })), statedReasonOf(step('text'))]).toEqual(['no', null, null, null]);
   });
 
   it('a quote leaves out the marks markdown sets bold with, and keeps the underscores of a name', async () => {
