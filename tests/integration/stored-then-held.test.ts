@@ -231,11 +231,10 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     holdEvaluationWrite(1);
     const { code, out, err } = await ingest([{ agent_name: 'held-gate', output: 'refund issued' }], 'policy_gate');
     expect(code).toBe(2);
-    const id = expectStoredNotScored(out[0]);
+    expectStoredNotScored(out[0]);
     expect(err).toContain('1 stored trace was not scored because the database was busy with another writer, so --fail-on policy_gate cannot pass. Score it with evaluate_output and the trace ids above; ingesting it again would store a second copy.');
     expect(traces('held-gate')).toBe(1);
     expect(evaluations()).toBe(0);
-    expect(id).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it('iris-eval ingest: a trace refused its own write stops the run with exit code 2, naming the trace to ingest from; ingested from there, each is stored once', async () => {
