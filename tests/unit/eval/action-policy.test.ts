@@ -731,7 +731,8 @@ describe('action_policy — an argument is read whole', () => {
     delete env['NODE_V8_COVERAGE'];
     const root = resolve(__dirname, '../../..');
     // Each shape is judged at a quarter of a megabyte and at a megabyte, a quarter more CPU than judging it once; judged once, the test took 31 s on CI (job 158136508283).
-    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests/fixtures/argument-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 90_000, env });
+    // The child took 26 s on an arm64 macOS runner and was stopped at 90 s twice on an Intel one, which runs this suite some 2.8 times slower: it is given 240 s, and the test 30 s more.
+    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests/fixtures/argument-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 240_000, env });
     expect(child.status, child.stderr).toBe(0);
     type Judged = { passed: boolean; skipped: boolean; cpu: number };
     const measured = JSON.parse(child.stdout) as (Judged & { shape: string; quarter: Judged })[];
@@ -756,7 +757,7 @@ describe('action_policy — an argument is read whole', () => {
       expect([quarter.passed, quarter.skipped], shape).toEqual([passed, skipped]);
       expectGrewEvenly(shape, { quarter, whole: { cpu } });
     }
-  }, 120_000);
+  }, 270_000);
 });
 
 describe('action_policy — the policy cannot be switched off by the thing it governs', () => {

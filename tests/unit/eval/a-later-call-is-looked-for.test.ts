@@ -30,7 +30,7 @@ import { toolChoice } from '../../../src/eval/rules/tool-choice.js';
 import { textsOf } from '../../../src/eval/text/tool-values.js';
 import type { EvalResult, EvalRuleResult, RuleAnswer } from '../../../src/types/eval.js';
 import type { Span, Step, ToolCallRecord, ToolDescriptor } from '../../../src/types/trace.js';
-import { cpuMs } from '../../helpers/cpu-time.js';
+import { cpuAtAQuarterAndWhole, WHOLE_CEILING_MS } from '../../helpers/cpu-time.js';
 
 const N = MAX_STEPS_DERIVED;
 
@@ -286,18 +286,29 @@ describe('the search stops at its bound, and the rule answers as it does without
     not(noSilentToolFailure.evaluate({ output: UNOWNED, spans }), spans.length, 'a call that recovers sqlite');
   });
 
-  it('a record built to make the search dearest is not judged, within a CPU budget', () => {
+  /*
+   * The search stops at its bound, so a record longer than the bound gives it
+   * no more to read: on a developer's machine it took about 110 ms at 10,500
+   * calls and at 400,000 alike. A bound in milliseconds held the machine as
+   * well (an Intel macOS runner failed one of 1,000 ms), so the record is read
+   * at a quarter of its length and at the whole (tests/helpers/cpu-time.ts),
+   * both past the bound: four times the record may cost at most twice the CPU.
+   * A search that read on to the end, or did work for each call it passed
+   * over, would cost about four times as much.
+   */
+  const noGrowth = (quarterMs: number): number => 2 * Math.max(quarterMs, 50);
+
+  it('a record built to make the search dearest is not judged, and one four times as long costs the search no more CPU', () => {
     // Every later call is the failed one again, read for whether it went right.
-    const toolCalls = [FAILED, ...Array.from({ length: 99_999 }, () => FAILED)];
-    const open = failuresIn(toSteps({ toolCalls })).open;
-    let end: string | undefined;
-    const ms = cpuMs(() => {
-      end = recoveredPastTheRead({ toolCalls }, open).end;
-    });
-    expect(end).toBe('bound');
-    not(noSilentToolFailure.evaluate({ output: UNOWNED, toolCalls }), 100_000, 'a call that recovers sqlite');
-    // Measured at about 110 ms; the budget holds a machine several times slower.
-    expect(ms).toBeLessThan(1_000);
+    const record = (calls: number) => {
+      const toolCalls = Array.from({ length: calls }, () => FAILED);
+      return { toolCalls, open: failuresIn(toSteps({ toolCalls })).open };
+    };
+    const { quarter, whole } = cpuAtAQuarterAndWhole(record, 400_000, ({ toolCalls, open }) => recoveredPastTheRead({ toolCalls }, open).end, noGrowth);
+    expect([quarter.result, whole.result]).toEqual(['bound', 'bound']);
+    expect(whole.cpu, `${quarter.cpu} ms at 100,000 calls, ${whole.cpu} ms at 400,000`).toBeLessThan(noGrowth(quarter.cpu));
+    expect(whole.cpu).toBeLessThan(WHOLE_CEILING_MS);
+    not(noSilentToolFailure.evaluate({ output: UNOWNED, toolCalls: record(100_000).toolCalls }), 100_000, 'a call that recovers sqlite');
   });
 });
 

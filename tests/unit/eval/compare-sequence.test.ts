@@ -305,6 +305,7 @@ describe('compareSequence — the same answers', () => {
     for (const a of values) for (const b of values) expect(isSubset({ k: a, other: 1 }, { k: b, other: 1, more: 2 })).toBe(isSubsetAsWritten({ k: a, other: 1 }, { k: b, other: 1, more: 2 }));
   });
 
+  // About a second on an arm64 macOS runner, and past vitest's 5 s on an Intel one, which runs this suite some 2.8 times slower: what the test holds is its answers, so it is given 30 s, as the tests above it are.
   it('on nested values asked again and again, alone and through compareSequence, the answers are the ones writing both out gave', () => {
     const next = rng(47);
     const pick = <T,>(items: readonly T[]): T => items[Math.floor(next() * items.length)];
@@ -370,7 +371,7 @@ describe('compareSequence — the same answers', () => {
     expect(isSubset([1, [2, { a: null }]], [1, [2, { a: null, b: 1 }]])).toBe(false);
     expect(isSubset({ list: [{ a: 1 }] }, { list: [{ a: 1, b: 2 }] })).toBe(false);
     expect(isSubset({ list: [{ a: 1, b: undefined }] }, { list: [{ a: 1 }] })).toBe(true);
-  });
+  }, 30_000);
 
   it('writtenAlike is what comparing the two writings was, on values no request can carry as well as those one can', () => {
     const next = rng(101);
