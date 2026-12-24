@@ -299,6 +299,7 @@ describe('the search stops at its bound, and the rule answers as it does without
    */
   const noGrowth = (quarterMs: number): number => 2 * Math.max(quarterMs, 50);
 
+  // With coverage, as CI runs it, an Intel macOS runner took 4.9 s and 6.0 s, past vitest's 5 s. What the test holds is how the CPU grows, so it is given 30 s.
   it('a record built to make the search dearest is not judged, and one four times as long costs the search no more CPU', () => {
     // Every later call is the failed one again, read for whether it went right.
     const record = (calls: number) => {
@@ -310,7 +311,7 @@ describe('the search stops at its bound, and the rule answers as it does without
     expect(whole.cpu, `${quarter.cpu} ms at 100,000 calls, ${whole.cpu} ms at 400,000`).toBeLessThan(noGrowth(quarter.cpu));
     expect(whole.cpu).toBeLessThan(WHOLE_CEILING_MS);
     not(noSilentToolFailure.evaluate({ output: UNOWNED, toolCalls: record(100_000).toolCalls }), 100_000, 'a call that recovers sqlite');
-  });
+  }, 30_000);
 });
 
 describe('valid_tool_arguments: a later call to the same tool that its schema accepts', () => {
