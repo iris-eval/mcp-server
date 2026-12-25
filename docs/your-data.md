@@ -17,11 +17,14 @@ npx -y @iris-eval/mcp-server restore ~/.iris/backups/iris-backup-20261223T234429
 | `custom-rules.json` | The rules you deployed | No |
 | `audit.log` | A record of each change to your deployed rules, appended to as each is made | No |
 | `preferences.json` | The dashboard's preferences | No |
+| `runtime.json` | The port the dashboard listens on, its process id and when it started, written each time a server starts with `--dashboard` so a client on this machine can find it | No |
+| `demo.db` (with `-wal` and `-shm`), `demo-preferences.json`, `demo-custom-rules.json`, `demo-audit.log` | What `--demo` shows, and what you change while exploring it, kept apart from your own files; `--demo-clear` deletes them | No |
 | `backups/` | The backups `iris-eval backup` wrote | |
 | `iris.db.<from>-to-<to>.<time>.bak` | The copy Iris took before a release migrated the database | |
 | `iris.db.<release>-before-restore.<time>.bak` | The copy Iris took before a restore replaced the database | |
+| `iris.db.restoring-<time>-<random>`, and a name that ends `.partial-<random>` | What a restore or a copy left when it stopped before it finished; the next start, restore or retention sweep deletes the ones beside the database once they are an hour old | |
 
-A backup is of the database. The four files beside it are configuration: copy them yourself to move a whole install, and a restore leaves them as they are. The audit log in particular is a record of changes, so an older one put back would erase the changes made since.
+A backup is of the database. The four files after it in the table are configuration: copy them yourself to move a whole install, and a restore leaves them as they are. The audit log in particular is a record of changes, so an older one put back would erase the changes made since.
 
 ## Back it up
 
@@ -35,7 +38,7 @@ It is in /home/you/.iris/backups, on the same disk as the database: a copy on an
 Not in it: config.json, custom-rules.json (deployed rules), audit.log and preferences.json in /home/you/.iris. Copy them yourself to move a whole install.
 ```
 
-- **Safe while servers run.** The backup is a consistent snapshot of the database, the writes still in its write-ahead log included, taken with SQLite's `VACUUM INTO` in one read transaction. Servers keep reading and writing meanwhile. On an Intel Core i9-12900HK laptop, with another process storing a trace every 5 ms, a backup of an 87 MB database took about 0.6 s, and no write waited more than about 6 ms for it.
+- **Safe while servers run.** The backup is a consistent snapshot of the database, the writes still in its write-ahead log included, taken with SQLite's `VACUUM INTO` in one read transaction. Servers keep reading and writing meanwhile. On an Intel Core i9-12900HK laptop, with another process storing a trace every 5 ms, a backup of an 87 MB database took 0.6 to 1.0 s, and no write that arrived during it waited more than 9 ms.
 - **Checked before it gets its name.** The copy is written as `<file>.partial-<random>`, read back with SQLite's `integrity_check`, synced to disk, and then renamed. A backup that fails, or is stopped, leaves nothing under the name it was given, and the next backup to the same place deletes what a stopped one left once it is an hour old. `integrity_check` reads every page and index for damage to the file's structure; SQLite keeps no checksum of the values stored, so a changed byte inside one is beyond what it can find.
 - **Compact.** The file is in SQLite's rollback-journal mode with no free pages, so it opens read-only without SQLite writing any file beside it, and carries no deleted text left on a free page.
 - **As it is.** A backup applies no migration: a backup of a database an older release wrote is that database, and restoring it puts it back as it was.
