@@ -361,6 +361,9 @@ describe('over the dashboard API', () => {
     const res = await fetch(`${base}/rules/custom/preview`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ definition: { type: 'contains_keywords', config: { keywords: ['refund'] } } }) });
     expect(res.status).toBe(200);
     // The two held back; the preview hands a rule no metadata and this rule no spans, so the other three are judged.
-    expect(await res.json()).toMatchObject({ tracesEvaluated: 5, tracesInWindow: 5, wouldPass: 3, wouldSkip: 2, wouldFail: 0 });
+    const body = await res.json();
+    expect(body).toMatchObject({ tracesEvaluated: 5, tracesInWindow: 5, wouldPass: 3, wouldSkip: 2, wouldFail: 0, notJudged: 0 });
+    // An evaluation of either is refused: the deployed rule could not judge them.
+    expect(body.wouldSkipBy).toEqual({ defeated: 2 });
   });
 });

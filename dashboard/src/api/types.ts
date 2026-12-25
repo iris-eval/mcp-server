@@ -752,6 +752,8 @@ export interface RulePreviewRequest {
 
 /** The limit that left a rule unjudged (src/types/eval.ts, StoppedBy). */
 export type StoppedBy = 'pattern' | 'breaker' | 'host' | 'start_waits' | 'request_time' | 'evaluation_time' | 'schema_check' | 'sandbox_error';
+/** Why a rule skipped (src/types/eval.ts, SkipClass). */
+export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
 
 export interface RulePreviewResult {
   tracesEvaluated: number;
@@ -761,8 +763,8 @@ export interface RulePreviewResult {
   wouldPass: number;
   /** Traces the deployed rule would not judge either (src/types/custom-rule.ts). */
   wouldSkip: number;
-  /** Of wouldSkip, those the pattern's own cost left unjudged, by the limit. */
-  wouldSkipBy: Partial<Record<StoppedBy, number>>;
+  /** wouldSkip by why: `pattern` where the pattern ran out of its own time, else the skip's class. */
+  wouldSkipBy: Partial<Record<StoppedBy | SkipClass, number>>;
   /** Traces the preview could not judge, where the deployed rule may: not counted as passing, failing or skipping. */
   notJudged: number;
   notJudgedBy: Partial<Record<StoppedBy, number>>;

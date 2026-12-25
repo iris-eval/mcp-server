@@ -11,7 +11,7 @@
  * opened on; the rule's `sourceMomentId` keeps that for audit + later
  * analysis.
  */
-import type { CustomRuleDefinition, EvalType, StoppedBy } from './eval.js';
+import type { CustomRuleDefinition, EvalType, SkipClass, StoppedBy } from './eval.js';
 
 export type RuleSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -92,16 +92,21 @@ export interface RulePreviewResult {
    * its matching time on.
    */
   wouldSkip: number;
-  /** Of wouldSkip, those the cost of the pattern itself left unjudged, by its `stoppedBy` (types/eval.ts): a pattern that runs out of its time on stored outputs is one to rewrite. */
-  wouldSkipBy: Partial<Record<StoppedBy, number>>;
+  /**
+   * wouldSkip by why: `pattern` (its `stoppedBy`, types/eval.ts) where the
+   * pattern ran out of its own time on that output, a pattern to rewrite;
+   * otherwise the skip's `skipClass`. Adds up to wouldSkip.
+   */
+  wouldSkipBy: Partial<Record<StoppedBy | SkipClass, number>>;
   /**
    * How many the preview could not judge, where the deployed rule may: a
    * limit that is not the pattern's own cost on that trace left it
-   * unchecked, such as a host too busy to run the match or the time for
-   * the request's checks spent. Not counted as passing, failing or skipping.
+   * unchecked, such as a host too busy to run the match, the time for the
+   * request's checks spent, or the replay's breaker, which is shared where
+   * an evaluation's is its own. Not counted as passing, failing or skipping.
    */
   notJudged: number;
-  /** notJudged by the limit that left each trace unchecked, keyed as `stoppedBy` is on a rule's result. */
+  /** notJudged by the limit that left each trace unchecked, keyed as `stoppedBy` is on a rule's result. Adds up to notJudged. */
   notJudgedBy: Partial<Record<StoppedBy, number>>;
   /** First 5 example traces that would fail (with brief output preview). */
   examples: Array<{
