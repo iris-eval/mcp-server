@@ -192,6 +192,18 @@
       "pattern": "product-version-prose",
       "line": "*",
       "reason": "The guide for upgrading from 0.24.0 to 0.25.0 names both versions by design: its comparison workflow runs each server at its own pinned version, and the page stays about those two releases after later ones ship."
+    },
+    {
+      "file": "CHANGELOG.md",
+      "pattern": "retired-claims",
+      "line": "*",
+      "reason": "Historical 0.20.0 release notes preserve past-tense wording as published."
+    },
+    {
+      "file": "website/src/lib/changelog.generated.json",
+      "pattern": "retired-claims",
+      "line": "*",
+      "reason": "Generated release-history JSON mirrors CHANGELOG.md 0.20.0 verbatim."
     }
   ]
 }
