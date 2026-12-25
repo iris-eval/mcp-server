@@ -8,18 +8,19 @@
  * the traces file, case keys the person set, verdict bases, rule names and
  * span labels, the way the lines themselves are built.
  *
- * Its title says, in the job's words, whether the job passed and what your
- * own rules did (ownState), only as far as the receipt knows it: none ran,
- * and why (the iris-home input not set, no custom-rules.json in the folder
- * it names, some turned off or invalid); some failed this job; some fired
- * and do not fail it; or, with a folder named, the Iris that ran does not
- * say. Under it: a rule of yours that failed the job, first; the traces that
- * fail it; each rule in custom-rules.json (from ingest's "read the Iris
- * home" sentence) with its severity and how many traces it fired on, or why
- * it did not run, and what to change in the file; where none of yours ran,
+ * Its title says, as outcomes, whether the job passed and what your own
+ * rules did (ownState), only as far as the receipt knows it: none ran, and
+ * why (the iris-home input not set, no custom-rules.json in the folder it
+ * names, some turned off or invalid); some failed the job; some fired
+ * without failing it; or, with a folder named, the Iris that ran did not
+ * report them. Under it: each rule of yours that failed the job, first; the
+ * traces that failed it for a reason those lines do not give; each rule in
+ * custom-rules.json (from ingest's "read the Iris home" sentence) with its
+ * severity and how many traces it fired on, or why it did not run, in a
+ * plain sentence, and what to change in the file; where none of yours ran,
  * that Iris's built-in checks alone judged the job. The footer carries the
  * Iris version, the home and its settings, the traces file, the exit code
- * and what --fail-on fails the job on.
+ * and the --fail-on value, with a link to what it fails the job on.
  *
  * Env: GATE_WORK (the directory with receipts.ndjson and ingest.log),
  * GATE_EXIT_CODE, GATE_TRACES, GATE_FAIL_ON, GATE_DATASET, GATE_ALLOW_EMPTY,
@@ -141,17 +142,86 @@ const lines = (rs) => {
   return `${rs.length === 1 ? 'line' : 'lines'} ${joined}${more}`;
 };
 
-/** What each --fail-on value fails the job on, in one clause (docs/ci-gate.md, --fail-on). */
-const FAILS_ON = {
-  any: 'a trace that failed, or that could not be checked, fails this job',
-  fail: 'a trace that failed fails this job, and one that could not be checked does not',
-  unknown: 'a trace that could not be checked fails this job',
-  detector_veto: 'a trace on which a critical detector fired fails this job',
-  policy_gate: 'a trace that failed a policy, such as a rule of yours at severity `high`, fails this job',
-  critical_unknown: 'a trace on which a check that had to answer could not fails this job',
-  required_evidence_missing: 'a trace missing evidence your settings ask for fails this job',
-  risk_over_loss: 'a trace whose risk estimate cleared your loss cut fails this job',
+/** "a", "a and b", "a, b and c". */
+const and = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/** A verdict layer in words, for a table cell (docs/ci-gate.md, --fail-on): its state, and why, never its basis code. */
+const STATE_WORDS = { fail: 'failed', unknown: 'not checked' };
+const BASIS_WORDS = {
+  policy_gate: 'a rule set to fail the trace',
+  detector_veto: 'a critical detector fired',
+  critical_unknown: 'a check that had to answer could not',
+  required_evidence_missing: 'evidence your settings ask for was not sent',
+  risk_over_loss: 'the risk estimate cleared your loss cut',
+  no_rules: 'nothing could be judged',
 };
+/** "failed: a rule set to fail the trace and a critical detector fired"; layers of one state together, in the order they decided. */
+function verdictWords(layers) {
+  const groups = [];
+  for (const l of layers) {
+    const state = STATE_WORDS[l.state] ?? 'did not pass';
+    const why = BASIS_WORDS[l.basis] ?? code(l.basis);
+    const last = groups[groups.length - 1];
+    if (last && last.state === state) {
+      if (!last.why.includes(why)) last.why.push(why);
+    } else groups.push({ state, why: [why] });
+  }
+  return groups.map((g) => `${g.state}: ${and(g.why)}`).join('; ') || 'not given';
+}
+
+/** Where a rule's entry fails, as the validator names it (a path such as definition.config.min_length): only the characters a path is made of. */
+const pathOf = (p) => `\`${String(p).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 80) || 'the entry'}\``;
+/** Words the validator wrote, kept to letters, digits and plain punctuation, for a sentence. */
+const plain = (t) => String(t).replace(/[^A-Za-z0-9 ,.'()-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+const NOUN = { string: 'text', number: 'a number', boolean: '`true` or `false`', object: 'an object', array: 'a list', undefined: 'nothing' };
+const noun = (t) => NOUN[t] ?? `a ${plain(t)}`;
+
+/**
+ * One problem the validator found in an entry, as storedEntryProblems (src/custom-rule-store.ts) prints it
+ * ("<path>: <message>"), in a plain sentence that follows the rule's name: what the entry needs, and where.
+ * A message of a shape not read here is given as written.
+ */
+export function plainProblem(problem) {
+  const m = /^(.+?): (.+)$/.exec(String(problem));
+  if (!m) return `is not accepted: ${said(problem, 160)}`;
+  const [, path, message] = m;
+  const root = path === 'the entry';
+  const where = root ? '' : ` at ${pathOf(path)}`;
+  let x;
+  if ((x = /^\w+ rule requires config\.(\w+)(?: \(aliases: ([^)]*)\))? \(([^)]+)\)$/.exec(message))) {
+    const [, key, aliases, kind] = x;
+    const what = {
+      'positive number': 'a positive number',
+      'non-negative number': 'a number of 0 or more',
+      'non-empty string': key === 'pattern' ? 'a pattern' : 'some text',
+      'non-empty string array': key === 'keywords' ? 'a list of one or more keywords' : 'a list of one or more strings',
+    }[kind] ?? `a ${plain(kind)}`;
+    const also = aliases ? aliases.split(', ').map((a) => `\`${a.replace(/^config\./, '').replace(/[^A-Za-z0-9_]/g, '')}\``) : [];
+    const alsoRead = also.length === 0 ? '' : ` (also read as ${also.length === 1 ? also[0] : `${also.slice(0, -1).join(', ')} or ${also[also.length - 1]}`})`;
+    return `needs ${what}${where}${alsoRead}`;
+  }
+  if ((x = /^Invalid regex syntax: (?:Invalid regular expression: \/.*\/[a-z]*: )?(.+)$/.exec(message))) return `needs a pattern${where} that reads as a regular expression (this one: ${plain(x[1]).toLowerCase()})`;
+  if (/^Regex pattern rejected: potentially unsafe/.test(message)) return `needs a pattern${where} that cannot take very long to match, and this one can, on some text`;
+  if ((x = /^Regex pattern too long \((\d+) > (\d+)\)$/.exec(message))) return `needs a pattern of at most ${x[2]} characters${where} (this one has ${x[1]})`;
+  if ((x = /^Invalid option: expected one of (.+)$/.exec(message))) {
+    const options = x[1].split('|').map((o) => `\`${o.replace(/[^A-Za-z0-9._-]/g, '')}\``).slice(0, 12);
+    return `needs one of ${options.length === 1 ? options[0] : `${options.slice(0, -1).join(', ')} or ${options[options.length - 1]}`}${where}`;
+  }
+  if ((x = /^Invalid input: expected (\w+), received (\w+)$/.exec(message))) {
+    const [, want, got] = x;
+    if (root) return `needs to be ${noun(want)} (it is ${noun(got)})`;
+    return `needs ${noun(want)}${where}${got === 'undefined' ? ', and has none' : ` (it holds ${noun(got)})`}`;
+  }
+  if ((x = /^Too (small|big): expected (\w+) to (?:be|have) ([<>]=?)(\d+)(?: (\w+))?$/.exec(message))) {
+    const [, , kind, op, n, unit] = x;
+    const bound = op === '>' ? `above ${n}` : op === '>=' ? `of ${n} or more` : op === '<' ? `below ${n}` : `of at most ${n}`;
+    if (kind === 'number') return `needs a number ${bound}${where}`;
+    const k = op === '>' ? Number(n) + 1 : op === '<' ? Number(n) - 1 : Number(n);
+    const u = plain(unit ?? 'items');
+    return `needs ${op.startsWith('>') ? 'at least' : 'at most'} ${k} ${k === 1 ? u.replace(/s$/, '') : u}${where}`;
+  }
+  return `is not accepted${where}: ${said(message, 160)}`;
+}
 
 /** The layers of a verdict that trip --fail-on, as src/cli/ingest.ts trippedLayers reads them. */
 function trippedLayersOf(failOnValue, verdict) {
@@ -187,19 +257,30 @@ export function ownRules(read, receipts, failOnValue) {
   return { reported, failedJob, failedTrace };
 }
 
-/** The title's first half: whether the job passed, in its own words. */
-function jobState({ exitCode: code_, stored, gated, tripped, allowEmpty: empty }) {
-  if (code_ === 0) return stored === 0 ? (empty ? 'passed, no trace to judge' : 'failed, no trace was read') : `passed, ${plural(gated, 'trace')} judged`;
-  if (code_ === 1) return `failed, ${tripped} of ${plural(gated, 'trace')}`;
-  return `failed, ingest exited ${code_}`;
+/**
+ * The title's first half: whether the job passed, and what happened to the traces that failed it, as outcomes. A trace
+ * fails the job by its verdict: failed, or not checked (--fail-on any or unknown), each counted in its own words.
+ */
+export function jobState({ exitCode: code_, stored, gated, tripped, allowEmpty: empty }) {
+  if (code_ === 0) return stored === 0 ? (empty ? 'passed: no trace to judge' : 'failed: no trace was read') : `passed: ${plural(gated, 'trace')} judged`;
+  if (code_ === 1) {
+    const rs = Array.isArray(tripped) ? tripped : [];
+    const failed = rs.filter((r) => r.verdict?.state !== 'unknown').length;
+    const unchecked = rs.length - failed;
+    const of = `of ${plural(gated, 'trace')}`;
+    if (unchecked === 0) return `failed: ${failed} ${of} failed`;
+    if (failed === 0) return `failed: ${unchecked} ${of} not checked`;
+    return `failed: ${failed} ${of} failed, ${unchecked} not checked`;
+  }
+  return `failed: ingest exited ${code_}`;
 }
 
-/** Which Iris ran, when it did not say: the version input, or the command input. */
+/** Which Iris ran, when it did not say, for the title: the version input, or the command input; empty when neither names one. */
 function whoRan({ version: spec, commandSet: command }) {
   const clean = String(spec).replace(/[^A-Za-z0-9._~^<>=-]/g, '');
-  if (command) return 'the Iris your `command` input runs';
+  if (command) return 'the `command` input';
   if (/^\d+\.\d+\.\d+$/.test(clean)) return `Iris ${clean}`;
-  return clean ? `Iris \`${clean}\`` : 'the Iris that ran';
+  return clean ? `Iris \`${clean}\`` : '';
 }
 
 /** The folder the `iris-home` input names, as the person typed it: no quote, backtick or line break. */
@@ -215,7 +296,8 @@ export function ownState({ read, own, exitCode: code_, evaluated, version: spec 
   if (!read) {
     if (code_ === 2) return '';
     if (!input) return 'your rules: none ran (iris-home not set)';
-    return `your rules: ${whoRan({ version: spec, commandSet: command })} does not say whether it read them`;
+    const who = whoRan({ version: spec, commandSet: command });
+    return `your rules: not reported${who ? ` (${who})` : ''}`;
   }
   const loaded = read.custom.length + read.plugins.length;
   const notRun = [read.off.length > 0 ? `${read.off.length} turned off` : '', read.quarantined.length > 0 ? `${read.quarantined.length} invalid` : ''].filter(Boolean);
@@ -234,23 +316,29 @@ export function ownState({ read, own, exitCode: code_, evaluated, version: spec 
   }
   if (evaluated === 0) return `your rules: ${[`${loaded} loaded, no trace judged`, ...notRun].join(', ')}`;
   const parts = [];
-  if (own.failedJob.size > 0) parts.push(`${own.failedJob.size} failed this job`);
-  if (own.failedTrace.size > 0) parts.push(own.failedTrace.size === 1 ? '1 failed a trace this job does not fail on' : `${own.failedTrace.size} failed traces this job does not fail on`);
+  if (own.failedJob.size > 0) parts.push(`${own.failedJob.size} failed the job`);
+  if (own.failedTrace.size > 0) parts.push(own.failedTrace.size === 1 ? '1 failed a trace but not the job' : `${own.failedTrace.size} failed traces but not the job`);
   const n = own.reported.size;
   if (n > 0) {
-    const job = parts.length > 0 ? 'it' : 'this job';
-    parts.push(n === 1 ? `1 fired and does not fail ${job}` : n === 2 ? `2 fired, neither fails ${job}` : `${n} fired, none fails ${job}`);
+    const job = parts.length > 0 ? 'it' : 'the job';
+    parts.push(n === 1 ? `1 fired without failing ${job}` : n === 2 ? `2 fired, neither failed ${job}` : `${n} fired, none failed ${job}`);
   }
   if (parts.length === 0) parts.push(`${loaded} checked, none fired`);
   return `your rules: ${[...parts, ...notRun].join(', ')}`;
 }
 
-/** A rule as a table cell names it: yours with its severity, or Iris's own by its name. */
-function ruleCell(name, read) {
-  const severity = read ? new Map(read.custom.map((r) => [r.name, r.severity])) : new Map();
-  if (severity.has(name)) return `${code(name)} (yours, severity \`${severity.get(name)}\`)`;
-  if (read?.plugins.includes(name)) return `${code(name)} (yours, a plugin)`;
-  return code(name);
+/** The layers of a verdict that decided or would have: the basis names one, and the one that tripped may be another. */
+const layersOf = (r) => [r.verdict, ...(Array.isArray(r.verdict?.also) ? r.verdict.also : [])].filter((l) => l && typeof l.basis === 'string');
+
+/**
+ * A trace the lines about your rules already explain: every layer that decided it failed, each by rules of yours
+ * alone, and none says where it matched. The bold line or the roll call names it with its line, so a table row
+ * would say it again; a layer not checked stays in the table, which says so in its own words.
+ */
+function explainedByYours(r, own) {
+  const layers = layersOf(r);
+  const spans = Array.isArray(r.spans) && r.spans.length > 0;
+  return layers.length > 0 && !spans && layers.every((l) => l.state === 'fail' && Array.isArray(l.by) && l.by.length > 0 && l.by.every((n) => own.has(n)));
 }
 
 /**
@@ -258,12 +346,10 @@ function ruleCell(name, read) {
  * evidence. Ingest gives the evidence (the span labels, never the text) for a trace that fails the job, so a row of one that does
  * not says that instead.
  */
-function failingTable(rows, read, file, failsJob, kept) {
+function failingTable(rows, file, failsJob, kept) {
   const out = kept ? [`| Line in ${file} | Trace id | Verdict | Rules | Evidence |`, '|---|---|---|---|---|'] : [`| Line in ${file} | Verdict | Rules | Evidence |`, '|---|---|---|---|'];
   for (const r of rows.slice(0, 20)) {
-    // Every layer that decided or would have: the basis names one, and the one that tripped may be another.
-    const layers = [r.verdict, ...(Array.isArray(r.verdict?.also) ? r.verdict.also : [])].filter((l) => l && typeof l.basis === 'string');
-    const state = r.verdict?.state === 'unknown' ? 'not checked' : r.verdict?.state === 'fail' ? 'failed' : String(r.verdict?.state ?? 'not given');
+    const layers = layersOf(r);
     const by = [...new Set(layers.flatMap((l) => (Array.isArray(l.by) ? l.by : [])))];
     const spans = Array.isArray(r.spans) ? [...new Set(r.spans.map((s) => `${code(s.rule)}: ${String(s.label).replace(/[^A-Za-z0-9 _.:-]/g, '')} (${s.source} ${s.start}–${s.end})`))] : [];
     const evidence =
@@ -271,12 +357,14 @@ function failingTable(rows, read, file, failsJob, kept) {
         ? spans.join('; ')
         : !failsJob
           ? 'given for a trace that fails the job'
-          : by.length === 0
-            ? 'no rule named'
-            : by.length === 1
-              ? 'this rule does not say where it matched'
-              : 'these rules do not say where they matched';
-    out.push(`| ${at(r, true)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${state} (${layers.map((l) => `\`${l.basis}\``).join(' + ')}) | ${by.map((n) => ruleCell(n, read)).join(', ') || 'none named'} | ${evidence} |`);
+          : layers.every((l) => l.state === 'unknown')
+            ? 'none, as it was not checked'
+            : by.length === 0
+              ? 'no rule named'
+              : by.length === 1
+                ? 'a rule of this kind does not record where it matched'
+                : 'rules of these kinds do not record where they matched';
+    out.push(`| ${at(r, true)}${kept ? ` | ${code(r.trace_id)}` : ''} | ${verdictWords(layers)} | ${by.map((n) => code(n)).join(', ') || 'none named'} | ${evidence} |`);
   }
   if (rows.length > 20) out.push(`| and ${rows.length - 20} more |${kept ? ' |' : ''} | | |`);
   out.push('');
@@ -284,13 +372,27 @@ function failingTable(rows, read, file, failsJob, kept) {
 }
 
 /**
- * How to look at a trace after the job: its id is in the database in the Iris home, which a job artifact keeps (a cache
- * is read back by a later job, and is not downloaded). The scratch home's ids are left off the receipt.
+ * How to read a line the receipt names after the job: the person's own traces file first, as a job artifact. Where the
+ * Iris home is a folder they named, the dashboard too: a trace's id is in the database there, which a job artifact keeps
+ * (a cache is read back by a later job, and is not downloaded); the ids of traces no table row holds are given here.
+ * The scratch home's ids are left off the receipt.
  */
-const ARTIFACT_LINE = [
-  'To look at one of these traces after the job, upload the Iris home as a job artifact ([how](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#look-at-a-trace-after-the-job)).',
-  '',
-];
+function keepLines(file, kept, unlisted) {
+  const how = '([how](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#look-at-a-trace-after-the-job))';
+  let line = `Upload ${file} as a job artifact to read these lines after the job.`;
+  if (kept) {
+    line += ` To open these traces on the dashboard, upload the Iris home too ${how}.`;
+    const rs = unlisted.slice(0, 10);
+    // By line alone: the case key is on the line above.
+    const n = (r) => (typeof r.line === 'number' ? r.line : '?');
+    if (rs.length === 1) line += ` Line ${n(rs[0])} is trace ${code(rs[0].trace_id)}.`;
+    else if (rs.length > 1) {
+      const more = unlisted.length > rs.length ? `, and the dashboard lists ${unlisted.length - rs.length} more` : '';
+      line += ` Lines ${and(rs.map(n))} are traces ${and(rs.map((r) => code(r.trace_id)))}${more}.`;
+    }
+  } else line = line.replace(/\.$/, ` ${how}.`);
+  return [line, ''];
+}
 
 /** The built-in checks a trace can leave unjudged, in words, and what a trace carries for each. */
 const QUESTIONS = {
@@ -325,19 +427,19 @@ function unjudgedLines(receipts, evaluated, file) {
  * Your rules, under the title: each rule in custom-rules.json (and each plugin), with what it did, up to twenty, the
  * rules that failed the job first; what to change in the file; and, where none of yours ran, what judged the job.
  */
-function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, file }) {
+function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command = false }) {
   const out = [];
   const builtIn = "This job was judged on Iris's built-in checks alone.";
   const where = input ? `\`${folderOf(input)}\`` : 'the Iris home';
-  const step = (folder) => ['', '```yaml', `- run: ls -l "${folder}/custom-rules.json"`, '```', ''];
   const notSet = [
-    `${builtIn} To run your rules, set the \`iris-home\` input to the folder that holds your \`custom-rules.json\` (if your rules are in \`iris-config\`: \`iris-home: iris-config\`), and add this step before the gate. It fails the job when the file is not there:`,
-    ...step('iris-config'),
+    `${builtIn} To run your rules, set the \`iris-home\` input to the folder that holds your \`custom-rules.json\` (if your rules are in \`iris-config\`: \`iris-home: iris-config\`).`,
+    '',
   ];
   if (!read) {
     if (code_ === 2) return out;
     if (!input) return notSet;
-    return [`To check that this job reads your rules, add this step before the gate. It fails the job when \`custom-rules.json\` is not in ${where}:`, ...step(folderOf(input))];
+    // The Iris an Action release runs by default is that release, which says what it read: the fix that works at any version.
+    return [`Leave out the ${command ? '`command` and `version` inputs' : '`version` input'} to run the Iris this Action ships with, which lists each rule it ran.`, ''];
   }
   const rulesRef = input ? `\`${folderOf(input)}/custom-rules.json\`` : `\`${read.rulesPath}\``;
   const loaded = read.custom.length + read.plugins.length;
@@ -370,14 +472,22 @@ function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, fi
     const what = severity.has(name) ? `, severity \`${severity.get(name)}\`` : ', a plugin';
     const rs = firedOn(name).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const fired = evaluated === 0 ? 'loaded, no trace judged' : `fired on ${rs.length} of ${plural(evaluated, 'trace')}${rs.length > 0 ? `: ${lines(rs)} of ${file}` : ''}`;
-    const tail = own.failedTrace.has(name) ? '; the traces it failed do not fail this job' : '';
+    const tail = own.failedTrace.has(name) ? '; the traces it failed did not fail the job' : '';
     bullets.push(`- ${code(name)}${what}: ${fired}${tail}`);
   }
   for (const name of read.off) bullets.push(`- ${code(name)}: turned off (\`"enabled": false\`). To run it, set \`"enabled": true\` on it.`);
   for (const name of read.quarantined) {
-    const reason = read.why.get(name);
-    const detail = reason ? /^its entry does not validate in Iris \S+: (.+)$/.exec(reason)?.[1] : undefined;
-    bullets.push(`- ${code(name)} does not validate${detail ? `: ${said(detail)}` : ''}.`);
+    // The first problem the validator found, in a plain sentence; how many more the job log names (setAsideSentence).
+    const detail = /^its entry does not validate in Iris \S+: (.+)$/.exec(read.why.get(name) ?? '')?.[1];
+    if (!detail) {
+      bullets.push(`- ${code(name)}: Iris did not accept its entry when it read the file.`);
+      continue;
+    }
+    const parts = detail.split('; ');
+    const tailMore = /^and (\d+) more$/.exec(parts[parts.length - 1]);
+    const named = tailMore ? parts.slice(0, -1) : parts;
+    const others = named.length - 1 + (tailMore ? Number(tailMore[1]) : 0);
+    bullets.push(`- ${code(name)} ${plainProblem(named[0])}${others > 0 ? `; the job log names ${others} more ${others === 1 ? 'problem' : 'problems'} with it` : ''}.`);
   }
   out.push(...bullets.slice(0, 20));
   if (bullets.length > 20) out.push(`- and ${bullets.length - 20} more`);
@@ -411,19 +521,22 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
   const kept = Boolean(input);
 
   const lines_ = [];
-  const title = `### Iris gate: ${jobState({ exitCode: code_, stored, gated, tripped: tripped.length, allowEmpty: empty })}`;
+  const jobWords = jobState({ exitCode: code_, stored, gated, tripped, allowEmpty: empty });
+  const title = `### Iris gate: ${jobWords}`;
   lines_.push(state ? `${title} · ${state}` : title, '');
-  // A job that failed opens with a rule of yours that failed it, then every trace that fails it.
+  const yours = new Set(readOf ? [...readOf.custom.map((r) => r.name), ...readOf.plugins] : []);
+  // A job that failed opens with each rule of yours that failed it, then a row for each trace that failed it for a reason those lines do not give.
   if (tripped.length > 0) {
     const severity = readOf ? new Map(readOf.custom.map((r) => [r.name, r.severity])) : new Map();
     for (const [name, rs] of own.failedJob) {
       const what = severity.has(name) ? ` (severity \`${severity.get(name)}\`)` : readOf?.plugins.includes(name) ? ' (a plugin)' : '';
-      lines_.push(`**Your rule ${code(name)}${what} failed ${lines(rs)} of ${file}, and this job failed because of it.**`, '');
+      lines_.push(`**Your rule ${code(name)}${what} failed ${lines(rs)} of ${file}, and the job failed because of it.**`, '');
     }
-    lines_.push(...failingTable(tripped, readOf, file, true, kept));
-    if (kept) lines_.push(...ARTIFACT_LINE);
+    const rows = tripped.filter((r) => !explainedByYours(r, yours));
+    if (rows.length > 0) lines_.push(...failingTable(rows, file, true, kept));
+    lines_.push(...keepLines(file, kept, tripped.filter((r) => explainedByYours(r, yours))));
   }
-  lines_.push(...yourRules({ read: readOf, own, exitCode: code_, evaluated, homeInput: input, file }));
+  lines_.push(...yourRules({ read: readOf, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command }));
   if (refusal) lines_.push(`**The gate did not pass.** \`${refusal}\``, '');
   if (stored === 0 && !refusal) {
     lines_.push(
@@ -435,9 +548,13 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
       '',
     );
   }
-  // Traces that did not pass and do not fail this job (a --fail-on narrower than `any`, or outside the dataset).
+  // Traces that did not pass and did not fail the job (a --fail-on narrower than `any`, or outside the dataset), but for those the roll call explains.
   const notPassed = receipts.filter((r) => r.verdict && r.verdict.state !== 'pass' && r.tripped === undefined);
-  if (notPassed.length > 0) lines_.push(`**${plural(notPassed.length, 'trace')} did not pass, and ${notPassed.length === 1 ? 'does' : 'do'} not fail this job:**`, '', ...failingTable(notPassed, readOf, file, false, kept), ...(kept && tripped.length === 0 ? ARTIFACT_LINE : []));
+  const notPassedRows = notPassed.filter((r) => !explainedByYours(r, yours));
+  if (notPassedRows.length > 0) {
+    const other = notPassedRows.length < notPassed.length ? 'other ' : '';
+    lines_.push(`**${notPassedRows.length} ${other}${notPassedRows.length === 1 ? 'trace' : 'traces'} did not pass, and did not fail the job:**`, '', ...failingTable(notPassedRows, file, false, kept), ...(tripped.length === 0 ? keepLines(file, kept, []) : []));
+  }
   lines_.push(...unjudgedLines(receipts, evaluated, file));
   // The footer: the facts a person may want and the title does not carry.
   const clean = String(spec).replace(/[^A-Za-z0-9._~^<>=-]/g, '');
@@ -450,11 +567,12 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
     file,
     set ? `dataset \`${set}\`: ${gated} in the gate` : '',
     `exit ${code_}`,
-    gateOn ? `\`--fail-on ${gateOn}\`: ${FAILS_ON[gateOn] ?? 'the verdicts this setting names fail this job'}` : '',
-    '[what each result means](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#--fail-on)',
+    gateOn
+      ? `\`--fail-on ${String(gateOn).replace(/[^A-Za-z0-9_]/g, '')}\` ([what it fails the job on](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#--fail-on))`
+      : '[what each result means](https://github.com/iris-eval/mcp-server/blob/main/docs/ci-gate.md#--fail-on)',
   ].filter(Boolean);
   lines_.push(`<sub>${footer.join(' · ')}</sub>`);
-  return { stored, evaluated, tripped: tripped.length, gated, markdown: lines_.join('\n') + '\n', emptyGreen: stored === 0 && code_ === 0 && !empty };
+  return { stored, evaluated, tripped: tripped.length, gated, state: jobWords, markdown: lines_.join('\n') + '\n', emptyGreen: stored === 0 && code_ === 0 && !empty };
 }
 
 function main() {
@@ -465,7 +583,7 @@ function main() {
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      [`stored=${out.stored}`, `evaluated=${out.evaluated}`, `tripped=${out.tripped}`, `gated=${out.gated}`, `summary-file=${summaryFile}`, ''].join('\n'),
+      [`stored=${out.stored}`, `evaluated=${out.evaluated}`, `tripped=${out.tripped}`, `gated=${out.gated}`, `state=${out.state}`, `summary-file=${summaryFile}`, ''].join('\n'),
     );
   }
   process.stdout.write(out.markdown);

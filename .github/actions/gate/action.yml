@@ -177,12 +177,11 @@ runs:
       shell: bash
       env:
         GATE_EXIT_CODE: ${{ steps.ingest.outputs.exit-code }}
-        GATE_TRIPPED: ${{ steps.receipt.outputs.tripped }}
-        GATE_GATED: ${{ steps.receipt.outputs.gated }}
-        GATE_FAIL_ON: ${{ inputs.fail-on }}
+        # The job half of the receipt's title (receipt.mjs jobState): the log reads in the words the receipt does.
+        GATE_STATE: ${{ steps.receipt.outputs.state }}
       run: |
         case "$GATE_EXIT_CODE" in
-          0) n=traces; [ "$GATE_GATED" = 1 ] && n=trace; echo "Iris gate: passed, $GATE_GATED $n judged" ;;
-          1) echo "::error::Iris gate: failed, $GATE_TRIPPED of $GATE_GATED traces. The receipt names the line of each, and the rule that failed it"; exit 1 ;;
-          *) echo "::error::Iris gate: failed, iris-eval ingest exited $GATE_EXIT_CODE: a usage error, no trace stored, or a trace the gate did not judge. The receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
+          0) echo "Iris gate: ${GATE_STATE:-passed}" ;;
+          1) echo "::error::Iris gate: ${GATE_STATE:-failed}. The receipt names the line of each, and the rule that failed it"; exit 1 ;;
+          *) echo "::error::Iris gate: ${GATE_STATE:-failed: ingest exited $GATE_EXIT_CODE} (a usage error, a trace not stored, or a trace the gate did not judge). The receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
         esac

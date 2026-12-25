@@ -99,7 +99,7 @@ From 0.20.0 that runs `iris-eval ingest --file traces.ndjson --evaluate --fail-o
 
 Outputs: `exit-code` (ingest's own: 0 · 1 · 2), `stored`, `evaluated`, `tripped`, `gated`, `summary-file`, and `comment` — `posted` · `updated` · `skipped-not-pr` · `skipped-fork` · `skipped-off` · `skipped-no-token` · `skipped-error`.
 
-The receipt's title says whether the job passed, counted in traces (`passed, 4 traces judged`, `failed, 1 of 2 traces`), and what your own rules did: none ran, with why (`iris-home not set`, `no custom-rules.json in iris-config`, `1 turned off, 1 invalid`); some failed this job; some failed a trace this job does not fail on; some fired and do not fail it; all were checked and none fired; or, with `iris-home` set, the Iris that ran does not say. A job that failed opens with each rule of yours that failed it, with its severity, then a row for each trace that fails it (up to 20, then how many more): its line in the traces file and the case key it set (and its trace id, where `iris-home` names a folder), its verdict, the rules that decided, and the span labels that mark where. Then each rule in `custom-rules.json` and each plugin, up to 20, then how many more: its severity and how many traces it fired on (`fired on 3 of 4 traces`, naming up to 10 lines), or why it did not run (turned off, with the setting that runs it, or what fails in its entry); then, for a rule below `high`, the change in `custom-rules.json` that has it fail the job. Where none of your rules ran, the receipt says the job was judged on Iris's built-in checks alone. A check Iris judged on some traces and not on others is named with the lines that lacked what it reads. The footer names the Iris version, the Iris home and its settings, the traces file, the exit code, and what the `--fail-on` value fails the job on. The receipt holds line numbers, case keys, trace ids for a named home, verdict bases, rule names and severities, span labels, what fails in an invalid entry, and the names of the files and folders the job read; none of the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
+The receipt's title says whether the job passed and what happened, counted in traces (`passed: 4 traces judged`, `failed: 1 of 2 traces failed`, `failed: 1 of 2 traces not checked`), and what your own rules did: none ran, with why (`iris-home not set`, `no custom-rules.json in iris-config`, `1 turned off, 1 invalid`); some failed the job; some failed a trace but not the job; some fired without failing it; all were checked and none fired; or, with `iris-home` set and an Iris that does not list them, they were not reported (`not reported (Iris 0.24.0)`), and the receipt opens with the fix: leave out the `version` input, and the Action runs the Iris it ships with, which lists each rule it ran. A job that failed opens with each rule of yours that failed it, with its severity and the lines it failed, then a row for each trace that failed the job for a reason those lines do not give (up to 20, then how many more): its line in the traces file and the case key it set (and its trace id, where `iris-home` names a folder), its verdict in words, the rules that decided, and the span labels that mark where. To read those lines after the job, it offers the traces file as a job artifact, and, where `iris-home` names a folder, the Iris home too, to open the traces on the dashboard ([below](#look-at-a-trace-after-the-job)). Then each rule in `custom-rules.json` and each plugin, up to 20, then how many more: its severity and how many traces it fired on (`fired on 3 of 4 traces`, naming up to 10 lines), or why it did not run (turned off, with the setting that runs it, or what its entry needs, in a sentence made from what the check found, with how many more problems the job log names); then, for a rule below `high`, the change in `custom-rules.json` that has it fail the job. Where none of your rules ran, the receipt says the job was judged on Iris's built-in checks alone. A check Iris judged on some traces and not on others is named with the lines that lacked what it reads. The footer names the Iris version, the Iris home and its settings, the traces file, the exit code, and the `--fail-on` value, with a link to what it fails the job on. The receipt holds line numbers, case keys, trace ids for a named home, verdicts in words, rule names and severities, span labels, what an invalid entry needs, and the names of the files and folders the job read; none of the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
 
 ```yaml
 permissions:
@@ -134,7 +134,18 @@ The database lives under `IRIS_HOME` (`iris.db`); point it at a scratch director
 
 ### Look at a trace after the job
 
-A cache is read back by a later job. To open a job's traces on your own machine, upload the folder `iris-home` names as a job artifact, in a step after the gate that runs whether the gate passed or failed:
+The receipt names each trace by its line in the traces file. To read those lines after the job, upload the traces file as a job artifact, in a step after the gate that runs whether the gate passed or failed:
+
+```yaml
+  - uses: actions/upload-artifact@v7
+    if: always()
+    with:
+      name: traces
+      path: traces.ndjson
+      retention-days: 7
+```
+
+To open the traces on the dashboard as well, upload the folder `iris-home` names too. A cache is read back by a later job, and is not downloaded:
 
 ```yaml
   - uses: actions/upload-artifact@v7
@@ -145,7 +156,7 @@ A cache is read back by a later job. To open a job's traces on your own machine,
       retention-days: 7
 ```
 
-Download the artifact from the run's page and unzip it, then run `IRIS_HOME=<the unzipped folder> npx @iris-eval/mcp-server --dashboard` and open `http://127.0.0.1:6920/traces/<trace id>`, with the id from the receipt. The artifact holds `iris.db`, with each trace's input and output as Iris stored them, and anyone with read access to the repository can download it until it expires.
+Download the `iris-home` artifact from the run's page and unzip it, then run `IRIS_HOME=<the unzipped folder> npx @iris-eval/mcp-server --dashboard` and open `http://127.0.0.1:6920/traces/<trace id>`, with the id from the receipt. Both artifacts hold the agent's text: the traces file, and `iris.db` with each trace's input and output as Iris stored them. Anyone with read access to the repository can download them until they expire.
 
 ## What it does not do
 

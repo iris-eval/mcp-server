@@ -255,7 +255,7 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     process.env.GATE_RECEIPT_IMPORTED = '1';
     const { buildReceipt } = (await import('../../.github/actions/gate/receipt.mjs')) as unknown as { buildReceipt: (a: Record<string, unknown>) => { markdown: string } };
     const receipt = buildReceipt({ stdout: out.map((l) => JSON.stringify(l)).join('\n') + '\n', stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '' }).markdown;
-    expect(receipt.split('\n')[0]).toMatch(/^### Iris gate: failed, ingest exited 2/);
+    expect(receipt.split('\n')[0]).toMatch(/^### Iris gate: failed: ingest exited 2/);
     expect(receipt).toContain('**The gate did not pass.** `iris-eval ingest: the database was busy with another writer for longer than a write waits, so trace 2 of the input (line 2) and the ones after it were not stored;');
     expect(traces('held-cli-write')).toBe(1);
     vi.restoreAllMocks();
@@ -279,5 +279,11 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     expect(out[0]).toMatchObject({ line: 1, tripped: 'detector_veto' });
     expect(code).toBe(2);
     expect(err).toContain('so trace 2 of the input (line 2) and the ones after it were not stored;');
+    // The receipt still names the trace that tripped and the rule that tripped it, beside the stop: a finding does not hide behind it.
+    process.env.GATE_RECEIPT_IMPORTED = '1';
+    const { buildReceipt } = (await import('../../.github/actions/gate/receipt.mjs')) as unknown as { buildReceipt: (a: Record<string, unknown>) => { markdown: string } };
+    const receipt = buildReceipt({ stdout: out.map((l) => JSON.stringify(l)).join('\n') + '\n', stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'detector_veto', dataset: '' }).markdown;
+    expect(receipt).toMatch(/^\| 1 \| failed: a critical detector fired[^|]* \| `no_pii`[^|]* \| `no_pii`: /m);
+    expect(receipt).toContain('**The gate did not pass.** `iris-eval ingest: the database was busy with another writer for longer than a write waits, so trace 2 of the input (line 2)');
   });
 });
