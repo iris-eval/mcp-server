@@ -10,7 +10,8 @@ import { builtInNameNotEnabled, builtInNameRefusal, isBuiltInRuleName } from '..
 import { requireTenant } from '../../middleware/tenant.js';
 import type { TenantId } from '../../types/tenant.js';
 import type { RulePreviewResult } from '../../types/custom-rule.js';
-import type { CustomRuleDefinition, EvalContext, EvalRuleResult } from '../../types/eval.js';
+import { stoppedByItsPatterns, type CustomRuleDefinition, type EvalContext, type EvalRuleResult, type SkipClass, type StoppedBy } from '../../types/eval.js';
+import { skipClassOf } from '../../eval/stamp.js';
 import { nextTurn } from '../../eval/deadline.js';
 import { schemaTimeForEvaluation, schemaTimeForRequest } from '../../eval/schema-validator.js';
 import { replacedRulesWarning, unregisterReplaced } from '../../tools/deploy-rule.js';
@@ -317,7 +318,26 @@ export interface SamplePreview {
   message: string;
   skipped: boolean;
   skipReason?: string;
+  /** Present when the preview could not judge the sample, with the limit that left it unchecked (notJudgedHere). */
+  notJudged?: true;
+  notJudgedBy?: StoppedBy;
 }
+
+/**
+ * A rule the preview could not judge on an output, where the deployed rule
+ * may: a limit that is not the cost of its own pattern on that output left
+ * it unchecked, as evaluate_runs tells such verdicts apart
+ * (stoppedByItsPatterns). A result carries budgetExceeded only on a skip.
+ */
+const notJudgedHere = (r: EvalRuleResult): boolean => r.budgetExceeded === true && !stoppedByItsPatterns(r);
+
+/**
+ * Why the deployed rule would not judge a trace either, for a result that
+ * skipped and is not counted as not judged: `pattern` where its pattern ran
+ * out of its own time there (each other limit is not judged), else the kind
+ * of skip the result carries (skipClassOf, which answers for every skip).
+ */
+const skipKey = (r: EvalRuleResult): 'pattern' | SkipClass => (r.budgetExceeded === true ? 'pattern' : skipClassOf(r)!);
 
 async function previewRule(
   tenantId: TenantId,
@@ -384,12 +404,19 @@ async function previewRule(
       message: r.message,
       skipped: r.skipped === true,
       ...(r.skipReason !== undefined ? { skipReason: r.skipReason } : {}),
+      ...(notJudgedHere(r) ? { notJudged: true as const, notJudgedBy: r.stoppedBy } : {}),
     };
   }
 
   let wouldPass = 0;
   let wouldFail = 0;
   let wouldSkip = 0;
+  let notJudged = 0;
+  const wouldSkipBy: Partial<Record<StoppedBy | SkipClass, number>> = {};
+  const notJudgedBy: Partial<Record<StoppedBy, number>> = {};
+  const add = <K extends string>(by: Partial<Record<K, number>>, key: K, n = 1): void => {
+    if (n > 0) by[key] = (by[key] ?? 0) + n;
+  };
   const examples: RulePreviewResult['examples'] = [];
 
   /*
@@ -399,9 +426,11 @@ async function previewRule(
    * sandbox-defeating pattern×output pair cost ~142ms per trace, ~12
    * minutes of server freeze at the cap, from one self-serve request
    * (the deploy probe guesses payloads and cannot catch every such
-   * pattern). Sharing the breaker means at most 3 traces pay the budget;
-   * the rest report wouldSkip instantly — and "this pattern gets
-   * defeated" is exactly the answer the rule author needs from a preview.
+   * pattern). Sharing the breaker means at most 3 traces pay the budget,
+   * and the rule is not run on the rest. Those count as not judged: an
+   * evaluation of one of them has a breaker of its own. The 3 count as
+   * skips the deployed rule makes, by its pattern, which is the answer the
+   * rule author needs from a preview.
    */
   const regexBudget = { breaches: 0 };
   const readsCalls = (rule.needs ?? []).includes('tool_calls');
@@ -414,11 +443,13 @@ async function previewRule(
    */
   const heldBack = traceResult.held_back?.length ?? 0;
   wouldSkip += heldBack;
+  add(wouldSkipBy, 'defeated', heldBack);
 
   for (const trace of traceResult.traces) {
     // The store reads an output a trace was logged without back as null (without-nulls.ts).
     if (trace.output === undefined || trace.output === null) {
       wouldSkip++;
+      add(wouldSkipBy, 'not_applicable');
       continue;
     }
     // A trace that arrived over OTLP stores its calls as TOOL spans and no tool_calls, and a page of traces does not carry spans: one indexed read for such a trace, and only for a rule that reads the calls.
@@ -429,6 +460,7 @@ async function previewRule(
       // Its spans nested too deep to read back: not judged, as above.
       if (!(err instanceof StoredValueTooDeepError)) throw err;
       wouldSkip++;
+      add(wouldSkipBy, 'defeated');
       continue;
     }
     // Read as the engine reads a call: a field the trace was logged without, which the store gives back as null, is not sent.
@@ -460,11 +492,17 @@ async function previewRule(
      */
     if (nestsDeeperThanEvaluated(context)) {
       wouldSkip++;
+      add(wouldSkipBy, 'defeated');
       continue;
     }
     const result = await inATurn(context);
-    if (result.skipped) {
+    // The replay's one line of its own: its breaker is shared (above), so a trace it was not run on is not judged.
+    if (notJudgedHere(result) || result.stoppedBy === 'breaker') {
+      notJudged++;
+      add(notJudgedBy, result.stoppedBy!);
+    } else if (result.skipped) {
       wouldSkip++;
+      add(wouldSkipBy, skipKey(result));
     } else if (result.passed) {
       wouldPass++;
     } else {
@@ -486,6 +524,9 @@ async function previewRule(
     wouldFail,
     wouldPass,
     wouldSkip,
+    wouldSkipBy,
+    notJudged,
+    notJudgedBy,
     examples,
     windowSinceIso: since,
     ...(sample ? { sample } : {}),
