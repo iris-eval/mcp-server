@@ -959,7 +959,7 @@ Each citation carries at most one of two error fields, one per stage:
 | Field | Set when | Kinds |
 |-------|----------|-------|
 | `resolve_error` | The source was not resolved (`resolve_status` is `skipped` or `error`) | `unresolvable_kind`, `fetch_disabled`, `bad_scheme`, `ssrf`, `not_allowed_domain`, `timeout`, `too_large`, `bad_status`, `redirect_loop`, `not_text` |
-| `judge_error` | The source resolved (`resolve_status` is `ok`) and the judge gave no verdict, so `judge` is absent | `cost_cap_reached`, `daily_budget_reached`, `malformed_judge_response`, and the provider error kinds `auth`, `rate_limit`, `bad_request`, `server_error`, `timeout`, `unreachable`, `malformed_response`, `unknown` |
+| `judge_error` | The source resolved (`resolve_status` is `ok`) and the judge gave no verdict, so `judge` is absent | `cost_cap_reached`, `daily_budget_reached`, `escape_levels`, `malformed_judge_response`, and the provider error kinds `auth`, `rate_limit`, `bad_request`, `server_error`, `timeout`, `unreachable`, `malformed_response`, `unknown` |
 
 A citation with either error is unverified, never unsupported: it is left out of `total_judged` and of the score. Until 0.20.0 judge failures were reported under `resolve_error` on citations whose `resolve_status` was `ok`.
 

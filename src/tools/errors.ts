@@ -28,6 +28,7 @@ import { LLMJudgeError } from '../eval/llm-judge/client.js';
 import { CAPABILITIES_RESOURCE_URI } from '../resources/uris.js';
 import { JUDGE_COST_CAP_VAR } from '../judge-enablement.js';
 import { DAILY_BUDGET_VAR } from '../eval/llm-judge/budget.js';
+import { ESCAPE_LEVELS } from '../eval/text/escapes.js';
 import { issuesText, MAX_LISTED_ISSUES } from '../utils/validation-errors.js';
 import { hasBusyCode } from '../storage/driver.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
@@ -256,6 +257,18 @@ export function toIrisError(err: unknown): IrisError {
         'Nothing was spent.',
       ],
       see: CAPABILITIES,
+    });
+  }
+
+  if (name === 'UnreadTextError') {
+    const texts = (err as { texts?: readonly string[] }).texts ?? [];
+    return irisError('IRIS_INVALID_ARGUMENT', message, {
+      ...(texts.length > 0 ? { field: texts[0] } : {}),
+      retryable: false,
+      recovery: [
+        `What no_pii flags in a text is replaced before the text leaves the machine, and the redaction reads JSON escapes ${ESCAPE_LEVELS} levels deep. Pass the text with its escapes decoded until they are no more than ${ESCAPE_LEVELS} levels deep, so the redaction reads the characters they stand for.`,
+        'Nothing was spent.',
+      ],
     });
   }
 
