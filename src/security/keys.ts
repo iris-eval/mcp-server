@@ -51,12 +51,24 @@ export type SecurityConfig = IrisConfig['security'];
 export const PRIMARY_KEY_ID = 'primary';
 
 export interface KeyRing {
-  /** No key is configured anywhere: the Bearer middleware is a pass-through. */
+  /**
+   * No key is configured anywhere: the Bearer middleware and the browser
+   * session layer are pass-throughs. Both ask on every request, so a live
+   * ring (live-key-ring.ts) that started empty starts requiring a key on
+   * the first request after one appears. A ring never turns this from false
+   * back to true: that would open a server that required a key.
+   */
   readonly empty: boolean;
   /** Every configured key's id, primary first, in config order. */
   readonly ids: readonly string[];
   /** Ids whose `expiresAt` had already passed when the ring was built. */
   readonly expired: readonly string[];
+  /**
+   * Ids of keys given in plaintext (apiKey, apiKeyFile, keyFile) shorter
+   * than MIN_KEY_LENGTH characters. A `keyHash` cannot be measured and is
+   * never listed.
+   */
+  readonly short: readonly string[];
   /** The id of the live key `candidate` is, or null. Constant-time over the whole ring. */
   match(candidate: string, now?: number): string | null;
   /**
@@ -74,7 +86,17 @@ export function hasAnyApiKey(security: Pick<SecurityConfig, 'apiKey' | 'apiKeyFi
   return Boolean(security.apiKey) || Boolean(security.apiKeyFile) || (security.apiKeys?.length ?? 0) > 0;
 }
 
-/** The sha256 of a value as lowercase hex — the recipe for `security.apiKeys[].keyHash` (`openssl dgst -sha256`). */
+/**
+ * The shortest key the startup log does not warn about: 32 characters, as
+ * `openssl rand -hex 32` makes 64. A shorter key is accepted, and the log
+ * names its id and how to make one.
+ */
+export const MIN_KEY_LENGTH = 32;
+
+/**
+ * The sha256 of a value as lowercase hex — the recipe for `security.apiKeys[].keyHash` (`openssl dgst -sha256`).
+ * Unsalted on purpose: a key is a random 256-bit value by the documented recipe (`openssl rand -hex 32`), and a salt adds nothing against guessing a random key.
+ */
 export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -122,6 +144,7 @@ export function buildKeyRing(
   read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
 ): KeyRing {
   const entries: Entry[] = [];
+  const short: string[] = [];
   const seen = new Set<string>();
   const claim = (id: string): void => {
     if (seen.has(id)) throw new Error(`security.apiKeys: two keys carry the id "${id}"; ids must be unique (the single security.apiKey / IRIS_API_KEY is "${PRIMARY_KEY_ID}").`);
@@ -129,6 +152,7 @@ export function buildKeyRing(
   };
   const addPlain = (id: string, key: string, expiresAt: number | null): void => {
     claim(id);
+    if ([...key].length < MIN_KEY_LENGTH) short.push(id);
     entries.push({ id, expiresAt, kind: 'plain', raw: Buffer.from(key, 'utf8') });
   };
 
@@ -164,6 +188,7 @@ export function buildKeyRing(
     empty: entries.length === 0,
     ids: entries.map((e) => e.id),
     expired: entries.filter((e) => e.expiresAt !== null && e.expiresAt <= builtAt).map((e) => e.id),
+    short,
     match(candidate: string, now: number = Date.now()): string | null {
       // The candidate is the request's token, never a configured key.
       const raw = Buffer.from(candidate, 'utf8');

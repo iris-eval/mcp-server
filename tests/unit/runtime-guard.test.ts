@@ -327,7 +327,7 @@ describe('every entry point Iris owns applies the guard before anything else', (
 
   it('the test workers of every configuration load that setup before any other', () => {
     const found = configs(root).sort();
-    expect(found).toEqual(['dashboard/vitest.config.ts', 'tests/mcpb/vitest.config.ts', 'tests/real-clients/vitest.config.ts', 'tests/stall/vitest.config.ts', 'tests/upgrade/vitest.config.ts', 'vitest.config.ts']);
+    expect(found).toEqual(['dashboard/vitest.config.ts', 'tests/http-example-python/vitest.config.ts', 'tests/mcpb/vitest.config.ts', 'tests/real-clients/vitest.config.ts', 'tests/stall/vitest.config.ts', 'tests/upgrade/vitest.config.ts', 'vitest.config.ts']);
     for (const config of found.filter((c) => !EVALUATES_NOTHING.has(c))) {
       expect(/setupFiles:\s*\[\s*'([^']+)'/.exec(readFileSync(join(root, config), 'utf8'))?.[1], config).toBe('./tests/setup/runtime-guard.ts');
     }

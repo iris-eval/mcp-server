@@ -161,6 +161,15 @@ const ACTION_LABEL: Record<AuditLogEntry['action'], string> = {
   'trace.delete': 'Trace deleted',
 };
 
+/** The same, for a change that was recorded and then not made (AuditLogEntry.notMade). */
+const NOT_MADE_LABEL: Record<AuditLogEntry['action'], string> = {
+  'rule.deploy': 'Rule not deployed',
+  'rule.delete': 'Rule not deleted',
+  'rule.toggle': 'Rule not toggled',
+  'rule.update': 'Rule not updated',
+  'trace.delete': 'Trace not deleted',
+};
+
 const ACTION_ICON: Record<AuditLogEntry['action'], typeof Sparkles> = {
   'rule.deploy': Sparkles,
   'rule.delete': Trash2,
@@ -259,7 +268,7 @@ export function NotificationsPopover() {
                     </div>
                     <div style={styles.entryBody}>
                       <span style={styles.entryTitle}>
-                        {ACTION_LABEL[entry.action]}
+                        {(entry.notMade ? NOT_MADE_LABEL : ACTION_LABEL)[entry.action]}
                         {entry.ruleName ? `: ${entry.ruleName}` : ''}
                       </span>
                       <span style={styles.entryMeta}>

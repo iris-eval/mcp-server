@@ -462,3 +462,30 @@ updates:
       all:
         patterns:
           - "*"
+
+  # The MCP Python SDK CI runs the HTTP walkthrough's Python client with
+  # (tests/http-example-python/requirements.txt). client.py takes
+  # mcp>=2.4,<3, so a 3.x waits until the client moves to it.
+  - package-ecosystem: "pip"
+    directory: "/tests/http-example-python"
+    schedule:
+      interval: "cron"
+      cronjob: "0 8 21 * *"
+    rebase-strategy: "disabled"
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "deps(examples)"
+    ignore:
+      - dependency-name: "mcp"
+        versions: [">=3.0.0"]
+    groups:
+      security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
+      all:
+        patterns:
+          - "*"

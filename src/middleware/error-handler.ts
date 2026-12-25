@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import type { Logger } from '../utils/logger.js';
 import { validationErrorBody } from '../utils/validation-errors.js';
+import { hasBusyCode } from '../storage/driver.js';
 
 /** A field that threw as it was read. */
 const UNREADABLE = Symbol('unreadable');
@@ -59,8 +60,14 @@ export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   };
 }
 
-/** Seconds a client refused for a held rules file is told to wait, as the store's own gate tells it (store-ready.ts). */
+/** Seconds a client refused for a held rules file, audit log or database is told to wait, as the store's own gate tells it (store-ready.ts). */
 const LOCKED_RETRY_AFTER_S = 5;
+
+/** The file each lock error's name says another process held, in the words of its reply. */
+const HELD_FILE = new Map<unknown, string>([
+  ['RulesFileLockedError', 'The rules file is being changed'],
+  ['AuditLogLockedError', 'The audit log is being written'],
+]);
 
 /** The status and body that answer `err`, and any header beside them, with its line in the log. */
 function replyTo(err: unknown, log: Log): { status: number; body: object; headers?: Record<string, string> } {
@@ -81,30 +88,58 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    */
   if (name === 'AuditWriteError') {
     log(`Request error: ${text}`, { status: 503 });
+    const lockNotMade = fieldOf(err, 'lockNotMade') === true;
     return {
       status: 503,
       body: {
-        error: 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
+        error: lockNotMade
+          ? "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause."
+          : 'The audit log could not be written, so the change was refused. Nothing was changed. The server log names the file and the cause.',
         code: 'IRIS_STORAGE_ERROR',
       },
     };
   }
 
   /*
-   * A rule change that waited out its time for the rules file's lock, held
-   * by another Iris process (custom-rule-store.ts): busy, not broken, so 503
-   * and one to send again. Said in words, as the audit refusal is: the
-   * error's own message names the file's path.
+   * A rule change that waited out its time for the rules file's lock, or
+   * for the audit log's, held by another Iris process
+   * (custom-rule-store.ts): busy, not broken, so 503 and one to send again.
+   * Said in words, as the audit refusal is: the error's own message names
+   * the file's path.
    */
-  if (name === 'RulesFileLockedError') {
+  const held = HELD_FILE.get(name);
+  if (held !== undefined) {
     log(`Request error: ${text}`, { status: 503 });
     return {
       status: 503,
       headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
       body: {
-        error: 'The rules file is being changed by another Iris process and stayed locked, so the change was not made. Nothing was changed. Send it again in a few seconds.',
+        error: `${held} by another Iris process and stayed locked, so the change was not made. Nothing was changed. Send it again in a few seconds.`,
         code: 'IRIS_STORAGE_ERROR',
         retryable: true,
+      },
+    };
+  }
+
+  /*
+   * A change recorded in the audit log, then not made: the rules file could
+   * not be written. The log says so in a second entry, unless it could not
+   * take that either. Said in words, as the refusals above are: the reply
+   * says what was and was not recorded, and the server log line names the
+   * files and the causes (the error's `detail`).
+   */
+  if (name === 'ChangeNotMadeError') {
+    // The message names each cause by its code; the server log has them as they came, paths included (custom-rule-store.ts).
+    const detail = fieldOf(err, 'detail');
+    log(`Request error: ${text}${typeof detail === 'string' ? ` (${detail})` : ''}`, { status: 503 });
+    return {
+      status: 503,
+      body: {
+        error:
+          fieldOf(err, 'outcomeRecorded') === true
+            ? 'The rules file could not be written, so the change was not made. The audit log records that it was not made. The server log names the file and the cause.'
+            : "The rules file could not be written, so the change was not made. The audit log could not record that it was not made: it holds the change's entry with no entry saying so. The server log names the files and the causes.",
+        code: 'IRIS_STORAGE_ERROR',
       },
     };
   }
@@ -112,6 +147,37 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
   // A status a failure names is kept where it is one an error can carry (400 to 599); any other, or none, is 500.
   const named = either(fieldOf(err, 'status'), fieldOf(err, 'statusCode'));
   const status = typeof named === 'number' && Number.isInteger(named) && named >= 400 && named <= 599 ? named : 500;
+
+  /*
+   * The database's write lock, held by another connection past the wait
+   * (BUSY_TIMEOUT_MS): another process writing the same file, or a
+   * checkpoint copying its log. Busy, not broken, so 503 with a
+   * Retry-After and one to send again, as the held rules file is: the
+   * write that was refused changed nothing (each write is one
+   * transaction), and an OTLP exporter sends a batch answered 503 again,
+   * where one answered 500 is not (the OTLP specification, "Retryable
+   * Response Codes"). A door that stored a trace and was refused a later
+   * write for it answers what it stored instead, so a refusal that reaches
+   * here changed nothing.
+   *
+   * Read from SQLite's code, not from the message, and not over a
+   * status the failure names: a request body that is not JSON and reads
+   * "database is locked" is refused 400 with a message that quotes it, and
+   * stays a 400 (storage/driver.ts, hasBusyCode).
+   */
+  const code = fieldOf(err, 'code');
+  if (status >= 500 && hasBusyCode({ code: code === UNREADABLE ? undefined : code, errcode: fieldOf(err, 'errcode') })) {
+    log(`Request error: ${text}`, { status: 503 });
+    return {
+      status: 503,
+      headers: { 'Retry-After': String(LOCKED_RETRY_AFTER_S) },
+      body: {
+        error: 'The database was busy with another writer for longer than a request waits, so nothing was changed. Send it again in a few seconds.',
+        code: 'IRIS_STORAGE_ERROR',
+        retryable: true,
+      },
+    };
+  }
 
   /*
    * Never echo a Node system error to the client. Their messages embed
@@ -127,7 +193,6 @@ function replyTo(err: unknown, log: Log): { status: number; body: object; header
    * miss cases and mangle legitimate messages. A field that cannot be read
    * is no sign that the value is not one, so it counts as one that could be.
    */
-  const code = fieldOf(err, 'code');
   const syscall = fieldOf(err, 'syscall');
   const isSystemError = (typeof code === 'string' || code === UNREADABLE) && (typeof syscall === 'string' || syscall === UNREADABLE);
   const message = status >= 500 ? 'Internal server error' : isSystemError ? 'Not found' : text;

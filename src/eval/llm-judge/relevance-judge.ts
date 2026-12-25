@@ -197,7 +197,8 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
        * per-call cap prices it. A call over the per-call cap is not reserved:
        * the evaluator refuses it before any spend, below.
        */
-      const worst = worstCaseJudgeCostUsd({ template: 'relevance', model, input: sent.input, output: sent.output }) ?? maxCost;
+      // `sent` is what leaves: redacted above, or as it is where the deployment opted out, so the evaluator is told not to redact again.
+      const worst = worstCaseJudgeCostUsd({ template: 'relevance', model, input: sent.input, output: sent.output, redact: false }) ?? maxCost;
       const reservation = worst <= maxCost ? budget.reserve(scope.tenantId ?? LOCAL_TENANT, worst) : null;
       if (reservation !== null && !reservation.ok) {
         return { ...base(), ...nothingSpent, ...agent, withheld: 'daily_budget', error: reservation.reason };
@@ -208,6 +209,7 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
         const r = await evaluate({
           output: sent.output,
           input: sent.input,
+          redact: false,
           template: 'relevance',
           provider,
           model,

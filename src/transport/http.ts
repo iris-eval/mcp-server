@@ -8,10 +8,11 @@ import type { IrisConfig } from '../types/config.js';
 import type { Logger } from '../utils/logger.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import { createErrorHandler } from '../middleware/error-handler.js';
-import { createMcpRateLimiter } from '../middleware/rate-limit.js';
+import { createMcpKeyCheckRateLimiter, createMcpRateLimiter } from '../middleware/rate-limit.js';
 import { createRebindingGuard } from '../middleware/rebinding-guard.js';
 import { assertAuthenticatedBind } from '../utils/bind-policy.js';
 import { buildKeyRing, hasAnyApiKey, type KeyRing } from '../security/keys.js';
+import { trustProxyFrom } from '../security/trust-proxy.js';
 import { buildHealth, type HealthDeps } from '../health.js';
 import { requestSizeLimitBytes } from '../utils/size-limit.js';
 
@@ -91,8 +92,12 @@ export async function createHttpTransport(
   });
   // Every configured key: the server's live ring, or one read once for an embedder.
   const keys = keyRing ?? buildKeyRing(config.security);
+  // The proxies the operator named (security.trustProxy); read before the app exists, so a refused value takes no port.
+  const trustProxy = trustProxyFrom(config.security);
 
   const app = express();
+  // Unset, no hop is trusted: X-Forwarded-For and X-Forwarded-Proto are ignored, as Express does by default.
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
   // Security headers — API-only server, restrictive CSP
   app.use(helmet({
@@ -137,8 +142,19 @@ export async function createHttpTransport(
     res.status(status).json(body);
   });
 
-  // Authentication
+  /*
+   * Authentication, behind a per-address limit on refused key checks: past
+   * security.rateLimit.api missing or wrong keys in a minute, a request
+   * from that address is answered 429 before any key is compared. A request
+   * whose key is taken is taken back off that count directly behind the key
+   * check, before it is answered, so an open event stream holds none of it;
+   * what the MCP limiter counts is as before (src/middleware/rate-limit.ts).
+   * Its 429 is a JSON-RPC message, as the MCP limiter's is (#373).
+   */
+  const keyCheckLimit = createMcpKeyCheckRateLimiter(config);
+  app.use(keyCheckLimit.gate);
   app.use(createAuthMiddleware(config, keys));
+  app.use(keyCheckLimit.release);
 
   /*
    * DNS-rebinding protection (MCP spec: servers MUST validate Origin on

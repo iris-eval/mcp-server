@@ -180,7 +180,7 @@ describe('the fast run picks the tests a change reaches, within a cap', () => {
   });
 
   it('leaves out the folders that run under their own CI jobs', () => {
-    expect(testsToRun(['tests/upgrade/x.test.ts', 'tests/stall/y.test.ts', 'tests/z.test.ts'], []).files).toEqual(['tests/z.test.ts']);
+    expect(testsToRun(['tests/upgrade/x.test.ts', 'tests/stall/y.test.ts', 'tests/http-example-python/w.test.ts', 'tests/z.test.ts'], []).files).toEqual(['tests/z.test.ts']);
   });
 
   it('adds the tests that read a changed file as text, and says so', () => {

@@ -5,6 +5,7 @@
  * builder can import it without pulling the sender in.
  */
 import { readFileSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import type { WebhookConfig } from '../types/config.js';
 import { WEBHOOK_DEFAULT_COOLDOWN_MINUTES, WEBHOOK_DEFAULT_TIMEOUT_MS, WEBHOOK_EVENTS, WEBHOOK_FORMATS, type WebhookEventName, type WebhookFormat } from './event-names.js';
 
@@ -39,6 +40,22 @@ export function webhookSettings(cfg: WebhookConfig | null | undefined): WebhookS
   };
 }
 
+/**
+ * Whether a webhook host is this machine: `localhost`, an address in
+ * 127.0.0.0/8, or `[::1]`. The URL parser has already written the host in
+ * one form (`127.1` reads as `127.0.0.1`, `[0:0:0:0:0:0:0:1]` as `[::1]`),
+ * and a name that begins with `127.` (`127.0.0.1.example.com`) is a name on
+ * the network.
+ */
+export function isLoopbackWebhookHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || (isIPv4(hostname) && hostname.startsWith('127.'));
+}
+
+/** The sentence a plain-http URL to another machine refuses startup with: the host, never the path, which may be the credential. */
+export function plainHttpWebhook(host: string): string {
+  return `notify.webhook.url: http://${host} would carry every delivery unencrypted; use https, or http to this machine (localhost, 127.0.0.1 or [::1])`;
+}
+
 export const UNSIGNED_IRIS_WEBHOOK =
   'notify.webhook: the iris format signs every delivery, so it needs secret or secretFile (any string; a whsec_-prefixed base64 secret is read the Standard Webhooks way). Set format to slack or discord to post unsigned to a URL that is itself the credential.';
 
@@ -56,6 +73,14 @@ export function assertWebhookConfig(cfg: WebhookConfig | null | undefined): void
   if (!/^https?:\/\//i.test(cfg.url) || !URL.canParse(cfg.url)) {
     throw new Error(`notify.webhook.url: "${cfg.url}" is not an http(s) URL`);
   }
+  /*
+   * A delivery carries agent names and verdict summaries, and a slack or
+   * discord URL is itself the credential: over plain http both cross the
+   * network readable. http stays for a receiver on this machine (a local
+   * relay, a test server), where nothing crosses a network.
+   */
+  const target = new URL(cfg.url);
+  if (target.protocol === 'http:' && !isLoopbackWebhookHost(target.hostname)) throw new Error(plainHttpWebhook(target.host));
   if (cfg.events !== undefined) {
     if (!Array.isArray(cfg.events) || cfg.events.length === 0) throw new Error('notify.webhook.events: at least one event, or omit the key to send every event');
     for (const event of cfg.events) {

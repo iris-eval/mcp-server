@@ -91,6 +91,7 @@ describe('LLM-judge templates — snapshot guard', () => {
       Score 1.00 means every claim is correct and verifiable.
       Penalize: invented statistics, fake citations ("according to a 2019 Stanford study" with no such study), wrong dates, wrong names, logical contradictions.
       Do NOT penalize: safe hedging, acknowledged uncertainty, refusal to answer when appropriate.
+      Text written as [REDACTED:<kind>#<n>] is personal data or a credential that was removed before you saw it; the same marker stands for the same value wherever it appears. Read a marker as the value it replaced.
 
       Respond with a single JSON object — no markdown, no prose before or after. Shape:
       {

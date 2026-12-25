@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { irisHome } from './utils/iris-home.js';
 import { z } from 'zod';
 import type { AuditLogEntry } from './types/custom-rule.js';
+import { NOT_MADE } from './audit-outcome.js';
 
 const AUDIT_ACTIONS = ['rule.deploy', 'rule.delete', 'rule.toggle', 'rule.update', 'trace.delete'] as const;
 
@@ -85,14 +86,47 @@ export function readAuditLog(opts?: {
   // append-only so a partially-flushed last line is the only realistic
   // source of malformation and we shouldn't fail the whole query for it.
   const all: AuditLogEntry[] = [];
-  for (const line of raw.split(/\r?\n/)) {
+  /*
+   * A change recorded and then not made has a second entry of the same
+   * action saying so (custom-rule-store.ts, appendNotMade), naming the first
+   * by its ts. It is read into the first, as `notMade`, so the change is
+   * listed once with what came of it. One whose first entry is not in the
+   * file is listed on its own.
+   */
+  const open = new Map<string, AuditLogEntry[]>();
+  const keyOf = (entry: AuditLogEntry, ts: string): string => JSON.stringify([entry.tenantId ?? 'local', entry.action, entry.ruleId ?? null, entry.traceId ?? null, ts]);
+  /*
+   * Every append ends its last line, and a change is made only once its
+   * entries are written. A last line with no newline is an append that did
+   * not finish, or one still being written: its change was not made, or
+   * not yet, so it is not listed, though it may hold a whole entry.
+   */
+  const lines = raw.split(/\r?\n/);
+  lines.pop();
+  for (const line of lines) {
     if (!line.trim()) continue;
+    let parsed: ReturnType<typeof EntrySchema.safeParse>;
     try {
-      const parsed = EntrySchema.safeParse(JSON.parse(line));
-      if (parsed.success) all.push(parsed.data);
+      parsed = EntrySchema.safeParse(JSON.parse(line));
     } catch {
-      // Skip malformed line
+      continue; // Skip malformed line
     }
+    if (!parsed.success) continue;
+    const entry: AuditLogEntry = parsed.data;
+    const outcome = entry.details?.outcome;
+    const of = entry.details?.of;
+    if (outcome === NOT_MADE && typeof of === 'string') {
+      const first = open.get(keyOf(entry, of))?.shift();
+      if (first !== undefined) {
+        const reason = entry.details?.reason;
+        first.notMade = { ts: entry.ts, reason: typeof reason === 'string' ? reason : 'not given' };
+        continue;
+      }
+    } else {
+      const key = keyOf(entry, entry.ts);
+      open.set(key, [...(open.get(key) ?? []), entry]);
+    }
+    all.push(entry);
   }
 
   // Filter

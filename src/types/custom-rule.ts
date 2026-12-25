@@ -11,7 +11,7 @@
  * opened on; the rule's `sourceMomentId` keeps that for audit + later
  * analysis.
  */
-import type { CustomRuleDefinition, EvalType } from './eval.js';
+import type { CustomRuleDefinition, EvalType, SkipClass, StoppedBy } from './eval.js';
 
 export type RuleSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -67,6 +67,14 @@ export interface AuditLogEntry {
   ruleName?: string;
   /** Optional detail: source moment id, prior version, etc. */
   details?: Record<string, unknown>;
+  /**
+   * Set by the reader where the change was not made: the rules file or the
+   * trace store could not be written after the entry was. `ts` is when that
+   * was recorded, and `reason` the cause by its code. The log holds it as a
+   * second entry of the same action, with `details.outcome: "not made"` and
+   * `details.of` this entry's `ts`.
+   */
+  notMade?: { ts: string; reason: string };
 }
 
 export interface RulePreviewResult {
@@ -78,8 +86,28 @@ export interface RulePreviewResult {
   wouldFail: number;
   /** How many would have PASSED. */
   wouldPass: number;
-  /** How many would have skipped (rule not applicable to context). */
+  /**
+   * How many the deployed rule would not judge either: a trace with no
+   * output, or nothing else the rule reads, or one its pattern ran out of
+   * its matching time on.
+   */
   wouldSkip: number;
+  /**
+   * wouldSkip by why: `pattern` (its `stoppedBy`, types/eval.ts) where the
+   * pattern ran out of its own time on that output, a pattern to rewrite;
+   * otherwise the skip's `skipClass`. Adds up to wouldSkip.
+   */
+  wouldSkipBy: Partial<Record<StoppedBy | SkipClass, number>>;
+  /**
+   * How many the preview could not judge, where the deployed rule may: a
+   * limit that is not the pattern's own cost on that trace left it
+   * unchecked, such as a host too busy to run the match, the time for the
+   * request's checks spent, or the replay's breaker, which is shared where
+   * an evaluation's is its own. Not counted as passing, failing or skipping.
+   */
+  notJudged: number;
+  /** notJudged by the limit that left each trace unchecked, keyed as `stoppedBy` is on a rule's result. Adds up to notJudged. */
+  notJudgedBy: Partial<Record<StoppedBy, number>>;
   /** First 5 example traces that would fail (with brief output preview). */
   examples: Array<{
     traceId: string;

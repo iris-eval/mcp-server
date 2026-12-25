@@ -7,13 +7,14 @@ import { LOCAL_TENANT } from '../types/tenant.js';
 import { bestEffortExport } from '../otel/lazy.js';
 import { strictInput, strictNested } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput, NESTED_SHAPES_NOTE } from './advertise.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
 import { traceUri } from '../resources/uris.js';
 import type { EvalEngine } from '../eval/engine.js';
 import type { DormantRule } from '../eval/dormant.js';
 import type { RuleChangesSinceStart } from '../custom-rule-store.js';
-import { evaluateStoredTrace } from '../eval/ingest.js';
+import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld } from '../eval/ingest.js';
 import { judgeRequestOfPost, schemaTimeOfPost } from './post-time.js';
 import { sessionFromBaggage, traceContextOfCall, withTraceContext } from '../otel/trace-context.js';
 import { costEstimateSchema, evaluateOutputResponseSchema } from '../eval/response-schema.js';
@@ -221,7 +222,11 @@ export const logTraceOutputSchema = z.looseObject({
   cost_usd: z.number().nullable().describe('the stored cost: the one sent, else estimated from token counts × list price, else null'),
   cost_source: z.enum(['reported', 'estimated']).optional().describe('reported (sent with the trace) or estimated (computed by Iris); absent when cost_usd is null'),
   cost_estimate: costEstimateSchema.optional().describe('with an estimate: the calls, tokens and prices it used; with no cost: why (reason, message)'),
-  evaluation: evaluateOutputResponseSchema.optional().describe('present when evaluate was true: the same object evaluate_output returns for this trace, stored and linked'),
+  evaluation: evaluateOutputResponseSchema
+    .nullable()
+    .optional()
+    .describe('present when evaluate was true: the same object evaluate_output returns for this trace, stored and linked; null if not scored'),
+  evaluation_error: z.string().optional().describe('why evaluation is null, and how to score it'),
 });
 
 export interface LogTraceOptions {
@@ -229,6 +234,8 @@ export interface LogTraceOptions {
   dormant?: () => DormantRule[];
   /** Deployed-rule changes since the server started, for evaluation.rules_changed. */
   rulesChanged?: () => RuleChangesSinceStart | null;
+  /** Which tools this server registers, so the description names delete_trace where it is registered and not elsewhere (tool-switch.ts). */
+  on?: ToolIsOn;
 }
 
 export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter, evalEngine?: EvalEngine, options?: LogTraceOptions): void {
@@ -240,9 +247,10 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
         summary:
           'Store one agent execution (input, output, tool calls, spans, cost, tokens) and get the trace_id later calls key on.',
         does:
-          'Writes one immutable trace to local storage; nothing is deduplicated. Only agent_name is required; store tool_calls, tools, cost and input/output so the rules can judge them. evaluate: true (with output) also scores it in this call, exactly as evaluate_output would.',
+          'Writes one immutable trace to local storage; nothing is deduplicated. agent_name alone is required; store tool_calls, tools, cost and input/output for the rules to judge. evaluate: true (with output) also scores it, as evaluate_output would.',
         whenNot:
-          'To score a stored trace (evaluate_output with its trace_id). To change one (delete_trace, then log again).',
+          'To score a stored trace (evaluate_output with its trace_id). ' +
+          ((options?.on ?? ALL_TOOLS_ON)('delete_trace') ? 'To change one (delete_trace, then log again).' : 'To change one: traces are immutable.'),
         returns: logTraceOutputSchema,
         errors:
           'IRIS_STORAGE_ERROR; IRIS_INVALID_ARGUMENT when evaluate is true without output. Unknown arguments are refused naming the valid keys; malformed ones, saying why. ' + ERROR_ENVELOPE_SENTENCE,
@@ -251,6 +259,7 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
           get_traces: 'query what was logged',
           delete_trace: 'remove one trace',
         },
+        on: options?.on,
       }),
       // Strict at the MCP boundary (unknown args rejected, not stripped).
       // The dashboard's HTTP ingest builds its own — equally strict —
@@ -345,7 +354,7 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
 
       // The same primitive POST /api/v1/traces uses (src/eval/ingest.ts):
       // one context, one bundle default, one serializer, one linked row.
-      const { result, response } = await evaluateStoredTrace(evalEngine, storage, LOCAL_TENANT, trace as typeof trace & { output: string }, {
+      const evaluated = await evaluateStoredTraceUnlessHeld(evalEngine, storage, LOCAL_TENANT, trace as typeof trace & { output: string }, {
         evalType: args.eval_type,
         dormant: options?.dormant?.(),
         rulesChanged: options?.rulesChanged?.(),
@@ -353,6 +362,11 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
         requestSchemaTime: schemaTimeOfPost(extra),
         judgeRequest: judgeRequestOfPost(extra),
       });
+      // Stored and not scored, the database held by another writer: answered as stored, not as a call to send again (src/eval/ingest.ts).
+      if (evaluated === undefined) {
+        return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: null, evaluation_error: EVALUATION_HELD }, [traceLink]);
+      }
+      const { result, response } = evaluated;
       return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: response }, [
         ...evaluationLinks(result.id, traceId).filter((l) => l.uri !== traceLink.uri),
         traceLink,

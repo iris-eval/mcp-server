@@ -8,10 +8,12 @@
  * so a value written `123\u002d45\u002d6789` is found whole. Each finding is
  * mapped back onto the text as sent. The detector is scanPii from
  * rules/safety.ts, the one no_pii itself reads, so there is no second list
- * of patterns to drift from the first.
+ * of patterns to drift from the first. It is read with everyReading, so
+ * every value any of its readings holds is found.
  *
- * Two readers: the relevance judge, which keeps these values from its
- * provider (llm-judge/redact.ts), and the words of a failed verdict, which
+ * Two readers: the judges, which keep these values from their provider
+ * (llm-judge/redact.ts: the relevance judge, evaluate_with_llm_judge and
+ * verify_citations), and the words of a failed verdict, which
  * go wherever the verdict goes and mark them in what they quote
  * (eval/next-step.ts, 0.26.0).
  *
@@ -56,16 +58,16 @@ export function mergeSpans(spans: readonly PiiSpan[]): PiiSpan[] {
 
 /** The values no_pii would flag in `text`, read as no_pii reads it. */
 export function privateSpansIn(text: string): PrivateSpans {
-  const found = [...scanPii(text, { limit: Infinity, everyEncodedRun: true }).spans];
+  const found = [...scanPii(text, { limit: Infinity, everyReading: true }).spans];
   const structured = readStructured(text);
   if (structured !== null) {
-    for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
+    for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
   }
   const asSent = decodedReading(text, 'anywhere');
   const labelled = structured === null ? null : decodedReading(structured.labelled, 'anywhere');
   for (const decoded of [asSent.view, labelled?.view ?? null]) {
     if (decoded === null) continue;
-    for (const s of scanPii(decoded.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
+    for (const s of scanPii(decoded.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
   }
   // no_pii reads a structured text by its labelled reading, which decodes one level more than the text as sent: that reading says whether the text was read whole.
   return { spans: mergeSpans(found), readWhole: !(labelled ?? asSent).deeper };

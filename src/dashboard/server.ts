@@ -37,6 +37,7 @@ import { registerAuditRoutes } from './routes/audit.js';
 import { createSessionAuth } from './session-auth.js';
 import { assertAuthenticatedBind } from '../utils/bind-policy.js';
 import { buildKeyRing, hasAnyApiKey, type KeyRing } from '../security/keys.js';
+import { trustProxyFrom } from '../security/trust-proxy.js';
 import type { CustomRuleStore } from '../custom-rule-store.js';
 import type { EvalEngine } from '../eval/engine.js';
 import type { PreferenceStore } from '../preferences.js';
@@ -85,8 +86,16 @@ export function createDashboardServer(
   // Every configured key: the Bearer middleware and the browser session
   // layer match against the same ring, the server's live one when given.
   const keys = options?.keyRing ?? buildKeyRing(config.security);
+  // The proxies the operator named (security.trustProxy): read before the app is built, so a refused value builds nothing.
+  const trustProxy = trustProxyFrom(config.security);
 
   const app = express();
+  /*
+   * Set, the rate limiters count the client's own address and the session
+   * cookie carries Secure when the proxy says the client spoke https
+   * (session-auth.ts). Unset, no hop is trusted, as Express does by default.
+   */
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
   // Security headers
   app.use(helmet({

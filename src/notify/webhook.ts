@@ -144,17 +144,35 @@ function safeEqual(a: string, b: string): boolean {
 
 /** The body for one format. The `iris` body is the Standard Webhooks shape: type, timestamp, data. */
 export function renderPayload(moment: WebhookMoment, format: WebhookFormat, meta: { id: string; timestamp: string }): string {
-  if (format === 'slack') return JSON.stringify({ text: slackText(moment) });
-  if (format === 'discord') return JSON.stringify({ content: slackText(moment).slice(0, 2000) });
+  if (format === 'slack') return JSON.stringify({ text: chatText(moment, slackSafe) });
+  /*
+   * Discord decodes no entities, so its text carries each value as it is.
+   * allowed_mentions with an empty parse list: Discord pings no one from
+   * this message, whatever its text says.
+   */
+  if (format === 'discord') return JSON.stringify({ content: chatText(moment, (value) => value).slice(0, 2000), allowed_mentions: { parse: [] } });
   return JSON.stringify({ id: meta.id, type: `iris.${moment.event}`, timestamp: meta.timestamp, data: moment });
 }
 
-function slackText(moment: WebhookMoment): string {
-  const who = moment.agent_name ?? 'an agent';
-  const where = [moment.trace_id ? `trace ${moment.trace_id}` : null, moment.run_id ? `run ${moment.run_id}` : null, moment.case_key ? `case ${moment.case_key}` : null]
+/**
+ * A value Iris puts into a Slack message (an agent name, an id, a summary
+ * that quotes them), escaped so it mentions no one. Agent names and ids
+ * come from traces. Slack reads `&`, `<` and `>` as its markup and
+ * decodes `&amp;`, `&lt;` and `&gt;`, and those three alone, back to the
+ * characters. A plain `@here` is read as a mention when a message sends
+ * `link_names`, which Iris does not, so `@` is left as it is.
+ */
+export function slackSafe(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** The message text: Iris's own title line, and each value from the moment as `safe` writes it for the platform. */
+function chatText(moment: WebhookMoment, safe: (value: string) => string): string {
+  const who = safe(moment.agent_name ?? 'an agent');
+  const where = [moment.trace_id ? `trace ${safe(moment.trace_id)}` : null, moment.run_id ? `run ${safe(moment.run_id)}` : null, moment.case_key ? `case ${safe(moment.case_key)}` : null]
     .filter(Boolean)
     .join(' · ');
-  return `*Iris — ${moment.event.replace(/_/g, ' ')}* (${who})\n${moment.summary}${where ? `\n${where}` : ''}`;
+  return `*Iris — ${safe(moment.event.replace(/_/g, ' '))}* (${who})\n${safe(moment.summary)}${where ? `\n${where}` : ''}`;
 }
 
 /** A network error, a timeout, 408, 429 and 5xx are retried; everything else is the receiver's final word. */

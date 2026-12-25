@@ -268,7 +268,7 @@ export async function runSuiteC(t) {
       assert(typeof r.wouldFail === 'number' && typeof r.wouldPass === 'number', 'preview is missing wouldFail/wouldPass');
       assert(Array.isArray(r.examples), 'preview.examples is not an array');
       assert(r.tracesEvaluated > 0, `preview evaluated 0 traces despite ${state.traceIds.length} seeded`);
-      assertEq(r.wouldPass + r.wouldFail + r.wouldSkip, r.tracesEvaluated, 'preview counts do not sum to tracesEvaluated');
+      assertEq(r.wouldPass + r.wouldFail + r.wouldSkip + r.notJudged, r.tracesEvaluated, 'preview counts do not sum to tracesEvaluated');
       // The seeded corpus contains deliberate short outputs ("short"),
       // so a 40-char minimum must find at least one failure — otherwise
       // the preview is reporting on nothing.

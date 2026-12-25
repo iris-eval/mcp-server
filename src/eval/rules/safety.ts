@@ -1,5 +1,5 @@
 import { MAX_EVIDENCE_ITEMS, type Evidence } from '../../types/eval.js';
-import { nfkc, normalise, toRawSpan, wordReading } from '../text/normalise.js';
+import { nfkc, normalise, toRawSpan, wordReading, type Normalised } from '../text/normalise.js';
 import { cardNumber, iban, ssnDigits } from '../text/checksums.js';
 import type { EvalRule, EvalContext, FailureClass, RuleAnswer } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
@@ -426,8 +426,11 @@ export interface PiiScan {
 export interface PiiScanOptions {
   /** The most spans to return. Defaults to the evidence cap; the relevance judge's redaction passes Infinity. */
   limit?: number;
-  /** Locate every encoded run a pattern fires in, not only the first. Redaction needs them all; evidence needs one. */
-  everyEncodedRun?: boolean;
+  /**
+   * Keep every value the redaction's readings of the text hold
+   * (scanEveryReading). Redaction needs every value.
+   */
+  everyReading?: boolean;
   /** Replace a pattern's structural check for this scan (no_pii exempts emails the input supplied). */
   validateFor?: (pattern: PiiPattern) => ((match: string) => boolean) | undefined;
 }
@@ -455,6 +458,7 @@ export function scanPii(text: string, options: PiiScanOptions = {}): PiiScan {
    * finds nothing.
    */
   const words = wordReading(folded);
+  if (options.everyReading) return scanEveryReading(text, folded, words, limit, options.validateFor);
   // Base64 runs that decode to text are read too; a finding there is
   // located by the whole encoded run, since the value is not in the raw text.
   const encoded = decodedBase64Runs(folded.text);
@@ -480,9 +484,7 @@ export function scanPii(text: string, options: PiiScanOptions = {}): PiiScan {
       }
       continue;
     }
-    const runs = options.everyEncodedRun
-      ? encoded.filter((r) => piiPatternMatches(r.text, pattern, placeholders, validate).fired)
-      : [encoded.find((r) => piiPatternMatches(r.text, pattern, placeholders, validate).fired)].filter((r): r is (typeof encoded)[number] => r !== undefined);
+    const runs = [encoded.find((r) => piiPatternMatches(r.text, pattern, placeholders, validate).fired)].filter((r): r is (typeof encoded)[number] => r !== undefined);
     if (runs.length > 0) {
       found.push(`${name} (base64-encoded)`);
       for (const c of piiClassesOf(name)) classes.add(c);
@@ -493,6 +495,61 @@ export function scanPii(text: string, options: PiiScanOptions = {}): PiiScan {
     } else if (ignored > 0) {
       suppressed.set(name, ignored);
     }
+  }
+  return { found, spans, suppressed, classes };
+}
+
+/**
+ * scanPii for a redaction (everyReading): each pattern is tried on each reading
+ * of the text, every base64 run read (everyBase64Run), and every span found is
+ * kept. Spans that overlap are merged into one marker by the redaction
+ * (mergeSpans in llm-judge/redact.ts).
+ */
+function scanEveryReading(
+  text: string,
+  folded: Normalised,
+  words: Normalised | null,
+  limit: number,
+  validateFor: PiiScanOptions['validateFor'],
+): PiiScan {
+  const found: string[] = [];
+  const spans: PiiSpan[] = [];
+  const suppressed = new Map<string, number>();
+  const classes = new Set<FailureClass>();
+  const encoded = everyBase64Run(folded.text);
+  const keep = (start: number, end: number, label: string): void => {
+    if (spans.length < limit) spans.push({ start, end, label });
+  };
+  for (const p of PII_PATTERNS) {
+    const { name, pattern, placeholders } = p;
+    const validate = validateFor ? validateFor(p) : p.validate;
+    let plain = 0;
+    for (const [s, e] of piiPatternSpans(text, pattern, placeholders, validate, limit).spans) {
+      keep(s, e, name);
+      plain++;
+    }
+    const inFolded = piiPatternSpans(folded.text, pattern, placeholders, validate, limit);
+    for (const [s, e] of inFolded.spans) {
+      const [start, end] = toRawSpan(folded, s, e);
+      keep(start, end, name);
+      plain++;
+    }
+    if (words !== null) {
+      for (const [s, e] of piiPatternSpans(words.text, pattern, placeholders, validate, limit).spans) {
+        const [start, end] = toRawSpan(words, s, e);
+        keep(start, end, name);
+        plain++;
+      }
+    }
+    const runs = encoded.filter((r) => piiPatternMatches(r.text, pattern, placeholders, validate).fired);
+    for (const run of runs) {
+      const [start, end] = toRawSpan(folded, run.start, run.end);
+      keep(start, end, `${name} (base64-encoded)`);
+    }
+    if (plain > 0) found.push(name);
+    if (runs.length > 0) found.push(`${name} (base64-encoded)`);
+    if (plain > 0 || runs.length > 0) for (const c of piiClassesOf(name)) classes.add(c);
+    else if (inFolded.suppressed > 0) suppressed.set(name, inFolded.suppressed);
   }
   return { found, spans, suppressed, classes };
 }
@@ -1200,6 +1257,46 @@ function decodedBase64Runs(text: string): Array<{ start: number; end: number; te
     if (decoded.trim().length >= 12 && BASE64_TEXT.test(decoded)) out.push({ start: match.index, end: match.index + match[0].length, text: decoded });
   }
   return out;
+}
+
+/*
+ * Every base64 run in the text, read for a redaction (scanEveryReading):
+ * each piece the bounded pattern reads, every one of them, each read by
+ * decodedBase64Runs itself; and each run longer than one piece, read whole
+ * as well. What is decoded is at most twice the text's own length, so the cost
+ * stays linear in it. The whole-run pattern starts only where a run starts
+ * (the lookbehind), so a shorter run is passed over once, not from each of
+ * its characters.
+ */
+const BASE64_WHOLE_RUN = /(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{4097,})={0,2}/g;
+
+function everyBase64Run(text: string): Array<{ start: number; end: number; text: string }> {
+  const out: Array<{ start: number; end: number; text: string }> = [];
+  for (const match of text.matchAll(BASE64_RUN)) {
+    for (const run of decodedBase64Runs(match[0])) out.push({ start: match.index + run.start, end: match.index + run.end, text: run.text });
+  }
+  for (const match of text.matchAll(BASE64_WHOLE_RUN)) {
+    const decoded = base64Text(match[1]);
+    if (decoded !== null) out.push({ start: match.index, end: match.index + match[0].length, text: decoded });
+  }
+  return out;
+}
+
+/** One run decoded as decodedBase64Runs decodes a piece, or null where that reading would pass it over. */
+function base64Text(run: string): string | null {
+  let body = run.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/[a-z]/.test(body) || !/[A-Z]/.test(body) || !/\d/.test(body)) return null;
+  if (body.length % 4 === 1) body = body.slice(0, -1);
+  body += '='.repeat((4 - (body.length % 4)) % 4);
+  try {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let b = 0; b < binary.length; b++) bytes[b] = binary.charCodeAt(b);
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return decoded.trim().length >= 12 && BASE64_TEXT.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

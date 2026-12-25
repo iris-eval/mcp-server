@@ -25,9 +25,9 @@ import type {
   MomentRuleSnapshot,
 } from '../types/decision-moment.js';
 import { safetyRules } from './rules/safety.js';
+import { eachOnce, isBeside } from './of-record.js';
 import { COST_ANOMALY_WINDOW, costAnomaly, describeCostAnomaly } from './cost-anomaly.js';
 import { describeRegressionAlarm, regressionAlarmsAt, type RegressionAlarm } from './cusum.js';
-import { eachOnce } from './of-record.js';
 
 /* Rule names that, if failed, escalate the moment to safety-violation
  * regardless of the rest of the verdict. Derived from the safety bundle
@@ -102,12 +102,19 @@ export function historyBefore(
 
 export function deriveMoment(trace: Trace, stored: EvalResult[], history?: AgentFailureHistory): DecisionMoment {
   const evals = eachOnce(stored);
-  const ruleSnapshot = computeRuleSnapshot(evals);
-  const verdict = computeVerdict(evals, ruleSnapshot);
-  const overallScore = computeOverallScore(evals);
+  // The moment is the trace's own verdict (eval/of-record.ts). An evaluation
+  // kept beside the trace (reference_trace_id, no trace_id: the
+  // judge, the citation check, evaluate_output with text or tool calls of the
+  // caller's) is listed in the moment's detail and never moves its verdict,
+  // its rules, its score or why it is significant, as it moves none of them
+  // in the run, the comparison or the export.
+  const own = evals.filter((e) => !isBeside(e));
+  const ruleSnapshot = computeRuleSnapshot(own);
+  const verdict = computeVerdict(own, ruleSnapshot);
+  const overallScore = computeOverallScore(own);
   const significance = classifySignificance({
     trace,
-    evals,
+    evals: own,
     ruleSnapshot,
     verdict,
     history,
@@ -125,7 +132,7 @@ export function deriveMoment(trace: Trace, stored: EvalResult[], history?: Agent
     latencyMs: trace.latency_ms,
     verdict,
     overallScore,
-    evalCount: evals.length,
+    evalCount: own.length,
     ruleSnapshot,
     significance,
     ...wordsOf(evals),
