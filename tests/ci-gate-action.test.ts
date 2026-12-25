@@ -150,7 +150,7 @@ describe('the receipt', () => {
     expect(empty.markdown).toContain('**No trace was read from `never-written.ndjson`.**');
   });
 
-  it('a trace that tripped on a later layer shows every layer, with the rules of each', async () => {
+  it('a trace that tripped on a later layer shows every layer that is a finding of its own, with the rules of each', async () => {
     const { buildReceipt } = await receiptModule();
     const masked = JSON.stringify({
       trace_id: 't-both',
