@@ -21,12 +21,14 @@ import type { EvalResult } from '../../../src/types/eval.js';
  */
 
 /*
- * A file's bytes, in parts, for a check of what is left on disk. On Windows
- * a read of bytes another connection has locked is refused (EBUSY), and
- * SQLite locks bytes 120 to 128 of iris.db-shm (the wal-index locks and the
- * open-connection mark) while a write or a checkpoint runs, on the store's
- * checkpoint thread too. Bytes 120 to 135 of that file hold those locks and
- * checkpoint counters, and no row, so its read leaves them out.
+ * A file's bytes, in parts, for a check of what is left on disk. SQLite's
+ * wal-index header in iris.db-shm (wal.c, WalCkptInfo) holds its 8 lock
+ * bytes at offset 120 (WALINDEX_LOCK_OFFSET, aLock[SQLITE_SHM_NLOCK]), then
+ * nBackfillAttempted and an unused word (notUsed0) to byte 135. On Windows
+ * os_win.c locks those bytes (WIN_SHM_BASE, 120, and WIN_SHM_DMS, 128) while
+ * a write or a checkpoint runs, on the store's checkpoint thread too, and a
+ * read of a locked byte is refused (EBUSY). Bytes 120 to 135 hold no row, so
+ * the read of that file leaves them out.
  */
 function bytesOf(path: string): Buffer[] {
   if (!path.endsWith('-shm')) return [readFileSync(path)];
