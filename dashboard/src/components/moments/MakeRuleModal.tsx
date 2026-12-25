@@ -261,7 +261,7 @@ export function previewScope(preview: Pick<RulePreviewResult, 'tracesEvaluated' 
 /** Why a check was not made on a trace, by the limit that stopped it (`stoppedBy` on a rule's result). */
 const STOPPED_BECAUSE: Record<StoppedBy, string> = {
   pattern: 'the pattern ran out of its 100 ms matching time',
-  breaker: 'the preview stopped running the pattern once it had run out of its matching time on 3 traces',
+  breaker: 'the pattern ran out of its matching time on 3 others, so the preview stopped running it',
   host: 'the machine running Iris was too busy to run the pattern',
   start_waits: 'the machine running Iris was too busy to start the pattern',
   request_time: 'the time for the checks was spent',
@@ -272,15 +272,21 @@ const STOPPED_BECAUSE: Record<StoppedBy, string> = {
 
 const traces = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'trace' : 'traces'}`;
 
-/** The traces the preview could not judge, and why, as one sentence; empty when it judged them all. */
-export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' | 'notJudgedBy'>): string {
-  if (preview.notJudged === 0) return '';
+/** Why the preview could not check the traces it did not, and, where the machine was too busy, what a deployed rule does then (a skip with its reason). */
+function notCheckedWhy(preview: Pick<RulePreviewResult, 'notJudgedBy'>): string {
   const byWords = new Map<string, number>();
   for (const [limit, n] of Object.entries(preview.notJudgedBy) as Array<[StoppedBy, number]>) {
     byWords.set(STOPPED_BECAUSE[limit], (byWords.get(STOPPED_BECAUSE[limit]) ?? 0) + n);
   }
   const why = byWords.size === 1 ? [...byWords.keys()][0] : [...byWords].map(([words, n]) => `${n.toLocaleString()}: ${words}`).join('; ');
-  return `The preview could not judge ${traces(preview.notJudged)} (${why}), so it cannot say whether this rule would fail ${preview.notJudged === 1 ? 'it' : 'them'}.`;
+  const busy = (preview.notJudgedBy.host ?? 0) + (preview.notJudgedBy.start_waits ?? 0) > 0;
+  return `(${why})${busy ? ', and a deployed rule that finds the machine this busy skips and says why' : ''}`;
+}
+
+/** The traces the preview could not check, and why, as one sentence; empty when it checked them all. */
+export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' | 'notJudgedBy'>): string {
+  if (preview.notJudged === 0) return '';
+  return `The preview could not check ${traces(preview.notJudged)} ${notCheckedWhy(preview)}.`;
 }
 
 /** The traces the pattern ran out of its own matching time on, which the deployed rule would skip; empty when there were none. */
@@ -290,7 +296,7 @@ export function outOfTimeSentence(preview: Pick<RulePreviewResult, 'wouldSkipBy'
   return `The pattern ran out of its 100 ms matching time on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern: bound its quantifiers (\\s{0,8}, not \\s*) and remove overlapping alternatives.`;
 }
 
-/** What the confirm step says the preview found: a count of failures only over the traces it judged. */
+/** What the confirm step says the preview found: a count of failures only over the traces it checked. */
 function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
   const scope = previewScope(preview);
   if (preview.notJudged === 0) {
@@ -300,14 +306,14 @@ function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
       </>
     );
   }
-  const judged = preview.wouldFail + preview.wouldPass;
-  return judged === 0 ? (
+  const checked = preview.wouldFail + preview.wouldPass;
+  return checked === 0 ? (
     <>
-      Of {scope}, the preview has<strong> no verdict</strong> for any. {notJudgedSentence(preview)}
+      Of {scope}, the preview could not check<strong> {preview.notJudged === preview.tracesEvaluated ? 'any' : preview.notJudged.toLocaleString()}</strong> {notCheckedWhy(preview)}.
     </>
   ) : (
     <>
-      Of {scope}, the preview judged {traces(judged)}, and<strong> {preview.wouldFail.toLocaleString()}</strong> of them would have failed it. {notJudgedSentence(preview)}
+      Of {scope},<strong> {preview.wouldFail.toLocaleString()}</strong> of the {checked.toLocaleString()} the preview checked would have failed it. {notJudgedSentence(preview)}
     </>
   );
 }
@@ -620,21 +626,22 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
           {preview && (
             <div style={styles.preview}>
               <div style={styles.previewStat}>
-                {/* Traces the preview could not judge come first: a count of failures beside them is over the rest only. */}
-                {preview.notJudged > 0 && (
-                  <span>
-                    <strong>{preview.notJudged}</strong> not judged
-                  </span>
-                )}
-                {/* Where it judged none, no count of failures stands to be read as "none would fail". */}
+                {/* Each count says who stops: the rule would skip, the preview could not check. A count of failures is over the traces checked, and where none was, there is none to read as "none would fail". */}
                 {(preview.notJudged === 0 || preview.wouldFail + preview.wouldPass > 0) && (
                   <>
-                    <span><strong>{preview.wouldFail}</strong> would fail</span>
+                    <span>
+                      <strong>{preview.wouldFail}</strong> {preview.notJudged === 0 ? 'would fail' : `of the ${preview.wouldFail + preview.wouldPass} it checked would fail`}
+                    </span>
                     <span><strong>{preview.wouldPass}</strong> would pass</span>
                   </>
                 )}
+                {preview.notJudged > 0 && (
+                  <span>
+                    <strong>{preview.notJudged}</strong> the preview could not check
+                  </span>
+                )}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} would skip{preview.notJudged === 0 ? ' · 0 not judged' : ''} · {previewScope(preview)}
+                  {preview.wouldSkip} the rule would skip{preview.notJudged === 0 ? ' · 0 the preview could not check' : ''} · {previewScope(preview)}
                 </span>
               </div>
               {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}

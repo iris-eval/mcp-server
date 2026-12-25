@@ -184,7 +184,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     previewMock.mockResolvedValue(result);
     renderModal(overCap(0.1));
     fireEvent.click(screen.getByRole('button', { name: /preview/i }));
-    await waitFor(() => expect(screen.getByText(/would skip ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/the rule would skip/)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /^deploy/i }));
     return screen.getByRole('group', { name: 'Confirm deploy' });
   }
@@ -208,10 +208,12 @@ describe('MakeRuleModal — preview and confirm', () => {
   });
 
   /*
-   * A trace the preview could not judge, where the deployed rule may, such
-   * as one whose match a busy host held up, is neither a pass nor a fail:
-   * the confirm step counts failures over the traces the preview judged, and
-   * says how many it could not judge and why.
+   * A trace the preview could not check, where the deployed rule may, such
+   * as one whose match a busy host held up, or one the replay's shared
+   * breaker left unrun, is neither a pass nor a fail: the confirm step
+   * counts failures over the traces the preview checked, and says how many
+   * it could not check and why. Each count says who stops: the rule would
+   * skip, the preview could not check.
    */
   const twelve = { tracesEvaluated: 12, tracesInWindow: 12 };
   it.each([
@@ -219,39 +221,47 @@ describe('MakeRuleModal — preview and confirm', () => {
     [
       'some',
       answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
-      'Of the 12 traces in the last 7 days, the preview judged 9 traces, and 4 of them would have failed it. The preview could not judge 3 traces (the machine running Iris was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+      'Of the 12 traces in the last 7 days, 4 of the 9 the preview checked would have failed it. The preview could not check 3 traces (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy skips and says why.',
     ],
     [
       'all',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
-      'Of the 12 traces in the last 7 days, the preview has no verdict for any. The preview could not judge 12 traces (the machine running Iris was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+      'Of the 12 traces in the last 7 days, the preview could not check any (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy skips and says why.',
     ],
-  ])('with %s of the traces not judged, the confirm step counts failures only over those it judged', async (_state, result, sentence) => {
+    [
+      'the shared breaker',
+      answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 3, wouldSkipBy: { pattern: 3 }, notJudged: 9, notJudgedBy: { breaker: 9 } }),
+      'Of the 12 traces in the last 7 days, the preview could not check 9 (the pattern ran out of its matching time on 3 others, so the preview stopped running it).',
+    ],
+  ])('with %s of the traces not checked, the confirm step counts failures only over those it checked', async (_state, result, sentence) => {
     const box = await confirmStep(result);
     expect(box.textContent).toContain(sentence);
     if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
-    // The count line shows the traces not judged, first where there are any.
-    const counts = screen.getByText(/would skip/).parentElement!.textContent!;
-    expect(counts).toContain(`${result.notJudged} not judged`);
-    expect(counts.match(/not judged/g)).toHaveLength(1);
-    if (result.notJudged > 0 && result.wouldFail + result.wouldPass > 0) expect(counts.indexOf('not judged')).toBeLessThan(counts.indexOf('would fail'));
-    // Where it judged none, it gives no count of failures to be read as none failing.
-    if (result.wouldFail + result.wouldPass === 0) expect(counts).not.toMatch(/would fail|would pass/);
+    const counts = screen.getByText(/the rule would skip/).parentElement!.textContent!;
+    expect(counts).toContain(`${result.wouldSkip} the rule would skip`);
+    expect(counts).toContain(`${result.notJudged} the preview could not check`);
+    expect(counts.match(/could not check/g)).toHaveLength(1);
+    const checked = result.wouldFail + result.wouldPass;
+    // Where it checked none, it gives no count of failures to be read as none failing; beside traces it could not check, the count is over those it checked.
+    if (result.notJudged > 0 && checked === 0) expect(counts).not.toMatch(/would fail|would pass/);
+    else if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} it checked would fail`);
     else expect(counts).toContain(`${result.wouldFail} would fail`);
     // Beside the counts too, where the author reads them before deploying.
     if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
   });
 
-  it('names each limit that left traces not judged, with its count', () => {
+  it('names each limit that left traces not checked, with its count, and what a deployed rule does on a machine as busy', () => {
     expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
-      'The preview could not judge 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+      'The preview could not check 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), and a deployed rule that finds the machine this busy skips and says why.',
     );
     expect(notJudgedSentence(answer({ notJudged: 4, notJudgedBy: { host: 2, request_time: 1, evaluation_time: 1 } }))).toBe(
-      'The preview could not judge 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+      'The preview could not check 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), and a deployed rule that finds the machine this busy skips and says why.',
     );
-    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe(
-      'The preview could not judge 1 trace (the time for the checks was spent), so it cannot say whether this rule would fail it.',
+    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { start_waits: 1 } }))).toBe(
+      'The preview could not check 1 trace (the machine running Iris was too busy to start the pattern), and a deployed rule that finds the machine this busy skips and says why.',
     );
+    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe('The preview could not check 1 trace (the time for the checks was spent).');
+    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the pattern ran out of its matching time on 3 others, so the preview stopped running it).');
     expect(notJudgedSentence(answer())).toBe('');
   });
 
@@ -267,7 +277,7 @@ describe('MakeRuleModal — preview and confirm', () => {
   it('a count made for one check does not stand beside another', async () => {
     await confirmStep(answer());
     fireEvent.change(screen.getByLabelText('max_cost'), { target: { value: '0.01' } });
-    expect(screen.queryByText(/would skip ·/)).toBeNull();
+    expect(screen.queryByText(/the rule would skip/)).toBeNull();
     expect(screen.queryByRole('group', { name: 'Confirm deploy' })).toBeNull();
   });
 });
