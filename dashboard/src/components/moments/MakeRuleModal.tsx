@@ -633,19 +633,16 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                 {(preview.notJudged === 0 || preview.wouldFail + preview.wouldPass > 0) && (
                   <>
                     <span>
-                      <strong>{preview.wouldFail}</strong> {preview.notJudged === 0 ? 'would fail' : `of the ${preview.wouldFail + preview.wouldPass} it checked would fail`}
+                      <strong>{preview.wouldFail}</strong> {preview.notJudged === 0 ? 'would fail' : `of the ${preview.wouldFail + preview.wouldPass} checked would fail`}
                     </span>
                     <span><strong>{preview.wouldPass}</strong> would pass</span>
                   </>
                 )}
-                {preview.notJudged > 0 && (
-                  <span>
-                    <strong>{preview.notJudged}</strong> the preview could not check
-                  </span>
-                )}
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} the rule would skip{preview.notJudged === 0 ? ' · 0 the preview could not check' : ''}
+                {/* The preview's count before the rule's on every screen, each its own piece; a count of none is grey. */}
+                <span style={preview.notJudged === 0 ? { color: 'var(--text-muted)' } : undefined}>
+                  {preview.notJudged === 0 ? 0 : <strong>{preview.notJudged}</strong>} the preview could not check
                 </span>
+                <span style={preview.wouldSkip === 0 ? { color: 'var(--text-muted)' } : undefined}>{preview.wouldSkip} the rule would skip</span>
               </div>
               {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}
               {notJudgedSentence(preview) && <div>{notJudgedSentence(preview)}</div>}

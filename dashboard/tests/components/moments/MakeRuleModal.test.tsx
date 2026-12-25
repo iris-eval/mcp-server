@@ -243,10 +243,15 @@ describe('MakeRuleModal — preview and confirm', () => {
     expect(counts.startsWith(`Of ${previewScope(result)}:`)).toBe(true);
     expect(counts).toContain(`${result.notJudged} the preview could not check`);
     expect(counts.match(/could not check/g)).toHaveLength(1);
+    // The preview's count before the rule's on every screen, and a count above none is not grey.
+    expect(counts.indexOf('the preview could not check')).toBeLessThan(counts.indexOf('the rule would skip'));
+    expect(screen.getByText(/the preview could not check$/).style.color).toBe(result.notJudged === 0 ? 'var(--text-muted)' : '');
+    expect(screen.getByText(/the preview could not check$/).querySelector('strong') === null).toBe(result.notJudged === 0);
+    expect(screen.getByText(/\d the rule would skip/).style.color).toBe(result.wouldSkip === 0 ? 'var(--text-muted)' : '');
     const checked = result.wouldFail + result.wouldPass;
     // Where it checked none, it gives no count of failures to be read as none failing; beside traces it could not check, the count is over those it checked.
     if (result.notJudged > 0 && checked === 0) expect(counts).not.toMatch(/would fail|would pass/);
-    else if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} it checked would fail`);
+    else if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} checked would fail`);
     else expect(counts).toContain(`${result.wouldFail} would fail`);
     // Beside the counts too, where the author reads them before deploying.
     if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
