@@ -133,7 +133,7 @@ Match the formatting of the file you are editing. CI does not run Prettier, and 
   | What the release reads | The change |
   |---|---|
   | The release workflow, its rehearsal, and the script that derives one from the other | `.github/workflows/release.yml`, `.github/workflows/release-rehearsal.yml`, `scripts/ci/release-rehearsal.mjs` |
-  | The scripts the release runs | `scripts/check-version.sh`, `scripts/changelog-section.mjs`, `scripts/check-npm-packages.mjs`, `scripts/claims/packages.mjs`, `scripts/check-pack.mjs`, `scripts/mcpb/` |
+  | The scripts the release runs | `scripts/check-version.sh`, `scripts/changelog-section.mjs`, `scripts/check-npm-packages.mjs`, `scripts/claims/packages.mjs`, `scripts/check-pack.mjs`, `scripts/mcpb/`, `scripts/release/` |
   | The bundle's manifest and the test that starts it | `mcpb/`, `tests/mcpb/` |
   | The registry entry and the image | `server.json`, `Dockerfile`, `.dockerignore` |
   | What the release installs and packs from | `package.json` and `package-lock.json` at the root and in `dashboard/`, `packages/sdk/` and `packages/langchain/`; `packages/iris-eval/package.json` |

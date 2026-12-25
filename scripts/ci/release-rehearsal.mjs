@@ -28,7 +28,9 @@
  *      RELEASE_REF_NAME and RELEASE_REF, set by each job (a workflow cannot
  *      overwrite the GITHUB_* variables). A job that reads a release back
  *      checks out that release's tag, and reads that release's image digest
- *      in place of the one this run would have pushed.
+ *      in place of the one this run would have pushed. Over that checkout it
+ *      takes this change's scripts/release/, the checks that read a release
+ *      back, so the checks under review run against a published release.
  *   6. The image is built with push: false.
  *   7. The rehearsal adds three jobs of its own: `changes` (rule 1),
  *      `identity` (the version, the last release, and its image's digest),
@@ -90,6 +92,7 @@ export const STEPS = {
     ['Verify all version-carrying files agree', RUN],
     ['Verify CHANGELOG.md carries a section for this version', VERSION],
     ["Verify the release page's notes fit", VERSION],
+    ['Whether this tag is the newest production release', VERSION],
   ],
   'build-npm': [
     [HARDEN, RUN],
@@ -224,6 +227,8 @@ export const STEPS = {
     ['GitHub release — the SBOM signatures verify', LAST],
     ['actions/setup-node', LAST],
     ['GitHub release — the MCPB bundle verifies and holds the published package', LAST],
+    ["GHCR — the image's signature and build provenance name this tag", LAST],
+    ["npm — the server's provenance and the SBOM's attestation name this tag", LAST],
     ['MCP Registry — latest is this version', LAST],
     ['Website — the live pages carry this version (F5)', LAST],
     ['All external surfaces agree', LAST],
@@ -240,6 +245,19 @@ const IDENTITY = {
 };
 /** What a step that reads a release back reads in place of this run's own output. */
 const READ_BACK = { 'needs.publish-docker.outputs.image-digest': 'needs.identity.outputs.last-digest' };
+/**
+ * Rule 5: after a job's checkout of the last release, this change's
+ * scripts/release/ copied over it, and no other path. The files checked are
+ * the last release's; the checks run are this change's. A file the last
+ * release has there and this change does not is left in place.
+ */
+export const OVERLAY = [
+  '      - name: "Rehearsal: this change\'s scripts/release, over the last release\'s checkout"',
+  '        run: |',
+  '          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"',
+  '          git checkout FETCH_HEAD -- scripts/release',
+  '          git ls-files -s -- scripts/release',
+];
 /** A reference to the run's ref, in an expression or a script. */
 export const TAG = /\bgithub\.ref(?:_name)?\b(?![\w-])|\bGITHUB_REF(?:_NAME)?\b/;
 
@@ -402,6 +420,7 @@ function renderStep(job, jobMode, step, [label, t]) {
     const ref = `          ref: \${{ ${IDENTITY.last.name} }}`;
     if (w < 0) text.push('        with:', ref);
     else text.splice(w + 1, 0, ref);
+    text.push(...OVERLAY);
   }
   return text;
 }
