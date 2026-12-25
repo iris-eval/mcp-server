@@ -16,7 +16,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { once } from 'node:events';
 import express from 'express';
 import { registerRuleRoutes } from '../../../../src/dashboard/routes/rules.js';
-import { __setSandboxCpuClockForTests, __setSandboxHeldMidMatchForTests, shutdownRegexSandbox } from '../../../../src/eval/rules/regex-sandbox.js';
+import { __setSandboxHeldMidMatchForTests, shutdownRegexSandbox, type SandboxedRegexResult } from '../../../../src/eval/rules/regex-sandbox.js';
 import { createTenantMiddleware } from '../../../../src/middleware/tenant.js';
 import type { CustomRuleStore } from '../../../../src/custom-rule-store.js';
 import type { EvalEngine } from '../../../../src/eval/engine.js';
@@ -26,9 +26,10 @@ import type { Trace } from '../../../../src/types/trace.js';
 /*
  * The real sandbox, counted: how many matches ran out the budget. The
  * shared-breaker test below counts these instead of timing the request, so
- * a loaded machine cannot fail it.
+ * a loaded machine cannot fail it. A test that sets `answer` has the sandbox
+ * answer each match itself where it returns one.
  */
-const sandbox = vi.hoisted(() => ({ timeouts: 0 }));
+const sandbox = vi.hoisted(() => ({ timeouts: 0, answer: undefined as undefined | ((input: string) => SandboxedRegexResult | undefined) }));
 
 /** Each trace is counted once, and each count by reason adds up to its count. */
 function expectCountsAddUp(body: Record<string, unknown>): void {
@@ -42,7 +43,7 @@ vi.mock('../../../../src/eval/rules/regex-sandbox.js', async (importOriginal) =>
   return {
     ...actual,
     sandboxedRegexTest: (...args: Parameters<typeof actual.sandboxedRegexTest>) => {
-      const outcome = actual.sandboxedRegexTest(...args);
+      const outcome = sandbox.answer?.(args[2]) ?? actual.sandboxedRegexTest(...args);
       if (outcome.kind === 'timeout') sandbox.timeouts += 1;
       return outcome;
     },
@@ -306,8 +307,7 @@ describe('POST /rules/custom/preview — definition rejection', () => {
 
 describe('POST /rules/custom/preview — the traces the shared breaker leaves unrun', () => {
   afterEach(() => {
-    __setSandboxCpuClockForTests();
-    shutdownRegexSandbox();
+    sandbox.answer = undefined;
   });
 
   it('counts them not judged, apart from the skips the pattern itself makes', async () => {
@@ -318,11 +318,13 @@ describe('POST /rules/custom/preview — the traces the shared breaker leaves un
      * breaker of its own as a deployed rule's evaluation has, gives 3 skips
      * by the pattern, 5 passes and 4 fails. The replay's breaker is one for
      * all 12: after the 3 it runs no more, and the 9 it did not run are not
-     * judged. The test's clock charges each match 100 ms of CPU, so a match
-     * stopped at its deadline reads as the pattern's own on any machine, and
-     * a busy host cannot turn the 3 into host stops.
+     * judged. The sandbox answers each match here, so that a busy host
+     * cannot hold one up: a match of 2,000 digits ran its whole 100 ms of
+     * CPU and was stopped, as it does on a quiet host, and any other is the
+     * pattern's answer.
      */
-    __setSandboxCpuClockForTests(undefined, 100);
+    const amount = /\d+\s*\d+\s*\d+\s*(USD|EUR)/; // lgtm[js/redos] codeql-suppress js/redos — run here only on outputs of up to 23 characters
+    sandbox.answer = (input) => (input.length === 2000 ? { kind: 'timeout', cpuMs: 100 } : { kind: 'match', matched: amount.test(input), ranMs: 0, cpuMs: 0 });
     const now = Date.now();
     const outputs = [...Array(3).fill('1'.repeat(2000)), ...Array(5).fill('total 12 34 56 USD'), ...Array(4).fill('no amount in this reply')];
     const stored: Trace[] = outputs.map((output, i) => ({
