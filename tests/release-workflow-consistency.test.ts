@@ -157,7 +157,8 @@ describe('release.yml — who can publish, and from what', () => {
       .filter((line) => !/^\s*#/.test(line))
       .join('\n');
     expect(publish).toContain('id-token: write');
-    expect(publish).toContain('needs: build-npm');
+    // build-npm's tarball, and validate's answer to which dist-tag it takes.
+    expect(publish).toContain('needs: [build-npm, validate]');
     expect(publish).not.toMatch(/npm (ci|install|run)\b/);
     expect(publish).not.toContain('actions/checkout');
     expect(publish).toMatch(/npm publish "\.\/\$TARBALL" [^\n]*--ignore-scripts/);
@@ -267,7 +268,7 @@ describe('release.yml — the MCPB bundle', () => {
     const verify = steps('verify-release');
     expect(verify).toContain('attestations: read');
     expect(verify).toMatch(/cosign verify-blob \\\n\s+--bundle iris-eval\.mcpb\.sigstore\.json \\\n\s+--certificate-identity="https:\/\/github\.com\/\$\{GITHUB_REPOSITORY\}\/\.github\/workflows\/release\.yml@\$\{GITHUB_REF\}"/);
-    expect(verify).toContain('gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY"');
+    expect(verify).toContain('readback --predicate slsa --subject iris-eval.mcpb \\');
     expect(verify).toContain('https://registry.npmjs.org/@iris-eval%2Fmcp-server/${VERSION}');
     expect(verify).toContain('node ../scripts/mcpb/verify.mjs --bundle iris-eval.mcpb --tarball package.tgz');
     expect(verify).toContain('select(.registryType == "mcpb") | .fileSha256');
@@ -376,13 +377,7 @@ describe('release.yml — the build provenance, attached', () => {
   it('verify-release verifies the attached file, under the release workflow, not only its presence', () => {
     const verify = steps('verify-release');
     expect(verify).toContain(`-p ${PROVENANCE}`);
-    expect(verify).toContain(
-      [
-        'gh attestation verify iris-eval.mcpb -R "$GITHUB_REPOSITORY" \\',
-        `            --bundle ${PROVENANCE} \\`,
-        '            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"',
-      ].join('\n'),
-    );
+    expect(verify).toContain(`readback --predicate slsa --subject iris-eval.mcpb --bundle ${PROVENANCE} \\`);
   });
 
   it('the release notes tell readers how to verify against it', () => {
@@ -417,5 +412,134 @@ describe('release.yml — no cache, and every job audited', () => {
       const first = job(name).split('\n    steps:\n')[1].split('\n      - ')[0];
       expect(first, name).toMatch(/^ {6}- name: [^\n]+\n {8}uses: step-security\/harden-runner@[0-9a-f]{40} {2}# v[\d.]+\n {8}with:\n {10}egress-policy: audit(\n|$)/);
     }
+  });
+});
+
+/*
+ * Every statement the release signs is read back by verify-release through
+ * scripts/release/readback.mjs, which pins the signer workflow, the tag and
+ * the predicate type on gh's command line and checks gh's JSON for each again
+ * (tests/unit/scripts/release-readback.test.ts). The tag is the pin that
+ * matters most: with the workflow alone, 0.23.0's image passed as 0.24.0's.
+ */
+describe('release.yml — every signed statement, read back', () => {
+  const live = (name: string): string[] =>
+    job(name)
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line));
+  const verify = live('verify-release');
+
+  it('verify-release reads each statement through the read-back, pinned to this tag, and calls gh attestation nowhere else', () => {
+    // Every line but the permission's own, whose comment names the command.
+    expect(verify.filter((l) => !/^ {6}attestations: read\b/.test(l) && /\bgh\s+attestation\b/.test(l))).toEqual([]);
+    const defs = verify.filter((l) => /^\s+readback\(\) \{/.test(l));
+    expect(defs).toHaveLength(3);
+    for (const d of defs) expect(d).toMatch(/node "?(\$GITHUB_WORKSPACE\/)?scripts\/release\/readback\.mjs"? --repo "\$GITHUB_REPOSITORY" --ref "\$GITHUB_REF" "\$@"; \}$/);
+    const calls = verify.filter((l) => /^\s+readback --/.test(l)).map((l) => l.trim().replace(/ \\$/, ''));
+    expect(calls).toEqual([
+      'readback --predicate slsa --subject iris-eval.mcpb',
+      `readback --predicate slsa --subject iris-eval.mcpb --bundle ${PROVENANCE}`,
+      'readback --predicate cosign-sign --from-oci --subject "oci://${IMAGE}"',
+      'readback --predicate slsa --subject "oci://${IMAGE}"',
+      'readback --predicate slsa --digest-alg sha512 --bundle verify-npm/provenance.jsonl --subject verify-mcpb/package.tgz',
+      'readback --predicate slsa --alone --subject verify-assets/iris-npm-sbom.spdx.json',
+    ]);
+    expect(verify).toContain('          IMAGE: ghcr.io/${{ github.repository }}@${{ needs.publish-docker.outputs.image-digest }}');
+  });
+
+  // gh reads the image's signature from GHCR as a Sigstore bundle, the form
+  // cosign v3.1.5 writes by default; cosign-installer v4.1.4 installs that
+  // version. 0.22.0 and 0.23.0 were signed with v4.1.2 (cosign v3.0.6), whose
+  // signature gh does not read. A bump here is checked by running the GHCR
+  // read-back against a release the new version signed.
+  it('the image is signed by the cosign the read-back was proven against, with no flag that changes what it writes', () => {
+    const docker = job('publish-docker');
+    expect(docker).toContain(
+      [
+        '      - name: Install cosign',
+        '        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4',
+        '',
+        '      - name: Sign Docker image by digest',
+        '        env:',
+        '          COSIGN_EXPERIMENTAL: 1',
+        '          IMAGE_PATH: ${{ github.repository }}',
+        '          DIGEST: ${{ steps.build.outputs.digest }}',
+        '        run: |',
+        '          cosign sign --yes \\',
+        '            "ghcr.io/${IMAGE_PATH}@${DIGEST}"',
+        '',
+      ].join('\n'),
+    );
+    expect(release).not.toMatch(/cosign-release:/);
+    expect(release.match(/\bCOSIGN_[A-Z_]+/g)).toEqual(['COSIGN_EXPERIMENTAL']);
+  });
+});
+
+/*
+ * GHCR's :latest, the GitHub release marked latest and npm's `latest`
+ * dist-tag move only for the newest production tag by version
+ * (scripts/release/newest.mjs, run in validate; its cases in
+ * tests/unit/scripts/release-newest.test.ts). A patch to an older line
+ * publishes to npm under `backport`. publish-registry and verify-release
+ * still expect a production tag to be the latest everywhere, so a run on an
+ * older line ends red there, with every pointer left where it was.
+ */
+describe('release.yml — the latest pointers follow the newest production tag', () => {
+  const PRODUCTION = '[[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]';
+  const NEWEST = '[ "$NEWEST" = "true" ]';
+  /** The `if`, `elif` or `else` line a script line runs under, each line trimmed. */
+  const branchOf = (text: string, line: string): string | undefined => {
+    const lines = text.split('\n').map((l) => l.trim());
+    const at = lines.indexOf(line);
+    if (at < 0 || lines.indexOf(line, at + 1) >= 0) return `${line}: ${at < 0 ? 'absent' : 'twice'}`;
+    return lines.slice(0, at).reverse().find((l) => /^(if|elif|else)\b/.test(l));
+  };
+  const stepOf = (text: string, name: string): string => {
+    const start = text.indexOf(`- name: ${name}\n`);
+    expect(start, name).toBeGreaterThan(-1);
+    const end = text.indexOf('\n      - ', start + 1);
+    return text.slice(start, end < 0 ? undefined : end);
+  };
+
+  it('validate computes it from every v* tag and hands it on', () => {
+    const validate = job('validate');
+    expect(validate).toContain('    outputs:\n      newest: ${{ steps.newest.outputs.newest }}\n');
+    expect(validate).toMatch(/actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+persist-credentials: false\n\s+fetch-depth: 0\n/);
+    expect(validate).toContain('        id: newest\n        run: node scripts/release/newest.mjs "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"');
+  });
+
+  it("npm: `latest` for it, `backport` for an older line, `next` for anything else", () => {
+    const npm = job('publish-npm');
+    expect(npm).toMatch(/needs: \[[^\]]*\bvalidate\b[^\]]*\]/);
+    const step = stepOf(npm, 'Determine npm dist-tag');
+    expect(step).toContain('          NEWEST: ${{ needs.validate.outputs.newest }}\n');
+    expect(branchOf(step, 'echo "tag=latest" >> "$GITHUB_OUTPUT"')).toBe(`if ${PRODUCTION} && ${NEWEST}; then`);
+    expect(branchOf(step, 'echo "tag=backport" >> "$GITHUB_OUTPUT"')).toBe(`elif ${PRODUCTION}; then`);
+    expect(branchOf(step, 'echo "tag=next" >> "$GITHUB_OUTPUT"')).toBe('else');
+    expect(npm).toContain('NPM_TAG: ${{ steps.npm-tag.outputs.tag }}');
+    expect(npm).toContain('--tag "$NPM_TAG"');
+  });
+
+  it('GHCR: :latest is pushed for it alone', () => {
+    const docker = job('publish-docker');
+    const step = stepOf(docker, 'Determine Docker tags');
+    expect(step).toContain('          NEWEST: ${{ needs.validate.outputs.newest }}\n');
+    expect(docker.split('\n').filter((l) => l.includes(':latest"'))).toEqual(['          ghcr.io/${{ github.repository }}:latest"']);
+    expect(branchOf(step, 'ghcr.io/${{ github.repository }}:latest"')).toBe(`if ${PRODUCTION} && ${NEWEST}; then`);
+  });
+
+  it('the GitHub release is marked latest for it alone', () => {
+    const gh = job('github-release');
+    expect(gh).toMatch(/needs: \[[^\]]*\bvalidate\b[^\]]*\]/);
+    expect(gh.split('\n').filter((l) => /^\s+make_latest:/.test(l))).toEqual([
+      "          make_latest: ${{ steps.release-type.outputs.prerelease == 'false' && needs.validate.outputs.newest == 'true' && 'true' || 'false' }}",
+    ]);
+  });
+
+  it('verify-release still expects a production tag to be the latest, so a run on an older line ends red', () => {
+    const verify = job('verify-release');
+    expect(verify).not.toContain('needs.validate');
+    expect(branchOf(verify, 'echo "dist_tag=latest"')).toBe(`if ${PRODUCTION}; then`);
+    expect(verify).toContain('if [ "$PRERELEASE" = "false" ]; then\n            check latest\n');
   });
 });

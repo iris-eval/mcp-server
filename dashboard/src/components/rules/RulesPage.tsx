@@ -20,7 +20,7 @@
  */
 import { BuiltInRoster } from './BuiltInRoster';
 import { LocalPrecisionPanel } from './LocalPrecisionPanel';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Sparkles } from 'lucide-react';
 import { useCustomRules } from '../../api/hooks';
@@ -50,6 +50,11 @@ const SEVERITY_BADGE_STYLE: Record<RuleSeverity, { background: string; color: st
   high: { background: 'oklch(28% 0.10 80 / 0.20)', color: 'var(--eval-warn)' },
   critical: { background: 'oklch(28% 0.10 25 / 0.20)', color: 'var(--eval-fail)' },
 };
+
+/** The server's sentence on what a rule does to a trace (rule-effect.ts), with its `code` spans set as code. */
+function withCode(text: string): ReactNode[] {
+  return text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}
 
 /** How a deny rule reads the output (config.read; absent is "decoded"), or undefined for a type that reads it as sent and takes no `read`. */
 function readOf(rule: DeployedCustomRule): CustomRuleRead | undefined {
@@ -231,6 +236,7 @@ export function RulesPage() {
                       </Tooltip>
                     )}
                   </div>
+                  {rule.effect && <p className="rule-card__effect">{withCode(rule.effect)}</p>}
                   {rule.description && <p className="rule-card__description">{rule.description}</p>}
                   <div className="rule-card__meta">
                     <span>id {rule.id}</span>

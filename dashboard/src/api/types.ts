@@ -730,6 +730,8 @@ export interface DeployedCustomRule {
   updatedAt: string;
   sourceMomentId?: string;
   version: number;
+  /** What the rule does to a trace, in one sentence, from its severity and the settings the server runs with. Absent from a server before it said so. */
+  effect?: string;
 }
 
 export interface DeployRuleRequest {

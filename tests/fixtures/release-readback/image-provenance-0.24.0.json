@@ -1,0 +1,52 @@
+[
+  {
+    "verificationResult": {
+      "mediaType": "application/vnd.dev.sigstore.verificationresult+json;version=0.1",
+      "signature": {
+        "certificate": {
+          "certificateIssuer": "CN=sigstore-intermediate,O=sigstore.dev",
+          "subjectAlternativeName": "https://github.com/iris-eval/mcp-server/.github/workflows/release.yml@refs/tags/v0.24.0",
+          "issuer": "https://token.actions.githubusercontent.com",
+          "githubWorkflowTrigger": "push",
+          "githubWorkflowSHA": "2ed6410badd555b68042903c268b93515ca16469",
+          "githubWorkflowName": "Release",
+          "githubWorkflowRepository": "iris-eval/mcp-server",
+          "githubWorkflowRef": "refs/tags/v0.24.0",
+          "buildSignerURI": "https://github.com/iris-eval/mcp-server/.github/workflows/release.yml@refs/tags/v0.24.0",
+          "buildSignerDigest": "2ed6410badd555b68042903c268b93515ca16469",
+          "runnerEnvironment": "github-hosted",
+          "sourceRepositoryURI": "https://github.com/iris-eval/mcp-server",
+          "sourceRepositoryDigest": "2ed6410badd555b68042903c268b93515ca16469",
+          "sourceRepositoryRef": "refs/tags/v0.24.0",
+          "sourceRepositoryIdentifier": "1181452010",
+          "sourceRepositoryOwnerURI": "https://github.com/iris-eval",
+          "sourceRepositoryOwnerIdentifier": "268113247",
+          "buildConfigURI": "https://github.com/iris-eval/mcp-server/.github/workflows/release.yml@refs/tags/v0.24.0",
+          "buildConfigDigest": "2ed6410badd555b68042903c268b93515ca16469",
+          "buildTrigger": "push",
+          "runInvocationURI": "https://github.com/iris-eval/mcp-server/actions/runs/51045952834/attempts/1",
+          "sourceRepositoryVisibilityAtSigning": "public"
+        }
+      },
+      "verifiedTimestamps": [
+        {
+          "type": "Tlog",
+          "uri": "https://rekor.sigstore.dev",
+          "timestamp": "2026-12-22T04:07:11-08:00"
+        }
+      ],
+      "statement": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "ghcr.io/iris-eval/mcp-server",
+            "digest": {
+              "sha256": "44cc9ace6a01ea680c1a0d91a44d0e6d19bd7d9c3b5921a4c07cb25c8684d813"
+            }
+          }
+        ],
+        "predicateType": "https://slsa.dev/provenance/v1"
+      }
+    }
+  }
+]

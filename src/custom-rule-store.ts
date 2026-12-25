@@ -471,6 +471,23 @@ const DeployedRuleSchema = z.object({
 });
 
 /**
+ * What is wrong with an entry in custom-rules.json, as deploy_rule's check
+ * reads it: the schema a deploy parses (DeployedRuleSchema), run the way a
+ * deploy runs it, its slow checks afresh. Each problem is the field's path
+ * and the check's message; empty when the entry validates. It reads the
+ * entry and changes nothing: the store keeps what it kept.
+ */
+export function storedEntryProblems(entry: unknown): string[] {
+  try {
+    parsedWithin(undefined, new Map<string, Verdict>(), () => DeployedRuleSchema.parse(entry));
+    return [];
+  } catch (err) {
+    if (err instanceof z.ZodError) return err.issues.map((issue) => `${issue.path.map(String).join('.') || 'the entry'}: ${issue.message}`);
+    return [err instanceof Error ? err.message : String(err)];
+  }
+}
+
+/**
  * Default file path for a tenant. LOCAL_TENANT keeps the v0.4 path
  * (zero migration); others get a per-tenant suffix.
  */
