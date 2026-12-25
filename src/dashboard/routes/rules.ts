@@ -332,11 +332,12 @@ export interface SamplePreview {
 const notJudgedHere = (r: EvalRuleResult): boolean => r.skipped === true && r.budgetExceeded === true && !stoppedByItsPatterns(r);
 
 /**
- * Why the deployed rule would not judge a trace either: the limit, where its
- * pattern ran out of its own time there (`pattern`), else the kind of skip
- * a rule's result carries (skipClassOf).
+ * Why the deployed rule would not judge a trace either, for a result that
+ * skipped and is not counted as not judged: `pattern` where its pattern ran
+ * out of its own time there (each other limit is not judged), else the kind
+ * of skip the result carries (skipClassOf, which answers for every skip).
  */
-const skipKey = (r: EvalRuleResult): StoppedBy | SkipClass => (r.budgetExceeded === true ? (r.stoppedBy ?? 'pattern') : (skipClassOf(r) ?? 'defeated'));
+const skipKey = (r: EvalRuleResult): 'pattern' | SkipClass => (r.budgetExceeded === true ? 'pattern' : skipClassOf(r)!);
 
 async function previewRule(
   tenantId: TenantId,
@@ -496,7 +497,7 @@ async function previewRule(
     }
     const result = await inATurn(context);
     // The replay's one line of its own: its breaker is shared (above), so a trace it was not run on is not judged.
-    if (notJudgedHere(result) || (result.skipped === true && result.budgetExceeded === true && result.stoppedBy === 'breaker')) {
+    if (notJudgedHere(result) || result.stoppedBy === 'breaker') {
       notJudged++;
       add(notJudgedBy, result.stoppedBy!);
     } else if (result.skipped) {
