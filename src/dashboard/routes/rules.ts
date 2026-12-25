@@ -327,9 +327,9 @@ export interface SamplePreview {
  * A rule the preview could not judge on an output, where the deployed rule
  * may: a limit that is not the cost of its own pattern on that output left
  * it unchecked, as evaluate_runs tells such verdicts apart
- * (stoppedByItsPatterns).
+ * (stoppedByItsPatterns). A result carries budgetExceeded only on a skip.
  */
-const notJudgedHere = (r: EvalRuleResult): boolean => r.skipped === true && r.budgetExceeded === true && !stoppedByItsPatterns(r);
+const notJudgedHere = (r: EvalRuleResult): boolean => r.budgetExceeded === true && !stoppedByItsPatterns(r);
 
 /**
  * Why the deployed rule would not judge a trace either, for a result that
