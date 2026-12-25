@@ -405,12 +405,13 @@ describe('a TRUNCATE of the log', () => {
     return { path, writer, w, other, endRead, pages, close };
   }
 
-  /** truncate(), with `other` trying the write lock on every turn of this thread's event loop until it answers; `during` runs on the turn after the request is sent. */
-  async function truncateWatched(w: Checkpointer, other: Driver, during: () => void = () => undefined) {
+  /** truncate(), with `other` trying the write lock on every turn of this thread's event loop until it answers; `eachTurn` runs on each of those turns too. */
+  async function truncateWatched(w: Checkpointer, other: Driver, eachTurn: () => void = () => undefined) {
     const tries: Array<[number, boolean]> = [];
     let answered = false;
     const watching = (async () => {
       while (!answered) {
+        eachTurn();
         let free = false;
         try {
           other.exec('BEGIN IMMEDIATE');
@@ -424,9 +425,7 @@ describe('a TRUNCATE of the log', () => {
       }
     })();
     const began = performance.now();
-    const answer = w.truncate();
-    setImmediate(during);
-    const emptied = await answer;
+    const emptied = await w.truncate();
     const ended = performance.now();
     answered = true;
     await watching;
@@ -481,41 +480,41 @@ describe('a TRUNCATE of the log', () => {
         await s.close();
       }
     }
-    ctx.skip(`not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`);
+    const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
+    console.warn(why);
+    ctx.skip(why);
   }, 120_000);
 
   /*
    * A reader's snapshot ends a quarter of the way into the log, and the
-   * reader ends its read while the copy of that quarter runs: a tenth of
-   * the time a TRUNCATE of a log of that size took here with no reader, a
-   * quarter copied taking about a quarter of it. What the reader held back
-   * is copied by a PASSIVE checkpoint after it, not by the TRUNCATE under
-   * the lock.
+   * reader ends its read while the copy of that quarter runs: once the copy
+   * has written a sixteenth of the log into the file, read from the file's
+   * size on each turn. What the reader held back is copied by a PASSIVE
+   * checkpoint after it, not by the TRUNCATE under the lock. A TRUNCATE
+   * that answered busy (the read had not ended in time, or a try of the
+   * other connection's turned it away) is not judged, and the next log is
+   * twice as large.
    */
   it('copies what a reader held back once it ends its read, while another connection can write', async (ctx) => {
     const notJudged: Array<Record<string, unknown>> = [];
     let mb = 16;
     for (let attempt = 1; attempt <= TRIES && mb <= LOG_AT_MOST_MB; attempt++) {
-      const alone = logOf(mb);
-      let copyMs: number;
-      try {
-        expect(await alone.w.started).toBe(true);
-        copyMs = (await truncateWatched(alone.w, alone.other)).tookMs;
-      } finally {
-        await alone.close();
-      }
       const s = logOf(mb, 0.25);
       try {
         expect(await s.w.started).toBe(true);
-        const m = await truncateWatched(s.w, s.other, () => setTimeout(s.endRead, copyMs / 10));
-        const seen = { ...seenOf(mb, m), copyMs: Math.round(copyMs) };
-        if (m.tookMs < 20 * m.tryGapMs) {
-          notJudged.push({ ...seen, why: 'too short' });
+        const fileAt = size(s.path);
+        let endedAtBytes: number | null = null;
+        const m = await truncateWatched(s.w, s.other, () => {
+          if (endedAtBytes !== null) return;
+          const now = size(s.path);
+          if (now - fileAt < (s.pages * 4096) / 16) return;
+          s.endRead();
+          endedAtBytes = now - fileAt;
+        });
+        const seen = { ...seenOf(mb, m), endedAtMB: endedAtBytes === null ? null : Math.round(endedAtBytes / 1e5) / 10 };
+        if (m.tookMs < 20 * m.tryGapMs || !m.emptied) {
+          notJudged.push({ ...seen, why: m.emptied ? 'too short' : 'held off' });
           mb *= 2;
-          continue;
-        }
-        if (!m.emptied) {
-          notJudged.push({ ...seen, why: 'held off' });
           continue;
         }
         expect(m.heldMs, JSON.stringify(seen)).toBeLessThanOrEqual(m.tookMs / 2);
@@ -526,6 +525,8 @@ describe('a TRUNCATE of the log', () => {
         await s.close();
       }
     }
-    ctx.skip(`not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`);
+    const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
+    console.warn(why);
+    ctx.skip(why);
   }, 120_000);
 });
