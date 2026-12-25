@@ -261,7 +261,7 @@ export function previewScope(preview: Pick<RulePreviewResult, 'tracesEvaluated' 
 /** Why a check was not made on a trace, by the limit that stopped it (`stoppedBy` on a rule's result). */
 const STOPPED_BECAUSE: Record<StoppedBy, string> = {
   pattern: 'the pattern ran out of its 100 ms matching time',
-  breaker: 'the preview stopped running the pattern once it had run out of its matching time on 3 traces',
+  breaker: 'the preview stopped running the pattern once it had run out of its 100 ms on 3 traces',
   host: 'the machine running Iris was too busy to run the pattern',
   start_waits: 'the machine running Iris was too busy to start the pattern',
   request_time: 'the time for the checks was spent',

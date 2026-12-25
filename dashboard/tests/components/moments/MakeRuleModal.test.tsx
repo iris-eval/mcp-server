@@ -233,7 +233,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     [
       'the shared breaker',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 3, wouldSkipBy: { pattern: 3 }, notJudged: 9, notJudgedBy: { breaker: 9 } }),
-      'Of the 12 traces in the last 7 days, the rule would skip 3 and the preview could not check 9 (the preview stopped running the pattern once it had run out of its matching time on 3 traces).',
+      'Of the 12 traces in the last 7 days, the rule would skip 3 and the preview could not check 9 (the preview stopped running the pattern once it had run out of its 100 ms on 3 traces).',
     ],
   ])('with %s of the traces not checked, the confirm step counts failures only over those it checked', async (_state, result, sentence) => {
     const box = await confirmStep(result);
@@ -275,7 +275,7 @@ describe('MakeRuleModal — preview and confirm', () => {
       'The preview could not check 1 trace (the machine running Iris was too busy to start the pattern), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
     );
     expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe('The preview could not check 1 trace (the time for the checks was spent).');
-    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the preview stopped running the pattern once it had run out of its matching time on 3 traces).');
+    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the preview stopped running the pattern once it had run out of its 100 ms on 3 traces).');
     expect(notJudgedSentence(answer())).toBe('');
   });
 
