@@ -20,6 +20,7 @@
  * instructions (src/instructions.ts), not in a copy per tool.
  */
 import type { z } from 'zod';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
 export const DESCRIPTION_HEADINGS = ['What it does.', 'When not to use it.', 'Returns.', 'Errors.', 'Siblings.'] as const;
 /** UTF-8 bytes. About 250 tokens: enough to choose and call a tool, not to teach it. */
@@ -33,8 +34,10 @@ export interface ToolDescriptionSpec {
   /** The tool's output schema; every top-level field must carry a description. */
   returns: z.ZodObject<z.ZodRawShape>;
   errors: string;
-  /** Sibling tool → one clause on when it is the better call. */
+  /** Sibling tool → one clause on when it is the better call. A sibling this server does not register (`on`) is left out. */
   siblings: Record<string, string>;
+  /** Which tools this server registers (src/tools/tool-switch.ts); every tool when absent. */
+  on?: ToolIsOn;
 }
 
 /** The top-level field names, from the schema; each field's meaning is its own description there. */
@@ -56,7 +59,9 @@ export function descriptionBytes(text: string): number {
 export const GUIDE_SENTENCE = 'Full detail: iris://capabilities.';
 
 export function describeTool(spec: ToolDescriptionSpec): string {
+  const on = spec.on ?? ALL_TOOLS_ON;
   const siblings = Object.entries(spec.siblings)
+    .filter(([name]) => on(name))
     .map(([name, when]) => `${name} — ${when}`)
     .join('; ');
   const text = [

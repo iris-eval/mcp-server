@@ -22,6 +22,7 @@ import { announceUpgrade } from './upgrade-notice.js';
 import { createCustomRuleStore } from '../custom-rule-store.js';
 import { createCustomRule } from '../eval/rules/custom.js';
 import { builtInNameKept, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { toolSwitchOf } from '../tools/tool-switch.js';
 import { EvalEngine } from '../eval/engine.js';
 import { relevanceJudgeFromEnv, relevanceJudgeStartupWarnings } from '../eval/llm-judge/relevance-judge.js';
 import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld, type IngestEvalType } from '../eval/ingest.js';
@@ -177,6 +178,9 @@ export async function runIngest(o: IngestOptions): Promise<number> {
   try {
     const customRuleStore = createCustomRuleStore();
     const engine = new EvalEngine(config.eval.defaultThreshold, config.eval.ruleThresholds, config.eval);
+    // The MCP tools this deployment turned off (src/tools/tool-switch.ts): a sentence that names one names it where it is on.
+    const tools = toolSwitchOf(config);
+    engine.setToolSwitch(tools.on);
     /*
      * The relevance judge, when the deployment named one: the same engine the
      * server boots, so a trace scores the same through every door, drawing on
@@ -188,7 +192,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     for (const line of relevanceJudgeStartupWarnings(engine.relevanceJudgeInForce())) o.stderr.write(`${line}\n`);
     for (const rule of customRuleStore.enabledRules(LOCAL_TENANT)) {
       engine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
-      if (isBuiltInRuleName(rule.name)) o.stderr.write(`${builtInNameKept(rule)}\n`);
+      if (isBuiltInRuleName(rule.name)) o.stderr.write(`${builtInNameKept(rule, tools.on)}\n`);
     }
     // Plugin rules: the same loader the server boots with; a
     // file Iris cannot verify is a usage error before any trace is read.

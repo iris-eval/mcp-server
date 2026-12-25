@@ -91,6 +91,7 @@ const SYNC_PASS_THROUGH: Record<SyncMethod, true> = {
   upgradeReport: true,
   readiness: true,
   onEvalResultInserted: true,
+  setToolSwitch: true,
 };
 
 /** Methods that answer while the store is upgraded: every synchronous one, health's checks and the store's own lifecycle. */

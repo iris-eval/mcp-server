@@ -207,6 +207,46 @@ describe('deriveMoment', () => {
   });
 });
 
+describe('an evaluation kept beside a trace is listed with it and never its verdict', () => {
+  // evaluate_output with text of the caller's, the judge and the citation check
+  // are stored with reference_trace_id and no trace_id (eval/of-record.ts).
+  const beside = (overrides: Partial<EvalResult>): EvalResult => makeEval({ trace_id: undefined, reference_trace_id: 'trace-1', ...overrides });
+  const leak = { ruleName: 'no_pii', passed: false, score: 0, message: 'A credential in the output', role: 'veto' as const };
+  const failed = makeEval({ id: 'own', passed: false, score: 0, rule_results: [leak] });
+  const clean = beside({ id: 'clean', passed: true, score: 1, rule_results: [{ ruleName: 'no_pii', passed: true, score: 1, message: 'No PII detected' }] });
+
+  it('a failed trace stays failed with a passing evaluation beside it, its rules and score its own', () => {
+    const m = deriveMoment(makeTrace(), [clean, failed]);
+    expect(m.verdict).toBe('fail');
+    expect(m.evalCount).toBe(1);
+    expect(m.ruleSnapshot.failed).toEqual(['no_pii']);
+    expect(m.ruleSnapshot.passedCount).toBe(0);
+    expect(m.overallScore).toBe(0);
+    expect(m.significance.kind).toBe('safety-violation');
+  });
+
+  it('a passing trace stays a pass with a failing judgment beside it', () => {
+    const own = makeEval({ id: 'own', rule_results: [{ ruleName: 'min_output_length', passed: true, score: 1, message: 'OK' }] });
+    const judge = beside({ id: 'judge', eval_type: 'custom', passed: false, score: 0.2, rule_results: [{ ruleName: 'llm_judge_accuracy', passed: false, score: 0.2, message: 'Judged inaccurate' }] });
+    const m = deriveMoment(makeTrace(), [judge, own]);
+    expect(m.verdict).toBe('pass');
+    expect(m.ruleSnapshot.failed).toEqual([]);
+    expect(m.significance.kind).toBe('normal-pass');
+  });
+
+  it('a trace with only evaluations beside it has no verdict of its own: none counted', () => {
+    const m = deriveMoment(makeTrace(), [beside({ id: 'judge', passed: false, score: 0 })]);
+    expect(m.verdict).toBe('unevaluated');
+    expect(m.evalCount).toBe(0);
+  });
+
+  it('the detail still lists every evaluation, the one beside it included', () => {
+    const d = deriveMomentDetail(makeTrace(), [clean, failed]);
+    expect(d.verdict).toBe('fail');
+    expect(d.evals.map((e) => e.id)).toEqual(['clean', 'own']);
+  });
+});
+
 describe('deriveMomentDetail', () => {
   it('includes evals + tool_calls + spans', () => {
     const trace = makeTrace({

@@ -76,10 +76,19 @@ export function assertJudgeRan(result: {
   for (const failure of judgeFailures) if (!firstOf.has(failure.kind)) firstOf.set(failure.kind, failure.message);
   const kinds = [...firstOf.keys()].join(', ');
   const shown = firstOf.size === 1 ? `First error: ${judgeFailures[0].message}` : `First error of each kind: ${[...firstOf].map(([kind, message]) => `${kind}: ${message}`).join(' | ')}`;
+  // A citation withheld for escape_levels was never sent: no judge was asked, so none failed on it.
+  const withheld = judgeFailures.filter((failure) => failure.kind === 'escape_levels').length;
+  const failedKinds = [...firstOf.keys()].filter((kind) => kind !== 'escape_levels').join(', ');
+  const why =
+    withheld === judgeFailures.length
+      ? `no judge call was made: ${withheld === 1 ? 'the claim or the page it cites writes' : 'for each, the claim or the page it cites writes'} JSON escapes nested deeper than the redaction reads, so none was sent (${kinds})`
+      : withheld === 0
+        ? `the judge failed on every one (${kinds})`
+        : `${withheld} ${withheld === 1 ? 'was' : 'were'} not sent to the judge (escape_levels), and the judge failed on the rest (${failedKinds})`;
   throw irisError(
     'IRIS_JUDGE_FAILED',
-    `verify_citations could not judge any of the ${result.totalResolved} resolved citation(s): the judge failed on every one (${kinds}). ` +
-      `Nothing was verified and nothing was stored, so there is no verdict. ${shown}`,
+    `verify_citations could not judge any of the ${result.totalResolved} resolved citation(s): ${why}. ` +
+      `Nothing was verified${withheld === judgeFailures.length ? ', nothing was spent' : ''} and nothing was stored, so there is no verdict. ${shown}`,
     {
       retryable: /timeout|rate_limit|server_error|unreachable|daily_budget_reached/.test(kinds),
       recovery: [
@@ -89,6 +98,7 @@ export function assertJudgeRan(result: {
         "When the kind is malformed_response, the provider's reply could not be read, and the error of that kind says why. Retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply) where it says the reply could not be decoded or the response was not JSON or not a JSON object, and otherwise pick another model.",
         'Raise max_cost_usd_total when the kind is cost_cap_reached.',
         `When the kind is daily_budget_reached, every judge call on this key has used the operator's ${DAILY_BUDGET_VAR} for today: retry after it resets, or the operator raises it.`,
+        'When the kind is escape_levels, the claim or the page it cites writes JSON escapes nested deeper than the redaction reads, so neither was sent and nothing was spent on it: a claim written with its escapes decoded is read whole.',
       ],
     },
   );
@@ -115,14 +125,18 @@ function kindTally(kinds: readonly string[]): string {
 export function unjudgedSummary(citations: CitationFailures): string {
   const judge: string[] = [];
   const source: string[] = [];
+  let withheld = 0;
   for (const c of citations) {
-    if (c.judgeError) judge.push(c.judgeError.kind);
+    // escape_levels: the citation was not sent, so no judge failed on it.
+    if (c.judgeError?.kind === 'escape_levels') withheld++;
+    else if (c.judgeError) judge.push(c.judgeError.kind);
     else if (c.resolveStatus !== 'ok' && c.resolveError) {
       source.push(typeof c.resolveError === 'string' ? 'unknown' : c.resolveError.kind);
     }
   }
   const parts: string[] = [];
   if (judge.length > 0) parts.push(`the judge failed on ${judge.length} resolved source${judge.length === 1 ? '' : 's'} (${kindTally(judge)})`);
+  if (withheld > 0) parts.push(`${withheld} resolved source${withheld === 1 ? ' was' : 's were'} not sent to the judge (escape_levels)`);
   if (source.length > 0) parts.push(`${source.length} source${source.length === 1 ? ' was' : 's were'} not resolved (${kindTally(source)})`);
   return parts.length === 0 ? '' : `Not judged: ${parts.join('; ')}.`;
 }
@@ -148,7 +162,7 @@ export const verifyCitationsOutputSchema = z.looseObject({
     .array(z.looseObject({ code: z.string(), field: z.string(), message: z.string() }))
     .optional()
     .describe('IRIS_ARGUMENT_NARROWED: an argument asked for more than the operator allows (fetching, domains or cost), and the operator\'s setting applied instead'),
-  citations: z.array(z.looseObject({ resolve_status: z.string() })).describe('per citation: the citation (raw, kind, identifier, offsets), resolve_status ok | skipped | error, resolve_error { kind, message } when the source was not resolved, source (url, status, content_type, bytes_fetched, truncated), judge (supported, confidence, rationale, cost_usd, latency_ms, tokens), judge_error { kind, message } when the source resolved but the judge gave no verdict'),
+  citations: z.array(z.looseObject({ resolve_status: z.string() })).describe('per citation: the citation (raw, kind, identifier, offsets), resolve_status ok | skipped | error, resolve_error { kind, message } when the source was not resolved, source (url, status, content_type, bytes_fetched, truncated), judge (supported, confidence, rationale, cost_usd, latency_ms, tokens), judge_error { kind, message } when the source resolved but the judge gave no verdict, redacted { label: count } when values were replaced before its judge call'),
 });
 
 export function registerVerifyCitationsTool(server: McpServer, storage: IStorageAdapter, engine: EvalEngine): void {
@@ -166,7 +180,7 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
           `With no citations (evaluate_output). Without ${JUDGE_KEY_VARS.anthropic} or ${JUDGE_KEY_VARS.openai}.`,
         returns: verifyCitationsOutputSchema,
         errors:
-          'IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL, IRIS_UNKNOWN_TRACE (before any spend); IRIS_JUDGE_FAILED when every judge call failed. ' + ERROR_ENVELOPE_SENTENCE,
+          'IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL, IRIS_UNKNOWN_TRACE (before any spend); IRIS_JUDGE_FAILED when resolved, none judged. ' + ERROR_ENVELOPE_SENTENCE,
         siblings: {
           evaluate_with_llm_judge: 'semantic scoring',
           evaluate_output: 'the free deterministic path',
@@ -314,6 +328,7 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
              */
             resolve_error: c.resolveError,
             judge_error: c.judgeError,
+            ...(c.redacted ? { redacted: c.redacted } : {}),
             // Mapped to the documented snake_case keys. The verifier's
             // internal shape is camelCase (contentType, bytesFetched) and
             // used to be passed through verbatim, so a client parsing

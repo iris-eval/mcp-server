@@ -28,8 +28,10 @@ import { LLMJudgeError } from '../eval/llm-judge/client.js';
 import { CAPABILITIES_RESOURCE_URI } from '../resources/uris.js';
 import { JUDGE_COST_CAP_VAR } from '../judge-enablement.js';
 import { DAILY_BUDGET_VAR } from '../eval/llm-judge/budget.js';
+import { ESCAPE_LEVELS } from '../eval/text/escapes.js';
 import { issuesText, MAX_LISTED_ISSUES } from '../utils/validation-errors.js';
 import { hasBusyCode } from '../storage/driver.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
 export const ERROR_CODE_CATALOGUE = [
   'IRIS_INVALID_ARGUMENT',
@@ -107,6 +109,33 @@ export function irisError(
 const CAPABILITIES = CAPABILITIES_RESOURCE_URI;
 
 /**
+ * IRIS_DUPLICATE_RULE, with the ways out this server has. Where delete_rule
+ * is registered: replace: true, or delete_rule first. Where an operator
+ * turned it off (src/tools/tool-switch.ts), deploy_rule refuses replace:
+ * true too, so the message is the part that says what is taken (`taken`)
+ * and the steps name a new name and the person who runs the server.
+ */
+export function duplicateRuleError(message: string, taken?: string, on: ToolIsOn = ALL_TOOLS_ON): IrisError {
+  if (on('delete_rule') || taken === undefined) {
+    return irisError('IRIS_DUPLICATE_RULE', message, {
+      field: 'name',
+      recovery: [
+        'Pass replace: true to retire the rule(s) with this name and deploy this one in their place.',
+        'Or call delete_rule with the existing rule id first.',
+        'Or choose a different name.',
+      ],
+    });
+  }
+  return irisError('IRIS_DUPLICATE_RULE', `${taken} Choose a different name. Nothing was deployed.`, {
+    field: 'name',
+    recovery: [
+      'Choose a different name.',
+      'Or ask the person who runs this server to replace it through the dashboard API, which retires every rule of this name, those in quarantine too, once the new one has passed its checks.',
+    ],
+  });
+}
+
+/**
  * What a thrown value says for itself, always as text. A promise can reject
  * with anything: with nothing at all (null, undefined), with an object that
  * cannot be made a string, with an error whose message is not text. Those
@@ -175,16 +204,7 @@ export function toIrisError(err: unknown): IrisError {
   const name = (err as { name?: unknown })?.name;
   const message = messageOf(err);
 
-  if (name === 'DuplicateRuleNameError') {
-    return irisError('IRIS_DUPLICATE_RULE', message, {
-      field: 'name',
-      recovery: [
-        'Pass replace: true to retire the rule(s) with this name and deploy this one in their place.',
-        'Or call delete_rule with the existing rule id first.',
-        'Or choose a different name.',
-      ],
-    });
-  }
+  if (name === 'DuplicateRuleNameError') return duplicateRuleError(message);
 
   // The engine refused an input nested deeper than it reads (a stored trace from before the limit: a call's own arguments are refused at the door). Its limit is a constant, so the recovery names no setting.
   if (name === 'InputTooDeepError') {
@@ -237,6 +257,18 @@ export function toIrisError(err: unknown): IrisError {
         'Nothing was spent.',
       ],
       see: CAPABILITIES,
+    });
+  }
+
+  if (name === 'UnreadTextError') {
+    const texts = (err as { texts?: readonly string[] }).texts ?? [];
+    return irisError('IRIS_INVALID_ARGUMENT', message, {
+      ...(texts.length > 0 ? { field: texts[0] } : {}),
+      retryable: false,
+      recovery: [
+        `What no_pii flags in a text is replaced before the text leaves the machine, and the redaction reads JSON escapes ${ESCAPE_LEVELS} levels deep. Pass the text with its escapes decoded until they are no more than ${ESCAPE_LEVELS} levels deep, so the redaction reads the characters they stand for.`,
+        'Nothing was spent.',
+      ],
     });
   }
 

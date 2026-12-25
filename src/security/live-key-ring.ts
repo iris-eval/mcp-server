@@ -8,8 +8,8 @@
  *
  * This ring wraps one built by buildKeyRing and watches what it was built
  * from: the config file and every key file it names (security.apiKeyFile,
- * security.apiKeys[].keyFile). Each question the auth layers ask it (match,
- * expiryOf, ids) first stats those files. That is a few `stat` calls per
+ * security.apiKeys[].keyFile). Each question the auth layers ask it (empty,
+ * match, expiryOf, ids) first stats those files. That is a few `stat` calls per
  * request, no read, and no timer or file watcher to leak, miss an event on
  * a network filesystem, or keep the process alive. When any file's
  * modification time, change time, size or inode differs from what the
@@ -28,14 +28,16 @@
  * the key given in IRIS_API_KEY or --api-key, which no file governs, and
  * logs why once per change. Keeping the previous ring instead would keep a
  * key alive that the operator just tried to revoke. The next change to the
- * files is tried again, so fixing the file restores the keys.
+ * files is tried again, so fixing the file restores the keys. On a ring
+ * that has never held a key there is nothing to close: a failed reload
+ * leaves it requiring none until a key loads, and its event says so.
  *
- * What does not reload: whether auth is on at all. The middlewares decide
- * that from the ring at boot, and the bind policy was checked against it,
- * so a server started with keys never becomes open because its keys were
- * all removed (every request is refused instead), and a server started
- * without keys needs a restart to start requiring one. The other security
- * settings (origins, rate limits, allowUnauthenticated) also need a restart.
+ * Whether auth is on moves one way only, toward closed: a ring that started
+ * without keys starts requiring one on the first request after a key
+ * appears, on every surface, and stays so; a ring that started with keys
+ * never opens, so removing every key refuses every request. The other
+ * security settings (origins, rate limits, allowUnauthenticated,
+ * trustProxy) need a restart.
  */
 import { statSync } from 'node:fs';
 import { buildKeyRing, PRIMARY_KEY_ID, type KeyRing, type SecurityConfig } from './keys.js';
@@ -49,8 +51,18 @@ export interface LiveKeyRingOptions {
   configPath: string | null;
   /** The key no file governs (IRIS_API_KEY / --api-key): all that survives a failed reload. */
   fixedApiKey?: string;
-  /** Told about each reload, and about each failed one. */
-  onReload?: (event: { ok: true; ids: readonly string[]; dropped: readonly string[] } | { ok: false; error: string }) => void;
+  /**
+   * Told about each reload, and about each failed one. `short` names the
+   * keys under MIN_KEY_LENGTH characters (keys.ts); `firstKey` is true on
+   * the reload that made a ring started without keys require one. On a
+   * failed reload, `open` is true when the ring has never held a key, so
+   * it still requires none.
+   */
+  onReload?: (
+    event:
+      | { ok: true; ids: readonly string[]; dropped: readonly string[]; short: readonly string[]; firstKey: boolean }
+      | { ok: false; error: string; open: boolean },
+  ) => void;
   /** Injectable for tests: the file fingerprint and the key-file reader buildKeyRing uses. */
   fingerprint?: (path: string) => string;
   read?: (path: string) => string;
@@ -104,6 +116,8 @@ export function createLiveKeyRing(initial: KeySources, opts: LiveKeyRingOptions)
   let current = build(initial);
   let paths = watchedPaths(opts.configPath, initial);
   let seen = paths.map(fingerprint).join('|');
+  // Set once any key has been in the ring, and never cleared: whether auth is on moves toward closed only (see the header).
+  let required = !current.empty;
 
   function refresh(): KeyRing {
     const now = paths.map(fingerprint).join('|');
@@ -121,23 +135,36 @@ export function createLiveKeyRing(initial: KeySources, opts: LiveKeyRingOptions)
         paths = next;
         seen = paths.map(fingerprint).join('|');
       }
-      opts.onReload?.({ ok: true, ids: current.ids, dropped: loaded.dropped });
+      const firstKey = !required && !current.empty;
+      if (firstKey) required = true;
+      opts.onReload?.({ ok: true, ids: current.ids, dropped: loaded.dropped, short: current.short, firstKey });
     } catch (err) {
-      // Fail closed: only the key no file governs. The watched paths stay as they were, so a fix is noticed.
+      // Only the key no file governs: closed for a ring that has held a key, still open for one that never has. The watched paths stay as they were, so a fix is noticed.
       current = build({ apiKey: opts.fixedApiKey });
-      opts.onReload?.({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      opts.onReload?.({ ok: false, error: err instanceof Error ? err.message : String(err), open: !required && current.empty });
     }
     return current;
   }
 
   return {
-    // Whether auth is on is a boot-time fact (see the header); it does not follow reloads.
-    empty: current.empty,
+    /*
+     * Asked on every request by the Bearer middleware and the session layer.
+     * Once a key has been in the ring this is false for good, with no file
+     * read; until then each question looks for a key that has appeared.
+     */
+    get empty() {
+      if (required) return false;
+      refresh();
+      return !required;
+    },
     get ids() {
       return refresh().ids;
     },
     get expired() {
       return refresh().expired;
+    },
+    get short() {
+      return refresh().short;
     },
     match(candidate: string, now?: number): string | null {
       return refresh().match(candidate, now);

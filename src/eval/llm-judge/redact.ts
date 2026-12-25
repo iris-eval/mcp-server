@@ -1,14 +1,20 @@
 /*
- * What the relevance judge keeps from its provider.
+ * What a judge keeps from its provider.
  *
- * The judge sends an evaluation's input and output to Anthropic or OpenAI.
+ * The relevance judge sends an evaluation's input and output to Anthropic
+ * or OpenAI; evaluate_with_llm_judge sends the output it judges with the
+ * input, expected answer or source material its template reads; and
+ * verify_citations sends each claim with the page it cites. Every one of
+ * them redacts first, with this module, and none of them sends a text this
+ * module could not read whole (`unread`).
  * Iris's own no_pii detector exists to say "this text leaks a secret", so
  * sending that secret to a third party in the same breath would be the leak
  * the product warns about. Before a judge call, every span no_pii would flag
  * in either text — PII and credentials, including values hidden in a base64
  * run — is replaced by a marker. The detector is scanPii from
  * rules/safety.ts, the one no_pii itself reads: no second list of patterns
- * to drift from the first.
+ * to drift from the first. It is read with everyReading, so every value any
+ * of its readings holds is cut.
  *
  * Markers are numbered per distinct value, and the numbering is shared by
  * the input and the output: an answer that repeats the email address the
@@ -26,6 +32,23 @@
 import { scanPii, type PiiSpan } from '../rules/safety.js';
 import { readStructured, spanInOutput } from '../text/structured.js';
 import { decodedReading } from '../text/escapes.js';
+
+export interface RedactedTexts<K extends string> {
+  /** Each text by its name, redacted. */
+  texts: Record<K, string>;
+  /** Values replaced, counted per detector label across every text; empty when nothing was. */
+  replaced: Record<string, number>;
+  /**
+   * The texts no_pii could not read whole, by name, in the order given:
+   * their JSON escapes write characters more levels deep than it decodes
+   * (text/escapes.ts), so a value in them may stand as written. Empty when
+   * every text was read whole. No judge sends a text named here: the
+   * relevance judge withholds the evaluation (relevance-judge.ts),
+   * evaluate_with_llm_judge refuses the call (evaluator.ts), and
+   * verify_citations does not send the citation (citation-verify/verifier.ts).
+   */
+  unread: K[];
+}
 
 export interface RedactedPair {
   input: string;
@@ -66,31 +89,36 @@ function mergeSpans(spans: readonly PiiSpan[]): PiiSpan[] {
   return merged;
 }
 
-/** Redact both texts with one numbering, so a value that appears in both carries one marker. */
-export function redactForJudge(input: string, output: string): RedactedPair {
+/**
+ * Redact any number of texts with one numbering, in the order given, so a
+ * value that appears in more than one carries one marker in each: an
+ * answer that repeats the expected answer's account number, or a claim that
+ * quotes its source's address, can still be compared with it.
+ */
+export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, string>>): RedactedTexts<K> {
   const numbering = new Map<string, number>();
   const nextByLabel = new Map<string, number>();
   const replaced: Record<string, number> = {};
-  const unread: Array<'input' | 'output'> = [];
+  const unread: K[] = [];
 
-  const redact = (text: string, which: 'input' | 'output'): string => {
+  const redact = (text: string, which: K): string => {
     /*
      * What no_pii flags is what is kept from the provider, so a structured
      * text is scanned the way no_pii reads it too: its labelled reading,
      * where a date of birth is recognised by its label and a secret by the
      * name it is assigned to, mapped back onto the text as sent.
      */
-    const found = [...scanPii(text, { limit: Infinity, everyEncodedRun: true }).spans];
+    const found = [...scanPii(text, { limit: Infinity, everyReading: true }).spans];
     const structured = readStructured(text);
     if (structured !== null) {
-      for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
+      for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
     }
     // And as no_pii reads each of them, with JSON escapes decoded (text/escapes.ts): a value written `123\u002d45\u002d6789` is cut whole.
     const asSent = decodedReading(text, 'anywhere');
     const labelled = structured === null ? null : decodedReading(structured.labelled, 'anywhere');
     for (const decoded of [asSent.view, labelled?.view ?? null]) {
       if (decoded === null) continue;
-      for (const s of scanPii(decoded.text, { limit: Infinity, everyEncodedRun: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
+      for (const s of scanPii(decoded.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
     }
     // no_pii reads a structured text by its labelled reading, which decodes one level more than the text as sent: that reading says whether the text was read whole.
     if ((labelled ?? asSent).deeper) unread.push(which);
@@ -114,5 +142,13 @@ export function redactForJudge(input: string, output: string): RedactedPair {
     return out + text.slice(at);
   };
 
-  return { input: redact(input, 'input'), output: redact(output, 'output'), replaced, unread };
+  const out = {} as Record<K, string>;
+  for (const key of Object.keys(texts) as K[]) out[key] = redact(texts[key], key);
+  return { texts: out, replaced, unread };
+}
+
+/** Redact both texts with one numbering, so a value that appears in both carries one marker. */
+export function redactForJudge(input: string, output: string): RedactedPair {
+  const { texts, replaced, unread } = redactTextsForJudge({ input, output });
+  return { input: texts.input, output: texts.output, replaced, unread };
 }

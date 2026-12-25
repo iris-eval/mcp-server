@@ -2,8 +2,29 @@ import { verdictAnswer, type JudgeAnswer } from './answer.js';
 import { callLLMJudge, estimateInputTokens, LLMJudgeError, type LLMJudgeResponse, type LLMProvider } from './client.js';
 import { DEFAULT_JUDGE_DEADLINE_MS } from './deadline.js';
 import { estimateCostUsd, findPricing, worstCaseRequestUsd } from './pricing.js';
+import { redactTextsForJudge } from './redact.js';
 import { answerObject, shownReply, shownValue, unitNumber } from './reply.js';
-import { getTemplate, type TemplateName } from './templates/index.js';
+import { getTemplate, type PromptTemplate, type TemplateName } from './templates/index.js';
+import { ESCAPE_LEVELS } from '../text/escapes.js';
+
+/**
+ * A text the call would send that no_pii could not read whole: its JSON
+ * escapes write characters more levels deep than the redaction decodes
+ * (../text/escapes.ts), so a value in it may stand as written, unreplaced.
+ * The call is refused before any request, as the relevance judge withholds
+ * such a text (relevance-judge.ts): nothing is sent and nothing is spent.
+ * Typed so the tool can answer IRIS_INVALID_ARGUMENT naming the argument.
+ */
+export class UnreadTextError extends Error {
+  /** The arguments that hold the texts, as the tool takes them (`output`, `input`, `expected`, `source_material`), in that order. */
+  constructor(public readonly texts: readonly string[]) {
+    const named = texts.length === 1 ? texts[0] : `${texts.slice(0, -1).join(', ')} and ${texts[texts.length - 1]}`;
+    super(
+      `The ${texts.length === 1 ? 'text' : 'texts'} passed as ${named} ${texts.length === 1 ? 'writes' : 'write'} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge. Nothing was spent.`,
+    );
+    this.name = 'UnreadTextError';
+  }
+}
 
 /**
  * The pre-check refused the call: the worst-case spend (two attempts) would
@@ -38,6 +59,12 @@ export interface LLMJudgeEvaluateParams {
   timeoutMs?: number;
   temperature?: number;
   maxInputTokensEstimate?: number;
+  /**
+   * Replace what no_pii flags in the texts before they are sent (redact.ts).
+   * On unless the caller has already decided what leaves, as the relevance
+   * judge does under its own setting.
+   */
+  redact?: boolean;
 }
 
 export interface LLMJudgeEvaluationResult {
@@ -75,6 +102,8 @@ export interface LLMJudgeEvaluationResult {
   costUsd: number | null;
   latencyMs: number;
   rawResponseId?: string;
+  /** Values replaced before the texts were sent, per detector label; absent when nothing was. */
+  redacted?: Record<string, number>;
 }
 
 // Malformed judge response — retried once by `evaluate`, surfaced as
@@ -157,20 +186,61 @@ interface JudgePlan {
   answer: JudgeAnswer;
   /** The pessimistic worst case of both attempts; null when the model is unpriced. */
   estimatedCost: number | null;
+  /** Values replaced before sending, per detector label. */
+  redacted: Record<string, number>;
+  /** The texts the prompt carries that no_pii could not read whole, as the tool's arguments name them; the call is not made when this is not empty. */
+  unread: string[];
 }
 
-type PlanParams = Pick<LLMJudgeEvaluateParams, 'template' | 'model' | 'output' | 'input' | 'expected' | 'sourceMaterial' | 'maxOutputTokens'>;
+type PlanParams = Pick<LLMJudgeEvaluateParams, 'template' | 'model' | 'output' | 'input' | 'expected' | 'sourceMaterial' | 'maxOutputTokens' | 'redact'>;
+
+type JudgeTexts = Pick<LLMJudgeEvaluateParams, 'output' | 'input' | 'expected' | 'sourceMaterial'>;
+
+type TextName = keyof JudgeTexts;
+
+/** The tool argument each text is passed as, in the order a message names them. */
+const ARGUMENT_OF: Record<TextName, string> = { output: 'output', input: 'input', expected: 'expected', sourceMaterial: 'source_material' };
+
+/**
+ * The texts a judge call carries, with what no_pii flags in any of them
+ * replaced by one numbering (redact.ts), so an output that repeats a value
+ * from the input or the expected answer carries the same marker and the
+ * judge can still compare them. The texts stored with the evaluation are the
+ * caller's own; these are what leave the machine, and what the cost is
+ * estimated on. `unread` names the texts no_pii could not read whole.
+ */
+function judgeTexts(params: PlanParams): { texts: JudgeTexts; replaced: Record<string, number>; unread: TextName[] } {
+  const given = { input: params.input, output: params.output, expected: params.expected, sourceMaterial: params.sourceMaterial };
+  if (params.redact === false) return { texts: given, replaced: {}, unread: [] };
+  const present = Object.fromEntries(Object.entries(given).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  const { texts, replaced, unread } = redactTextsForJudge(present);
+  // The keys are given's own, so every name unread holds is a TextName.
+  return { texts: { input: texts.input, output: texts.output ?? params.output, expected: texts.expected, sourceMaterial: texts.sourceMaterial }, replaced, unread: unread as TextName[] };
+}
+
+/**
+ * Which of the texts the template puts in its prompt, read off the template
+ * itself: each text is stood in for by a token of its own, and a token the
+ * prompt carries is a text the call sends. A text passed beside a template
+ * that does not read it (`expected` with `accuracy`) never leaves the
+ * machine, so it holds no call back.
+ */
+function textsSent(template: PromptTemplate, texts: JudgeTexts): Set<TextName> {
+  const token = (name: TextName): string => `\u{E000}${name}\u{E000}`;
+  const named = (Object.keys(ARGUMENT_OF) as TextName[]).filter((name) => typeof texts[name] === 'string');
+  const prompt = template.buildUser({ output: token('output'), ...Object.fromEntries(named.map((name) => [name, token(name)])) });
+  return new Set(named.filter((name) => prompt.includes(token(name))));
+}
 
 function planJudgeCall(params: PlanParams): JudgePlan {
   const template = getTemplate(params.template);
   const maxOutputTokens = params.maxOutputTokens ?? 512;
   const systemPrompt = template.buildSystem();
-  const userPrompt = template.buildUser({
-    output: params.output,
-    expected: params.expected,
-    input: params.input,
-    sourceMaterial: params.sourceMaterial,
-  });
+  const sent = judgeTexts(params);
+  const userPrompt = template.buildUser(sent.texts);
+  // Only a text the prompt carries can hold the call back: the rest never leave the machine.
+  const carried = sent.unread.length > 0 ? textsSent(template, sent.texts) : new Set<TextName>();
+  const unread = (Object.keys(ARGUMENT_OF) as TextName[]).filter((name) => sent.unread.includes(name) && carried.has(name)).map((name) => ARGUMENT_OF[name]);
 
   // The retry prompt is fixed up front so the pre-flight estimate can
   // price it: a malformed first reply triggers ONE more call with this
@@ -203,7 +273,7 @@ function planJudgeCall(params: PlanParams): JudgePlan {
   );
   const estimatedCost =
     firstAttemptCost === null || retryCost === null ? null : firstAttemptCost + retryCost;
-  return { systemPrompt, userPrompt, strictSystem, maxOutputTokens, retryMaxOutputTokens, answer, estimatedCost };
+  return { systemPrompt, userPrompt, strictSystem, maxOutputTokens, retryMaxOutputTokens, answer, estimatedCost, redacted: sent.replaced, unread };
 }
 
 /**
@@ -214,6 +284,18 @@ function planJudgeCall(params: PlanParams): JudgePlan {
  */
 export function worstCaseJudgeCostUsd(params: PlanParams): number | null {
   return planJudgeCall(params).estimatedCost;
+}
+
+/**
+ * What the tool reads before any spend, off the one plan the call is
+ * priced on: its worst case, and the texts it would send that no_pii could
+ * not read whole (named as the tool's arguments). evaluate_with_llm_judge
+ * refuses such a text ahead of the day's budget, so the refusal is the
+ * text's on any day, spent budget or not.
+ */
+export function judgeCallBeforeSpend(params: PlanParams): { worstCaseUsd: number | null; unread: string[] } {
+  const plan = planJudgeCall(params);
+  return { worstCaseUsd: plan.estimatedCost, unread: plan.unread };
 }
 
 /** What one request cost, by its own size, with the input its reply says was read from or written to a cache priced at those rates. */
@@ -236,7 +318,9 @@ export async function evaluateWithLLMJudge(
     );
   }
 
-  const { systemPrompt, userPrompt, strictSystem, maxOutputTokens, retryMaxOutputTokens, answer, estimatedCost } = planJudgeCall(params);
+  const { systemPrompt, userPrompt, strictSystem, maxOutputTokens, retryMaxOutputTokens, answer, estimatedCost, redacted, unread } = planJudgeCall(params);
+  // A text the redaction could not read whole may hold what it would have replaced: no request is made, as the relevance judge withholds one.
+  if (unread.length > 0) throw new UnreadTextError(unread);
   if (estimatedCost !== null && estimatedCost > maxCost) {
     throw new CostCapError(estimatedCost, maxCost);
   }
@@ -326,5 +410,6 @@ export async function evaluateWithLLMJudge(
     costUsd,
     latencyMs,
     rawResponseId: raw.rawProviderResponseId,
+    ...(Object.keys(redacted).length > 0 ? { redacted } : {}),
   };
 }

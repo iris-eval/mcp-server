@@ -65,7 +65,10 @@ describe('no tool throws a bare Error past its handler', () => {
       // respond.ts and describe.ts throw on programming errors (a response its
       // own schema rejects; an undescribed output field; an overlong
       // description) — registration-time guards, never a handler path.
-      if (f === 'respond.ts' || f === 'describe.ts') continue;
+      // tool-switch.ts refuses a tool name outside the three an operator can
+      // turn off, when the config is read or a server is built: a startup
+      // refusal, as src/config's are, never a handler path.
+      if (f === 'respond.ts' || f === 'describe.ts' || f === 'tool-switch.ts') continue;
       for (const m of src.matchAll(/throw new Error\(/g)) offenders.push(`${f}:${src.slice(0, m.index).split('\n').length}`);
     }
     expect(offenders).toEqual([]);

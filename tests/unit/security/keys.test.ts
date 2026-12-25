@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildKeyRing, hasAnyApiKey, sha256Hex, PRIMARY_KEY_ID } from '../../../src/security/keys.js';
+import { buildKeyRing, hasAnyApiKey, sha256Hex, MIN_KEY_LENGTH, PRIMARY_KEY_ID } from '../../../src/security/keys.js';
 
 const base = { apiKey: undefined as string | undefined, allowUnauthenticated: false, allowedOrigins: [] as string[], rateLimit: { api: 600, mcp: 20 }, requestSizeLimit: '1mb' };
 
@@ -130,5 +130,37 @@ describe('buildKeyRing', () => {
 
   it('sha256Hex is the documented recipe (openssl dgst -sha256)', () => {
     expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
+  it('names each key given in plaintext under 32 characters, from every source; a keyHash cannot be measured and is never named', () => {
+    expect(MIN_KEY_LENGTH).toBe(32);
+    const files: Record<string, string> = {
+      '/run/secrets/primary': `${'p'.repeat(31)}\n`,
+      '/run/secrets/ci': 'ci-key\n',
+      '/run/secrets/long': `${'l'.repeat(32)}\n`,
+    };
+    const read = (path: string) => files[path];
+    // The recipe's key, 64 characters, is not named; neither is one of exactly 32.
+    expect(buildKeyRing({ ...base, apiKey: 'a'.repeat(64) }).short).toEqual([]);
+    expect(buildKeyRing({ ...base, apiKey: 'b'.repeat(32) }).short).toEqual([]);
+    expect(buildKeyRing({ ...base, apiKey: 'b'.repeat(31) }).short).toEqual(['primary']);
+    // Characters, not bytes: 32 two-byte characters are 32.
+    expect(buildKeyRing({ ...base, apiKey: 'é'.repeat(32) }).short).toEqual([]);
+    const ring = buildKeyRing(
+      {
+        ...base,
+        apiKeyFile: '/run/secrets/primary',
+        apiKeys: [
+          { id: 'ci', keyFile: '/run/secrets/ci' },
+          { id: 'long', keyFile: '/run/secrets/long' },
+          { id: 'hashed', keyHash: sha256Hex('x') },
+        ],
+      },
+      read,
+    );
+    expect(ring.short).toEqual(['primary', 'ci']);
+    // Named, and still accepted.
+    expect(ring.match('ci-key')).toBe('ci');
+    expect(ring.match('x')).toBe('hashed');
   });
 });

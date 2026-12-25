@@ -31,6 +31,7 @@ const { createIrisServer } = await import('../../../src/server.js');
 const { defaultConfig } = await import('../../../src/config/defaults.js');
 const { LOCAL_TENANT } = await import('../../../src/types/tenant.js');
 const { __clearCitationCacheForTests, __setDnsLookupForTests } = await import('../../../src/eval/citation-verify/resolve.js');
+const { ESCAPE_LEVELS } = await import('../../../src/eval/text/escapes.js');
 
 type Result = { content?: unknown; isError?: boolean };
 type ErrorBody = { error: { code: string; message: string; retryable: boolean; field?: string } };
@@ -81,6 +82,17 @@ describe('every judge call on the key draws on one daily budget', () => {
     __clearCitationCacheForTests();
     __setDnsLookupForTests(null);
     vi.unstubAllEnvs();
+  });
+
+  it('a text no_pii could not read whole answers IRIS_INVALID_ARGUMENT with the day\u2019s budget spent: the refusal is the text\u2019s on any day', async () => {
+    await start({ IRIS_LLM_JUDGE_DAILY_BUDGET_USD: '0' });
+    // An address whose @ is written with a JSON escape one level deeper than the redaction decodes.
+    const deep = `Write to jo.park\\${'u005c'.repeat(ESCAPE_LEVELS)}u0040acmecorp.io about the invoice.`;
+    const out = body((await client.callTool({ name: 'evaluate_with_llm_judge', arguments: { output: deep, template: 'accuracy', model: 'claude-haiku-4-5' } })) as Result) as unknown as ErrorBody;
+    expect(callLLMJudge).not.toHaveBeenCalled();
+    expect(out.error).toMatchObject({ code: 'IRIS_INVALID_ARGUMENT', field: 'output', retryable: false });
+    expect((await storage.queryEvalResults(LOCAL_TENANT, {})).total).toBe(0);
+    expect(server.capabilities().judge.dailyBudget).toMatchObject({ spentUsd: 0, calls: 0 });
   });
 
   it('a spent budget refuses evaluate_with_llm_judge before any call: IRIS_BUDGET_EXCEEDED, retryable, nothing stored', async () => {

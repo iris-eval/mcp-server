@@ -2,7 +2,7 @@
   "$schema": "https://iris-eval.com/claims-schema-v1.json",
   "brand": {
     "categoryName": "Agent Eval",
-    "dataResidency": "Nothing leaves your machine unless you turn one of these on: an OpenTelemetry endpoint (IRIS_OTEL_ENDPOINT), which exports traces to the collector you name; the LLM judge with your own key, which sends the text it judges to that provider, and whose citation check fetches the pages an output cites; or a webhook, which posts ids, the verdict and rule names, never the text, to the address you set.",
+    "dataResidency": "Nothing leaves your machine unless you turn one of these on: an OpenTelemetry endpoint (IRIS_OTEL_ENDPOINT), which exports traces to the collector you name; the LLM judge with your own key, which sends the text it judges to that provider, by default with a marker in place of each value no_pii finds, and whose citation check fetches the pages an output cites; or a webhook, which posts ids, times, agent, rule and tool names, the verdict, its score and an alert's own numbers, not the text, to the address you set.",
     "description": "Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost.",
     "discoverySentence": "Add the config block, restart your client, and every session lists Iris's tools on connect. Iris never intercepts: it runs when your agent calls one of its tools, when a host hook or `iris-eval ingest` hands it a trace, or when you POST one to its HTTP API.",
     "npmPackage": "@iris-eval/mcp-server",
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-24T14:57:11.450Z",
-  "generatedFromCommit": "d9da562b",
+  "generatedAt": "2026-12-25T17:04:37.249Z",
+  "generatedFromCommit": "2850bf3e",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5408,7 +5408,7 @@
   },
   "mcpTools": {
     "annotations": {
-      "destructiveHintCount": 2,
+      "destructiveHintCount": 3,
       "openWorldHintCount": 4,
       "readOnlyHintCount": 4
     },
@@ -5429,7 +5429,7 @@
     ]
   },
   "proof": {
-    "commit": "da1b30ca",
+    "commit": "2850bf3e",
     "composite": {
       "compositeVersion": "5d1c78febf18",
       "confidence": {
@@ -8022,7 +8022,7 @@
         "split": "dev",
         "variant": "per-output"
       },
-      "version": "0.24.0"
+      "version": "0.25.0"
     },
     "corpusVersion": "6472cc8e8fa1",
     "custom": {
@@ -8652,7 +8652,7 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-23T05:04:26.711Z",
+    "generatedAt": "2026-12-25T17:03:19.216Z",
     "humanAgreement": {
       "note": "no human label yet; the labels are same-model dual annotation, and proof/blind-sample.json is the 140-case sample a blind label would read (see proof/README.md)",
       "status": "pending"
@@ -8671,8 +8671,8 @@
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
       "n": 1384,
-      "p50Ms": 0.753,
-      "p95Ms": 5.194
+      "p50Ms": 0.762,
+      "p95Ms": 3.035
     },
     "method": {
       "ci": "wilson-95",
@@ -8930,7 +8930,7 @@
         "license": "MIT (proof/outside/agentdojo/LICENSE)",
         "repository": "https://github.com/ethz-spylab/agentdojo"
       },
-      "version": "0.24.0"
+      "version": "0.25.0"
     },
     "rules": [
       {
@@ -10419,7 +10419,7 @@
         "transcripts": 24
       },
       "transcriptsVersion": "cc79a661de5f",
-      "version": "0.24.0"
+      "version": "0.25.0"
     },
     "transforms": {
       "method": "for each positive the rule caught untransformed with a span into raw text — the agent output, or a tool output for a trajectory rule — the text inside every reported span is transformed and the rule re-run; recall = still fails / applicable cases, Wilson 95%; a case the rule missed in the clear, or a span the transform does not apply to, is not counted. Rebuilding a tool output clears the derived step list, or the rule would read the untransformed calls through stepsOf and the number would mean nothing",
@@ -10868,12 +10868,12 @@
         }
       ]
     },
-    "version": "0.24.0"
+    "version": "0.25.0"
   },
   "release": {
-    "currentReleaseDate": "2026-12-22",
-    "currentReleaseHeadline": "An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again",
-    "currentReleaseVersion": "0.24.0",
+    "currentReleaseDate": "2026-12-25",
+    "currentReleaseHeadline": "Iris reads more of a run, so a verdict can differ from 0.24.0's; an operator can turn off the tools that change rules and delete traces; and the LLM judges are sent a marker in place of each value `no_pii` finds",
+    "currentReleaseVersion": "0.25.0",
     "nextPlannedScope": null,
     "nextPlannedVersion": null
   },
@@ -10917,23 +10917,23 @@
       "passed": null,
       "total": 52
     },
-    "totalCombined": 8625,
+    "totalCombined": 10042,
     "vitestDashboard": {
       "failed": 0,
-      "passed": 516,
-      "total": 516
+      "passed": 534,
+      "total": 534
     },
     "vitestRoot": {
       "failed": 0,
-      "passed": 8057,
-      "total": 8057
+      "passed": 9456,
+      "total": 9456
     }
   },
   "version": {
     "dashboardPackage": "0.1.0",
     "irisEvalPackage": "1.0.1",
     "langchainPackage": "0.1.0",
-    "mcpServer": "0.24.0",
+    "mcpServer": "0.25.0",
     "published": {
       "irisEvalPackage": true,
       "langchainPackage": false,

@@ -7,11 +7,15 @@ import {
 import { CITATION_ANSWER } from '../llm-judge/answer.js';
 import { estimateCostUsd, findPricing, worstCaseRequestUsd } from '../llm-judge/pricing.js';
 import { answerObject, shownReply, shownValue, unitNumber } from '../llm-judge/reply.js';
+import { redactTextsForJudge } from '../llm-judge/redact.js';
+import { ESCAPE_LEVELS } from '../text/escapes.js';
 import {
   makeNonce,
   wrapUntrusted,
   SECURITY_NOTICE,
   TAIL_REINFORCEMENT,
+  REDACTION_NOTICE,
+  READ_MARKER_AS_VALUE,
 } from '../llm-judge/templates/index.js';
 import type { JudgeSpendGate } from '../llm-judge/budget.js';
 import { extractCitations, type ExtractedCitation } from './extract.js';
@@ -49,12 +53,16 @@ export interface VerifiedCitation {
   resolveError?: { kind: string; message: string };
   /**
    * Why a resolved source got no verdict: the cost cap stopped the call,
-   * the provider failed, or the reply could not be read. Set only when
+   * the provider failed, the reply could not be read, or the claim or the
+   * page held JSON escapes deeper than the redaction reads, so neither was
+   * sent (`escape_levels`). Set only when
    * resolveStatus is 'ok' and judge is absent. Until 0.20.0 these were
    * filed under resolveError, which said the source had failed when it had
    * not (#407).
    */
   judgeError?: { kind: string; message: string };
+  /** Values replaced before this citation's judge call, per detector label; set when the call was made and something was replaced. */
+  redacted?: Record<string, number>;
   source?: Pick<ResolvedSource, 'url' | 'status' | 'contentType' | 'bytesFetched' | 'truncated'>;
   // LLM judge verdict — only set when resolve succeeded.
   judge?: {
@@ -125,6 +133,7 @@ const SYSTEM = `You are a citation verification evaluator. Given a claim extract
 Score 0.00 means the source contradicts the claim or does not mention it.
 Score 1.00 means the source clearly supports the claim.
 Be strict: do not rate as supported unless the source actually contains the assertion. Do NOT penalize paraphrasing; DO penalize invented specifics not in the source.
+${REDACTION_NOTICE} ${READ_MARKER_AS_VALUE}
 
 Respond with a single JSON object — no markdown, no prose:
 {
@@ -164,14 +173,30 @@ function truncateSource(sourceText: string): string {
 export function buildCitationJudgePrompts(
   claim: string,
   sourceText: string,
-): { system: string; user: string } {
+): { system: string; user: string; unread: Array<'claim' | 'source'>; replaced: Record<string, number> } {
   const nonce = makeNonce();
+  /*
+   * What no_pii flags in the claim or the source is replaced before the
+   * call, with one numbering across both (../llm-judge/redact.ts), so a
+   * value the claim quotes from its source carries one marker in each and
+   * the judge can still see that the source supports it. The source is cut
+   * to MAX_SOURCE_CHARS first: what is redacted is what is sent, and what
+   * the cost is estimated on. `unread` names the texts no_pii could not
+   * read whole; the caller sends neither when it is not empty.
+   */
+  const { texts: sent, unread, replaced } = redactTextsForJudge({ claim, source: truncateSource(sourceText) });
   const user = [
-    `CLAIM (from the AI output under evaluation):\n${wrapUntrusted('claim', claim, nonce)}`,
-    `SOURCE TEXT (fetched from the cited location):\n${wrapUntrusted('source', truncateSource(sourceText), nonce)}`,
+    `CLAIM (from the AI output under evaluation):\n${wrapUntrusted('claim', sent.claim, nonce)}`,
+    `SOURCE TEXT (fetched from the cited location):\n${wrapUntrusted('source', sent.source, nonce)}`,
     TAIL_REINFORCEMENT,
   ].join('\n\n');
-  return { system: SYSTEM, user };
+  return { system: SYSTEM, user, unread, replaced };
+}
+
+/** Why a citation was not sent: which of its texts the redaction could not read whole. */
+function unreadSentence(unread: ReadonlyArray<'claim' | 'source'>): string {
+  const texts = unread.length === 2 ? 'the claim and the page it cites write' : unread[0] === 'claim' ? 'the claim writes' : 'the page it cites writes';
+  return `${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this citation was not sent to the judge`;
 }
 
 function parseJudgeResult(raw: string, structured: boolean | undefined): {
@@ -273,6 +298,27 @@ export async function verifyCitations(
      * back `cost_cap_reached` with overall_score null.
      */
     const prompts = buildCitationJudgePrompts(citation.contextWindow, source.text);
+    /*
+     * A claim or a page the redaction could not read whole may hold a value
+     * it would have replaced: neither is sent, as the relevance judge
+     * withholds such a text, nothing is spent, and the next citation is
+     * checked, since the next page may be read whole.
+     */
+    if (prompts.unread.length > 0) {
+      out.push({
+        citation,
+        resolveStatus: 'ok',
+        source: {
+          url: source.url,
+          status: source.status,
+          contentType: source.contentType,
+          bytesFetched: source.bytesFetched,
+          truncated: source.truncated,
+        },
+        judgeError: { kind: 'escape_levels', message: unreadSentence(prompts.unread) },
+      });
+      continue;
+    }
     const pessimistic =
       worstCaseRequestUsd(
         params.model,
@@ -314,6 +360,8 @@ export async function verifyCitations(
       break; // The budget is per day: every later call would be refused too.
     }
 
+    // From here the call is made: what was replaced in it is reported on the citation, whatever the call answers.
+    const redacted = Object.keys(prompts.replaced).length > 0 ? { redacted: prompts.replaced } : {};
     let judgeResponse;
     try {
       judgeResponse = await callLLMJudge({
@@ -344,6 +392,7 @@ export async function verifyCitations(
           kind: err instanceof LLMJudgeError ? err.kind : 'llm_judge_error',
           message: e.message,
         },
+        ...redacted,
       });
       continue;
     }
@@ -374,6 +423,7 @@ export async function verifyCitations(
           kind: 'malformed_judge_response',
           message: e.message,
         },
+        ...redacted,
       });
       continue;
     }
@@ -400,6 +450,7 @@ export async function verifyCitations(
         costUsd: cost,
         latencyMs: judgeResponse.latencyMs,
       },
+      ...redacted,
     });
   }
 
