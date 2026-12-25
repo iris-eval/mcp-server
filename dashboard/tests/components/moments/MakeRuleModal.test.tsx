@@ -219,12 +219,12 @@ describe('MakeRuleModal — preview and confirm', () => {
     [
       'some',
       answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
-      'Of the 12 traces in the last 7 days, the preview judged 9 traces, and 4 of them would have failed it. The preview could not judge 3 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+      'Of the 12 traces in the last 7 days, the preview judged 9 traces, and 4 of them would have failed it. The preview could not judge 3 traces (the machine running Iris was too busy to run the pattern), so it cannot say whether this rule would fail them.',
     ],
     [
       'all',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
-      'Of the 12 traces in the last 7 days, the preview has no verdict for any. The preview could not judge 12 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+      'Of the 12 traces in the last 7 days, the preview has no verdict for any. The preview could not judge 12 traces (the machine running Iris was too busy to run the pattern), so it cannot say whether this rule would fail them.',
     ],
   ])('with %s of the traces not judged, the confirm step counts failures only over those it judged', async (_state, result, sentence) => {
     const box = await confirmStep(result);
@@ -243,10 +243,10 @@ describe('MakeRuleModal — preview and confirm', () => {
 
   it('names each limit that left traces not judged, with its count', () => {
     expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
-      'The preview could not judge 3 traces (2: the host was too busy to run the pattern; 1: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+      'The preview could not judge 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), so it cannot say whether this rule would fail them.',
     );
     expect(notJudgedSentence(answer({ notJudged: 4, notJudgedBy: { host: 2, request_time: 1, evaluation_time: 1 } }))).toBe(
-      'The preview could not judge 4 traces (2: the host was too busy to run the pattern; 2: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+      'The preview could not judge 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), so it cannot say whether this rule would fail them.',
     );
     expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe(
       'The preview could not judge 1 trace (the time for the checks was spent), so it cannot say whether this rule would fail it.',
