@@ -233,6 +233,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     // The count line shows the traces not judged, first where there are any.
     const counts = screen.getByText(/would skip/).parentElement!.textContent!;
     expect(counts).toContain(`${result.notJudged} not judged`);
+    expect(counts.match(/not judged/g)).toHaveLength(1);
     if (result.notJudged > 0 && result.wouldFail + result.wouldPass > 0) expect(counts.indexOf('not judged')).toBeLessThan(counts.indexOf('would fail'));
     // Where it judged none, it gives no count of failures to be read as none failing.
     if (result.wouldFail + result.wouldPass === 0) expect(counts).not.toMatch(/would fail|would pass/);
