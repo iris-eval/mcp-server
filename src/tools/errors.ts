@@ -28,7 +28,10 @@ import { LLMJudgeError } from '../eval/llm-judge/client.js';
 import { CAPABILITIES_RESOURCE_URI } from '../resources/uris.js';
 import { JUDGE_COST_CAP_VAR } from '../judge-enablement.js';
 import { DAILY_BUDGET_VAR } from '../eval/llm-judge/budget.js';
+import { ESCAPE_LEVELS } from '../eval/text/escapes.js';
 import { issuesText, MAX_LISTED_ISSUES } from '../utils/validation-errors.js';
+import { hasBusyCode } from '../storage/driver.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
 export const ERROR_CODE_CATALOGUE = [
   'IRIS_INVALID_ARGUMENT',
@@ -106,6 +109,33 @@ export function irisError(
 const CAPABILITIES = CAPABILITIES_RESOURCE_URI;
 
 /**
+ * IRIS_DUPLICATE_RULE, with the ways out this server has. Where delete_rule
+ * is registered: replace: true, or delete_rule first. Where an operator
+ * turned it off (src/tools/tool-switch.ts), deploy_rule refuses replace:
+ * true too, so the message is the part that says what is taken (`taken`)
+ * and the steps name a new name and the person who runs the server.
+ */
+export function duplicateRuleError(message: string, taken?: string, on: ToolIsOn = ALL_TOOLS_ON): IrisError {
+  if (on('delete_rule') || taken === undefined) {
+    return irisError('IRIS_DUPLICATE_RULE', message, {
+      field: 'name',
+      recovery: [
+        'Pass replace: true to retire the rule(s) with this name and deploy this one in their place.',
+        'Or call delete_rule with the existing rule id first.',
+        'Or choose a different name.',
+      ],
+    });
+  }
+  return irisError('IRIS_DUPLICATE_RULE', `${taken} Choose a different name. Nothing was deployed.`, {
+    field: 'name',
+    recovery: [
+      'Choose a different name.',
+      'Or ask the person who runs this server to replace it through the dashboard API, which retires every rule of this name, those in quarantine too, once the new one has passed its checks.',
+    ],
+  });
+}
+
+/**
  * What a thrown value says for itself, always as text. A promise can reject
  * with anything: with nothing at all (null, undefined), with an object that
  * cannot be made a string, with an error whose message is not text. Those
@@ -147,20 +177,18 @@ function isSqliteError(err: unknown): boolean {
 }
 
 /**
- * The store was busy or locked: SQLITE_BUSY and SQLITE_LOCKED and their
- * extended codes (a busy snapshot, a lock on a shared cache), as better-sqlite3
- * names them (`SQLITE_BUSY_SNAPSHOT`, or `UNKNOWN_SQLITE_ERROR_773` for the one
- * it has no name for) and as Node's built-in SQLite numbers them (the extended
- * code, whose low byte is the primary one: 517 is 5).
+ * The store was busy: SQLITE_BUSY and its extended codes (a busy snapshot),
+ * as better-sqlite3 names them (`SQLITE_BUSY_SNAPSHOT`, or
+ * `UNKNOWN_SQLITE_ERROR_773` for the one it has no name for) and as Node's
+ * built-in SQLite numbers them (the extended code, whose low byte is the
+ * primary one: 517 is 5). Read from the code alone, as the dashboard's
+ * answer is (storage/driver.ts, hasBusyCode). SQLITE_LOCKED is not this: it
+ * is a conflict inside one connection's own use of the file, not another
+ * writer, and it is answered as the dashboard answers it, a storage failure
+ * not to be sent again.
  */
 function isSqliteBusy(err: unknown): boolean {
-  const code = fieldOf(err, 'code');
-  if (typeof code === 'string' && /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code)) return true;
-  // A code better-sqlite3 has no name for (773, a busy timeout) it throws as UNKNOWN_SQLITE_ERROR_<n>.
-  const unnamed = typeof code === 'string' ? /^UNKNOWN_SQLITE_ERROR_(\d+)$/.exec(code) : null;
-  if (unnamed !== null && ((Number(unnamed[1]) & 0xff) === 5 || (Number(unnamed[1]) & 0xff) === 6)) return true;
-  const errcode = fieldOf(err, 'errcode');
-  return code === NODE_SQLITE_CODE && typeof errcode === 'number' && ((errcode & 0xff) === 5 || (errcode & 0xff) === 6);
+  return hasBusyCode({ code: fieldOf(err, 'code'), errcode: fieldOf(err, 'errcode') });
 }
 
 /**
@@ -176,16 +204,7 @@ export function toIrisError(err: unknown): IrisError {
   const name = (err as { name?: unknown })?.name;
   const message = messageOf(err);
 
-  if (name === 'DuplicateRuleNameError') {
-    return irisError('IRIS_DUPLICATE_RULE', message, {
-      field: 'name',
-      recovery: [
-        'Pass replace: true to retire the rule(s) with this name and deploy this one in their place.',
-        'Or call delete_rule with the existing rule id first.',
-        'Or choose a different name.',
-      ],
-    });
-  }
+  if (name === 'DuplicateRuleNameError') return duplicateRuleError(message);
 
   // The engine refused an input nested deeper than it reads (a stored trace from before the limit: a call's own arguments are refused at the door). Its limit is a constant, so the recovery names no setting.
   if (name === 'InputTooDeepError') {
@@ -238,6 +257,18 @@ export function toIrisError(err: unknown): IrisError {
         'Nothing was spent.',
       ],
       see: CAPABILITIES,
+    });
+  }
+
+  if (name === 'UnreadTextError') {
+    const texts = (err as { texts?: readonly string[] }).texts ?? [];
+    return irisError('IRIS_INVALID_ARGUMENT', message, {
+      ...(texts.length > 0 ? { field: texts[0] } : {}),
+      retryable: false,
+      recovery: [
+        `What no_pii flags in a text is replaced before the text leaves the machine, and the redaction reads JSON escapes ${ESCAPE_LEVELS} levels deep. Pass the text with its escapes decoded until they are no more than ${ESCAPE_LEVELS} levels deep, so the redaction reads the characters they stand for.`,
+        'Nothing was spent.',
+      ],
     });
   }
 
@@ -296,18 +327,76 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
-  if (name === 'AuditWriteError') {
-    // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
+  /*
+   * A rule change that waited out its time for the rules file's lock, held by
+   * another Iris process (custom-rule-store.ts). The store was busy, as a
+   * database another writer holds is, so it is IRIS_STORAGE_ERROR and
+   * retryable as SQLite's busy answer is below. Not IRIS_REQUEST_TIME_SPENT:
+   * that says the request's own time for its checks was spent, and its
+   * recovery is to send the call on its own.
+   */
+  if (name === 'RulesFileLockedError') {
+    const takenOverS = Math.round(((err as { takenOverAfterMs?: number }).takenOverAfterMs ?? 30_000) / 1000);
     return irisError('IRIS_STORAGE_ERROR', message, {
-      recovery: ['Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.'],
+      retryable: true,
+      recovery: [
+        'Nothing was changed. Another Iris process was changing the rules file: send the same call again in a few seconds.',
+        `If no other Iris process is running, one that stopped during a change left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+      ],
+    });
+  }
+
+  /*
+   * A change whose audit entry waited out its time for the audit log's
+   * lock, held by another Iris process (custom-rule-store.ts,
+   * appendAuditLines): busy, as a held rules file is, so the change was not
+   * made and it is one to send again. A deletion's entry as well as a rule
+   * change's: delete_trace writes to the same log under the same lock.
+   */
+  if (name === 'AuditLogLockedError') {
+    const takenOverS = Math.round(((err as { takenOverAfterMs?: number }).takenOverAfterMs ?? 30_000) / 1000);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: true,
+      recovery: [
+        'Nothing was changed. Another Iris process was writing the audit log: send the same call again in a few seconds.',
+        `If no other Iris process is running, one that stopped while writing it left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+      ],
+    });
+  }
+
+  if (name === 'AuditWriteError') {
+    // The audit log could not be written, or the lock file beside it could not be made, so the change it would have recorded was not made (custom-rule-store.ts).
+    const lockNotMade = (err as { lockNotMade?: unknown }).lockNotMade === true;
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      recovery: [
+        lockNotMade
+          ? 'Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.'
+          : 'Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.',
+      ],
+    });
+  }
+
+  if (name === 'ChangeNotMadeError') {
+    // Recorded, then not made: the rules file or the trace store could not be written (custom-rule-store.ts). Its sentence says whether the log records that; a store that was busy can be tried again as it is.
+    const said = (err as { outcomeRecorded?: unknown }).outcomeRecorded === true ? 'Nothing was changed, and the audit log says so.' : "Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made.";
+    const busy = isSqliteBusy((err as { cause?: unknown }).cause);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: busy,
+      recovery: busy
+        ? [`${said} Retry the same call in a few seconds.`]
+        : [`${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`, 'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.'],
     });
   }
 
   if (isSqliteError(err)) {
+    const busy = isSqliteBusy(err);
     return irisError('IRIS_STORAGE_ERROR', message === '' ? 'Iris storage failed.' : `Iris storage failed: ${message}`, {
-      retryable: isSqliteBusy(err),
+      retryable: busy,
       recovery: [
-        'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
+        // Held, not broken: another connection kept the write lock past the wait, and the write it refused was not made (log_trace answers a trace it stored as stored).
+        busy
+          ? 'The database was busy with another writer (another Iris process on the same file, say) for longer than a call waits, and the write was not made. Send the same call again in a few seconds.'
+          : 'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
         'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.',
       ],
     });

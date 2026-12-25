@@ -115,6 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
+  /** On a budgetExceeded result, the limit that left the rule unjudged. */
+  stoppedBy?: StoppedBy;
   /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
   unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**
@@ -705,9 +707,13 @@ export type CustomRuleType =
   | 'json_schema'
   | 'cost_threshold';
 
+/** How a deny rule (regex_no_match, excludes_keywords) reads the output, as config.read; absent is "decoded". Server 0.25.0+. */
+export type CustomRuleRead = 'as_sent' | 'decoded';
+
 export interface CustomRuleDefinition {
   name: string;
   type: CustomRuleType;
+  /** The type's keys, and `read` (CustomRuleRead) on regex_no_match and excludes_keywords. */
   config: Record<string, unknown>;
   weight?: number;
 }
@@ -744,13 +750,24 @@ export interface RulePreviewRequest {
   sampleOutput?: string;
 }
 
+/** The limit that left a rule unjudged (src/types/eval.ts, StoppedBy). */
+export type StoppedBy = 'pattern' | 'breaker' | 'host' | 'start_waits' | 'request_time' | 'evaluation_time' | 'schema_check' | 'sandbox_error';
+/** Why a rule skipped (src/types/eval.ts, SkipClass). */
+export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
+
 export interface RulePreviewResult {
   tracesEvaluated: number;
   /** Traces the window holds: above tracesEvaluated when the replay stopped at its cap, newest first. */
   tracesInWindow: number;
   wouldFail: number;
   wouldPass: number;
+  /** Traces the deployed rule would not judge either (src/types/custom-rule.ts). */
   wouldSkip: number;
+  /** wouldSkip by why: `pattern` where the pattern ran out of its own time, else the skip's class. */
+  wouldSkipBy: Partial<Record<StoppedBy | SkipClass, number>>;
+  /** Traces the preview could not judge, where the deployed rule may: not counted as passing, failing or skipping. */
+  notJudged: number;
+  notJudgedBy: Partial<Record<StoppedBy, number>>;
   examples: Array<{
     traceId: string;
     agentName: string;
@@ -765,6 +782,9 @@ export interface RulePreviewResult {
     message: string;
     skipped: boolean;
     skipReason?: string;
+    /** Present when the preview could not judge the sample, with the limit that left it unchecked. */
+    notJudged?: true;
+    notJudgedBy?: StoppedBy;
   };
 }
 
@@ -855,6 +875,12 @@ export interface AuditLogEntry {
   traceId?: string;
   ruleName?: string;
   details?: Record<string, unknown>;
+  /**
+   * Present where the change was recorded and then not made: the rules file
+   * or the trace store could not be written. `ts` is when that was recorded,
+   * and `reason` the cause by its code.
+   */
+  notMade?: { ts: string; reason: string };
 }
 
 export interface AuditQueryResult {

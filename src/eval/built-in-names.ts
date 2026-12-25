@@ -28,11 +28,17 @@ export function builtInNameRefusal(taken: readonly string[]): string {
     : `${quoted} are the names of rules Iris ships, and a custom rule may not take one: two rules would carry one name in every result. Choose other names.`;
 }
 
-/** What the server says at start of a stored rule that carries such a name. */
-export function builtInNameKept(rule: { id: string; name: string }): string {
+/**
+ * What the server says at start of a stored rule that carries such a name.
+ * `on` says which MCP tools the server registers (src/tools/tool-switch.ts):
+ * where delete_rule is turned off, the way to delete the rule is the
+ * dashboard's.
+ */
+export function builtInNameKept(rule: { id: string; name: string }, on: (tool: string) => boolean = () => true): string {
+  const remove = on('delete_rule') ? `delete_rule with rule_id "${rule.id}"` : "on the dashboard's Custom Rules page";
   return (
     `The deployed custom rule "${rule.name}" (${rule.id}) carries the name of a rule Iris ships. It keeps running, and the two share one name in every result. ` +
-    `Deploy it again under a name of its own and delete this one (delete_rule with rule_id "${rule.id}"); a label on its fires cannot be written, so that none weighs the rule Iris ships.`
+    `Deploy it again under a name of its own and delete this one (${remove}); a label on its fires cannot be written, so that none weighs the rule Iris ships.`
   );
 }
 

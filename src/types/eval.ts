@@ -161,6 +161,18 @@ export interface EvalRule {
    * which is what every custom rule does.
    */
   outputView?: 'values' | 'labelled';
+  /**
+   * Which JSON escapes this rule also reads decoded, in the text it reads
+   * (the output as sent, or its `outputView`): `anywhere`, every escape
+   * wherever it stands; `json_strings`, `\uXXXX` anywhere and the
+   * one-letter escapes inside a JSON string in a JSON position
+   * (src/eval/text/escapes.ts). For a rule that looks for what must not be
+   * there: the engine runs it on the text and on the decoded text, and a
+   * finding in either is its finding. A text that still writes a character
+   * after ESCAPE_LEVELS levels of decoding (escapes.ts says which levels
+   * count) is not judged. Absent: the rule reads escapes as written.
+   */
+  escapes?: 'anywhere' | 'json_strings';
   evaluate(context: EvalContext): RuleAnswer;
 }
 
@@ -231,6 +243,13 @@ export interface EvalContext {
    * override as the value of a field.
    */
   outputRead?: 'values' | 'labelled';
+  /**
+   * Set by the engine, and not by a caller: `output` is the text the rule
+   * reads with its JSON escapes decoded (EvalRule.escapes), and `written` is
+   * the same text as written, which the rule read in this evaluation too. A
+   * custom deny rule names what it found in the decoded text alone.
+   */
+  escapesDecoded?: { written: string };
   expected?: string;
   /** The trajectory the caller expected. */
   expectedTrajectory?: ExpectedTrajectory;
@@ -440,6 +459,38 @@ export type Role = 'gate' | 'veto' | 'risk' | 'advisory';
  * not a verdict.
  */
 export type SkipClass = 'not_applicable' | 'defeated' | 'config_invalid';
+
+/**
+ * The limit that left a rule unjudged, on each result that carries
+ * `budgetExceeded`:
+ * - `pattern`: its match ran the whole 100 ms a match may take, and was
+ *   stopped (rules/custom.ts).
+ * - `breaker`: three matches of its evaluation did, so it was not run.
+ * - `host`: a busy host held its match up past the 100 ms, or held up a
+ *   match before it in the request, which spent the request's start waits;
+ *   or held up its schema's probe.
+ * - `start_waits`: the host did not start the request's matches in the
+ *   five seconds they may wait (start-waits.ts).
+ * - `request_time`: the time a request may spend on schemas and patterns
+ *   was spent (schema-validator.ts).
+ * - `evaluation_time`: the time one evaluation may spend on them, or a
+ *   check's share of it (checkArguments), was spent.
+ * - `schema_check`: checking a call's arguments against its schema ran the
+ *   whole second one check may take.
+ * - `sandbox_error`: a pattern's match threw in the sandbox's worker, on
+ *   this output or in its schema's probe, for example out of stack.
+ * Only `pattern` and `breaker` are the cost of the evaluation's own
+ * patterns' time: what reads that keys on them (verdict.ts, the coverage
+ * line's words; evaluate_runs' count of patterns stopped). A gate that
+ * fails closed keys on `budgetExceeded` for these limits, or on
+ * `skipClass: "defeated"`, which holds them and the caps on what a rule
+ * reads, which carry no `budgetExceeded`.
+ */
+export const STOPPED_BY = ['pattern', 'breaker', 'host', 'start_waits', 'request_time', 'evaluation_time', 'schema_check', 'sandbox_error'] as const;
+export type StoppedBy = (typeof STOPPED_BY)[number];
+/** Left unjudged by the cost of its evaluation's own patterns (StoppedBy): what a row stored before the limit was named carried `budgetExceeded` for. */
+export const stoppedByItsPatterns = (r: { budgetExceeded?: boolean; stoppedBy?: StoppedBy }): boolean =>
+  r.budgetExceeded === true && (r.stoppedBy === undefined || r.stoppedBy === 'pattern' || r.stoppedBy === 'breaker');
 
 export interface Interval {
   point: number;
@@ -944,14 +995,19 @@ export interface EvalRuleResult {
   // evaluate. Lets surfaces holding the whole definition — rule preview —
   // reject it outright instead of reporting every trace as "would skip".
   configInvalid?: boolean;
-  // Set when the rule skipped because its regex exceeded the sandbox
-  // matching budget ON THIS OUTPUT (or the per-evaluation circuit breaker
-  // was already open). Distinct from configInvalid and from missing-context
-  // skips on purpose: an output CRAFTED to stall a policy pattern lands
-  // here, so a consumer that must fail closed can treat budgetExceeded
-  // skips as failures on its own terms. Without this flag, "the pattern
-  // was defeated" is indistinguishable from "nothing to evaluate".
+  // Set when a limit left the rule unjudged ON THIS INPUT: its regex was
+  // stopped at the sandbox matching deadline, whatever held it there, or a
+  // pattern or schema check was not run or not finished for want of the
+  // time, the start waits or the sandbox it is held to (stoppedBy says
+  // which). Distinct from configInvalid and from missing-context skips on
+  // purpose: an output CRAFTED to stall a policy pattern, or to spend the
+  // time a request's other checks needed, lands here, so a consumer that
+  // must fail closed can treat budgetExceeded skips as failures on its own
+  // terms. Without this flag, "the pattern was defeated" is
+  // indistinguishable from "nothing to evaluate".
   budgetExceeded?: boolean;
+  /** On a `budgetExceeded` result, the limit that left the rule unjudged (StoppedBy). */
+  stoppedBy?: StoppedBy;
 
   /**
    * The rule was asked, and the evidence it needed was incomplete.
@@ -980,10 +1036,12 @@ export interface EvalRuleResult {
    * rest was not read. For most deployments that is a pass over what could
    * be read, said in the message. Where the deployment made the rule
    * critical it asked for every part, so the engine stores the result as
-   * one the rule could not give (skipClass "defeated") and not as a pass.
-   * Read by the engine and not stored.
+   * one the rule could not give (skipClass "defeated") and not as a pass,
+   * with `budgetExceeded` and `stoppedBy` where a limit on time, a busy
+   * host or the sandbox left a part unread (`stoppedBy` here). Read by the
+   * engine and not stored.
    */
-  passedOnPart?: string;
+  passedOnPart?: { reason: string; stoppedBy?: StoppedBy };
 
   /**
    * The rule threw while it judged this output, and the engine caught it:
@@ -1046,11 +1104,13 @@ export interface JudgeRecord {
   sentUnredacted?: boolean;
   /**
    * Why the judge was not asked although it could have been: the tenant's
-   * daily budget could not cover the call's worst case, or this request had
-   * already made its most judge calls. Nothing was spent; `error` says it in
-   * a sentence.
+   * daily budget could not cover the call's worst case, this request had
+   * already made its most judge calls, or (escape_levels) the ask or the
+   * answer writes JSON escapes more levels deep than the redaction reads,
+   * so a value in it could not be cut. Nothing was spent; `error` says it
+   * in a sentence.
    */
-  withheld?: 'daily_budget' | 'request_cap';
+  withheld?: 'daily_budget' | 'request_cap' | 'escape_levels';
   /** Why the judge gave no answer. */
   error?: string;
 }
@@ -1189,9 +1249,18 @@ export type CustomRuleType =
   | 'cost_threshold'
   | 'action_policy';
 
+/**
+ * How a custom deny rule (`regex_no_match`, `excludes_keywords`) reads the
+ * output, as `config.read`: "decoded", the default, reads it as sent and with
+ * its JSON escapes decoded too; "as_sent" reads it as sent. The other types
+ * read the output as sent and take no `read`.
+ */
+export type CustomRuleRead = 'as_sent' | 'decoded';
+
 export interface CustomRuleDefinition {
   name: string;
   type: CustomRuleType;
+  /** The type's keys (docs/custom-rules.md), and `read` (CustomRuleRead) on the deny types. */
   config: Record<string, unknown>;
   weight?: number;
   /**

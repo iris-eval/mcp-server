@@ -353,7 +353,7 @@ describe('the doors', () => {
     const root = resolve(import.meta.dirname, '../..');
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : e.name.endsWith('.ts') ? [join(dir, e.name)] : []));
     const readsAStoredTrace = /\b(getTrace|getTraceOrThrow|queryTraces|exportTraces|getSpansByTraceId)\(/;
-    const scores = /\b(evaluateAll|evaluateStoredTrace|evaluateRuleAsRead)\(|\.(evaluate|finish)\(/;
+    const scores = /\b(evaluateAll|evaluateStoredTrace|evaluateStoredTraceUnlessHeld|evaluateRuleAsRead)\(|\.(evaluate|finish)\(/;
     const found = files(join(root, 'src'))
       .filter((file) => !file.includes(`${join('src', 'storage')}`))
       .filter((file) => {

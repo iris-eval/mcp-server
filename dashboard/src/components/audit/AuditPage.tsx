@@ -140,6 +140,13 @@ const styles = {
     textTransform: 'uppercase',
     letterSpacing: '0.04em',
   } as const,
+  /** Beside the action of a change that was recorded and not made. */
+  notMadePill: {
+    marginLeft: 'var(--space-1)',
+    background: 'transparent',
+    color: 'var(--text-muted)',
+    border: '1px dashed var(--border-default)',
+  } as const,
   details: {
     fontFamily: 'var(--font-mono)',
     fontSize: 'var(--text-caption)',
@@ -209,6 +216,13 @@ function formatDetails(details?: Record<string, unknown>): string {
     .join(' · ');
 }
 
+/** What the Details column says for an entry: a change not made says so first, with why. */
+export function entryDetails(entry: Pick<AuditLogEntry, 'details' | 'notMade'>): string {
+  const details = formatDetails(entry.details);
+  if (!entry.notMade) return details;
+  return `not made: ${entry.notMade.reason} (recorded ${entry.notMade.ts})${details === '—' ? '' : ` · ${details}`}`;
+}
+
 /*
  * The audit log is read in one page (at most 500 entries here), so its CSV
  * is built in the browser from the entries on screen. A rule name is text
@@ -217,8 +231,8 @@ function formatDetails(details?: Record<string, unknown>): string {
  */
 function downloadCsv(entries: AuditLogEntry[]): void {
   const csv = toCsv(
-    ['ts', 'action', 'user', 'ruleId', 'ruleName', 'traceId', 'details'],
-    entries.map((e) => [e.ts, e.action, e.user, e.ruleId, e.ruleName, e.traceId, formatDetails(e.details)]),
+    ['ts', 'action', 'user', 'ruleId', 'ruleName', 'traceId', 'notMade', 'details'],
+    entries.map((e) => [e.ts, e.action, e.user, e.ruleId, e.ruleName, e.traceId, e.notMade ? e.notMade.reason : '', formatDetails(e.details)]),
   );
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -268,8 +282,13 @@ export function AuditPage() {
             ) : (
               'its audit file'
             )}{' '}
-            before it makes the change, and never rewrites one. It is a plain file: anyone who can write
-            to it can edit it, and Iris does not detect that.
+            before it makes the change, and never rewrites one: a change it then could not make gets a
+            second line, and is listed here as not made. A disk that fills, a server that stops, or
+            another Iris process holding the log for the 5 seconds a write waits, before that second
+            line, leaves the change listed with no mark, and in an append-only file
+            a replace the disk filled part way can leave its delete listed: the Rules and Traces
+            pages show what is there now. It is a plain file: anyone who can write to it can edit
+            it, and Iris does not detect that.
           </>
         }
         meta={
@@ -390,6 +409,7 @@ export function AuditPage() {
                     >
                       {entry.action === 'trace.delete' ? 'trace delete' : entry.action.replace('rule.', '')}
                     </span>
+                    {entry.notMade && <span style={{ ...styles.actionPill, ...styles.notMadePill }}>not made</span>}
                   </td>
                   <td style={styles.td}>
                     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -407,8 +427,8 @@ export function AuditPage() {
                     <span style={{ fontFamily: 'var(--font-mono)' }}>{entry.user}</span>
                   </td>
                   <td style={styles.td}>
-                    <Tooltip content={formatDetails(entry.details)}>
-                      <span style={styles.details} tabIndex={0}>{formatDetails(entry.details)}</span>
+                    <Tooltip content={entryDetails(entry)}>
+                      <span style={styles.details} tabIndex={0}>{entryDetails(entry)}</span>
                     </Tooltip>
                   </td>
                 </tr>

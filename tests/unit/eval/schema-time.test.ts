@@ -2,9 +2,11 @@
  * The time a run's calls may take to check. The schemas and the arguments
  * are the caller's, and the thread that checks them serves every request.
  */
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { finishesWithin, TimeAllowance } from '../../../src/eval/deadline.js';
-import { CALL_CHECKING_BUDGET_MS, checkArguments, checkCalls, compileToolSchema, resetSchemaCache, RUN_CHECKING_BUDGET_MS, SCHEMA_COMPILE_BUDGET_MS } from '../../../src/eval/schema-validator.js';
+import { CALL_CHECKING_BUDGET_MS, checkArguments, checkCalls, compileToolSchema, resetSchemaCache, RUN_CHECKING_BUDGET_MS, SCHEMA_COMPILE_BUDGET_MS, schemaTimeForEvaluation, schemaTimeForRequest } from '../../../src/eval/schema-validator.js';
 import { validToolArguments } from '../../../src/eval/rules/completeness.js';
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 import { EvalEngine } from '../../../src/eval/engine.js';
@@ -56,7 +58,7 @@ describe('the check of one call', () => {
     const compiled = compileToolSchema(CUBIC);
     expect(compiled.ok).toBe(true);
     const took = wall(() => {
-      expect(checkArguments(compiled, HARD)).toEqual({ state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true });
+      expect(checkArguments(compiled, HARD)).toEqual({ state: 'unchecked', reason: `the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms`, outOfTime: true, stoppedBy: 'schema_check' });
     });
     expect(took).toBeLessThan(CALL_CHECKING_BUDGET_MS + SLACK_MS);
     // The same validator answers the next call.
@@ -65,13 +67,19 @@ describe('the check of one call', () => {
   });
 
   it('an honest schema that is slow to check has the time to finish', () => {
-    const list = compileToolSchema({ type: 'array', uniqueItems: true, items: { type: 'object' } });
     // Every pair is compared: 1,500 of these take some 40 ms, and 4,000 a quarter of a second.
-    const rows = Array.from({ length: 1_500 }, (_, n) => ({ n }));
-    expect(checkArguments(list, rows)).toEqual({ state: 'valid' });
-    expect(checkArguments(list, [...rows, { n: 1_499 }])).toMatchObject({ state: 'invalid', keyword: 'uniqueItems' });
+    // In a process of its own (tests/fixtures/schema-check-cost.ts), where coverage does not run: it counts the
+    // blocks of each of the 1.1 million comparisons, and with it an Intel macOS runner took the check past its 1,000 ms.
+    const env = { ...process.env };
+    delete env['NODE_V8_COVERAGE'];
+    const root = resolve(__dirname, '../../..');
+    const child = spawnSync(process.execPath, ['--import', 'tsx', resolve(root, 'tests', 'fixtures', 'schema-check-cost.ts')], { cwd: root, encoding: 'utf8', timeout: 60_000, env });
+    expect(child.status, child.stderr).toBe(0);
+    const { distinct, repeated, ms } = JSON.parse(child.stdout) as { distinct: unknown; repeated: unknown; ms: number };
+    expect(distinct, `${ms} ms`).toEqual({ state: 'valid' });
+    expect(repeated).toMatchObject({ state: 'invalid', keyword: 'uniqueItems' });
     expect(CALL_CHECKING_BUDGET_MS).toBeGreaterThanOrEqual(1_000);
-  });
+  }, 90_000);
 
   it('the calls on either side of a costly one are checked', () => {
     const costly = compileToolSchema(CUBIC);
@@ -151,8 +159,23 @@ describe('the time one run has', () => {
 
   it('none checked for want of time is a check that could not be made, and no fault of a definition', () => {
     const result = run([{ name: 'find', inputSchema: CUBIC }], [{ tool_name: 'find', input: HARD }]);
-    expect(result).toMatchObject({ skipped: true, skipClass: 'defeated', configInvalid: false });
+    // A limit on the work left it unjudged: the second one check may take (every-limit-says-so.test.ts holds the others).
+    expect(result).toMatchObject({ skipped: true, skipClass: 'defeated', configInvalid: false, budgetExceeded: true, stoppedBy: 'schema_check' });
     expect(result.skipReason).toBe(`no call could be checked: find (the check did not finish within ${CALL_CHECKING_BUDGET_MS} ms)`);
+  });
+
+  it('none checked for two limits names the limit of the call its reasons name first', () => {
+    // The costly schema compiled on a quiet request, then a request whose start waits a held-up match spent: the other schema is not probed.
+    expect(compileToolSchema(CUBIC).ok).toBe(true);
+    const request = schemaTimeForRequest();
+    request.startWaits.heldUp();
+    const tools = [
+      { name: 'lookup', inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^[a-z]+$' } } } },
+      { name: 'find', inputSchema: CUBIC },
+    ];
+    const result = validToolArguments.evaluate({ output: 'done', tools, toolCalls: [{ tool_name: 'lookup', input: { id: 'ada' }, output: 'ok' }, { tool_name: 'find', input: HARD, output: 'ok' }], schemaTime: schemaTimeForEvaluation(request) } as never);
+    expect(result).toMatchObject({ skipped: true, skipClass: 'defeated', configInvalid: false, budgetExceeded: true, stoppedBy: 'host' });
+    expect(result.skipReason).toMatch(/^no call could be checked: lookup \(a pattern in the inputSchema was not probed: a match before it in this request was stopped at its deadline, held up by a busy host\); find \(the check did not finish/);
   });
 
   it('a catalogue of large schemas ends inside the same time, keeps what it compiled, and a schema there was no time for is not refused for good', () => {
@@ -194,7 +217,7 @@ describe('one evaluation has one allowance', () => {
 
     const rule = createCustomRule({ name: 'shape', type: 'json_schema', config: { schema: { type: 'object', required: ['z'] } } });
     const late = rule.evaluate({ output: '{}', schemaTime: new TimeAllowance(0) } as never);
-    expect(late).toMatchObject({ skipped: true, skipClass: 'defeated', message: 'Output shape not judged' });
+    expect(late).toMatchObject({ skipped: true, skipClass: 'defeated', message: 'Output shape not judged', budgetExceeded: true, stoppedBy: 'evaluation_time' });
     expect(late.skipReason).toMatch(/the time one evaluation may spend on schemas was spent$/);
     expect(late.configInvalid).toBeUndefined();
     // Compiled by now or not, the check itself has no time either.
@@ -212,8 +235,10 @@ describe('one evaluation has one allowance', () => {
     const result = await engine.evaluate('completeness', { output: JSON.stringify({ a: HARD.q, b: HARD.q, total: 'wrong' }) });
     expect(performance.now() - started).toBeLessThan(2_000 + SLACK_MS);
     const row = (name: string) => result.rule_results.find((r) => r.ruleName === name);
-    expect(row('first')).toMatchObject({ skipped: true, skipReason: expect.stringContaining('the check did not finish') });
-    expect(row('second')).toMatchObject({ skipped: true, skipReason: expect.stringContaining('its share of the time one evaluation may spend on schemas') });
+    expect(row('first')).toMatchObject({ skipped: true, skipReason: expect.stringContaining('the check did not finish'), budgetExceeded: true });
+    // Stopped at the second one check may take, or in its share of the evaluation's time where that came first: each names its limit.
+    expect(row('first')?.stoppedBy).toBe(row('first')?.skipReason?.endsWith(`within ${CALL_CHECKING_BUDGET_MS} ms`) === true ? 'schema_check' : 'evaluation_time');
+    expect(row('second')).toMatchObject({ skipped: true, skipReason: expect.stringContaining('its share of the time one evaluation may spend on schemas'), budgetExceeded: true, stoppedBy: 'evaluation_time' });
     expect(row('third')).toMatchObject({ passed: false, message: expect.stringContaining('/total type') });
     expect(row('third')?.skipped).toBeFalsy();
   });
@@ -243,5 +268,12 @@ describe('one evaluation has one allowance', () => {
     ]);
     const critical = await engineWith(['valid_tool_arguments']).evaluate('completeness', asked);
     expect(critical.critical_skipped).toContain('valid_tool_arguments');
+    // Made critical, the pass is a skip, and it carries the time limit that left the call unchecked, as a rule that checked no call does.
+    expect(critical.rule_results.find((r) => r.ruleName === 'valid_tool_arguments')).toMatchObject({
+      skipped: true,
+      skipClass: 'defeated',
+      budgetExceeded: true,
+      stoppedBy: expect.stringMatching(/^(evaluation_time|request_time|schema_check)$/),
+    });
   });
 });

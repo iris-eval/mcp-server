@@ -1,4 +1,8 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
+import { clearStops, expectAnsweredAsRead, heldUpReason, pinStopsAt, recordingStops, stops } from '../../helpers/stopped-matches.js';
+
+vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import { EvalEngine } from '../../../src/eval/engine.js';
 import { createCustomRule } from '../../../src/eval/rules/index.js';
 import { shutdownRegexSandbox } from '../../../src/eval/rules/regex-sandbox.js';
@@ -56,6 +60,10 @@ afterAll(() => {
   shutdownRegexSandbox();
 });
 
+afterEach(() => {
+  clearStops();
+});
+
 describe('a critical rule killed by the sandbox budget', () => {
   it('skips instead of failing — it never judged the output', async () => {
     const engine = new EvalEngine(0.7);
@@ -65,8 +73,9 @@ describe('a critical rule killed by the sandbox budget', () => {
 
     const rule = result.rule_results.find((r) => r.ruleName === 'crafted_stall');
     expect(rule).toBeDefined();
-    expect(rule!.skipped).toBe(true);
-    expect(rule!.budgetExceeded).toBe(true);
+    expect(stops).toHaveLength(1);
+    // Backtracked, budgetExceeded; or, where the host gave the match less than half of its 100 ms, held up. A skip either way.
+    expectAnsweredAsRead(rule, stops[0]);
   });
 
   it('makes the verdict UNKNOWN — the fail-open seam, closed in 0.10.0', async () => {
@@ -164,5 +173,52 @@ describe('a critical rule killed by the sandbox budget', () => {
     expect(result.critical_failures).toEqual(['linear_forbidden']);
     expect(result.critical_skipped).toBeUndefined();
     expect(result.passed).toBe(false);
+  });
+});
+
+/*
+ * The same crafted stall on a loaded host: the match is stopped at its
+ * 100 ms having read three of Windows' clock steps of CPU (46.875 ms), under
+ * the half that reads as a host that held it up. The reading is pinned, so
+ * the test does not wait on a loaded runner to meet it. Whatever held the
+ * match, it was stopped at its deadline and did not judge: the rule carries
+ * `budgetExceeded`, so a gate that fails closed on it fails closed here, is
+ * named in `critical_skipped`, and the verdict is the one
+ * `eval.onCriticalSkipped` gives a critical rule that did not judge.
+ */
+describe('a critical rule stopped at its deadline on a host that held it up', () => {
+  const verdictOf = async (onCriticalSkipped?: 'unknown' | 'fail' | 'pass') => {
+    const engine = new EvalEngine(0.7, undefined, onCriticalSkipped === undefined ? undefined : { onCriticalSkipped });
+    engine.registerRule('custom', hostileCriticalRule('crafted_stall'), 'rule-held-up');
+    engine.registerRule('custom', createCustomRule({ name: 'cheap_check', type: 'min_length', config: { min_length: 5 } }), 'rule-cheap-held');
+    pinStopsAt(46.875);
+    const result = await engine.evaluate('custom', { output: HOSTILE_FUEL });
+    expect(stops).toEqual([{ cpuMs: 46.875 }]);
+    const rule = result.rule_results.find((r) => r.ruleName === 'crafted_stall');
+    expect(expectAnsweredAsRead(rule, stops[0])).toBe('held up');
+    expect(rule).toMatchObject({ skipped: true, skipClass: 'defeated', budgetExceeded: true, stoppedBy: 'host', skipReason: heldUpReason(stops[0]!) });
+    expect(result.critical_skipped).toEqual(['crafted_stall']);
+    expect(result.critical_failures).toBeUndefined();
+    return result;
+  };
+
+  it.each([undefined, 'unknown'] as const)('with eval.onCriticalSkipped %s, is unknown: never a pass', async (setting) => {
+    const result = await verdictOf(setting);
+    expect(result.verdict).toMatchObject({ state: 'unknown', basis: 'critical_unknown' });
+    expect(result.verdict?.by).toContain('crafted_stall');
+    expect(result.passed).toBe(false);
+  });
+
+  it('with eval.onCriticalSkipped "fail", fails', async () => {
+    const result = await verdictOf('fail');
+    expect(result.verdict).toMatchObject({ state: 'fail' });
+    expect(result.verdict?.by).toContain('crafted_stall');
+    expect(result.passed).toBe(false);
+  });
+
+  it('with eval.onCriticalSkipped "pass", passes on the other rules, as the deployment chose, and still names the rule', async () => {
+    const result = await verdictOf('pass');
+    expect(result.passed).toBe(true);
+    expect(result.verdict?.state).toBe('pass');
   });
 });

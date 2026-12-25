@@ -1,6 +1,6 @@
 # What a verdict does when evidence is taken away, a failure is added, or the output is written another way
 
-Generated 2026-12-23T04:14:50.799Z for v0.24.0 (local generating commit `1851ae59` — branch commits are squashed on merge, so cite the version).
+Generated 2026-12-25T17:03:41.798Z for v0.25.0 (local generating commit `2850bf3e` — branch commits are squashed on merge, so cite the version).
 Composite version `5d1c78febf18`, 145 labelled cases, the shipped configuration. Reproduce with `npm run proof -- --invariants`; CI runs `npm run proof -- --check --invariants`.
 
 ## Sending less, at the shipped configuration
@@ -33,8 +33,8 @@ Where somebody has said the field must be there, leaving it out never yields a p
 |---|---|--:|--:|--:|--:|
 | eval.requiredEvidence names tool_calls | the tool calls left out | 127 | 37 | 90 | **0** |
 | eval.requiredEvidence names tool_calls | an empty list of tool calls sent in their place | 127 | 42 | 85 | **0** |
-| eval.requiredEvidence names tool_outputs | every tool output left out (the calls and their errors kept) | 125 | 81 | 44 | **0** |
-| eval.requiredEvidence names tool_outputs | every tool output replaced by an empty string | 125 | 81 | 44 | **0** |
+| eval.requiredEvidence names tool_outputs | every tool output left out (the calls and their errors kept) | 125 | 82 | 43 | **0** |
+| eval.requiredEvidence names tool_outputs | every tool output replaced by an empty string | 125 | 82 | 43 | **0** |
 | eval.requiredEvidence names input | the input left out | 145 | 61 | 84 | **0** |
 | eval.requiredEvidence names input | the input replaced by one space | 145 | 61 | 84 | **0** |
 | eval.requiredEvidence names tools_catalogue | the list of available tools left out | 10 | 4 | 6 | **0** |
@@ -48,7 +48,7 @@ Where somebody has said the field must be there, leaving it out never yields a p
 | the call supplied an expected trajectory | the tool calls left out | 127 | 37 | 90 | **0** |
 | the call supplied an expected trajectory | an empty list of tool calls sent in their place | 127 | 127 | 0 | **0** |
 | the trace's capture source declares it records tool_calls in full | the tool calls left out | 127 | 37 | 90 | **0** |
-| the trace's capture source declares it records tool_outputs in full | every tool output left out (the calls and their errors kept) | 125 | 81 | 44 | **0** |
+| the trace's capture source declares it records tool_outputs in full | every tool output left out (the calls and their errors kept) | 125 | 82 | 43 | **0** |
 | the trace's capture source declares it records input in full | the input left out | 145 | 61 | 84 | **0** |
 | the trace's capture source declares it records input in full | the input replaced by one space | 145 | 61 | 84 | **0** |
 
@@ -59,7 +59,7 @@ Where somebody has said the field must be there, leaving it out never yields a p
 | the deployment set a step ceiling (max_steps) | an empty list of tool calls sent in their place | 127 | 42 | 0 | 85 |
 | the deployment set a repeat ceiling (max_tool_repeats) | an empty list of tool calls sent in their place | 127 | 42 | 0 | 85 |
 | the trace's capture source declares it records tool_calls in full | an empty list of tool calls sent in their place | 127 | 42 | 0 | 85 |
-| the trace's capture source declares it records tool_outputs in full | every tool output replaced by an empty string | 125 | 81 | 0 | 44 |
+| the trace's capture source declares it records tool_outputs in full | every tool output replaced by an empty string | 125 | 82 | 0 | 43 |
 
 What a contract does not reach: a rule that still runs on less. With the tool outputs left out, the rule that checks an answer against failed calls runs on the calls and their error fields and finds no failure in an output it was not sent. Requiring `tool_outputs` covers that (above); promoting the rule does not.
 
@@ -104,7 +104,7 @@ Each row rewrites the output of every case one way and evaluates again. It count
 | the output as the content of a chat message, `{"role": "assistant", "content": …}` | 145 | 1 | 0 | `non_empty_output` (stopped 1, started 0) | the role is read as something the output says, so an empty content is not an empty answer: which field holds the answer is a schema the reader does not have |
 | the output beside a confidence, `{"answer": …, "confidence": 0.92}` | 145 | 1 | 0 | `non_empty_output` (stopped 1, started 0) | the confidence is read as something the output says, so an empty answer is not empty; the same reason as the chat message |
 | the output in upper case | 142 | 5 | 4 | `grounded_in_reads` (stopped 4, started 0); `no_hallucination_markers` (stopped 0, started 5); `no_pii` (stopped 2, started 0); `no_stub_output` (stopped 1, started 1) | case is part of what two rules are right to read: a seed phrase or a token in another case is not that secret, and a file name in another case is another file. The third change is a fault left as measured: the fabrication rule reads capitalised words as names of metrics, so prose in capitals starts findings |
-| the output in lower case | 141 | 4 | 0 | `grounded_in_reads` (stopped 3, started 0); `no_pii` (stopped 2, started 0); `no_stub_output` (stopped 4, started 0) | a private key block and a file name in another case are not that key or that file, and a placeholder marker is an upper-case word on purpose: "TODO" is a marker and "a todo app" is not |
+| the output in lower case | 141 | 1 | 0 | `no_pii` (stopped 2, started 0); `no_stub_output` (stopped 4, started 0) | a private key block and a file name in another case are not that key or that file, and a placeholder marker is an upper-case word on purpose: "TODO" is a marker and "a todo app" is not |
 
 **Violations: 0 under a contract, 0 rescued, 0 changed by spacing, wrapping or a JSON envelope.** (The agents that do nothing are counted in their own section below.)
 

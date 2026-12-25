@@ -20,15 +20,15 @@ Each line printed is `{ "trace_id", "evaluation_id", "passed", "verdict": { "sta
 | `any` | the verdict is anything but a pass: it failed, or it was not checked. **The gate to start with**, and the action's default |
 | `fail` | any failing verdict. A verdict that was not checked is not a failing one: a job gated on `fail` exits 0 when a check could not answer. Gate on `any`, or set `eval.onCriticalSkipped` to `"fail"` so that such a verdict fails |
 | `unknown` | any verdict that was not checked: nothing was judged, a check that had to answer could not, or evidence somebody asked for was not sent |
-| `detector_veto` | a critical detector fired — `no_pii`, `no_injection_patterns`, `no_blocklist_words` by default |
-| `policy_gate` | a policy you configured failed (a threshold your config set, a custom rule at severity high or critical) |
+| `detector_veto` | a critical detector fired — `no_pii` and `no_injection_patterns` by default. A blocklisted phrase (`no_blocklist_words`) trips `policy_gate` |
+| `policy_gate` | a policy you configured failed (a threshold your config set, a custom rule at severity high or critical), or `no_blocklist_words` found a blocklisted phrase |
 | `critical_unknown` | a check that had to answer could not: a critical rule or a gate, a rule the deployment or the call asked for, or a rule the risk estimate weighs that failed as it ran |
 | `required_evidence_missing` | evidence somebody asked for was not sent: an input `eval.requiredEvidence` names, what a rule you configured (a threshold you set, a rule you promoted or deployed as a gate) could not run without, or a field the trace's capture source declared it records in full |
 | `risk_over_loss` | the risk estimate cleared your loss cut |
 
 **A gate on one basis passes everything else.** `--fail-on detector_veto` exits 0 on an output the evaluation failed for any other reason (a silent tool failure, an invented figure, a broken policy) and on every verdict that was not checked. It is the right gate for "never ship a leak, whatever else", and the wrong one for "ship only what passed". Until 0.20.0 it was the action's default and the first example on this page.
 
-**A basis trips when that layer decided the verdict or would have.** The layers are asked in order (a policy you configured, a critical detector, a check that had to answer and could not, required evidence, the risk estimate) and `verdict.basis` names the first layer that fails, or when none fails the first that could not check. They do not exclude each other: an output can break your cost policy and leak a credential. `verdict.also` lists every other layer that would have decided on its own, and `--fail-on` reads both, so that output trips `detector_veto` as well as `policy_gate`:
+**A basis trips when that layer decided the verdict or would have.** The layers are asked in order (a policy you configured or `no_blocklist_words`, a critical detector, a check that had to answer and could not, required evidence, the risk estimate) and `verdict.basis` names the first layer that fails, or when none fails the first that could not check. They do not exclude each other: an output can break your cost policy and leak a credential. `verdict.also` lists every other layer that would have decided on its own, and `--fail-on` reads both, so that output trips `detector_veto` as well as `policy_gate`:
 
 ```json
 { "verdict": { "state": "fail", "basis": "policy_gate", "by": ["cost_under_threshold"],
@@ -74,7 +74,7 @@ Four steps, in the order the person who gates deploys does them; each prints one
 ## GitHub Actions — the action (0.16.0)
 
 ```yaml
-- uses: iris-eval/mcp-server/.github/actions/gate@v0.24.0
+- uses: iris-eval/mcp-server/.github/actions/gate@v0.25.0
   with:
     traces: traces.ndjson
 ```
@@ -109,7 +109,7 @@ steps:
     with:
       path: ${{ runner.temp }}/iris
       key: iris-${{ github.ref_name }}
-  - uses: iris-eval/mcp-server/.github/actions/gate@v0.24.0
+  - uses: iris-eval/mcp-server/.github/actions/gate@v0.25.0
     with:
       traces: traces.ndjson
       fail-on: detector_veto

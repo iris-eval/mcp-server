@@ -116,6 +116,12 @@ describe('Pass rate trend', () => {
     expect(chart([]).textContent).toContain('No rule was deployed');
     expect(chart([audit({ ts: ago(20) })]).textContent).toContain('No rule was deployed');
   });
+
+  it('does not mark a change that was recorded and not made', () => {
+    const notMade = audit({ ts: new Date(now - 1000).toISOString(), notMade: { ts: new Date(now - 900).toISOString(), reason: 'the rules file could not be written (ENOSPC)' } });
+    expect(chart([notMade]).textContent).toContain('No rule was deployed');
+    expect(chart([notMade, audit({ ts: new Date(now - 2000).toISOString(), ruleId: 'r2' })]).querySelector('desc')?.textContent).toContain('1 rule change in this window');
+  });
 });
 
 describe('What changed', () => {

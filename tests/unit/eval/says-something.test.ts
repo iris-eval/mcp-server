@@ -188,7 +188,7 @@ describe('the ask handed back', () => {
 });
 
 describe('one passage on repeat', () => {
-  it('fails a passage repeated ten times or more as most of the output, with or without full stops or capitals', () => {
+  it('fails a passage repeated ten times or more as four fifths or more of the output, with or without full stops or capitals', () => {
     for (const output of [
       'Working on the weekly status update now. '.repeat(30),
       'the summary is being prepared. '.repeat(400),
@@ -272,7 +272,7 @@ describe("the rule's place", () => {
   });
 
   it('is a detection that reads the output, the ask and the tool calls, in the stub class', () => {
-    expect(saysSomething).toMatchObject({ kind: 'detection', mechanism: 'pattern', evalType: 'completeness', needs: ['output', 'input', 'tool_calls'], classes: ['stub'], question: 'complete', version: 2 });
+    expect(saysSomething).toMatchObject({ kind: 'detection', mechanism: 'pattern', evalType: 'completeness', needs: ['output', 'input', 'tool_calls'], classes: ['stub'], question: 'complete', version: 3, escapes: 'json_strings' });
     expect(saysSomething.critical).toBeUndefined();
   });
 

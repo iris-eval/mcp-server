@@ -22,9 +22,11 @@ import { announceUpgrade } from './upgrade-notice.js';
 import { createCustomRuleStore } from '../custom-rule-store.js';
 import { createCustomRule } from '../eval/rules/custom.js';
 import { builtInNameKept, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { toolSwitchOf } from '../tools/tool-switch.js';
 import { EvalEngine } from '../eval/engine.js';
 import { relevanceJudgeFromEnv, relevanceJudgeStartupWarnings } from '../eval/llm-judge/relevance-judge.js';
-import { evaluateStoredTrace, type IngestEvalType } from '../eval/ingest.js';
+import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld, type IngestEvalType } from '../eval/ingest.js';
+import { hasBusyCode } from '../storage/driver.js';
 import { dormantRulesFrom } from '../eval/dormant.js';
 import { ingestTraceSchema } from '../dashboard/validation.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
@@ -169,9 +171,16 @@ export async function runIngest(o: IngestOptions): Promise<number> {
   let evaluated = 0;
   let inGate = 0;
   let gateLabel: string | null = null;
+  // Traces read from the input, counted from 1; the one a held database refused; and the stored ones it kept from being scored.
+  let read = 0;
+  let heldAt: number | undefined;
+  let notScored = 0;
   try {
     const customRuleStore = createCustomRuleStore();
     const engine = new EvalEngine(config.eval.defaultThreshold, config.eval.ruleThresholds, config.eval);
+    // The MCP tools this deployment turned off (src/tools/tool-switch.ts): a sentence that names one names it where it is on.
+    const tools = toolSwitchOf(config);
+    engine.setToolSwitch(tools.on);
     /*
      * The relevance judge, when the deployment named one: the same engine the
      * server boots, so a trace scores the same through every door, drawing on
@@ -183,7 +192,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     for (const line of relevanceJudgeStartupWarnings(engine.relevanceJudgeInForce())) o.stderr.write(`${line}\n`);
     for (const rule of customRuleStore.enabledRules(LOCAL_TENANT)) {
       engine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
-      if (isBuiltInRuleName(rule.name)) o.stderr.write(`${builtInNameKept(rule)}\n`);
+      if (isBuiltInRuleName(rule.name)) o.stderr.write(`${builtInNameKept(rule, tools.on)}\n`);
     }
     // Plugin rules: the same loader the server boots with; a
     // file Iris cannot verify is a usage error before any trace is read.
@@ -211,6 +220,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
     const maxDepth = maxInputDepthOf(config.security);
 
     for await (const raw of readTraces(input)) {
+      read++;
       if (nestingDepth(raw, maxDepth) > maxDepth) {
         rejected++;
         o.stderr.write(`${COMMAND} ingest: rejected a trace — it nests more than ${maxDepth} levels deep, the limit (security.maxInputDepth, or IRIS_MAX_INPUT_DEPTH); nothing was stored for it\n`);
@@ -251,16 +261,30 @@ export async function runIngest(o: IngestOptions): Promise<number> {
         o.stderr.write(`${COMMAND} ingest: rejected a trace — evaluate needs an output to score; nothing was stored for it\n`);
         continue;
       }
-      await storage.insertTrace(LOCAL_TENANT, trace);
+      try {
+        await storage.insertTrace(LOCAL_TENANT, trace);
+      } catch (err) {
+        // Held by another writer past the wait: this trace and the rest are not stored, and the run stops saying which (heldAt, below).
+        if (!hasBusyCode(err)) throw err;
+        heldAt = read;
+        break;
+      }
       stored++;
       if (!wantEvaluate) {
         o.stdout.write(JSON.stringify({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace) }) + '\n');
         continue;
       }
-      const { result, response } = await evaluateStoredTrace(engine, storage, LOCAL_TENANT, trace as Trace & { output: string }, {
+      const scored = await evaluateStoredTraceUnlessHeld(engine, storage, LOCAL_TENANT, trace as Trace & { output: string }, {
         evalType: o.evalType ?? body.eval_type,
         dormant: dormant(),
       });
+      // Stored and not scored, the database held by another writer: its line says so, and the run goes on (src/eval/ingest.ts).
+      if (scored === undefined) {
+        notScored++;
+        o.stdout.write(JSON.stringify({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: null, evaluation_error: EVALUATION_HELD }) + '\n');
+        continue;
+      }
+      const { result, response } = scored;
       const verdict = result.verdict!;
       const coverage = (response as { coverage?: { questions?: Array<{ id: string; status: string }> } }).coverage;
       const unjudged = (coverage?.questions ?? []).filter((q) => q.status === 'unjudged').map((q) => q.id);
@@ -295,6 +319,19 @@ export async function runIngest(o: IngestOptions): Promise<number> {
   } finally {
     await storage.close();
   }
+  /*
+   * A trace refused because the database stayed busy with another writer:
+   * the ones before it are stored and printed above, and it and the ones
+   * after it are not. Said by number, so the rest can be sent again without
+   * storing the stored ones a second time (each is given a new trace id).
+   */
+  if (heldAt !== undefined) {
+    o.stderr.write(
+      `${COMMAND} ingest: the database was busy with another writer for longer than a write waits, so trace ${heldAt} of the input and the ones after it were not stored; ` +
+        `${stored} before it ${stored === 1 ? 'was' : 'were'} (the trace ids above). Ingest trace ${heldAt} onward again once that writer is done; ingesting the earlier ones again would store them twice.\n`,
+    );
+    return 2;
+  }
   if (rejected > 0 && stored === 0) {
     o.stderr.write(`${COMMAND} ingest: nothing stored (${rejected} rejected)\n`);
     return 2;
@@ -315,6 +352,7 @@ export async function runIngest(o: IngestOptions): Promise<number> {
       return 2;
     };
     if (rejected > 0) return refuse(`${rejected} trace${rejected === 1 ? ' was' : 's were'} rejected and never judged, so --fail-on ${o.failOn} cannot pass. Fix the trace${rejected === 1 ? '' : 's'} named above, or leave ${rejected === 1 ? 'it' : 'them'} out.`);
+    if (notScored > 0) return refuse(`${notScored} stored trace${notScored === 1 ? ' was' : 's were'} not scored because the database was busy with another writer, so --fail-on ${o.failOn} cannot pass. Score ${notScored === 1 ? 'it' : 'them'} with evaluate_output and the trace ids above; ingesting ${notScored === 1 ? 'it' : 'them'} again would store a second copy.`);
     if (evaluated < stored) return refuse(`${stored - evaluated} of ${stored} trace${stored === 1 ? '' : 's'} ${stored - evaluated === 1 ? 'was' : 'were'} stored without being evaluated, so --fail-on ${o.failOn} cannot pass. Pass --evaluate, or send "evaluate": true on each trace.`);
     const judged = gateLabel === null ? evaluated : inGate;
     if (judged === 0 && !o.allowEmpty) {

@@ -54,8 +54,9 @@ const TEST_FILES = '{test-files}';
  * file that imports what it touched (vitest list --changed); a narrow change
  * reaches a handful, and one to a module most files import reaches hundreds,
  * which is the whole suite and CI's job. Above this, the fast run executes
- * the branch's own test files and says so. 60 files run in about 2 minutes
- * on a desktop; 105, which one storage change reached, in about 4.
+ * the branch's own test files and the ones testsToRun keeps past the cap, and
+ * says so. 60 files run in about 2 minutes on a desktop; 105, which one
+ * storage change reached, in about 4.
  */
 export const REACHED_CAP = 60;
 /** The route types `next build` and `next dev` generate, which the website's tsconfig includes. */
@@ -158,6 +159,7 @@ export const CI_ONLY = {
   'ci.yml#sdk-js-exit': "the JavaScript SDK's delivery at process exit, repeated on each OS and Node",
   'ci.yml#langchain-js': 'the LangChain.js handler, its own install, build and tests, and a packed consumer',
   'ci.yml#otel-recipes': 'the OpenTelemetry recipes against a running server, in Python and JavaScript',
+  'ci.yml#http-example-python': "the HTTP walkthrough's Python client, with the MCP Python SDK installed",
   'claims-alignment.yml#required-checks': "reads branch protection, which needs the repository's API",
   'codeql.yml#analyze': "GitHub's CodeQL analysis",
   'lighthouse.yml#lighthouse': 'Lighthouse against a built site in a browser',
@@ -192,7 +194,7 @@ export function stepsFor(full, changed) {
 }
 
 /** A test file of the root suite; the other folders run under their own CI jobs. */
-const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade|http-example-python)\//.test(f);
 
 /**
  * The tests that read a changed file as text. vitest's import graph sees what
@@ -267,6 +269,79 @@ export function namersOf(names, tests, readText) {
   return tests.filter((test) => named.test(readText(test)));
 }
 
+/** The file that builds a rule from each custom type (createCustomRule), with the version each type runs at. */
+export const CUSTOM_RULES = 'src/eval/rules/custom.ts';
+
+/**
+ * The version declaration of the custom types, read from the text of
+ * CUSTOM_RULES: the `version:` line of the rule createCustomRule returns
+ * (`VERSION_2.has(definition.type) || definition.type === 'x' ? 2 : 1`), with
+ * the body of each constant it names (`const VERSION_2 = new Set([...])`).
+ * Returns that text, the types it names (each quoted name in it), and every
+ * type the file declares (the keys of CUSTOM_TYPE_META); or null when the file
+ * has no such line. ruleVersionsIn does not see these versions, since no
+ * custom type is an `EvalRule` object with a version of its own.
+ */
+export function customVersionsIn(text) {
+  const lf = text.replaceAll('\r\n', '\n');
+  const line = lf.split('\n').find((l) => l.trimStart().startsWith('version:'));
+  if (!line) return null;
+  const consts = new Map([...lf.matchAll(/^(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\b[^=\n]*=([^;]*);/gm)].map((m) => [m[1], m[2]]));
+  const expression = line.trim().slice('version:'.length).replace(/,$/, '').trim();
+  const declaration = [expression, ...[...new Set(expression.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? [])].map((c) => consts.get(c) ?? '')].join('\n');
+  const quoted = (s) => [...s.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+  const all = [...(consts.get('CUSTOM_TYPE_META') ?? '').matchAll(/^[ \t]*([a-z_]+):/gm)].map((m) => m[1]);
+  return { declaration, types: new Set(quoted(declaration)), all };
+}
+
+/**
+ * The custom types whose version a change moved, from the text of
+ * CUSTOM_RULES at the base and now. A type the declaration names on one side
+ * and not the other has moved (#1296 added
+ * `definition.type === 'excludes_keywords'`; #1280 moved three types into
+ * VERSION_2). Where both sides name the same types and a number in the
+ * declaration changed, any type may have moved, and every type is taken;
+ * where the numbers held and a name or the layout changed, none is. A type the
+ * change adds or deletes is not taken, since no test held its old version. A
+ * version that hangs on something else the rule reads (`decodes`) moves
+ * unseen when that is what changes.
+ */
+export function bumpedCustomTypes(before, after) {
+  const was = customVersionsIn(before);
+  const now = customVersionsIn(after);
+  if (!was || !now || was.declaration === now.declaration) return [];
+  const kept = now.all.filter((t) => was.all.includes(t));
+  const named = kept.filter((t) => was.types.has(t) !== now.types.has(t));
+  if (named.length) return named;
+  const numbers = (s) => (s.match(/\b\d+\b/g) ?? []).join(' ');
+  return numbers(was.declaration) === numbers(now.declaration) ? [] : kept;
+}
+
+/** The folder of the files that register the tools: each tool's name, description and schemas, which tools/list returns. */
+export const TOOLS_DIR = 'src/tools/';
+
+/**
+ * The tests the change reaches that hold what a tool says. A test that lists
+ * the tools through a client (`listTools(`) reads every tool's description and
+ * schemas, and tests/unit/tools/descriptions.test.ts holds the whole list
+ * under a byte budget; a test that imports a changed file under TOOLS_DIR
+ * registers that tool and reads its text (tests/severity-copy.test.ts holds
+ * deploy_rule's severity line). Each imports the server or a tool, which most
+ * of the suite imports too, so a change to what a tool says reached more files
+ * than REACHED_CAP and the test was left to CI, which failed it. Of `reached`,
+ * these are the tests that call listTools or import a changed tool file by a
+ * relative path, its `.js` name read as the `.ts` file.
+ */
+export function catalogueReadersOf(changed, reached, readText) {
+  const tools = new Set(changed.filter((f) => f.startsWith(TOOLS_DIR) && f.endsWith('.ts')));
+  const importsATool = (test, text) =>
+    [...text.matchAll(/(?:\bfrom|\bimport\(|\bvi\.mock\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)].some((m) => tools.has(posix.join(posix.dirname(test), m[1]).replace(/\.js$/, '.ts')));
+  return [...new Set(reached.filter(rootSuite))].filter((test) => {
+    const text = readText(test);
+    return /\blistTools\s*\(/.test(text) || importsATool(test, text);
+  });
+}
+
 /** The file that declares the corpus version the published accuracy was measured on. */
 export const PUBLISHED_ACCURACY = 'src/eval/published-accuracy.ts';
 /** The rows an earlier build stored, which the readback tests read back under this build. */
@@ -315,17 +390,20 @@ export function movedByTheCorpus({ changed, before, after, fixtures, tests, read
  * The root-suite test files the fast run executes: every file the change
  * reaches by import when there are at most REACHED_CAP of them, else only the
  * branch's own test files; and, either way, the files that read a changed file
- * as text (readersOf), the files that name a rule whose version the change
- * moved (namersOf), and the files a move of the corpus reaches
- * (movedByTheCorpus). Returns the files and a sentence saying which.
+ * as text (readersOf), the files that name a rule or custom type whose version
+ * the change moved (namersOf), the files a move of the corpus reaches
+ * (movedByTheCorpus), and the reached files that hold what a tool says
+ * (catalogueReadersOf), which below the cap are among the reached already.
+ * Returns the files and a sentence saying which.
  *
  * @param {string[]} reached
  * @param {string[]} own
  * @param {string[]} [readers]
  * @param {string[]} [namers]
  * @param {{ readback: string[], draws: string[] }} [corpus]
+ * @param {string[]} [catalogue]
  */
-export function testsToRun(reached, own, readers = [], namers = [], corpus = { readback: [], draws: [] }) {
+export function testsToRun(reached, own, readers = [], namers = [], corpus = { readback: [], draws: [] }, catalogue = []) {
   const mine = own.filter(rootSuite);
   const graph = [...new Set([...reached.filter(rootSuite), ...mine])];
   const base = graph.length <= REACHED_CAP ? graph : mine;
@@ -337,9 +415,10 @@ export function testsToRun(reached, own, readers = [], namers = [], corpus = { r
   };
   const counts = [
     [add(readers), 'that read a changed file'],
-    [add(namers), 'that name a rule whose version changed'],
+    [add(namers), 'that name a rule or custom type whose version changed'],
     [add(corpus.readback), 'that read back rows stored under the corpus version this change moves'],
     [add(corpus.draws), 'that draw from the corpus this change edits'],
+    [add(catalogue), 'that hold what a tool says'],
   ];
   const files = [...taken].sort();
   const reading = counts.map(([n, what]) => (n ? `, and ${n} more ${what}` : '')).join('');
@@ -391,7 +470,8 @@ function main(scratch) {
       ruleFiles.map((f) => git(['show', `${base}:${f}`])),
       ruleFiles.filter((f) => existsSync(join(root, f))).map((f) => readFileSync(join(root, f), 'utf-8')),
     );
-    const namers = namersOf(bumped, suite, (t) => readFileSync(join(root, t), 'utf-8'));
+    const custom = changed.includes(CUSTOM_RULES) ? bumpedCustomTypes(git(['show', `${base}:${CUSTOM_RULES}`]), existsSync(join(root, CUSTOM_RULES)) ? readFileSync(join(root, CUSTOM_RULES), 'utf-8') : '') : [];
+    const namers = namersOf([...bumped, ...custom], suite, (t) => readFileSync(join(root, t), 'utf-8'));
     const corpus = movedByTheCorpus({
       changed,
       before: corpusVersionIn(git(['show', `${base}:${PUBLISHED_ACCURACY}`])),
@@ -401,7 +481,8 @@ function main(scratch) {
       readText: (t) => readFileSync(join(root, t), 'utf-8'),
       exists: (p) => existsSync(join(root, p)),
     });
-    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers, corpus);
+    const catalogue = catalogueReadersOf(changed, reached, (t) => readFileSync(join(root, t), 'utf-8'));
+    const chosen = testsToRun(reached, changed.filter((f) => existsSync(join(root, f))), readers, namers, corpus, catalogue);
     testFiles = chosen.files;
     if (code || testFiles.length) process.stdout.write(`preflight — tests: ${listed.status === 0 ? chosen.why : `vitest could not list what the change reaches, so the branch's own and the ones that read a changed file, ${chosen.files.length} test file(s)`}\n`);
   }

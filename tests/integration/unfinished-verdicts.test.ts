@@ -9,6 +9,10 @@
  * time to itself and still ran out of it is final, so repeating the call ends.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearStops, pinStopsAt, recordingStops, stops } from '../helpers/stopped-matches.js';
+
+vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+
 import type { Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +28,7 @@ import { createDashboardServer } from '../../src/dashboard/server.js';
 import { createCustomRuleStore } from '../../src/custom-rule-store.js';
 import { keepInStep } from '../../src/eval/shared-state.js';
 import { resetSchemaCache } from '../../src/eval/schema-validator.js';
-import { __setSandboxStartDelayForTests, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
+import { __setSandboxStartDelayForTests, REGEX_MATCH_BUDGET_MS, sandboxedRegexTest, shutdownRegexSandbox } from '../../src/eval/rules/regex-sandbox.js';
 import { defaultConfig } from '../../src/config/defaults.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { IrisConfig } from '../../src/types/config.js';
@@ -81,6 +85,7 @@ afterEach(async () => {
   __setSandboxStartDelayForTests(0);
   for (const fn of cleanup.splice(0).reverse()) await fn();
   shutdownRegexSandbox();
+  clearStops();
   await storage.close();
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
@@ -441,7 +446,7 @@ describe('a trace that spends the whole time by itself', () => {
     for (const id of honest) expect(vta((await verdictsOn(id))[0]!.rule_results)).toMatchObject({ passed: false, message: expect.stringContaining('lookup (/q pattern)') });
     // The first trace had the two seconds to itself, and nothing after it had any.
     expect(first!.unfinished).toBe(4);
-    expect(first!.summary).toContain('1 is not finishable: each left checks undone with the whole 2 s one request may spend on schemas and patterns to itself, had a pattern stopped at its 100 ms twice, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves it as it is.');
+    expect(first!.summary).toContain('1 is not finishable: each left checks undone with the whole 2 s one request may spend on schemas and patterns to itself, had a pattern stopped at its 100 ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves it as it is.');
     // One repeat spends it on the second such trace, and the honest ones share the next. A busy host takes a few more.
     expect(repeats.length).toBeGreaterThanOrEqual(1);
     expect(repeats.length).toBeLessThanOrEqual(6);
@@ -471,13 +476,20 @@ describe('a trace that spends the whole time by itself', () => {
   }, 60_000);
 
   it('is scored once more when its pattern was stopped at its 100 ms, and is final if the pattern is stopped again', async () => {
+    /*
+     * The pattern backtracks: its stops read as a host that runs the match
+     * reads them, all of the 100 ms, whatever this one gives it
+     * (stopped-matches.ts). A stop the host held up is tried again over
+     * evaluate_runs, and that is pattern-held-at-evaluation.test.ts's.
+     */
+    pinStopsAt(REGEX_MATCH_BUDGET_MS);
     const server = await boot([regexRule('shape', '^.*x*x*x*y$|launch'), regexRule('tuesday')]);
     const stopped = { output: 'x'.repeat(4_000) };
     const ids = await logRun(server, 'v1', [stopped, {}, stopped, {}]);
     const first = await server.rescore({ run: 'v1' });
     const [honest, again] = [(await verdictsOn(ids[1]!)).map((v) => v.id), await server.rescore({ run: 'v1' })];
     expect(first).toMatchObject({ evaluated: 4, unfinished: 2 });
-    expect(first.summary).toContain('2 of the new verdicts had a pattern stopped at its 100 ms, which a pattern that backtracks causes and so can a busy host: a repeat call runs them once more.');
+    expect(first.summary).toContain('2 of the new verdicts had a pattern stopped at its 100 ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs them once more.');
     expect(first.summary).not.toContain('share the 2 s');
     expect(again).toMatchObject({ evaluated: 2, already_current: 2, unfinished: 0 });
     expect(again.summary).toContain('2 are not finishable');
@@ -485,6 +497,8 @@ describe('a trace that spends the whole time by itself', () => {
     for (const id of [ids[0]!, ids[2]!]) expect((await verdictsOn(id))[0]!.rule_results.find((r) => r.ruleName === 'shape')).toMatchObject({ skipped: true, budgetExceeded: true, unfinished: { undone: 1, whole: true, final: true } });
     expect((await verdictsOn(ids[1]!)).map((v) => v.id)).toEqual(honest);
     expect(await server.rescore({ run: 'v1' })).toMatchObject({ evaluated: 0, already_current: 4, unfinished: 0 });
+    // Two traces stopped, each twice.
+    expect(stops).toHaveLength(4);
   }, 60_000);
 
   /** Two tools whose pattern the sandbox takes a second to refuse: more than a run's schemas have between them. It fails a short text at once, so that no machine is slow enough to refuse it by one, in less. */

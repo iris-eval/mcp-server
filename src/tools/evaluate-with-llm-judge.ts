@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { IStorageAdapter } from '../types/query.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
-import { CostCapError, evaluateWithLLMJudge, worstCaseJudgeCostUsd } from '../eval/llm-judge/evaluator.js';
+import { CostCapError, evaluateWithLLMJudge, judgeCallBeforeSpend, UnreadTextError } from '../eval/llm-judge/evaluator.js';
 import { judgeEvalResult } from '../eval/llm-judge/persisted.js';
 import type { EvalEngine } from '../eval/engine.js';
 import { verdictSchema } from '../eval/response-schema.js';
@@ -40,7 +40,7 @@ const inputSchema = {
   input: z.string().optional().describe('User question / prompt that produced the output (required for relevance; improves helpfulness and safety)'),
   expected: z.string().optional().describe('Reference answer (required for correctness template)'),
   source_material: z.string().optional().describe('Provided RAG sources (required for faithfulness template)'),
-  trace_id: z.string().optional().describe('Keep this evaluation beside a stored trace (id from log_trace / get_traces). It is listed with the trace and never replaces its verdict; an unknown id is rejected BEFORE the judge is called'),
+  trace_id: z.string().optional().describe('A stored trace (from log_trace / get_traces) to keep this evaluation beside (reference_trace_id); an unknown id is refused with nothing spent'),
   agent_model: z
     .string()
     .min(1)
@@ -129,6 +129,7 @@ export const judgeOutputSchema = z.looseObject({
   cost_usd: z.number().nullable().describe('the exact spend from the pricing table'),
   latency_ms: z.number().describe('wall time of the provider call(s)'),
   raw_response_id: z.string().optional().describe('the provider\'s response id, for your own audit'),
+  redacted: z.record(z.string(), z.number()).optional().describe('per no_pii label, the values replaced before the call; absent when none was'),
   warnings: z
     .array(z.looseObject({ code: z.string(), message: z.string() }))
     .optional()
@@ -149,12 +150,12 @@ export function registerEvaluateWithLLMJudgeTool(
         summary:
           'Score an output with an LLM judge on your own key: a 0..1 score, a rationale, the spend.',
         does:
-          `Calls Anthropic or OpenAI with ${JUDGE_KEY_VARS.anthropic} or ${JUDGE_KEY_VARS.openai}; Iris never proxies. correctness needs expected, relevance input, faithfulness source_material. Worst-case cost is checked against max_cost_usd first.`,
+          `Calls Anthropic or OpenAI with ${JUDGE_KEY_VARS.anthropic} or ${JUDGE_KEY_VARS.openai}; Iris never proxies. correctness needs expected, relevance input, faithfulness source_material. Worst-case cost must fit max_cost_usd first.`,
         whenNot:
           'For length, keyword, PII or cost checks (evaluate_output, free).',
         returns: judgeOutputSchema,
         errors:
-          'IRIS_JUDGE_NOT_ENABLED (recovery has the steps); IRIS_JUDGE_UNKNOWN_MODEL; IRIS_UNKNOWN_TRACE; IRIS_BUDGET_EXCEEDED; IRIS_PROVIDER_ERROR. ' + ERROR_ENVELOPE_SENTENCE,
+          'IRIS_INVALID_ARGUMENT; IRIS_JUDGE_NOT_ENABLED; IRIS_JUDGE_UNKNOWN_MODEL; IRIS_UNKNOWN_TRACE; IRIS_BUDGET_EXCEEDED; IRIS_PROVIDER_ERROR. ' + ERROR_ENVELOPE_SENTENCE,
         siblings: {
           evaluate_output: 'the free deterministic path',
           verify_citations: 'citation grounding',
@@ -223,16 +224,19 @@ export function registerEvaluateWithLLMJudgeTool(
        * left today, or nothing is spent. A call over the per-call cap is not
        * reserved: the evaluator refuses it before any spend.
        */
-      const worst = worstCaseJudgeCostUsd(params);
+      const before = judgeCallBeforeSpend(params);
+      // A text the redaction could not read whole is refused here, ahead of the day's budget, so it answers IRIS_INVALID_ARGUMENT on any day. Nothing is spent.
+      if (before.unread.length > 0) throw new UnreadTextError(before.unread);
+      const worst = before.worstCaseUsd;
       const hold = worst !== null && worst <= maxCostUsd ? judgeBudget().gate(LOCAL_TENANT)(worst) : null;
       if (hold !== null && !hold.ok) throw new DailyBudgetError(hold.reason);
       let result;
       try {
         result = await evaluateWithLLMJudge(params);
       } catch (err) {
-        // Refused before the call, nothing was spent; any other failure may have been billed, so its worst case stays counted.
+        // Refused before the call (over the cap; or a text the redaction could not read whole, refused above and checked again by the evaluator), nothing was spent; any other failure may have been billed, so its worst case stays counted.
         if (hold?.ok) {
-          if (err instanceof CostCapError) hold.release();
+          if (err instanceof CostCapError || err instanceof UnreadTextError) hold.release();
           else hold.settle(null);
         }
         throw err;
@@ -302,6 +306,7 @@ export function registerEvaluateWithLLMJudgeTool(
           cost_usd: result.costUsd,
           latency_ms: result.latencyMs,
           raw_response_id: result.rawResponseId,
+          ...(result.redacted ? { redacted: result.redacted } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
         },
         evaluationLinks(evalId, args.trace_id),

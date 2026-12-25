@@ -65,7 +65,10 @@ describe('no tool throws a bare Error past its handler', () => {
       // respond.ts and describe.ts throw on programming errors (a response its
       // own schema rejects; an undescribed output field; an overlong
       // description) — registration-time guards, never a handler path.
-      if (f === 'respond.ts' || f === 'describe.ts') continue;
+      // tool-switch.ts refuses a tool name outside the three an operator can
+      // turn off, when the config is read or a server is built: a startup
+      // refusal, as src/config's are, never a handler path.
+      if (f === 'respond.ts' || f === 'describe.ts' || f === 'tool-switch.ts') continue;
       for (const m of src.matchAll(/throw new Error\(/g)) offenders.push(`${f}:${src.slice(0, m.index).split('\n').length}`);
     }
     expect(offenders).toEqual([]);
@@ -440,6 +443,9 @@ describe('every catalogue code can be provoked, and nothing else can', () => {
       a.exec('ROLLBACK');
       expect(toIrisError(missing).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false, message: 'Iris storage failed: no such table: missing' });
       expect(toIrisError(locked).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true, message: 'Iris storage failed: database is locked' });
+      // Held, not broken: sent again, not checked for a full disk.
+      expect(toIrisError(locked).envelope.recovery[0]).toContain('Send the same call again in a few seconds.');
+      expect(toIrisError(missing).envelope.recovery[0]).toContain('the disk is not full');
     } finally {
       a.close();
       b.close();
@@ -681,24 +687,30 @@ describe('toIrisError maps what the runtime throws', () => {
     expect(toIrisError('the disk is full').envelope.message).toBe('the disk is full');
     expect(toIrisError({ toString: () => 'a bare object with words' }).envelope.message).toBe('a bare object with words');
   });
-  it("a database another connection holds is one to retry, as SQLite numbers it (5 and 6) and as better-sqlite3 names it; any other failure of the store is not", () => {
+  it("a database another connection holds is one to retry, as SQLite numbers it (5) and as better-sqlite3 names it; a table lock (6) and any other failure of the store are not", () => {
     const nodeSqlite = (errcode: number, said: string): Error => Object.assign(new Error(said), { code: 'ERR_SQLITE_ERROR', errcode });
     expect(toIrisError(nodeSqlite(5, 'database is locked')).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
-    expect(toIrisError(nodeSqlite(6, 'database table is locked')).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+    // SQLITE_LOCKED is a conflict inside one connection's own use of the file, not another writer: a storage failure, as the dashboard answers it.
+    expect(toIrisError(nodeSqlite(6, 'database table is locked')).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
+    expect(toIrisError(nodeSqlite(6, 'database table is locked')).envelope.recovery.join(' ')).not.toContain('another writer');
     expect(toIrisError(nodeSqlite(1, 'no such table: eval_results')).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
-    for (const [code, retryable] of [['SQLITE_BUSY', true], ['SQLITE_LOCKED', true], ['SQLITE_CONSTRAINT', false], ['SQLITE_FULL', false]] as const) {
+    for (const [code, retryable] of [['SQLITE_BUSY', true], ['SQLITE_LOCKED', false], ['SQLITE_CONSTRAINT', false], ['SQLITE_FULL', false]] as const) {
       expect(toIrisError(Object.assign(new Error('the store says no'), { code })).envelope, code).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable });
     }
-    // The extended codes of a busy or locked store, as Node's built-in SQLite numbers them (the low byte is the primary code) and as
-    // better-sqlite3 names them: a busy recovery (261), a busy snapshot (517), a locked shared cache (262), and the one it has no
-    // name for, a busy timeout (773), which it throws as UNKNOWN_SQLITE_ERROR_773.
-    for (const errcode of [261, 517, 773, 262]) {
+    // The extended codes of a busy store, as Node's built-in SQLite numbers them (the low byte is the primary code) and as
+    // better-sqlite3 names them: a busy recovery (261), a busy snapshot (517), and the one it has no name for, a busy timeout
+    // (773), which it throws as UNKNOWN_SQLITE_ERROR_773. A locked shared cache (262) is a table lock, and not one to retry.
+    for (const errcode of [261, 517, 773]) {
       expect(toIrisError(nodeSqlite(errcode, 'database is locked')).envelope, String(errcode)).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
     }
-    // (An unnamed code whose primary code is a lock is read as a lock: better-sqlite3 names every such code it can throw, so 262 stands in.)
-    for (const code of ['SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_LOCKED_SHAREDCACHE', 'UNKNOWN_SQLITE_ERROR_773', 'UNKNOWN_SQLITE_ERROR_262']) {
+    expect(toIrisError(nodeSqlite(262, 'database table is locked')).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
+    for (const code of ['SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'UNKNOWN_SQLITE_ERROR_773']) {
       expect(toIrisError(Object.assign(new Error('database is locked'), { code })).envelope, code).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
       expect(toIrisError(Object.assign(new Error('the store says no'), { code })).envelope, `${code}, other words`).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+    }
+    // (An unnamed code whose primary code is a lock is read as a lock: better-sqlite3 names every such code it can throw, so 262 stands in.)
+    for (const code of ['SQLITE_LOCKED_SHAREDCACHE', 'UNKNOWN_SQLITE_ERROR_262']) {
+      expect(toIrisError(Object.assign(new Error('database table is locked'), { code })).envelope, code).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: false });
     }
     // Read by its low byte, as SQLite builds every extended code: a busy code it may add (1029, 4 << 8 | 5) is one to retry as well.
     expect(toIrisError(Object.assign(new Error('the store says no'), { code: 'UNKNOWN_SQLITE_ERROR_1029' })).envelope).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });

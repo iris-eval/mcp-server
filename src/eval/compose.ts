@@ -97,6 +97,15 @@ export interface ComposeConfig {
    * verdict its caller was given and not as the one this build would give.
    */
   rules?: number;
+  /**
+   * Whether the server this is read on registers deploy_rule (an operator
+   * can turn it off: src/tools/tool-switch.ts). The sentence that tells the
+   * operator where to raise a custom rule's severity names deploy_rule
+   * where it is registered, and the dashboard where it is not. Absent:
+   * registered. It changes no verdict, and is not stamped on a row
+   * (Provenance.composer): the server that reads a row back says it.
+   */
+  deployRuleTool?: boolean;
 }
 
 /**
@@ -894,7 +903,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'warn',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} is your custom rule and it advises: it carries severity low, medium or none. Give it severity high or critical (inline or in deploy_rule) to make a failure fail the verdict.`,
+        text: `${r.ruleName} is your custom rule and it advises: it carries severity low, medium or none. Give it severity high or critical (${cfg.deployRuleTool === false ? 'inline, or by redeploying it through the dashboard API' : 'inline or in deploy_rule'}) to make a failure fail the verdict.`,
         configKey: 'severity',
       });
       continue;

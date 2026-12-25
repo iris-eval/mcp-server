@@ -28,7 +28,7 @@ import { requireTenant } from '../../middleware/tenant.js';
 import { fromOtlp, otlpTraceRequestSchema } from '../../otel/ingest.js';
 import { decodeExportTraceServiceRequest, OtlpProtobufError, OtlpTooDeepError, OtlpTooManyElementsError } from '../../otel/protobuf.js';
 import { toSteps } from '../../eval/steps.js';
-import { evaluateStoredTrace } from '../../eval/ingest.js';
+import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld } from '../../eval/ingest.js';
 import { dormantRulesFrom } from '../../eval/dormant.js';
 import type { IngestEvalType } from '../../eval/ingest.js';
 import { logTraceInputShape } from '../../tools/log-trace.js';
@@ -172,6 +172,15 @@ export function registerOtlpRoutes(router: Router, storage: IStorageAdapter, opt
     const judgeRequest = newJudgeRequest();
     // And one allowance for schemas: the batch's evaluations share the time one evaluation may spend on them (schema-validator.ts, schemaTimeForRequest).
     const schemaTime = schemaTimeForRequest();
+    /*
+     * The batch is stored by now. An evaluation refused because the database
+     * stayed busy with another writer leaves its trace stored, and is said so
+     * in its entry (EVALUATION_HELD) under a 200: a 503 would have the
+     * exporter send the batch again, and every trace in it would be stored a
+     * second time. The traces after it are not scored either, each an
+     * evaluation write that would wait out its time.
+     */
+    let held = false;
     for (const { trace, otelTraceId, lacked, evaluate: requested, evalType: requestedType } of accepted) {
       if (++done % YIELD_EVERY === 0) await new Promise((resolve) => setImmediate(resolve));
       const entry: Record<string, unknown> = {
@@ -197,14 +206,20 @@ export function registerOtlpRoutes(router: Router, storage: IStorageAdapter, opt
         entry.evaluation = null;
         entry.evaluation_error = `iris.eval_type "${requestedType}" is not one of completeness, relevance, safety, cost, custom, all; the trace was stored and not scored`;
       } else if (wanted && options.evalEngine && trace.output !== undefined) {
-        const { response } = await evaluateStoredTrace(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
-          ...(evalType?.success && evalType.data !== undefined ? { evalType: evalType.data as IngestEvalType } : {}),
-          dormant: options.customRuleStore ? dormantRulesFrom(options.customRuleStore.quarantined(tenantId)) : undefined,
-          rulesChanged: options.customRuleStore?.changesSinceStart(tenantId),
-          judgeRequest,
-          requestSchemaTime: schemaTime,
-        });
-        entry.evaluation = response;
+        const evaluated = held
+          ? undefined
+          : await evaluateStoredTraceUnlessHeld(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
+              ...(evalType?.success && evalType.data !== undefined ? { evalType: evalType.data as IngestEvalType } : {}),
+              dormant: options.customRuleStore ? dormantRulesFrom(options.customRuleStore.quarantined(tenantId)) : undefined,
+              rulesChanged: options.customRuleStore?.changesSinceStart(tenantId),
+              judgeRequest,
+              requestSchemaTime: schemaTime,
+            });
+        if (evaluated === undefined) {
+          held = true;
+          entry.evaluation = null;
+          entry.evaluation_error = EVALUATION_HELD;
+        } else entry.evaluation = evaluated.response;
       } else if (wanted && trace.output === undefined) {
         entry.evaluation = null;
       }

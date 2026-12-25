@@ -26,7 +26,7 @@ const EXITS: Record<string, RegExp> = {
   'src/otel/exporter.ts': /an OpenTelemetry endpoint \(IRIS_OTEL_ENDPOINT\), which exports traces to the collector you name/,
   'src/eval/llm-judge/client.ts': /the LLM judge with your own key, which sends the text it judges to that provider/,
   'src/eval/citation-verify/resolve.ts': /whose citation check fetches the pages an output cites/,
-  'src/notify/webhook.ts': /a webhook, which posts ids, the verdict and rule names, never the text, to the address you set/,
+  'src/notify/webhook.ts': /a webhook, which posts ids, times, agent, rule and tool names, the verdict, its score and an alert's own numbers, not the text, to the address you set/,
 };
 
 /** Opens a connection, and is not a way out: the client a script uses to reach the Iris server it names. */

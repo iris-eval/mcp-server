@@ -819,12 +819,34 @@ function notInstalled(err: unknown): boolean {
  * locked") is a different condition and is not this.
  */
 export function isBusyError(err: unknown): boolean {
+  if (hasBusyCode(err)) return true;
   if (!err || typeof err !== 'object') return false;
-  const e = err as { code?: unknown; errcode?: unknown; message?: unknown };
-  if (typeof e.code === 'string' && /^SQLITE_BUSY(_|$)/.test(e.code)) return true;
-  // A code better-sqlite3 has no name for (773, a busy timeout) it throws as UNKNOWN_SQLITE_ERROR_<n>.
-  const unnamed = typeof e.code === 'string' ? /^UNKNOWN_SQLITE_ERROR_(\d+)$/.exec(e.code) : null;
-  if (unnamed !== null && (Number(unnamed[1]) & 0xff) === 5) return true;
+  const e = err as { errcode?: unknown; message?: unknown };
   if (typeof e.errcode === 'number' && (e.errcode & 0xff) === 5) return true;
   return typeof e.message === 'string' && /\bdatabase is locked\b/.test(e.message);
+}
+
+/**
+ * SQLITE_BUSY read from the code a driver gave it, and from nothing else:
+ * isBusyError without its fallbacks, a bare `errcode` or the words
+ * "database is locked" in a message. An answer to a client is chosen by
+ * this one, because a message can quote those words without the database
+ * being held: a request body that is not JSON and reads "database is
+ * locked" is refused with a message that quotes it. Each field is read once.
+ */
+export function hasBusyCode(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  let code: unknown;
+  let errcode: unknown;
+  try {
+    ({ code, errcode } = err as { code?: unknown; errcode?: unknown });
+  } catch {
+    return false;
+  }
+  if (typeof code !== 'string') return false;
+  if (/^SQLITE_BUSY(_|$)/.test(code)) return true;
+  // A code better-sqlite3 has no name for (773, a busy timeout) it throws as UNKNOWN_SQLITE_ERROR_<n>.
+  const unnamed = /^UNKNOWN_SQLITE_ERROR_(\d+)$/.exec(code);
+  if (unnamed !== null) return (Number(unnamed[1]) & 0xff) === 5;
+  return code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number' && (errcode & 0xff) === 5;
 }

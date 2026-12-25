@@ -25,6 +25,7 @@ import type { CustomRuleStore } from '../../../../src/custom-rule-store.js';
 import type { EvalEngine } from '../../../../src/eval/engine.js';
 import type { Trace } from '../../../../src/types/trace.js';
 import { MAX_EVALUATED_DEPTH } from '../../../../src/utils/element-count.js';
+import { StoredValueTooDeepError } from '../../../../src/storage/stored-depth.js';
 
 // Every stored trace a previewed rule is handed, so a test can say what the rule was never given; the rule judges as it
 // would. The preview's first call, on an empty output, checks the rule's definition and is not a trace.
@@ -125,7 +126,10 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     const store = await storeWith([READS, NO_CALLS, AS_SPANS]);
     const spansRead = vi.spyOn(store, 'getSpansByTraceId');
     const { body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
-    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1 });
+    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1, notJudged: 0 });
+    // A skip the deployed rule makes too: with no calls, it had nothing to judge.
+    expect(body.wouldSkipBy).toEqual({ not_applicable: 1 });
+    expect(body.notJudgedBy).toEqual({});
     expect(body.examples[0]).toMatchObject({ traceId: 'spans' });
     // One read of spans for each trace that carries no tool_calls, and none for the one that does.
     expect(spansRead.mock.calls.map((call) => call[1]).sort()).toEqual(['no-calls', 'spans']);
@@ -174,6 +178,8 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     expect(status).toBe(200);
     // The run at the limit is judged and fails the rule; the two past it are not read.
     expect(body).toMatchObject({ tracesEvaluated: 4, wouldFail: 1, wouldPass: 1, wouldSkip: 2 });
+    // An evaluation of either is refused: the deployed rule could not judge them.
+    expect(body.wouldSkipBy).toEqual({ defeated: 2 });
     expect(body.examples.map((e: { traceId: string }) => e.traceId)).toEqual(['at-the-limit']);
     // Two runs handed to the rule; the two past the limit never were.
     expect(handed).toHaveLength(2);
@@ -187,7 +193,17 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     handed.length = 0;
     const { body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
     expect(body).toMatchObject({ tracesEvaluated: 2, wouldFail: 0, wouldPass: 1, wouldSkip: 1 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
     expect(handed).toHaveLength(1);
+  });
+
+  it('a trace whose TOOL spans nest too deep to read back counts as one the rule would not judge', async () => {
+    const store = await storeWith([READS, NO_CALLS]);
+    vi.spyOn(store, 'getSpansByTraceId').mockRejectedValue(new StoredValueTooDeepError('no-calls', false));
+    const { status, body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ tracesEvaluated: 2, wouldFail: 0, wouldPass: 1, wouldSkip: 1, notJudged: 0 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
   });
 
   it('a rule that does not read the calls is not handed a trace whose catalogue nests deeper than an evaluation reads', async () => {
@@ -196,6 +212,7 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     handed.length = 0;
     const { body } = await preview(store, { type: 'contains_keywords', config: { keywords: ['tidy'] } });
     expect(body).toMatchObject({ tracesEvaluated: 2, wouldPass: 1, wouldSkip: 1 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
     expect(handed).toHaveLength(1);
   });
 

@@ -77,7 +77,7 @@ describe('the time a request that runs many evaluations has for schemas', () => 
     expect(checkCalls([{ compiled, input: { q: 'xxz' } }], schemaTimeForEvaluation(request))).toEqual([{ state: 'invalid', instancePath: '/q', keyword: 'pattern' }]);
     const before = request.undone;
     const [costly] = checkCalls([{ compiled, input: { q: 'x'.repeat(20_000) } }], schemaTimeForEvaluation(request));
-    expect(costly).toEqual({ state: 'unchecked', reason: REQUEST_SPENT, outOfTime: true });
+    expect(costly).toEqual({ state: 'unchecked', reason: REQUEST_SPENT, outOfTime: true, stoppedBy: 'request_time' });
     expect(request.undone).toBe(before + 1);
   });
 
@@ -88,9 +88,9 @@ describe('the time a request that runs many evaluations has for schemas', () => 
     const evaluation = schemaTimeForEvaluation(request);
     work(evaluation, UNCOUNTED_PER_EVALUATION_MS);
     const compiled = compileToolSchema({ type: 'object', properties: { code: { type: 'string', minLength: 3 } } }, evaluation);
-    expect(compiled).toEqual({ ok: false, reason: REQUEST_SPENT, outOfTime: true });
+    expect(compiled).toEqual({ ok: false, reason: REQUEST_SPENT, outOfTime: true, stoppedBy: 'request_time' });
     expect(request.undone).toBe(1);
-    expect(checkCalls([{ compiled, input: {} }], evaluation)).toEqual([{ state: 'unchecked', reason: REQUEST_SPENT, outOfTime: true }]);
+    expect(checkCalls([{ compiled, input: {} }], evaluation)).toEqual([{ state: 'unchecked', reason: REQUEST_SPENT, outOfTime: true, stoppedBy: 'request_time' }]);
     // The schema, and the call that was not checked against it.
     expect(request.undone).toBe(2);
     // Each schema of a catalogue: an evaluation that compiles one of three leaves two, and is that much nearer to the end.

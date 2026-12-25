@@ -146,6 +146,7 @@ describe('accuracy — the published numbers and their intervals', () => {
     expect(missB).not.toEqual(missA);
   });
 
+  // With coverage, as CI runs it: 1.7 s on an arm64 macOS runner and 8.6 s on an Intel one, past vitest's 5 s. What the test holds is the intervals, so it is given 30 s.
   it('drawing once per rule gives every interval the per-call draws gave, for every rule and many prevalences', () => {
     resetAccuracyMemo();
     for (const rule of publishedRuleNames()) {
@@ -156,7 +157,7 @@ describe('accuracy — the published numbers and their intervals', () => {
         expect(missRateInterval(rule, prevalence), `${rule} miss ${prevalence}`).toEqual(fresh(rule, prevalence, 'miss'));
       }
     }
-  });
+  }, 30_000);
 
   it('a rule that did not fire gets a residual miss rate below the prevalence', () => {
     const miss = missRateInterval('no_hallucination_markers', 0.3);

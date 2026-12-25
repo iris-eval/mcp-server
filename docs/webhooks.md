@@ -23,7 +23,7 @@ Or from the environment, which merges over the file: `IRIS_WEBHOOK_URL`, `IRIS_W
 
 | Key | Required | Default | What it is |
 |---|---|---|---|
-| `url` | yes | — | An http(s) URL. The receiver. |
+| `url` | yes | — | An https URL, or http to this machine (`localhost`, `127.0.0.1` or `[::1]`). The receiver. |
 | `secret` / `secretFile` | for the `iris` format | — | The signing key: any string, or a `whsec_`-prefixed base64 secret the Standard Webhooks way. `secretFile` reads a file (trimmed) — the secret-file pattern for Docker and Kubernetes. One of the two, not both. |
 | `events` | no | every event | Which of the six events to send (below). A name Iris does not send refuses startup naming it. |
 | `cooldownMinutes` | no | `10` | The same event for the same agent and subject is sent once per window. `0` sends every one. |
@@ -40,7 +40,7 @@ The webhook is the server's. `iris-eval ingest` runs in its own process and post
 |---|---|---|
 | `verdict_fail` | The composed verdict failed, on any basis — the alert issue #5 asked for. A failure outranks a layer that could not check, so a verdict that fails is delivered here once, and not as `verdict_not_checked` as well. | the rule that decided |
 | `verdict_not_checked` | The verdict could not be reached and no layer failed it: nothing was judged, a check that had to answer could not, or evidence somebody asked for was not sent (a cost ceiling you set, on a trace with no cost). It is not a pass. New in 0.20.0; a subscription that names no `events` receives it. | what was missing, or the check that could not answer |
-| `detector_veto` | A critical detection fired: PII, an injection, an action policy. `verdict.basis` is `"detector_veto"`, or an earlier layer decided first and `verdict.also` carries it. | the detector |
+| `detector_veto` | A critical detection fired: PII or an injection, by default. `verdict.basis` is `"detector_veto"`, or an earlier layer decided first and `verdict.also` carries it. A failed gate (an action policy, a blocklisted phrase, a threshold you set) decides at `policy_gate` and is delivered as `verdict_fail`. | the detector |
 | `cost_anomaly` | The `cost_anomaly` rule fired: this trace's cost is an outlier against the agent's own last two hundred costed traces (modified z ≥ 3.5). | `cost_anomaly` |
 | `regression_alarm` | The CUSUM watcher crossed its line at this evaluation for one rule: the fail rate has shifted against the baseline it settled on. It reports and never gates; the watcher resets and re-baselines. | the rule (and the run, when the stream is per run) |
 | `flaky_case` | A case was answered both ways for the first time: every earlier attempt agreed and this one differs. Fires once per case, at the transition. | the case key |
@@ -129,8 +129,8 @@ Verify the **raw bytes** you received, before any JSON parsing re-serialises the
 
 ## Slack, Discord, PagerDuty
 
-- **Slack** — an incoming webhook URL and `"format": "slack"`: the body is `{ "text": "*Iris — detector veto* (support-bot)\n…" }`.
-- **Discord** — a channel webhook URL and `"format": "discord"`: `{ "content": … }`, cut at Discord's two thousand characters.
+- **Slack** — an incoming webhook URL and `"format": "slack"`: the body is `{ "text": "*Iris — detector veto* (support-bot)\n…" }`. Agent names, ids and summaries are escaped the Slack way (`&amp;`, `&lt;`, `&gt;`), so a name in a trace cannot mention a person or a channel, and no `link_names` is sent.
+- **Discord** — a channel webhook URL and `"format": "discord"`: `{ "content": …, "allowed_mentions": { "parse": [] } }`, cut at Discord's two thousand characters. Agent names, ids and summaries go as they are, and `allowed_mentions` with an empty `parse` list means the message pings no one, whatever a name in a trace says.
 - **PagerDuty** — the Events API wants its own shape and a routing key, so point the `iris` format at a relay (a Cloudflare Worker, a Lambda, Zapier's catch hook) that verifies the signature and opens the incident. The payload above has everything a `dedup_key` wants (`data.evaluation_id`, or `data.subject` per agent).
 
 ## Where it is read from

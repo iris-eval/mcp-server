@@ -29,6 +29,12 @@ process.env.IRIS_HOME = scratchHome;
 // An IRIS_DB_PATH exported in the caller's shell would take the database out
 // of the scratch home and onto theirs; a test that needs one sets its own.
 delete process.env.IRIS_DB_PATH;
+// Likewise a proxy setting from the caller's shell would change which address every rate limit counts.
+delete process.env.IRIS_TRUST_PROXY;
+// An IRIS_DISABLED_TOOLS exported in the caller's shell would take tools off
+// every server a test builds from the environment, in process or spawned with
+// it; a test that turns tools off sets its own.
+delete process.env.IRIS_DISABLED_TOOLS;
 
 afterAll(() => {
   rmSync(scratchHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

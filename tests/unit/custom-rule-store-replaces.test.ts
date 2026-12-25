@@ -18,7 +18,8 @@ vi.mock('../../src/utils/write-atomic.js', async (importOriginal) => {
   return {
     ...real,
     writeAtomic: (...args: Parameters<typeof real.writeAtomic>) => {
-      if (disk.full) throw new Error('ENOSPC: no space left on device');
+      // As a full disk's error is: its code beside its message, which the store's answer names it by.
+      if (disk.full) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
       real.writeAtomic(...args);
     },
   };
