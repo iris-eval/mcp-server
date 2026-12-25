@@ -8,6 +8,7 @@ import { irisHome } from '../utils/iris-home.js';
 import { validateConfigFile, SEARCH_BUDGET_RANGE_MS, INPUT_ELEMENTS_RULE, INPUT_DEPTH_RANGE, INPUT_DEPTH_RULE } from './schema.js';
 import { setPricingSettings } from '../cost/model-lookup.js';
 import { trustProxyOf } from '../security/trust-proxy.js';
+import { DISABLED_TOOLS_KEY, DISABLED_TOOLS_VAR, parseDisabledToolsEnv, unionOfLayers } from '../tools/tool-switch.js';
 
 /*
  * Owner-only (0700) for the iris home directory, matching the 0600 the data
@@ -249,6 +250,10 @@ function loadEnvVars(): Partial<IrisConfig> {
       maxInputDepth: parseInputDepthEnv(process.env.IRIS_MAX_INPUT_DEPTH),
     };
   }
+  // Tools taken off the list; loadConfig adds them to config.json's (src/tools/tool-switch.ts).
+  if (process.env.IRIS_DISABLED_TOOLS) {
+    config.tools = { disabled: parseDisabledToolsEnv(process.env.IRIS_DISABLED_TOOLS) };
+  }
 
   return config as Partial<IrisConfig>;
 }
@@ -337,6 +342,17 @@ export function loadConfig(cliArgs?: CliArgs): IrisConfig {
   // Likewise the prior: the shipped 0.5 and a deployment's own 0.5 are the
   // same number and different facts, and the verdict's provenance says which.
   config.eval.priorConfigured = (fileConfig as Partial<IrisConfig>).eval?.prior !== undefined;
+  /*
+   * The tools turned off add up across the layers: the merge above lets the
+   * environment's list take the place of the file's, and a switch that
+   * turns things off must not be undone by a layer that names fewer
+   * (src/tools/tool-switch.ts). Which layer named each tool is kept for the
+   * startup log and iris://capabilities.
+   */
+  config.tools = unionOfLayers([
+    [DISABLED_TOOLS_KEY, (fileConfig as Partial<IrisConfig>).tools?.disabled],
+    [DISABLED_TOOLS_VAR, (envConfig as Partial<IrisConfig>).tools?.disabled],
+  ]);
 
   ensureIrisDirectory(dirname(config.storage.path), 'the database directory (IRIS_DB_PATH / --db-path)');
 

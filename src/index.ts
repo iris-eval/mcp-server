@@ -12,6 +12,7 @@ import { createStorage } from './storage/index.js';
 import { storeGate, STORE_READY_WAIT_MS } from './storage/ready.js';
 import { withDemoIngestGuard } from './storage/demo-guard.js';
 import { createIrisServer } from './server.js';
+import { disabledToolLines, toolSwitchOf } from './tools/tool-switch.js';
 import { runRetentionSweep, scheduleRetentionSweep } from './retention.js';
 import { installWebhookNotifier } from './notify/index.js';
 import { createStdioTransport } from './transport/stdio.js';
@@ -288,6 +289,12 @@ Environment variables (CLI flags take precedence):
                                        or as protobuf, and a line of iris-eval ingest. An array or an object is one level more
                                        than the deepest thing it holds. A tool call nested deeper gets an error result; a body,
                                        413. Also security.maxInputDepth in config.json
+  IRIS_DISABLED_TOOLS                  Comma-separated MCP tools to take off the tool list: deploy_rule, delete_rule and/or
+                                       delete_trace (any other name refuses startup). Adds to tools.disabled in config.json;
+                                       read at startup. It keeps a model steered by text planted in a trace from calling
+                                       them. It is not a boundary against an agent that can run commands or write files as
+                                       this user (it can edit the rules file or call the dashboard API), nor against a client
+                                       holding an API key over HTTP, which opens the dashboard API too
   IRIS_NO_AUTO_LAUNCH                  Set to 1 to disable first-run dashboard auto-launch
   IRIS_ANTHROPIC_API_KEY               Required by evaluate_with_llm_judge + verify_citations (provider=anthropic)
   IRIS_OPENAI_API_KEY                  Required by evaluate_with_llm_judge + verify_citations (provider=openai)
@@ -548,6 +555,8 @@ async function main(): Promise<void> {
   const customRuleStore = createCustomRuleStore();
 
   const { mcpServer, newMcpServer, evalEngine } = createIrisServer(config, storage, customRuleStore, { warn: (line) => logger.warn(line), gate });
+  // Each tool the operator turned off, once, with the setting that turned it off (src/tools/tool-switch.ts).
+  for (const line of disabledToolLines(toolSwitchOf(config))) logger.info(line);
 
   // The deployed rules (~/.iris/custom-rules.json), registered with the engine
   // under their bundles, and kept in step from here on: every client's server

@@ -26,6 +26,7 @@ import type { IrisConfig } from '../types/config.js';
 import { parseSizeLimit } from '../utils/size-limit.js';
 import { MAX_EVALUATED_DEPTH } from '../utils/element-count.js';
 import { trustProxyProblem } from '../security/trust-proxy.js';
+import { DISABLEABLE_LIST, DISABLEABLE_TOOLS } from '../tools/tool-switch.js';
 
 /**
  * storage.searchBudgetMs and IRIS_SEARCH_BUDGET_MS, in milliseconds: long
@@ -48,6 +49,10 @@ const name = z.string().min(1);
 const httpUrl = z.string().refine((u) => /^https?:\/\//i.test(u) && URL.canParse(u), 'an http(s) URL, e.g. https://hooks.slack.com/services/…');
 const webhookEvent = z.enum(WEBHOOK_EVENTS, {
   error: (issue) => `"${String((issue as { input?: unknown }).input)}" is not an event Iris sends — the events: ${WEBHOOK_EVENTS.join(', ')}`,
+});
+// tools.disabled: a closed list (src/tools/tool-switch.ts), so a misspelled name refuses startup instead of leaving the tool on.
+const disableableTool = z.enum(DISABLEABLE_TOOLS, {
+  error: (issue) => `"${String((issue as { input?: unknown }).input)}" is not a tool Iris can turn off: it accepts ${DISABLEABLE_LIST}`,
 });
 
 const ruleThresholds = z.strictObject({
@@ -178,10 +183,12 @@ export const configFileSchema = z.strictObject({
       path: ['maxToolInputElements'],
     })
     .optional(),
+  // Its own block, not under security, whose key settings are read again while the server runs: this one is read once, at startup.
+  tools: z.strictObject({ disabled: z.array(disableableTool).optional() }).optional(),
 });
 
 /** Keys `loadConfig` writes itself after the merge; a file that carries one is refused by name. */
-export const RESERVED_CONFIG_KEYS: ReadonlySet<string> = new Set(['eval.configuredThresholdKeys', 'eval.priorConfigured']);
+export const RESERVED_CONFIG_KEYS: ReadonlySet<string> = new Set(['eval.configuredThresholdKeys', 'eval.priorConfigured', 'tools.disabledBy']);
 
 /** The keys the schema reads at `path` (an array of segments), or [] when the path is not an object. */
 export function knownKeysAt(path: ReadonlyArray<PropertyKey>): string[] {

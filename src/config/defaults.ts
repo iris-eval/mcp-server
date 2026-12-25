@@ -294,4 +294,8 @@ export const defaultConfig: IrisConfig = {
     maxInputElements: DEFAULT_MAX_INPUT_ELEMENTS,
     maxInputDepth: DEFAULT_MAX_INPUT_DEPTH,
   },
+  // Every tool is registered unless the operator names it (src/tools/tool-switch.ts).
+  tools: {
+    disabled: [],
+  },
 };

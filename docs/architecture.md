@@ -799,6 +799,8 @@ defaults.ts -> ~/.iris/config.json -> IRIS_* env vars -> CLI args
 
 This allows base configuration in a file, environment-specific overrides in env vars, and per-invocation overrides on the command line.
 
+One setting adds up instead: the tools taken off the list (`tools.disabled` in the file, `IRIS_DISABLED_TOOLS` in the environment) are the union of both lists, so a layer that names fewer tools cannot turn back on one another layer turned off (`src/tools/tool-switch.ts`).
+
 ---
 
 ## 10. Tool Description Template (Glama TDQS 5/5 contract)

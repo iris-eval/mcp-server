@@ -15,6 +15,7 @@ import type { IStorageAdapter } from '../types/query.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { appendAuditEntry, appendNotMade, causeCode, ChangeNotMadeError } from '../custom-rule-store.js';
@@ -37,6 +38,8 @@ export function registerDeleteTraceTool(
   storage: IStorageAdapter,
   /** The rule store's audit log, so a deletion lands where iris://audit and the Audit page read. */
   auditPath?: string,
+  /** Which tools this server registers, so the siblings name delete_rule where it is registered and not elsewhere (tool-switch.ts). */
+  on: ToolIsOn = ALL_TOOLS_ON,
 ): void {
   server.registerTool(
     'delete_trace',
@@ -57,6 +60,7 @@ export function registerDeleteTraceTool(
           get_traces: 'find the trace to delete',
           delete_rule: 'the equivalent for custom rules',
         },
+        on,
       }),
       inputSchema: strictInput(inputSchema),
       outputSchema: advertisedOutput(deleteTraceOutputSchema),

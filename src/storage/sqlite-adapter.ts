@@ -681,6 +681,13 @@ export function upgradeLine(r: UpgradeReport): string {
 }
 
 export class SqliteAdapter implements IStorageAdapter {
+  /** Whether the server reading this store registers deploy_rule (IStorageAdapter.setToolSwitch). */
+  private deployRuleTool = true;
+
+  setToolSwitch(on: (tool: string) => boolean): void {
+    this.deployRuleTool = on('deploy_rule');
+  }
+
   /** After-insert listeners for evaluations; see IStorageAdapter.onEvalResultInserted. */
   private readonly evalListeners = new Set<(tenantId: TenantId, result: EvalResult) => void>();
 
@@ -4727,7 +4734,8 @@ export class SqliteAdapter implements IStorageAdapter {
       }
       result.verdict = compose(result, cfg);
       if (result.provenance.composer) {
-        const notes = interpretations(result, result.verdict, cfg);
+        // The sentences are this server's: one that names deploy_rule names it where it is registered (setToolSwitch).
+        const notes = interpretations(result, result.verdict, this.deployRuleTool ? cfg : { ...cfg, deployRuleTool: false });
         if (notes.length > 0) result.interpretations = notes;
       }
     }

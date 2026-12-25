@@ -252,6 +252,13 @@
           "name": "IRIS_MAX_INPUT_DEPTH"
         },
         {
+          "description": "Comma-separated MCP tools to take off the tool list: deploy_rule, delete_rule and/or delete_trace (any other name refuses startup). Adds to tools.disabled in config.json; read at startup. Not a boundary against an agent that can run commands as the user who runs Iris (SECURITY.md)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "IRIS_DISABLED_TOOLS"
+        },
+        {
           "description": "Bind host for the dashboard (default 127.0.0.1); same as --dashboard-host",
           "isRequired": false,
           "format": "string",

@@ -5408,7 +5408,7 @@
   },
   "mcpTools": {
     "annotations": {
-      "destructiveHintCount": 2,
+      "destructiveHintCount": 3,
       "openWorldHintCount": 4,
       "readOnlyHintCount": 4
     },
