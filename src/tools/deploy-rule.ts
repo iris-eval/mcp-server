@@ -181,7 +181,7 @@ export function registerDeployRuleTool(
           'Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited.',
         does:
           'Stores the rule and loads it into the engine. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure does: low and medium lower the score, high and critical fail the verdict. definition.type picks the check, definition.config its keys. ' +
-          (canReplace ? 'A taken name is refused; replace: true deletes the old rule.' : 'A taken name is refused, and this server refuses replace: true.'),
+          (canReplace ? 'A taken name is refused; replace: true deletes the old rule.' : 'A taken name is refused; this server refuses replace: true.'),
         whenNot: canReplace
           ? 'For a one-off check (custom_rules on evaluate_output). To pause a rule (delete_rule with enabled: false).'
           : 'For a one-off check (custom_rules on evaluate_output). To pause a rule: the dashboard; to replace one: the dashboard API.',
