@@ -146,6 +146,7 @@ const SEARCH_TESTS = [
   'tests/unit/storage/driver.test.ts',
   'tests/unit/storage/erasure.test.ts',
   'tests/unit/storage/retention-and-purge.test.ts',
+  'tests/unit/storage/index-forfeit.test.ts',
 ];
 
 /**
@@ -169,7 +170,7 @@ export const GATED = {
   // request; these add the driver, so they run for code, and for the proof runner's code, which opens a store.
   'test-node': { reads: [MAIN_SUITE, 'scripts/', /^proof\/.+\.(ts|mjs)$/], server: 'all' },
   'search-index': {
-    reads: [...SEARCH_TESTS, 'tests/unit/storage/fts5-here.ts', 'tests/unit/storage/places-holding.ts', 'tests/fixtures/worker-exit/'],
+    reads: [...SEARCH_TESTS, 'tests/unit/storage/fts5-here.ts', 'tests/unit/storage/places-holding.ts', 'tests/fixtures/worker-exit/', 'tests/fixtures/no-fts5-store.ts'],
     server: 'linux',
     key: 'os',
     linux: ['ubuntu-latest'],

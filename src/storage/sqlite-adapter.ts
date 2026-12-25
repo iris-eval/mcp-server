@@ -106,7 +106,7 @@ import { backupDatabase, backupDatabaseWith, type BackupResult } from './backup.
 import { PKG_VERSION } from '../config/defaults.js';
 import { Checkpointer, AUTOCHECKPOINT_PAGES, TAIL_CHECKPOINT_PAGES, STEP_TRUNCATE_PAGES } from './checkpointer.js';
 import { readPathsMissing, DROP_REPLACED, READ_PATH_INDEX_NAMES } from './read-paths.js';
-import { assumeFts5, fts5Available, reconcileSearchIndex, indexNextBatch, nextBuildBatch, nextStepSize, eraseRetiredStep, isShadowWriteRefused, retiredRemain, dropRetiredIndex, fts5IndexPresent, ERASE_ROWS, ERASE_ROWS_RANGE, sweepEraseMode, deleteOwingMerge, mergeOwed, mergeOwedStep, MAX_PADS, levelMergeStep, filterIndexMissing, CREATE_FILTER_INDEX, MERGE_PAGES, MERGE_PAGES_RANGE, searchIndexProgress, type SearchIndexStatus, BUILD_BATCH, unindexedRemain, indexInsertedTraces, bulkIndexDelete, indexCjk, indexCjkPending, CJK_PENDING_TABLE, SEARCH_DOCS_TABLE, type SearchIndexState, BUILD_BATCH_RANGE, enqueueTraces, indexQueued, queueWaiting, queuedUpTo, searchFilterIndexExists, dropSearchFilterIndex, QUEUE_TABLE } from './search-index.js';
+import { assumeFts5, fts5Available, reconcileAndKeep, keptIndexGeneration, indexNextBatch, nextBuildBatch, nextStepSize, eraseRetiredStep, isShadowWriteRefused, retiredRemain, dropRetiredIndex, IndexForfeitedError, indexKeptInFile, forfeitIndex, forfeitedRemain, eraseForfeitedStep, emptyForfeitedIndex, isNoFts5Module, ERASE_ROWS, ERASE_ROWS_RANGE, sweepEraseMode, deleteOwingMerge, mergeOwed, mergeOwedStep, MAX_PADS, levelMergeStep, filterIndexMissing, CREATE_FILTER_INDEX, MERGE_PAGES, MERGE_PAGES_RANGE, searchIndexProgress, type SearchIndexStatus, BUILD_BATCH, unindexedRemain, indexInsertedTraces, bulkIndexDelete, indexCjk, indexCjkPending, CJK_PENDING_TABLE, SEARCH_DOCS_TABLE, type SearchIndexState, BUILD_BATCH_RANGE, enqueueTraces, indexQueued, queueWaiting, queuedUpTo, searchFilterIndexExists, dropSearchFilterIndex, QUEUE_TABLE } from './search-index.js';
 import { parseSearch, searchRefusal, describeTerm, mayHoldCjk, type ParsedSearch, type TraceMatch } from './search.js';
 import { installSearchFunctions, matchSearch, type MatchRequest, type MatchResult, type SearchPlan } from './search-match.js';
 import { SearchWorkerClient, SearchWorkerUnavailable, warnSearchWorkerUnavailable } from './search-worker-client.js';
@@ -723,6 +723,8 @@ export class SqliteAdapter implements IStorageAdapter {
   private riskFill: Promise<void> | undefined;
   /** The merge a sweep owes, while one runs; see settleOwedMerge. */
   private merging: Promise<Error | undefined> | undefined;
+  /** The erasure of an index no process here keeps, while one runs; see eraseForfeited. */
+  private forfeitErase: Promise<void> | undefined;
   /** Retention sweeps in progress: close() waits for each to stop at its next step. */
   private readonly sweeps = new Set<Promise<unknown>>();
   /** The worker thread that checkpoints the WAL off the event loop (checkpointer.ts); none for a database in memory. */
@@ -1005,7 +1007,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
   /** After the migrations, every start: build, repair or stand down the search index (search-index.ts). The store serves from here. */
   private reconcile(): void {
-    this.searchIndex = reconcileSearchIndex(this.db, fts5Available(this.db), this.searchIndexWanted);
+    this.searchIndex = reconcileAndKeep(this.db, fts5Available(this.db), this.searchIndexWanted);
     if (this.searchIndex === 'ready') this.indexedThrough = this.maxTraceRowid();
     this.readyState = { state: 'ready', since: Date.now() };
   }
@@ -1027,6 +1029,8 @@ export class SqliteAdapter implements IStorageAdapter {
     this.riskFill = this.fillRiskEstimates();
     // Turned off: the index this file kept is erased after the start, in steps.
     if (this.searchIndex === 'off' && (retiredRemain(this.db) || searchFilterIndexExists(this.db))) this.searchBuild = this.eraseIndexTurnedOff();
+    // No FTS5 here: the index this file kept is forfeited, and its words are erased after the start, in steps (search-index.ts, an index no process here can keep).
+    if (this.searchIndex === 'unavailable' && forfeitedRemain(this.db)) this.eraseForfeited();
     // A merge a sweep owed when the last server closed: carried on after the start, too.
     if (this.indexKept && mergeOwed(this.db)) void this.settleOwedMerge();
     // Traces an earlier run, or another process, queued and never indexed.
@@ -1069,7 +1073,7 @@ export class SqliteAdapter implements IStorageAdapter {
     this.markClosing();
     // An upgrade after the start runs to the end of the step it is in: a copy is not followed by the migrations, and a migration is never cut off.
     await this.ready.catch(() => undefined);
-    await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill, ...this.sweeps]);
+    await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill, this.forfeitErase, ...this.sweeps]);
     /*
      * The indexer stops at its next step, and what this process queued is
      * indexed now: a short-lived process (iris-eval ingest) leaves nothing
@@ -1107,6 +1111,12 @@ export class SqliteAdapter implements IStorageAdapter {
    * a worker again.
    */
   private async match(request: MatchRequest): Promise<MatchResult> {
+    const result = await this.matchOn({ ...request, indexGeneration: keptIndexGeneration(this.db) });
+    if (result.forfeited) this.standDown();
+    return result;
+  }
+
+  private async matchOn(request: MatchRequest): Promise<MatchResult> {
     if (!this.searchOnWorker || this.closing || this.searchWorkerFailure !== undefined) return matchSearch(this.db, request);
     // The driver this connection ended up with, never the one asked for: a machine that fell back to node:sqlite here would fail to open the native one there.
     this.searchWorker ??= new SearchWorkerClient({ path: this.dbPath, driver: this.db.name === 'node' ? 'node' : 'native', busyTimeoutMs: BUSY_TIMEOUT_MS }, undefined, this.searchWorkerEntry, undefined, (line) => this.log('warn', line));
@@ -1199,7 +1209,7 @@ export class SqliteAdapter implements IStorageAdapter {
     return this.indexerStep((): number | null => {
       if (this.closing) return null;
       const started = performance.now();
-      const n = indexQueued(this.db, this.indexBatch);
+      const n = this.orStandDown(() => indexQueued(this.db, this.indexBatch), null);
       if (n === null) {
         this.queuedSinceDrain = 0;
         return null;
@@ -1214,8 +1224,10 @@ export class SqliteAdapter implements IStorageAdapter {
   /**
    * Run `work` as the indexer's next step: on a turn of the event loop of
    * its own, after the step before it (indexStep), and never while the
-   * checkpoint worker truncates the log, which holds the write lock (a
-   * step started then would wait for it with the event loop held).
+   * checkpoint worker truncates the log, which holds the write lock once
+   * its copies are done (a step started then would wait for it with the
+   * event loop held, or hold the lock when it asks for it and turn it
+   * away).
    */
   private indexerStep<T>(work: () => T): Promise<T> {
     const step = this.indexSteps.then(() => this.turnWithoutTruncate()).then(work);
@@ -1245,7 +1257,7 @@ export class SqliteAdapter implements IStorageAdapter {
       const written = await this.indexerStep((): number => {
         if (this.closing) return 0;
         const started = performance.now();
-        const n = levelMergeStep(this.db, this.mergePages);
+        const n = this.orStandDown(() => levelMergeStep(this.db, this.mergePages), 0);
         if (n > 0) this.mergePages = nextStepSize(Math.min(this.mergePages, n), performance.now() - started, MERGE_PAGES_RANGE);
         return n;
       });
@@ -1267,6 +1279,8 @@ export class SqliteAdapter implements IStorageAdapter {
     const waiting = Number.isFinite(upTo) ? () => queuedUpTo(this.db, upTo) : () => queueWaiting(this.db);
     let stepped = false;
     while (waiting()) {
+      // Set aside by another process meanwhile (standDown): nothing to wait for, and the search reads the traces.
+      if (!this.indexKept) return true;
       if (this.closing || performance.now() >= deadline) return false;
       await this.indexStep();
       stepped = true;
@@ -1278,7 +1292,8 @@ export class SqliteAdapter implements IStorageAdapter {
 
   /** Resolves when no background work runs: the build, a merge a sweep owes, a sweep. For tests and the benchmark. */
   async whenIdle(): Promise<void> {
-    while (this.filterIndex || this.readPaths || this.searchBuild || this.merging || this.riskFill || this.sweeps.size > 0) await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill, ...this.sweeps]);
+    while (this.filterIndex || this.readPaths || this.searchBuild || this.merging || this.riskFill || this.forfeitErase || this.sweeps.size > 0)
+      await Promise.all([this.filterIndex, this.readPaths, this.searchBuild, this.merging, this.riskFill, this.forfeitErase, ...this.sweeps]);
   }
 
   /**
@@ -1288,6 +1303,8 @@ export class SqliteAdapter implements IStorageAdapter {
    * them all.
    */
   async searchStatus(): Promise<SearchIndexStatus> {
+    // Read from the file: another process may have set the index aside since this store last used it (indexStillKept).
+    if (this.indexKept) this.db.transaction(() => this.indexStillKept())();
     return searchIndexProgress(this.db, this.searchIndex);
   }
 
@@ -1356,7 +1373,8 @@ export class SqliteAdapter implements IStorageAdapter {
         await yieldToRequests();
       }
     } catch (err) {
-      this.log('warn', `Building the trace search index stopped (${err instanceof Error ? err.message : String(err)}); search reads the traces until the next start finishes it.`);
+      if (err instanceof IndexForfeitedError) this.standDown();
+      else this.log('warn', `Building the trace search index stopped (${err instanceof Error ? err.message : String(err)}); search reads the traces until the next start finishes it.`);
     } finally {
       this.searchBuild = undefined;
     }
@@ -1405,8 +1423,9 @@ export class SqliteAdapter implements IStorageAdapter {
    * (TAIL_CHECKPOINT_PAGES) lands in one step's commit in every few that
    * rewrite many rows, and holds the event loop with it (checkpointer.ts).
    * Also waits out a TRUNCATE someone else started, which holds the write
-   * lock while it runs: a step started meanwhile would wait for it in the
-   * busy handler, on the event loop. Checked in the turn the step runs in,
+   * lock once its copies are done: a step started meanwhile would wait for
+   * it in the busy handler, on the event loop, or hold the lock when it
+   * asks for it and turn it away. Checked in the turn the step runs in,
    * after its yield: the erasure's retry (eraseFromFile) can start a
    * TRUNCATE between the two.
    */
@@ -1510,7 +1529,7 @@ export class SqliteAdapter implements IStorageAdapter {
       await yieldToRequests();
       await this.beforeWriteStep();
       const started = performance.now();
-      const written = levelMergeStep(this.db, this.mergePages);
+      const written = this.orStandDown(() => levelMergeStep(this.db, this.mergePages), 0);
       if (written === 0) return;
       this.mergePages = nextStepSize(Math.min(this.mergePages, written), performance.now() - started, MERGE_PAGES_RANGE);
     }
@@ -1620,6 +1639,133 @@ export class SqliteAdapter implements IStorageAdapter {
     return this.searchIndex === 'ready' || this.searchIndex === 'building';
   }
 
+  /**
+   * Whether this store keeps the index, read from the file in the caller's
+   * transaction: false, and the store stands down (standDown), once
+   * another process has forfeited it (search-index.ts, an index no process
+   * here can keep).
+   */
+  private indexStillKept(): boolean {
+    if (!this.indexKept) return false;
+    if (indexKeptInFile(this.db)) return true;
+    this.standDown();
+    return false;
+  }
+
+  /** Run an index step: one refused because another process forfeited the index (IndexForfeitedError) stands this store down and gives `otherwise`. */
+  private orStandDown<T>(step: () => T, otherwise: T): T {
+    try {
+      return step();
+    } catch (err) {
+      if (!(err instanceof IndexForfeitedError)) throw err;
+      this.standDown();
+      return otherwise;
+    }
+  }
+
+  /**
+   * Another process opened this database with a SQLite that has no FTS5
+   * and forfeited the index: this store stops keeping it. Its searches
+   * read the traces (the same results, slower, and on a large store one can
+   * stop at its time budget, which it says), its writes leave the index
+   * alone, what is left of the index is erased in the background, and the
+   * next start builds a new one.
+   */
+  private standDown(): void {
+    if (!this.indexKept) return;
+    this.searchIndex = 'unavailable';
+    this.log('warn', 'Search index: another process opened this database with a SQLite that has no FTS5 and set the index aside, so its words are erased and this server keeps no index until its next start; a search reads the traces (the same results, slower, and on a large store it can stop at its time budget, which the answer says)');
+    this.eraseForfeited();
+  }
+
+  /**
+   * Erase an index no process here keeps, in steps after the start (search-index.ts,
+   * eraseForfeitedStep), then checkpoint, so the write-ahead log keeps none
+   * of it. One at a time. A store that closes before it ends leaves the rest to the
+   * next start, which carries on with or without FTS5.
+   */
+  private eraseForfeited(): void {
+    this.forfeitErase ??= (async (): Promise<void> => {
+      await yieldToRequests();
+      this.ensureCheckpointer();
+      /*
+       * Its steps start once the checkpoint thread has: until then a step's
+       * commit can run a checkpoint of the write-ahead log on this
+       * connection, on the event loop. At 100,000 traces, steps measured
+       * at up to 52 ms with no checkpoint in their commit, and one at 574
+       * ms with one.
+       */
+      if (this.checkpointer) await Promise.race([this.checkpointer.whenStarted(), this.closingNow]);
+      const began = performance.now();
+      try {
+        if (this.filterIndex || this.readPaths) await this.indexesAfterStart();
+        let rows = ERASE_ROWS;
+        let erased = false;
+        let outcome: 'erased' | 'done' | 'stopped' = 'erased';
+        while (!this.closing) {
+          await this.beforeWriteStep();
+          const started = performance.now();
+          outcome = eraseForfeitedStep(this.db, rows);
+          if (outcome !== 'erased') break;
+          if (!erased) this.log('info', 'Search index: no process here keeps the index this database holds (this SQLite has no FTS5, or another process\'s has none), so it is being erased in the background; a search reads the traces, and a start with FTS5 builds a new one');
+          erased = true;
+          rows = nextStepSize(rows, performance.now() - started, ERASE_ROWS_RANGE);
+          await yieldToRequests();
+        }
+        if (!erased || this.closing) return;
+        const took = ((performance.now() - began) / 1000).toFixed(1);
+        // A start with FTS5 put the index back part way: it retired what was left, and erases it as it builds the new one.
+        if (outcome === 'stopped') {
+          this.log('info', `Search index: a start with FTS5 put an index back ${took} s into the erasure; what was left of the old one is erased by that start, as it builds the new one`);
+          return;
+        }
+        // The freed pages leave iris.db with the checkpoint; a process reading the file holds them there until its read ends, and the checkpoint is tried again until then (eraseFromFile).
+        const cleared = await this.eraseFromFile(true);
+        this.log('info', cleared ? `Search index erased in ${took} s` : `Search index erased in ${took} s; a read open on the file holds the freed pages in iris.db until it ends, and they leave it then`);
+      } catch (err) {
+        this.log('warn', `Erasing the search index stopped (${err instanceof Error ? err.message : String(err)}); the next start carries on.`);
+      } finally {
+        this.forfeitErase = undefined;
+      }
+    })();
+  }
+
+  /**
+   * Make a write of a trace or a span. On a SQLite without FTS5, a process
+   * with FTS5 that started on this file since then has put the index's
+   * triggers back, and this SQLite cannot run them: the write fails on "no
+   * such module" before it changes anything. The index is forfeited again
+   * (search-index.ts, an index no process here can keep), and the write is
+   * made once more.
+   */
+  private async writeOrForfeit<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (err) {
+      if (!this.forfeitAgain(err)) throw err;
+      return write();
+    }
+  }
+
+  /** writeOrForfeit, for a write made in this turn. */
+  private writeNowOrForfeit<T>(write: () => T): T {
+    try {
+      return write();
+    } catch (err) {
+      if (!this.forfeitAgain(err)) throw err;
+      return write();
+    }
+  }
+
+  /** Whether `err` was this SQLite refusing the index's triggers, which are now dropped again (writeOrForfeit). */
+  private forfeitAgain(err: unknown): boolean {
+    if (this.searchIndex !== 'unavailable' || !isNoFts5Module(err)) return false;
+    this.db.transaction(() => forfeitIndex(this.db)).immediate();
+    this.log('warn', "Search index: a process with FTS5 opened this database and put the index back, which this SQLite cannot keep (it has no FTS5), so it is set aside again and its words erased; that process's searches read the traces until its next start");
+    this.eraseForfeited();
+    return true;
+  }
+
   /** The index a store kept before storage.searchIndex was turned off, erased in steps after the start. */
   private async eraseIndexTurnedOff(): Promise<SearchIndexState> {
     await yieldToRequests();
@@ -1688,7 +1834,8 @@ export class SqliteAdapter implements IStorageAdapter {
           try {
             step = mergeOwedStep(this.db, pages);
           } catch (err) {
-            if (++failed >= MERGE_STEP_ATTEMPTS) throw err;
+            // Forfeited by another process: nothing is left to merge (standDown), and no attempt again can change that.
+            if (err instanceof IndexForfeitedError || ++failed >= MERGE_STEP_ATTEMPTS) throw err;
             await new Promise((resolve) => setTimeout(resolve, MERGE_RETRY_MS * failed));
             continue;
           }
@@ -1702,6 +1849,10 @@ export class SqliteAdapter implements IStorageAdapter {
         }
         return undefined;
       } catch (err) {
+        if (err instanceof IndexForfeitedError) {
+          this.standDown();
+          return undefined;
+        }
         const error = err instanceof Error ? err : new Error(String(err));
         this.log('warn', `Merging the search index after a retention sweep stopped (${error.message}); the next sweep or start carries it on. Until then the swept traces' words are still in the index's pages, though no search finds them.`);
         return error;
@@ -1751,6 +1902,11 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   async insertTraces(tenantId: TenantId, traces: Trace[]): Promise<void> {
+    return this.writeOrForfeit(() => this.insertTracesOnce(tenantId, traces));
+  }
+
+  /** insertTraces, once (writeOrForfeit). */
+  private async insertTracesOnce(tenantId: TenantId, traces: Trace[]): Promise<void> {
     assertTenant(tenantId);
     this.ensureCheckpointer();
     /*
@@ -1859,7 +2015,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
     const insertAll = this.db.transaction((batch: Trace[]) => {
       const mayBeCjk = batch.filter((t) => insertOne(t)).map((t) => t.trace_id);
-      if (!this.indexKept) return;
+      if (!this.indexStillKept()) return;
       const ids = batch.map((t) => t.trace_id);
       if (batch.length < INDEX_INLINE_MIN) {
         // Queued for the search index in the same transaction, and indexed after it (#729; search-index.ts, the queue).
@@ -1903,6 +2059,11 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   async updateTraceMetadata(tenantId: TenantId, traceId: string, patch: Record<string, unknown>): Promise<boolean> {
+    return this.writeOrForfeit(() => this.updateTraceMetadataOnce(tenantId, traceId, patch));
+  }
+
+  /** updateTraceMetadata, once (writeOrForfeit). */
+  private async updateTraceMetadataOnce(tenantId: TenantId, traceId: string, patch: Record<string, unknown>): Promise<boolean> {
     assertTenant(tenantId);
     this.ensureCheckpointer();
     // After any TRUNCATE in flight (insertTraces says why).
@@ -2216,7 +2377,7 @@ export class SqliteAdapter implements IStorageAdapter {
    */
   private async searchTraces(tenantId: TenantId, parsed: ParsedSearch, q: SearchPlan): Promise<TraceQueryResult> {
     if (this.searchIndex === 'ready') this.catchUpOtherWriters();
-    const index: 'fts5' | 'scan' = this.searchIndex === 'ready' ? 'fts5' : 'scan';
+    let index: 'fts5' | 'scan' = this.searchIndex === 'ready' ? 'fts5' : 'scan';
     let complete = true;
     const info = (): TraceSearchInfo => ({
       terms: parsed.terms.map(describeTerm),
@@ -2240,7 +2401,10 @@ export class SqliteAdapter implements IStorageAdapter {
     const upTo = index === 'fts5' ? this.maxTraceRowid() : 0;
     const drained = index !== 'fts5' || !queuedUpTo(this.db, upTo) || (await this.drainQueue(this.searchBudgetMs, upTo));
     let matches: Array<TraceMatch | null>;
-    ({ total, pageIds, matches, complete } = await this.match({ tenantId, parsed, plan: q, index, budgetMs: this.searchBudgetMs }));
+    const found = await this.match({ tenantId, parsed, plan: q, index, budgetMs: this.searchBudgetMs });
+    ({ total, pageIds, matches, complete } = found);
+    // Sent to an index another process set aside meanwhile: the traces were read (search-match.ts).
+    if (found.forfeited) index = 'scan';
     // What another process queued and this search could not index in time is not in the answer, and the answer says so.
     if (!drained) complete = false;
 
@@ -2264,6 +2428,11 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   async insertSpan(tenantId: TenantId, span: Span): Promise<void> {
+    return this.writeOrForfeit(() => this.insertSpanOnce(tenantId, span));
+  }
+
+  /** insertSpan, once (writeOrForfeit). */
+  private async insertSpanOnce(tenantId: TenantId, span: Span): Promise<void> {
     assertTenant(tenantId);
     this.ensureCheckpointer();
     // After any TRUNCATE in flight (insertTraces says why).
@@ -2305,7 +2474,7 @@ export class SqliteAdapter implements IStorageAdapter {
 
   /** A write of the adapter's own queued the trace for its CJK stream (by trigger): stream it now, in the caller's transaction. */
   private streamCjkQueued(traceId: string): void {
-    if (!this.indexKept) return;
+    if (!this.indexStillKept()) return;
     const queued = this.db.prepare(`SELECT p.doc_id FROM ${CJK_PENDING_TABLE} p JOIN ${SEARCH_DOCS_TABLE} d ON d.doc_id = p.doc_id WHERE d.trace_id = ?`).get(traceId) as { doc_id: number } | undefined;
     if (queued) indexCjk(this.db, [Number(queued.doc_id)]);
   }
@@ -3842,7 +4011,10 @@ export class SqliteAdapter implements IStorageAdapter {
     if (this.closing) return 0;
     this.ensureCheckpointer();
     if (this.filterIndex || this.readPaths) await this.indexesAfterStart();
-    const indexing = this.indexKept;
+    // Read from the file: another process may have forfeited the index (and each merge-mode step checks again, in its transaction).
+    const indexing = this.indexStillKept();
+    // Keeping none, and the forfeited index holds rows again (an older release with FTS5 still writes it): erased again, and the sweep returns once that is done.
+    if (!indexing && this.searchIndex === 'unavailable' && forfeitedRemain(this.db)) this.eraseForfeited();
     const mode = indexing
       ? sweepEraseMode(
           Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE} d JOIN traces t ON t.trace_id = d.trace_id WHERE t.tenant_id = ? AND t.timestamp < ? AND ${NOT_THE_BASELINE_RUN('t.run_id')}`).get(tid, cut, tid) as { n: number }).n),
@@ -3858,24 +4030,27 @@ export class SqliteAdapter implements IStorageAdapter {
     const pick = this.db.prepare(
       `SELECT rowid AS r, trace_id, timestamp FROM traces WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ? AND ${NOT_THE_BASELINE_RUN('traces.run_id')} ORDER BY timestamp LIMIT ?`,
     );
-    const remove = this.db.prepare('DELETE FROM traces WHERE rowid IN (SELECT value FROM json_each(?))');
+    // Compiled with the index's triggers, which a SQLite without FTS5 cannot run where another process put them back (writeOrForfeit).
+    const remove = this.writeNowOrForfeit(() => this.db.prepare('DELETE FROM traces WHERE rowid IN (SELECT value FROM json_each(?))'));
     let from = '';
     const step = this.db.transaction((max: number): number => {
       const rows = pick.all(tid, from, cut, tid, max) as Array<{ r: number; trace_id: string; timestamp: string }>;
       if (rows.length === 0) return 0;
-      from = String(rows[rows.length - 1].timestamp);
       // Same erasure as deleteTrace: an evaluation younger than the window
       // whose trace is swept keeps its verdict and loses its text.
       this.eraseEvaluationsOfTraces(tid, rows.map((r) => r.trace_id));
       const run = () => remove.run(JSON.stringify(rows.map((r) => Number(r.r)))).changes;
-      return indexing && mode === 'merge' ? deleteOwingMerge(this.db, run) : run();
+      const n = indexing && mode === 'merge' && this.indexStillKept() ? deleteOwingMerge(this.db, run) : run();
+      // Moved on once the batch is deleted: a step that failed (writeNowOrForfeit) is made again from where it began.
+      from = String(rows[rows.length - 1].timestamp);
+      return n;
     });
     let deleted = 0;
     let batch = SWEEP_BATCH;
     while (!this.closing) {
       await this.beforeWriteStep();
       const started = performance.now();
-      const n = step.immediate(batch);
+      const n = this.writeNowOrForfeit(() => step.immediate(batch));
       if (n === 0) break;
       deleted += n;
       batch = nextStepSize(batch, performance.now() - started, SWEEP_BATCH_RANGE);
@@ -3888,7 +4063,7 @@ export class SqliteAdapter implements IStorageAdapter {
      * pages. A closing store stops it at its next step; the next start
      * carries it on, as it does the deletes.
      */
-    while (indexing && !this.closing && mergeOwed(this.db)) {
+    while (indexing && this.indexKept && !this.closing && mergeOwed(this.db)) {
       const failed = await this.settleOwedMerge();
       if (failed) {
         throw new Error(
@@ -3896,6 +4071,8 @@ export class SqliteAdapter implements IStorageAdapter {
         );
       }
     }
+    // Including one a step started (writeNowOrForfeit): the index it erases held the swept traces' words too.
+    await this.forfeitErase;
     return deleted;
   }
 
@@ -3969,18 +4146,23 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   async purge(tenantId: TenantId): Promise<{ traces: number; evalResults: number }> {
+    return this.writeOrForfeit(() => this.purgeOnce(tenantId));
+  }
+
+  /** purge, once (writeOrForfeit). */
+  private async purgeOnce(tenantId: TenantId): Promise<{ traces: number; evalResults: number }> {
     assertTenant(tenantId);
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
     const deleteAll = this.db.transaction(() => {
-      this.refuseIndexItCannotErase();
       const evalResults = this.db.prepare('DELETE FROM eval_results WHERE tenant_id = ?').run(tenantId).changes;
       // spans cascade (FK ON DELETE CASCADE).
       const remove = () => this.db.prepare('DELETE FROM traces WHERE tenant_id = ?').run(tenantId).changes;
-      const indexed = this.indexKept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE} WHERE tenant_id = ?`).get(tenantId) as { n: number }).n) : 0;
-      const traces = this.indexKept ? bulkIndexDelete(this.db, indexed, remove) : remove();
-      // A retired index holds this tenant's words with every other's, and is out of use: dropped whole (purgeEveryTenant says why here).
-      dropRetiredIndex(this.db);
+      const kept = this.indexStillKept();
+      const indexed = kept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE} WHERE tenant_id = ?`).get(tenantId) as { n: number }).n) : 0;
+      const traces = kept ? bulkIndexDelete(this.db, indexed, remove) : remove();
+      // A retired or forfeited index holds this tenant's words with every other's, and is out of use: erased whole (purgeEveryTenant says why here).
+      this.eraseIndexNotKept();
       return { traces, evalResults };
     });
     const counts = deleteAll();
@@ -3997,10 +4179,14 @@ export class SqliteAdapter implements IStorageAdapter {
    * queue.
    */
   async purgeEveryTenant(): Promise<PurgeEveryTenantResult> {
+    return this.writeOrForfeit(() => this.purgeEveryTenantOnce());
+  }
+
+  /** purgeEveryTenant, once (writeOrForfeit). */
+  private async purgeEveryTenantOnce(): Promise<PurgeEveryTenantResult> {
     // After any TRUNCATE in flight (insertTraces says why).
     while (this.checkpointer?.truncateInProgress) await this.checkpointer.whenTruncated();
     const deleteAll = this.db.transaction((): PurgeEveryTenantResult => {
-      this.refuseIndexItCannotErase();
       // Counted before anything goes. A span carries its own tenant_id, which need not be its trace's.
       const tenants = Number(
         (this.db.prepare('SELECT COUNT(*) AS n FROM (SELECT tenant_id FROM traces UNION SELECT tenant_id FROM spans UNION SELECT tenant_id FROM eval_results)').get() as { n: number }).n,
@@ -4008,17 +4194,19 @@ export class SqliteAdapter implements IStorageAdapter {
       const evalResults = this.db.prepare('DELETE FROM eval_results').run().changes;
       // spans and case_runs cascade (FK ON DELETE CASCADE).
       const remove = () => this.db.prepare('DELETE FROM traces').run().changes;
-      const indexed = this.indexKept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE}`).get() as { n: number }).n) : 0;
-      const traces = this.indexKept ? bulkIndexDelete(this.db, indexed, remove) : remove();
+      const kept = this.indexStillKept();
+      const indexed = kept ? Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${SEARCH_DOCS_TABLE}`).get() as { n: number }).n) : 0;
+      const traces = kept ? bulkIndexDelete(this.db, indexed, remove) : remove();
       /*
        * An index retired when storage.searchIndex was turned off, or when a
-       * rebuild replaced it, holds the words of every trace it indexed. The
-       * start erases it in steps, after it, and a --purge exits before that
-       * is done. Dropped here, in this transaction, so the commit that
-       * deletes the traces is the one that removes their words: a kill at
-       * any point leaves both or neither.
+       * rebuild replaced it, holds the words of every trace it indexed, and
+       * so does one forfeited on a SQLite without FTS5. The start erases
+       * either in steps, after it, and a --purge exits before that is done.
+       * Erased here, in this transaction, so the commit that deletes the
+       * traces is the one that removes their words: a kill at any point
+       * leaves both or neither.
        */
-      dropRetiredIndex(this.db);
+      this.eraseIndexNotKept();
       return { traces, evalResults, tenants };
     });
     const counts = deleteAll();
@@ -4027,18 +4215,14 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   /**
-   * A purge removes the words of what it deletes, or deletes nothing. A
-   * SQLite without FTS5 (Node's built-in before 22.16) can neither empty
-   * nor drop an FTS5 index that this file kept, or retired, where FTS5 was
-   * there: refused, inside the purge's transaction, before any row goes.
+   * What a purge does, in its transaction, to an index this store does not
+   * keep: a retired one is dropped where FTS5 is here, and one forfeited
+   * (search-index.ts, an index no process here can keep) has every row
+   * deleted, which needs no FTS5.
    */
-  private refuseIndexItCannotErase(): void {
-    if (this.searchIndex === 'unavailable' && fts5IndexPresent(this.db)) {
-      throw new Error(
-        'this database holds a full-text search index, and this SQLite has no FTS5 to erase it with, so nothing was deleted. ' +
-          'Run it with the native driver (IRIS_SQLITE_DRIVER=native) or on Node 22.16 or later',
-      );
-    }
+  private eraseIndexNotKept(): void {
+    if (fts5Available(this.db)) dropRetiredIndex(this.db);
+    if (!this.indexKept) emptyForfeitedIndex(this.db);
   }
 
   /*
@@ -4143,6 +4327,11 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   async deleteTrace(tenantId: TenantId, traceId: string): Promise<boolean> {
+    return this.writeOrForfeit(() => this.deleteTraceOnce(tenantId, traceId));
+  }
+
+  /** deleteTrace, once (writeOrForfeit). */
+  private async deleteTraceOnce(tenantId: TenantId, traceId: string): Promise<boolean> {
     assertTenant(tenantId);
     // Tenant-scoped: a trace id owned by a different tenant is
     // untouchable from this call. Cross-tenant deletions are not just
@@ -4154,6 +4343,8 @@ export class SqliteAdapter implements IStorageAdapter {
     // and readable. The text is erased in the same transaction, BEFORE the
     // FK can orphan the rows.
     const run = this.db.transaction((tid: TenantId, id: string): number => {
+      // Under the write lock: an index another process set aside stands this store down here, and its erasure starts, whether or not the store searches again.
+      this.indexStillKept();
       const exists = this.db.prepare('SELECT 1 FROM traces WHERE tenant_id = ? AND trace_id = ?').get(tid, id);
       if (!exists) return 0;
       this.eraseEvaluationsOfTraces(tid, [id]);
