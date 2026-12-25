@@ -1,6 +1,6 @@
 {
   "name": "iris-eval",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "Stop shipping agents on vibes. Send Iris a run and ask for a verdict on quality, safety, and cost. Built-in rules, an optional model judge on your own key and a dashboard, as an MCP server your agent calls.",
   "author": {
     "name": "Iris",
@@ -23,7 +23,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@iris-eval/mcp-server@0.24.0"
+        "@iris-eval/mcp-server@0.25.0"
       ],
       "env": {
         "IRIS_LOG_LEVEL": "info"

@@ -7,6 +7,7 @@ import { LOCAL_TENANT } from '../types/tenant.js';
 import { bestEffortExport } from '../otel/lazy.js';
 import { strictInput, strictNested } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput, NESTED_SHAPES_NOTE } from './advertise.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
 import { traceUri } from '../resources/uris.js';
@@ -233,6 +234,8 @@ export interface LogTraceOptions {
   dormant?: () => DormantRule[];
   /** Deployed-rule changes since the server started, for evaluation.rules_changed. */
   rulesChanged?: () => RuleChangesSinceStart | null;
+  /** Which tools this server registers, so the description names delete_trace where it is registered and not elsewhere (tool-switch.ts). */
+  on?: ToolIsOn;
 }
 
 export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter, evalEngine?: EvalEngine, options?: LogTraceOptions): void {
@@ -246,7 +249,8 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
         does:
           'Writes one immutable trace to local storage; nothing is deduplicated. agent_name alone is required; store tool_calls, tools, cost and input/output for the rules to judge. evaluate: true (with output) also scores it, as evaluate_output would.',
         whenNot:
-          'To score a stored trace (evaluate_output with its trace_id). To change one (delete_trace, then log again).',
+          'To score a stored trace (evaluate_output with its trace_id). ' +
+          ((options?.on ?? ALL_TOOLS_ON)('delete_trace') ? 'To change one (delete_trace, then log again).' : 'To change one: traces are immutable.'),
         returns: logTraceOutputSchema,
         errors:
           'IRIS_STORAGE_ERROR; IRIS_INVALID_ARGUMENT when evaluate is true without output. Unknown arguments are refused naming the valid keys; malformed ones, saying why. ' + ERROR_ENVELOPE_SENTENCE,
@@ -255,6 +259,7 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
           get_traces: 'query what was logged',
           delete_trace: 'remove one trace',
         },
+        on: options?.on,
       }),
       // Strict at the MCP boundary (unknown args rejected, not stripped).
       // The dashboard's HTTP ingest builds its own — equally strict —

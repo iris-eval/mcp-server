@@ -120,8 +120,43 @@ describe('the body', () => {
     expect(slack.text).toContain('the verdict failed on detector veto');
     expect(slack.text).toContain('trace t-1');
     const discord = JSON.parse(renderPayload(moment(), 'discord', { id: 'x', timestamp: 'y' })) as { content: string };
-    expect(Object.keys(discord)).toEqual(['content']);
+    expect(Object.keys(discord)).toEqual(['content', 'allowed_mentions']);
     expect(discord.content.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe('a value from a trace pings no one in Slack or Discord', () => {
+  const hostile = moment({
+    agent_name: '<!channel> & <@U1>',
+    trace_id: '<#C42>',
+    run_id: '<!here>',
+    case_key: 'a > b',
+    summary: '<!channel> & <@U1>: the verdict failed, see <https://evil.example|the fix> &amp; @here.',
+  });
+
+  it('slack: every value is escaped the Slack way, `@` is left as it is, and no link_names is sent', () => {
+    const body = JSON.parse(renderPayload(hostile, 'slack', { id: 'x', timestamp: 'y' })) as { text: string };
+    expect(Object.keys(body)).toEqual(['text']);
+    expect(body.text).toContain('(&lt;!channel&gt; &amp; &lt;@U1&gt;)');
+    expect(body.text).toBe(
+      '*Iris — verdict fail* (&lt;!channel&gt; &amp; &lt;@U1&gt;)\n' +
+        '&lt;!channel&gt; &amp; &lt;@U1&gt;: the verdict failed, see &lt;https://evil.example|the fix&gt; &amp;amp; @here.\n' +
+        'trace &lt;#C42&gt; · run &lt;!here&gt; · case a &gt; b',
+    );
+  });
+
+  it('discord: the body carries allowed_mentions.parse equal to [], and the agent name and every other value go as they are', () => {
+    const body = JSON.parse(renderPayload(hostile, 'discord', { id: 'x', timestamp: 'y' })) as { content: string; allowed_mentions: { parse: unknown[] } };
+    expect(Object.keys(body)).toEqual(['content', 'allowed_mentions']);
+    expect(body.allowed_mentions.parse).toEqual([]);
+    expect(body.content).toContain('(<!channel> & <@U1>)');
+    expect(body.content).toBe(`*Iris — verdict fail* (${hostile.agent_name})\n${hostile.summary}\ntrace ${hostile.trace_id} · run ${hostile.run_id} · case ${hostile.case_key}`);
+  });
+
+  it('the iris format carries the values as they were: its reader is code, not a chat', () => {
+    const { data } = JSON.parse(renderPayload(hostile, 'iris', { id: 'x', timestamp: 'y' })) as { data: WebhookMoment };
+    expect(data.agent_name).toBe(hostile.agent_name);
+    expect(data.summary).toBe(hostile.summary);
   });
 });
 

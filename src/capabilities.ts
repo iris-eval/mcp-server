@@ -24,8 +24,9 @@ import { relevanceJudgeState, type RelevanceJudgeState } from './eval/llm-judge/
 import type { BudgetToday } from './eval/llm-judge/budget.js';
 import { LOCAL_TENANT } from './types/tenant.js';
 import { citationTotalCostCapUsd } from './tools/operator-ceilings.js';
-import { TOOL_NAMES } from './tools/index.js';
+import { registeredToolNames } from './tools/index.js';
 import { toolGuide, type ServedToolGuide } from './tools/guide.js';
+import { toolSwitchOf } from './tools/tool-switch.js';
 import { RESOURCE_URIS } from './resources/uris.js';
 import { EVALUATE_MY_AGENT_PROMPT } from './instructions.js';
 import { webhookSettings, type WebhookSettings } from './notify/config.js';
@@ -76,8 +77,11 @@ export interface Capabilities {
   notify: { webhook: WebhookSettings | null };
   /** The Node and V8 this server runs on, and what stands between it and the engine defect that can make two results share their numbers (runtime-guard.ts). */
   runtime: RuntimeReport;
+  /** The tools this server registers: every tool Iris ships, less the ones an operator turned off. */
   tools: readonly string[];
-  /** Per tool: behaviour, when not to use it, errors, parameters and output fields — the detail tools/list does not carry. */
+  /** The tools an operator turned off on this server (tools.disabled, IRIS_DISABLED_TOOLS), each with the settings that did it; empty when none. */
+  disabledTools: ReadonlyArray<{ name: string; setBy: readonly string[] }>;
+  /** Per registered tool: behaviour, when not to use it, errors, parameters and output fields — the detail tools/list does not carry. */
   toolGuide: Record<string, ServedToolGuide>;
   resources: readonly string[];
   prompts: readonly string[];
@@ -109,6 +113,8 @@ export function buildCapabilities(ctx: CapabilitiesContext): Capabilities {
   const roster = builtInRuleRoster(ctx.evalEngine ? (rule) => ctx.evalEngine!.effectiveCriticality(rule) : undefined);
   const custom = ctx.customRuleStore?.list(LOCAL_TENANT) ?? [];
   const judge = judgeState();
+  // The tools this config leaves registered, and the ones it turned off (src/tools/tool-switch.ts).
+  const toolSwitch = toolSwitchOf(config);
   const dashboardHost = config.dashboard.host === '0.0.0.0' || config.dashboard.host === '::' ? 'localhost' : config.dashboard.host;
   return {
     version: config.server.version,
@@ -150,8 +156,9 @@ export function buildCapabilities(ctx: CapabilitiesContext): Capabilities {
     },
     notify: { webhook: webhookSettings(config.notify?.webhook) },
     runtime: runtimeReport(),
-    tools: TOOL_NAMES,
-    toolGuide: toolGuide(),
+    tools: registeredToolNames(toolSwitch.on),
+    disabledTools: toolSwitch.disabled.map((d) => ({ name: d.name, setBy: [...d.setBy] })),
+    toolGuide: toolGuide(toolSwitch.on) as Record<string, ServedToolGuide>,
     resources: RESOURCE_URIS,
     prompts: [EVALUATE_MY_AGENT_PROMPT],
   };

@@ -4,6 +4,7 @@ import type { IStorageAdapter } from '../types/query.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { fenceRecord, fenceValue, HELD_BACK_OWN_FIELDS, newFence, TRACE_OWN_FIELDS, untrustedHeader } from './untrusted.js';
@@ -158,7 +159,7 @@ export const getTracesOutputSchema = z.looseObject({
     .describe('with q: the terms searched, whether the full-text index or a scan answered, and complete: false when the search stopped at its time budget (budget_ms) — then traces and total cover only the newest traces it read. ignored lists repeated or implied terms not searched'),
 });
 
-export function registerGetTracesTool(server: McpServer, storage: IStorageAdapter): void {
+export function registerGetTracesTool(server: McpServer, storage: IStorageAdapter, on: ToolIsOn = ALL_TOOLS_ON): void {
   server.registerTool(
     'get_traces',
     {
@@ -178,6 +179,7 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
           evaluate_output: 'score one output',
           delete_trace: 'remove one trace',
         },
+        on,
       }),
       inputSchema: inputSchemaWithRanges,
       outputSchema: advertisedOutput(getTracesOutputSchema),

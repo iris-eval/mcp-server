@@ -1,16 +1,18 @@
 /*
- * Two processes on one file, one whose SQLite has FTS5 and one whose
- * SQLite has none (search-index.ts, an index no process here can keep).
+ * Two processes on one file, one on better-sqlite3, whose SQLite has FTS5,
+ * and one on Node's built-in node:sqlite (search-index.ts). node:sqlite has
+ * FTS5 from Node 22.16.0; before that (22.13.0 in the CI search-index job)
+ * it has none, and the index is one that process cannot keep.
  *
- * The process without FTS5 is Node's built-in node:sqlite before 22.16
- * (22.13.0 in the CI search-index job), in a child process: one process
- * runs one SQLite library on a file (driver.ts refuses a second), and the
- * cases here are about what each process's own SQLite can run. Where
- * node:sqlite has FTS5 there is no such second process, and those cases
- * are skipped; the adapter's fts5 override covers the same paths in one
- * process (retention-and-purge.test.ts). A process that ends between two
- * steps of the erasure is run both ways: on that SQLite, and on
- * better-sqlite3 told it has no FTS5.
+ * The process on node:sqlite is a child: one process runs one SQLite
+ * library on a file (driver.ts refuses a second), and the cases here are
+ * about what each process's own SQLite can run. Each case runs on both
+ * kinds of node:sqlite: where it has no FTS5 it erases the index, and the
+ * other process searches the traces by scan; where it has FTS5, both keep
+ * the index and search it. A process that ends between two steps of the
+ * erasure is run both ways: on node:sqlite, which has no FTS5 or is told it
+ * has none (the adapter's fts5 override), and on better-sqlite3 told it has
+ * no FTS5.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -25,7 +27,8 @@ import { EMPTY_FTS5_DATA } from '../../../src/storage/search-index.js';
 import type { Trace } from '../../../src/types/trace.js';
 import { driverHasFts5 } from './fts5-here.js';
 
-const SECOND_PROCESS = !driverHasFts5('node') && driverHasFts5('native');
+/** Whether node:sqlite has FTS5 on this Node (fts5-here.ts): from 22.16.0. better-sqlite3's bundled SQLite has it on every line. */
+const NODE_FTS5 = driverHasFts5('node');
 const MARK = 'zq7xwforfeitonly5512';
 const MARKED = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
@@ -74,7 +77,7 @@ function forkStore(dir: string, path: string) {
   return { child, call, exited };
 }
 
-describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file', () => {
+describe('better-sqlite3 and node:sqlite in two processes on one file', () => {
   let dir: string;
   let path: string;
   let keeper: SqliteAdapter | undefined;
@@ -132,32 +135,43 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
     return s;
   }
 
-  it('the one without FTS5 starts while the other keeps the index: it erases the index, and the other stops keeping it, searches the traces and writes on; no word of a deleted trace is left on disk', { timeout: 60_000 }, async () => {
+  it('node:sqlite starts while better-sqlite3 keeps the index: without FTS5 it erases it and both search by scan, with FTS5 both keep and search it; no word of a deleted trace is left on disk', { timeout: 60_000 }, async () => {
     const a = await seeded();
-    expect(await startChild()).toBe('unavailable');
+    expect(await startChild()).toBe(NODE_FTS5 ? 'ready' : 'unavailable');
     await call({ op: 'idle' });
-    // Anti-theater: the index is erased under the store that has not read the file since and still counts it as kept.
-    expect(indexRows()).toBe(0);
-    expect((a as unknown as { searchIndex: string }).searchIndex).toBe('ready');
-    // What that SQLite left in the FTS5 tables reads, to a connection with FTS5 that does not check, as an empty index, whole.
-    for (const fts of ['trace_search', 'trace_search_cjk']) expect(Number((db().prepare(`SELECT COUNT(*) AS n FROM ${fts} WHERE ${fts} MATCH 'refund'`).get() as { n: number }).n), fts).toBe(0);
-    expect(db().prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+    if (NODE_FTS5) {
+      // Anti-theater: the index is kept, and the child finds the trace through it.
+      expect(indexRows()).toBeGreaterThan(0);
+      expect(await call({ op: 'search', search: MARK })).toEqual({ traces: [MARKED], index: 'fts5' });
+    } else {
+      // Anti-theater: the index is erased under the store that has not read the file since and still counts it as kept.
+      expect(indexRows()).toBe(0);
+      expect((a as unknown as { searchIndex: string }).searchIndex).toBe('ready');
+      // What that SQLite left in the FTS5 tables reads, to a connection with FTS5 that does not check, as an empty index, whole.
+      for (const fts of ['trace_search', 'trace_search_cjk']) expect(Number((db().prepare(`SELECT COUNT(*) AS n FROM ${fts} WHERE ${fts} MATCH 'refund'`).get() as { n: number }).n), fts).toBe(0);
+      expect(db().prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+    }
 
     const found = await a.queryTraces(LOCAL_TENANT, { search: MARK });
     expect(found.traces.map((t) => t.trace_id)).toEqual([MARKED]);
-    expect(found.search?.index).toBe('scan');
+    expect(found.search?.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
     expect(await a.deleteTrace(LOCAL_TENANT, MARKED)).toBe(true);
     await a.insertTraces(LOCAL_TENANT, Array.from({ length: 120 }, (_, i) => trace(`bulk-${i}`, `bulk refund ${i}`)));
     await a.insertTrace(LOCAL_TENANT, trace(SPANS, 'a refund with a span', true));
     expect(await call({ op: 'insertTrace', trace: trace('d'.repeat(32), 'the child stores a refund', true) })).toBeNull();
     expect(await call({ op: 'deleteTrace', traceId: OTHER })).toBe(true);
-    expect((await a.queryTraces(LOCAL_TENANT, { search: 'refund' })).total).toBe(122);
+    const refunds = await a.queryTraces(LOCAL_TENANT, { search: 'refund' });
+    expect(refunds.total).toBe(122);
+    expect(refunds.search?.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
+    const childRefunds = (await call({ op: 'search', search: 'refund' })) as { traces: string[]; index: string };
+    expect(childRefunds.traces).toHaveLength(122);
+    expect(childRefunds.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
     await a.whenIdle();
     await a.checkpoint();
-    expect(indexRows()).toBe(0);
+    if (!NODE_FTS5) expect(indexRows()).toBe(0);
     expect(onDisk(MARK)).toEqual([]);
     expect(onDisk(MARKED)).toEqual([]);
-    expect(keeperLog.filter(([level]) => level === 'warn')).toEqual([['warn', expect.stringMatching(/^Search index: another process opened this database with a SQLite that has no FTS5 and set the index aside/)]]);
+    expect(keeperLog.filter(([level]) => level === 'warn')).toEqual(NODE_FTS5 ? [] : [['warn', expect.stringMatching(/^Search index: another process opened this database with a SQLite that has no FTS5 and set the index aside/)]]);
     expect((await call({ op: 'log' })) as Array<[string, string]>).not.toContainEqual(['warn', expect.anything()]);
   });
 
@@ -165,6 +179,8 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
    * The one with FTS5 starts while the other runs, and puts the index back:
    * the triggers the other's SQLite cannot run. Whichever write the other
    * makes first meets them, and each kind sets the index aside again.
+   * Where node:sqlite has FTS5 there is nothing to put back: both keep the
+   * index, and the write goes through as any write does.
    */
   const firstWrite = {
     'stores a trace with a span': { write: async () => expect(await call({ op: 'insertTrace', trace: trace(SPANS, 'the child stores a refund with a span', true) })).toBeNull(), left: [MARKED, OTHER, SPANS] },
@@ -177,43 +193,49 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
   } as const;
 
   it.each(Object.keys(firstWrite) as Array<keyof typeof firstWrite>)(
-    'the one with FTS5 starts while the other runs and puts the index back; the other’s first write %s and goes through, the index is set aside again, and no word of a deleted trace is left on disk',
+    'better-sqlite3 starts while node:sqlite runs, whose next write %s and goes through: without FTS5 it sets the index aside again, with FTS5 both keep it; no word of a deleted trace is left on disk',
     { timeout: 60_000 },
     async (first) => {
       await (await seeded()).close();
       keeper = undefined;
-      expect(await startChild()).toBe('unavailable');
+      expect(await startChild()).toBe(NODE_FTS5 ? 'ready' : 'unavailable');
       await call({ op: 'idle' });
       // A sweep that finds nothing old enough, as a running server's hourly one: the statements it runs are compiled, before the triggers come back.
       expect(await call({ op: 'sweep', days: 36_500 })).toBe(0);
       const a = await startKeeper();
-      // Anti-theater: the start with FTS5 rebuilt the index, and its triggers, which the child's SQLite cannot run.
+      // Anti-theater: the start with FTS5 rebuilt the index, and its triggers, which a child without FTS5 cannot run; one with FTS5 kept them.
       expect(await a.whenSearchIndexReady()).toBe('ready');
       expect(indexRows()).toBeGreaterThan(0);
 
       await firstWrite[first].write();
-      expect((await call({ op: 'log' })) as Array<[string, string]>).toContainEqual(['warn', expect.stringMatching(/^Search index: a process with FTS5 opened this database and put the index back/)]);
+      const childLog = (await call({ op: 'log' })) as Array<[string, string]>;
+      if (NODE_FTS5) expect(childLog).not.toContainEqual(['warn', expect.anything()]);
+      else expect(childLog).toContainEqual(['warn', expect.stringMatching(/^Search index: a process with FTS5 opened this database and put the index back/)]);
       // Both read the traces now, and find the same ones.
       const left = firstWrite[first].left;
       const refunds = left.filter((id) => id !== MARKED).sort();
-      expect(((await call({ op: 'search', search: 'refund' })) as string[]).sort()).toEqual(refunds);
+      const childFound = (await call({ op: 'search', search: 'refund' })) as { traces: string[]; index: string };
+      expect(childFound.traces.sort()).toEqual(refunds);
+      expect(childFound.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
       const found = await a.queryTraces(LOCAL_TENANT, { search: 'refund' });
       expect(found.traces.map((t) => t.trace_id).sort()).toEqual(refunds);
-      expect(found.search?.index).toBe('scan');
-      expect(keeperLog).toContainEqual(['warn', expect.stringMatching(/^Search index: another process opened this database with a SQLite that has no FTS5 and set the index aside/)]);
+      expect(found.search?.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
+      const setAside = ['warn', expect.stringMatching(/^Search index: another process opened this database with a SQLite that has no FTS5 and set the index aside/)];
+      if (NODE_FTS5) expect(keeperLog).not.toContainEqual(setAside);
+      else expect(keeperLog).toContainEqual(setAside);
       // The child goes on writing, and sweeps what is left.
       expect(await call({ op: 'insertTrace', trace: trace('d'.repeat(32), 'another refund') })).toBeNull();
       expect(await call({ op: 'sweep' })).toBe(left.length + 1);
       await call({ op: 'idle' });
       await a.whenIdle();
       await a.checkpoint();
-      expect(indexRows()).toBe(0);
+      if (!NODE_FTS5) expect(indexRows()).toBe(0);
       expect(onDisk(MARK)).toEqual([]);
       expect(onDisk(MARKED)).toEqual([]);
     },
   );
 
-  it('the one with FTS5 starts while the other sweeps thousands of traces: the step that meets the triggers is made again from where it began, and every trace past the window is gone after that one sweep', { timeout: 120_000 }, async () => {
+  it('better-sqlite3 starts while node:sqlite sweeps thousands of traces: every trace past the window is gone after that one sweep, the step that meets the triggers made again where node:sqlite has no FTS5', { timeout: 120_000 }, async () => {
     // Stored by a store with the index off, so the one sweep is all that deletes them.
     const OLD = 3_000;
     const old = new Date(Date.now() - 10 * 86_400_000);
@@ -224,7 +246,7 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
     }
     await seeder.close();
     // A pause before each of its steps, so the other start lands between two of them.
-    expect(await startChild({ stepDelayMs: 100 })).toBe('unavailable');
+    expect(await startChild({ stepDelayMs: 100 })).toBe(NODE_FTS5 ? 'ready' : 'unavailable');
     const reader = openDriver(path, { driver: 'native', readOnly: true });
     try {
       const stored = () => Number((reader.prepare('SELECT COUNT(*) AS n FROM traces').get() as { n: number }).n);
@@ -233,17 +255,22 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
       while (stored() === OLD) await new Promise((r) => setTimeout(r, 2));
       const atStart = stored();
       await startKeeper();
-      // Anti-theater: the start with FTS5 put the triggers back with most of the sweep still to make.
+      // Anti-theater: the start with FTS5 came with most of the sweep still to make, and put the triggers back where the child has no FTS5.
       expect(atStart).toBeGreaterThan(OLD / 2);
       expect(await swept).toBe(OLD);
       expect(stored()).toBe(0);
-      expect((await call({ op: 'log' })) as Array<[string, string]>).toContainEqual(['warn', expect.stringMatching(/^Search index: a process with FTS5 opened this database and put the index back/)]);
+      const childLog = (await call({ op: 'log' })) as Array<[string, string]>;
+      if (NODE_FTS5) expect(childLog).not.toContainEqual(['warn', expect.anything()]);
+      else expect(childLog).toContainEqual(['warn', expect.stringMatching(/^Search index: a process with FTS5 opened this database and put the index back/)]);
     } finally {
       reader.close();
     }
     await call({ op: 'idle' });
     await keeper!.whenIdle();
-    expect((await keeper!.queryTraces(LOCAL_TENANT, { search: 'refund' })).total).toBe(0);
+    const left = await keeper!.queryTraces(LOCAL_TENANT, { search: 'refund' });
+    expect(left.total).toBe(0);
+    expect(left.search?.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
+    expect(await call({ op: 'search', search: 'refund' })).toEqual({ traces: [], index: NODE_FTS5 ? 'fts5' : 'scan' });
   });
 });
 
@@ -252,10 +279,10 @@ describe.runIf(SECOND_PROCESS)('a process with FTS5 and one without, on one file
  * crash, a kill): the next start, either way, finishes what it began.
  */
 const killedChildren = [
-  ['node:sqlite, which has no FTS5', { driver: 'node' }, SECOND_PROCESS],
-  ['better-sqlite3, told it has no FTS5', { driver: 'native', fts5: false }, driverHasFts5('native')],
+  ['node:sqlite, which has no FTS5 or is told it has none', { driver: 'node', ...(NODE_FTS5 ? { fts5: false } : {}) }],
+  ['better-sqlite3, told it has no FTS5', { driver: 'native', fts5: false }],
 ] as const;
-describe.each(killedChildren)('a store on %s, killed between two steps of the erasure', (_name, childOptions, runs) => {
+describe.each(killedChildren)('a store on %s, killed between two steps of the erasure', (_name, childOptions) => {
   let dir: string;
   let path: string;
   let keeper: SqliteAdapter | undefined;
@@ -320,7 +347,7 @@ describe.each(killedChildren)('a store on %s, killed between two steps of the er
       expect(await store.call({ op: 'start', path, ...childOptions })).toBe('unavailable');
       await store.call({ op: 'idle' });
       expect((await store.call({ op: 'log' })) as Array<[string, string]>).toContainEqual(['info', expect.stringMatching(/^Search index erased in [\d.]+ s$/)]);
-      expect(await store.call({ op: 'search', search: MARK })).toEqual([]);
+      expect(await store.call({ op: 'search', search: MARK })).toEqual({ traces: [], index: 'scan' });
       await store.call({ op: 'close' });
       await store.exited;
       store = undefined;
@@ -341,6 +368,6 @@ describe.each(killedChildren)('a store on %s, killed between two steps of the er
     expect(onDisk(MARKED)).toEqual([]);
   }
 
-  it('the next start, without FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { skip: !runs, timeout: 120_000 }, () => killedThenStarted('without FTS5'));
-  it('the next start, with FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { skip: !runs, timeout: 120_000 }, () => killedThenStarted('with FTS5'));
+  it('the next start, without FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { timeout: 120_000 }, () => killedThenStarted('without FTS5'));
+  it('the next start, with FTS5, finishes the erasure: no word or id of a trace deleted before the kill is left on disk', { timeout: 120_000 }, () => killedThenStarted('with FTS5'));
 });

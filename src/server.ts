@@ -20,6 +20,8 @@ import type { StoreGate } from './storage/ready.js';
 import { errorResult, failureResult } from './tools/respond.js';
 import { irisError } from './tools/errors.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { toolSwitchOf, TURNED_OFF_RECOVERY, type ToolSwitch } from './tools/tool-switch.js';
+import { CAPABILITIES_RESOURCE_URI } from './resources/uris.js';
 import { maxInputDepthOf, maxInputElementsOf } from './config/defaults.js';
 import { countElements, MAX_EVALUATED_DEPTH, nestingDepth, tooDeepMessage } from './utils/element-count.js';
 
@@ -127,6 +129,36 @@ function limitNesting(server: McpServer, maxDepth: number, maxElements: number):
   return () => stands;
 }
 
+/**
+ * A call to a tool the operator turned off (src/tools/tool-switch.ts). The
+ * tool is not registered, so the SDK would answer "Tool X not found", which
+ * reads like a broken install. This answers before the SDK looks the tool
+ * up, behind the nesting limit, with Iris's own envelope: the tool is off
+ * on purpose, who can make the change, and where the server says what it
+ * has.
+ */
+function answerTurnedOff(server: McpServer, toolSwitch: ToolSwitch): void {
+  if (toolSwitch.disabled.length === 0) return;
+  type Handler = (request: unknown, extra: unknown) => unknown;
+  const lowLevel = server.server;
+  const setRequestHandler = lowLevel.setRequestHandler.bind(lowLevel) as unknown as (schema: unknown, handler: Handler) => void;
+  (lowLevel as unknown as { setRequestHandler: typeof setRequestHandler }).setRequestHandler = (schema, handler) => {
+    if (schema !== CallToolRequestSchema) return setRequestHandler(schema, handler);
+    return setRequestHandler(schema, (request, extra) => {
+      const name = (request as { params?: { name?: unknown } } | undefined)?.params?.name;
+      const off = toolSwitch.disabled.find((d) => d.name === name);
+      if (!off) return handler(request, extra);
+      return errorResult(
+        irisError('IRIS_INVALID_ARGUMENT', `${off.name} is not on this server's tool list: its operator turned it off (${off.setBy.join(' and ')}). Nothing was done.`, {
+          recovery: [TURNED_OFF_RECOVERY[off.name], 'iris://capabilities lists the tools this server has under tools, and the ones turned off under disabledTools.'],
+          retryable: false,
+          see: CAPABILITIES_RESOURCE_URI,
+        }),
+      );
+    });
+  };
+}
+
 export function createIrisServer(
   config: IrisConfig,
   storage: IStorageAdapter,
@@ -134,6 +166,15 @@ export function createIrisServer(
   options?: IrisServerOptions,
 ): IrisServer {
   const evalEngine = new EvalEngine(config.eval.defaultThreshold, config.eval.ruleThresholds, config.eval);
+  /*
+   * The tools the operator turned off (src/tools/tool-switch.ts). A name
+   * outside the list throws here, for a config built in code as for one
+   * loaded. The engine and the store are told too, so the sentences an
+   * evaluation carries, judged now or read back, name a tool where it is on.
+   */
+  const toolSwitch = toolSwitchOf(config);
+  evalEngine.setToolSwitch(toolSwitch.on);
+  storage.setToolSwitch?.(toolSwitch.on);
   /*
    * The relevance judge answers_the_ask gates on, when the deployment named
    * its model (IRIS_RELEVANCE_JUDGE_MODEL). A key alone never installs it:
@@ -157,7 +198,7 @@ export function createIrisServer(
   // none provided, create a fresh one loading from the default path.
   const ruleStore = customRuleStore ?? createCustomRuleStore();
   // A rule stored under the name of a rule Iris ships, from before the doors refused one, keeps running: say so once, at startup (eval/built-in-names.ts).
-  for (const rule of ruleStore.enabledRules(LOCAL_TENANT)) if (isBuiltInRuleName(rule.name)) warn(builtInNameKept(rule));
+  for (const rule of ruleStore.enabledRules(LOCAL_TENANT)) if (isBuiltInRuleName(rule.name)) warn(builtInNameKept(rule, toolSwitch.on));
 
   /*
    * The instructions are built from what THIS process will do: the
@@ -207,8 +248,10 @@ export function createIrisServer(
     );
     // In front of everything a tool call meets, so a call nested too deep is refused before its arguments are checked and before it waits at the gate.
     const doorStands = limitNesting(server, maxInputDepth, maxToolInputElements);
+    // Behind the nesting limit: a call to a tool turned off gets Iris's envelope, not the SDK's "not found".
+    answerTurnedOff(server, toolSwitch);
     if (options?.gate) gateRequests(server, options.gate);
-    registerAllTools(server, storage, evalEngine, ruleStore);
+    registerAllTools(server, storage, evalEngine, ruleStore, toolSwitch.on);
     registerAllResources(server, storage, capabilities, ruleStore.auditPath);
     registerPrompts(server, config.server.version);
     // A server that could not put the limit in front of its tool calls does not start: the SDK did not set the handler where this stands.

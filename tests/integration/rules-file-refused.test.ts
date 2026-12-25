@@ -1,30 +1,37 @@
 /*
  * A rule change where the lock file beside the rules file
  * (custom-rule-store.ts, withFileLock) cannot be made, or is not a file, made
- * so by the file system itself.
+ * so by the file system itself. Each case runs on every platform and asserts
+ * what that platform's file system gives.
  *
- * On Linux and macOS a folder that refuses new files answers EACCES, and the
- * change is refused at once. A link to nothing at the lock's path, which the
- * exclusive open finds and a stat does not, is waited out as a held lock; one
- * left over 30 seconds ago is taken over as a stale lock is. On Windows a
- * folder that refuses new files answers EPERM, which is also what a lock
- * being deleted by the process that held it gives there, so the change waits
- * out the lock's time (5 s) for a lock file, then is refused as the file that
+ * A folder refuses new files by its mode on Linux and macOS, and by an ACL
+ * set with icacls on Windows. A mode answers EACCES, and the change is
+ * refused at once. An ACL answers EPERM, which is also what a lock being
+ * deleted by the process that held it gives there, so the change waits out
+ * the lock's time (5 s) for a lock file, then is refused as the file that
  * could not be written: the same error, and the same answer over MCP and on
- * the dashboard, as the EACCES. A refusal that lasts a moment ends in a change
- * made as usual. A stale lock this process may not remove is waited out as a
- * held lock.
+ * the dashboard, as the EACCES. Under an ACL, a refusal that lasts a moment
+ * ends in a change made as usual; under a mode, the change is refused before
+ * it ends. A stale lock this process may not remove is waited out as a held
+ * lock. Root passes a mode, and an account with the privileges to pass an
+ * ACL passes it (CI's Windows runner runs the tests as the built-in
+ * Administrator): for them each of these changes is made.
+ *
+ * A link to nothing at the lock's path, which the exclusive open finds and a
+ * stat does not, is waited out as a held lock on Linux and macOS; one left
+ * over 30 seconds ago is taken over as a stale lock is. On Windows the link
+ * is a junction, and the change is refused as a write that failed, whatever
+ * the link's age: nothing is written, and the link is taken away.
  *
  * The same refusals are given through a mock of node:fs, on every platform,
  * in tests/unit/custom-rule-store-lock-refused.test.ts. Here each change runs
  * in a process of its own (tests/fixtures/deploy-once.ts) with a time limit,
  * so a wait that does not end is killed rather than holding this one. The
- * Windows tests set a real ACL with icacls on a folder the test made, where
- * the ACL refuses the account the tests run as, and take off only the
- * entries they added.
+ * ACLs refuse the account the tests run as, on a folder the test made, and
+ * the tests take off the entries they added and no others.
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, lstatSync, lutimesSync, mkdtempSync, openSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, lutimesSync, mkdtempSync, openSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -95,41 +102,48 @@ function deny(path: string, rights: string): void {
   denied.push(path);
 }
 
-let aclCheck: { past: string | undefined } | undefined;
+let aclCheck: { binds: boolean } | undefined;
 /**
- * Undefined where an ACL that denies this account creating files refuses
- * it; otherwise why not, for the skip. Checked once, on a folder of its own:
- * after the deny, a file is made in it. CI's Windows runner runs the tests as
- * the built-in Administrator, and a deploy there was made through each of
- * these ACLs. The reason names the account's enabled privileges.
+ * Whether an ACL that denies this account creating files refuses it.
+ * Checked once, on a folder of its own: after the deny, a file is made in
+ * it. CI's Windows runner runs the tests as the built-in Administrator, and
+ * a deploy there was made through each of these ACLs.
  */
-function aclLetsThisAccountPast(): string | undefined {
-  if (aclCheck !== undefined) return aclCheck.past;
+function aclBindsThisAccount(): boolean {
+  if (aclCheck !== undefined) return aclCheck.binds;
   const dir = mkdtempSync(join(tmpdir(), 'iris-acl-check-'));
   dirs.push(dir);
   deny(dir, 'WD');
-  let past: string | undefined;
+  let binds = false;
   try {
     closeSync(openSync(join(dir, 'check'), 'wx'));
-    const enabled = execFileSync(system32('whoami.exe'), ['/priv', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
-      .split(/\r?\n/)
-      .filter((line) => /"Enabled"\s*$/.test(line))
-      .map((line) => line.split(',')[0]!.replace(/"/g, ''));
-    past = `this account is not refused by an ACL that denies it creating files: a file was made in the denied folder (enabled privileges: ${enabled.join(', ') || 'none'})`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+    binds = true;
   }
   undeny();
-  aclCheck = { past };
-  return past;
+  aclCheck = { binds };
+  return binds;
 }
 
-/** Skip the test, saying why in the skip and in the log, where the ACL does not refuse this account. */
-function skipWhereTheAclDoesNotBind(skip: (note?: string) => never): void {
-  const past = aclLetsThisAccountPast();
-  if (past === undefined) return;
-  process.stderr.write(`skipped: ${past}\n`);
-  skip(past);
+/**
+ * Whether a folder's refusal of new files stops this account: a mode stops
+ * any account but root, an ACL an account it binds. Asked before a test sets
+ * a refusal of its own, which the ACL check would take off.
+ */
+const refusalBinds = (): boolean => (WINDOWS ? aclBindsThisAccount() : process.getuid?.() !== 0);
+
+/** Refuse this account new files in `dir`: by its mode on Linux and macOS, by an ACL on Windows. */
+function refuseNewFiles(dir: string): void {
+  if (WINDOWS) deny(dir, 'WD');
+  else chmodSync(dir, 0o500);
+}
+
+/** A link at `lock` to a path where nothing is: a symbolic link on Linux and macOS, a junction on Windows. */
+function linkToNothing(dir: string, lock: string): string {
+  const nowhere = join(dir, 'nowhere');
+  symlinkSync(nowhere, lock, WINDOWS ? 'junction' : undefined);
+  return nowhere;
 }
 
 type Outcome =
@@ -176,90 +190,134 @@ function expectMade(r: Outcome, rulesPath: string, auditPath: string): void {
   expect(JSON.parse(after.rules!).rules.map((rule: { name: string }) => rule.name).sort()).toEqual(['no-competitor', 'stored']);
 }
 
-describe.skipIf(WINDOWS)('a rule change on Linux and macOS (skipped on Windows: a folder there refuses with EPERM, and a file symlink takes a privilege; the Windows block below)', () => {
-  it.skipIf(process.getuid?.() === 0)('in a folder that refuses new files, it is refused at once as a file that could not be written, and nothing is written (skipped as root, whom a mode does not stop)', async () => {
-    const { dir, rulesPath, auditPath } = usedHome();
-    const before = filesNow(rulesPath, auditPath);
-    chmodSync(dir, 0o500);
-    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r).toMatchObject({ name: 'Error', code: 'EACCES', syscall: 'open', path: lockOf(rulesPath) });
-    expect(r.ms).toBeLessThan(2_000);
-    expect(r.answers).toEqual(unwritableAnswers(lockOf(rulesPath)));
-    expect(filesNow(rulesPath, auditPath)).toEqual(before);
-  }, 30_000);
-
-  it('with a link to nothing at the lock\'s path, it is waited out as a held lock, and nothing is written', async () => {
-    const { dir, rulesPath, auditPath } = usedHome();
-    const lock = lockOf(rulesPath);
-    symlinkSync(join(dir, 'nowhere'), lock);
-    const before = filesNow(rulesPath, auditPath);
-    expectHeld(await deployInAnotherProcess(rulesPath, auditPath, 15_000));
-    expect(filesNow(rulesPath, auditPath)).toEqual(before);
-    expect(lstatSync(lock).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(dir, 'nowhere'))).toBe(false);
-  }, 30_000);
-
-  it('with a link to nothing at the lock\'s path left over 30 seconds ago, it is taken over as a stale lock and the change is made', async () => {
-    const { dir, rulesPath, auditPath } = usedHome();
-    const lock = lockOf(rulesPath);
-    symlinkSync(join(dir, 'nowhere'), lock);
-    const old = new Date(Date.now() - 2 * LOCK_STALE_MS);
-    lutimesSync(lock, old, old);
-    expectMade(await deployInAnotherProcess(rulesPath, auditPath, 15_000), rulesPath, auditPath);
-    expect(() => lstatSync(lock)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
-    expect(existsSync(join(dir, 'nowhere'))).toBe(false);
-  }, 30_000);
-});
-
-describe.skipIf(!WINDOWS)('a rule change on Windows, with a real ACL set by icacls (skipped on Linux and macOS: a folder there refuses with EACCES at once; the block above)', () => {
-  it('in a folder that refuses new files, it is refused once the lock\'s wait is out, as the same file that could not be written, with the same answer, and nothing is written', async ({ skip }) => {
-    skipWhereTheAclDoesNotBind(skip);
-    const { dir, rulesPath, auditPath } = usedHome();
-    const lock = lockOf(rulesPath);
-    const before = filesNow(rulesPath, auditPath);
-    deny(dir, 'WD');
-    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r).toMatchObject({ name: 'Error', code: 'EPERM', syscall: 'open', path: lock });
+/** Refused as the file that could not be written: EACCES at once under a mode; EPERM under an ACL, once the lock's wait is out, answered as the EACCES is. */
+function expectUnwritable(r: Outcome, lock: string): void {
+  expect(r.ok).toBe(false);
+  if (r.ok) return;
+  expect(r).toMatchObject({ name: 'Error', code: WINDOWS ? 'EPERM' : 'EACCES', syscall: 'open', path: lock });
+  if (WINDOWS) {
     expect(r.ms).toBeGreaterThanOrEqual(LOCK_WAIT_MS);
     expect(r.ms).toBeLessThan(LOCK_WAIT_MS + 3_000);
-    // Answered as EACCES is: over MCP the internal error, not the held lock's retryable one; on the dashboard a 500 that names no path.
-    expect(r.answers).toEqual(unwritableAnswers(lock));
-    expect(r.answers.mcp).toMatchObject({ code: 'IRIS_INTERNAL_ERROR', retryable: false });
-    expect(r.answers.http).toEqual({ status: 500, body: { error: 'Internal server error' } });
-    expect(filesNow(rulesPath, auditPath)).toEqual(before);
-  }, 30_000);
+  } else {
+    expect(r.ms).toBeLessThan(2_000);
+  }
+  // Over MCP the internal error, not the held lock's retryable one; on the dashboard a 500 that names no path.
+  expect(r.answers).toEqual(unwritableAnswers(lock));
+  expect(r.answers.mcp).toMatchObject({ code: 'IRIS_INTERNAL_ERROR', retryable: false });
+  expect(r.answers.http).toEqual({ status: 500, body: { error: 'Internal server error' } });
+}
 
-  it('in a folder that refuses new files for a moment, the change waits, then takes the lock and is made as usual', async ({ skip }) => {
-    skipWhereTheAclDoesNotBind(skip);
+/** Windows: the change is refused as a write that failed, and the link is taken away. */
+function expectWriteFailed(r: Outcome, lock: string, nowhere: string): void {
+  expect(r).toMatchObject({ ok: false, name: 'Error', code: 'EISDIR', syscall: 'write' });
+  if (r.ok) return;
+  expect(r.answers.mcp).toMatchObject({ code: 'IRIS_INTERNAL_ERROR', retryable: false });
+  expect(() => lstatSync(lock)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+  expect(readdirSync(nowhere)).toEqual([]);
+}
+
+describe('a rule change the file system refuses, on each platform', () => {
+  it('a folder that refuses new files: refused, nothing written (at once by a mode, after the lock\'s wait by an ACL); made where the refusal does not bind', async () => {
+    const binds = refusalBinds();
     const { dir, rulesPath, auditPath } = usedHome();
-    deny(dir, 'WD');
-    const who = sid();
-    // The refusal is taken off from outside the deploy's process, 500 ms after the deploy begins.
-    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000, () => {
-      setTimeout(() => execFile(system32('icacls.exe'), [dir, '/remove:d', `*${who}`]), 500);
-    });
-    expectMade(r, rulesPath, auditPath);
-    expect(r.ms).toBeGreaterThanOrEqual(400);
+    const before = filesNow(rulesPath, auditPath);
+    refuseNewFiles(dir);
+    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
+    if (binds) {
+      expectUnwritable(r, lockOf(rulesPath));
+      expect(filesNow(rulesPath, auditPath)).toEqual(before);
+    } else {
+      expectMade(r, rulesPath, auditPath);
+    }
   }, 30_000);
 
-  it('a lock file a stopped process left, that this process may not remove, is waited out as a held lock, and nothing is written', async ({ skip }) => {
-    skipWhereTheAclDoesNotBind(skip);
+  it('a folder that refuses new files for a moment: made once it ends under an ACL, refused at once by a mode; made where the refusal does not bind', async () => {
+    const binds = refusalBinds();
+    const { dir, rulesPath, auditPath } = usedHome();
+    const before = filesNow(rulesPath, auditPath);
+    refuseNewFiles(dir);
+    const who = WINDOWS ? sid() : '';
+    // The refusal is taken off from outside the deploy's process, 500 ms after the deploy begins.
+    let lifted: Promise<void> | undefined;
+    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000, () => {
+      lifted = new Promise((done, failed) =>
+        setTimeout(() => {
+          if (WINDOWS) execFile(system32('icacls.exe'), [dir, '/remove:d', `*${who}`], (err) => (err ? failed(err) : done()));
+          else {
+            chmodSync(dir, 0o700);
+            done();
+          }
+        }, 500),
+      );
+    });
+    await lifted;
+    if (!binds) {
+      expectMade(r, rulesPath, auditPath);
+    } else if (WINDOWS) {
+      expectMade(r, rulesPath, auditPath);
+      expect(r.ms).toBeGreaterThanOrEqual(400);
+    } else {
+      expectUnwritable(r, lockOf(rulesPath));
+      expect(filesNow(rulesPath, auditPath)).toEqual(before);
+    }
+  }, 30_000);
+
+  it('a stale lock this process may not remove: waited out as a held lock, nothing written; taken over and made where the refusal does not bind', async () => {
+    const binds = refusalBinds();
     const { dir, rulesPath, auditPath } = usedHome();
     const lock = lockOf(rulesPath);
     writeFileSync(lock, '1 2026-01-01T00:00:00.000Z\n');
     const old = new Date(Date.now() - 2 * LOCK_STALE_MS);
     utimesSync(lock, old, old);
     const before = filesNow(rulesPath, auditPath);
-    // Removing a file takes the right to delete it or the folder's right to delete what it holds: both denied. (A read of the file is refused then too, measured: EPERM.)
-    deny(lock, 'D');
-    deny(dir, 'DC');
+    // On Windows removing a file takes the right to delete it or the folder's right to delete what it holds: both denied (a read of the file is refused then too, measured: EPERM). On Linux and macOS it takes the folder's write permission, which its mode takes away.
+    if (WINDOWS) {
+      deny(lock, 'D');
+      deny(dir, 'DC');
+    } else {
+      chmodSync(dir, 0o500);
+    }
     const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
     undeny();
-    expectHeld(r);
+    if (binds) {
+      expectHeld(r);
+      expect(filesNow(rulesPath, auditPath)).toEqual(before);
+    } else {
+      expectMade(r, rulesPath, auditPath);
+    }
+  }, 30_000);
+
+  it('a link to nothing at the lock\'s path: waited out as a held lock on Linux and macOS, refused as a write that failed on Windows; nothing written', async () => {
+    const { dir, rulesPath, auditPath } = usedHome();
+    const lock = lockOf(rulesPath);
+    const nowhere = linkToNothing(dir, lock);
+    const before = filesNow(rulesPath, auditPath);
+    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
+    if (WINDOWS) {
+      expectWriteFailed(r, lock, nowhere);
+    } else {
+      expectHeld(r);
+      expect(lstatSync(lock).isSymbolicLink()).toBe(true);
+      expect(existsSync(nowhere)).toBe(false);
+    }
     expect(filesNow(rulesPath, auditPath)).toEqual(before);
+  }, 30_000);
+
+  it('a link to nothing left over 30 seconds ago: taken over and made on Linux and macOS; refused on Windows, as a new one is', async () => {
+    const { dir, rulesPath, auditPath } = usedHome();
+    const lock = lockOf(rulesPath);
+    const nowhere = linkToNothing(dir, lock);
+    const old = new Date(Date.now() - 2 * LOCK_STALE_MS);
+    lutimesSync(lock, old, old);
+    const before = filesNow(rulesPath, auditPath);
+    const r = await deployInAnotherProcess(rulesPath, auditPath, 15_000);
+    if (WINDOWS) {
+      expectWriteFailed(r, lock, nowhere);
+      expect(filesNow(rulesPath, auditPath)).toEqual(before);
+    } else {
+      expectMade(r, rulesPath, auditPath);
+      expect(() => lstatSync(lock)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      expect(existsSync(nowhere)).toBe(false);
+    }
   }, 30_000);
 });

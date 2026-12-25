@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { loadConfig } from '../../../src/config/index.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { buildCapabilities } from '../../../src/capabilities.js';
-import { assertWebhookConfig, resolveWebhookSecret, webhookSettings } from '../../../src/notify/config.js';
+import { assertWebhookConfig, plainHttpWebhook, resolveWebhookSecret, webhookSettings } from '../../../src/notify/config.js';
 import { WEBHOOK_EVENTS } from '../../../src/notify/event-names.js';
 
 let scratch: string;
@@ -154,5 +154,42 @@ describe('the capabilities object', () => {
     const printed = JSON.stringify(caps);
     expect(printed).not.toContain('SECRETTOKEN');
     expect(printed).not.toContain('the-signing-key');
+  });
+});
+
+describe('the receiver is reached over https, or over http on this machine', () => {
+  it('plain http to another machine refuses startup, from the file or the environment, naming the host and not the path', () => {
+    writeConfig({ notify: { webhook: { url: 'http://hooks.example.test/services/T/B/the-token-itself', format: 'slack' } } });
+    expect(refusal()).toBe(plainHttpWebhook('hooks.example.test'));
+    expect(refusal()).not.toContain('the-token-itself');
+    writeConfig({});
+    process.env.IRIS_WEBHOOK_URL = 'http://user:the-password@hooks.example.test:8080/x';
+    process.env.IRIS_WEBHOOK_SECRET = 'env-secret';
+    expect(refusal()).toBe(plainHttpWebhook('hooks.example.test:8080'));
+    expect(refusal()).not.toContain('the-password');
+    process.env.IRIS_WEBHOOK_URL = 'https://hooks.example.test:8080/x';
+    expect(loadConfig().notify.webhook).toMatchObject({ url: 'https://hooks.example.test:8080/x' });
+  });
+
+  it('the sentence says what to use instead', () => {
+    expect(plainHttpWebhook('h.test')).toBe('notify.webhook.url: http://h.test would carry every delivery unencrypted; use https, or http to this machine (localhost, 127.0.0.1 or [::1])');
+  });
+
+  it('http to this machine starts: localhost, 127.0.0.0/8 in any form the URL parser accepts, and [::1]', () => {
+    for (const url of ['http://localhost/hook', 'http://LOCALHOST:9000/hook', 'http://127.0.0.1:9000/hook', 'http://127.5.6.7/hook', 'http://127.1/hook', 'http://[::1]:9000/hook', 'http://[0:0:0:0:0:0:0:1]/hook']) {
+      expect(() => assertWebhookConfig({ url, secret: 's' }), url).not.toThrow();
+    }
+  });
+
+  it('a name that begins like this machine is a name on the network, and so is any other address', () => {
+    for (const [url, host] of [
+      ['http://127.0.0.1.example.test/hook', '127.0.0.1.example.test'],
+      ['http://localhost.example.test/hook', 'localhost.example.test'],
+      ['http://10.0.0.1/hook', '10.0.0.1'],
+      ['http://0.0.0.0:9000/hook', '0.0.0.0:9000'],
+      ['http://[::2]/hook', '[::2]'],
+    ] as const) {
+      expect(() => assertWebhookConfig({ url, secret: 's' }), url).toThrow(plainHttpWebhook(host));
+    }
   });
 });

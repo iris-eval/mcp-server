@@ -2,7 +2,7 @@
 
 > This is the expanded machine-readable reference for Iris. Short index: https://iris-eval.com/llms.txt
 
-Current release: v0.24.0 (2026-12-22) — An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again.
+Current release: v0.25.0 (2026-12-25) — Iris reads more of a run, so a verdict can differ from 0.24.0's; an operator can turn off the tools that change rules and delete traces; and the LLM judges are sent a marker in place of each value `no_pii` finds.
 
 ## What Iris is
 
@@ -18,9 +18,9 @@ Iris is an open-source MCP (Model Context Protocol) server for agent evaluation.
 
 ## Quickstart (any MCP client)
 
-First: `npx -y @iris-eval/mcp-server@0.24.0 --self-test` (offline; exit 0 = healthy). Then one command writes the client's own config file, keeps every other server in it, and pins this release:
+First: `npx -y @iris-eval/mcp-server@0.25.0 --self-test` (offline; exit 0 = healthy). Then one command writes the client's own config file, keeps every other server in it, and pins this release:
 
-    npx -y @iris-eval/mcp-server@0.24.0 install <client>
+    npx -y @iris-eval/mcp-server@0.25.0 install <client>
 
 `<client>` is one of claude-code, claude-desktop, cursor, windsurf, continue, vscode, cline, zed, codex, gemini; `install --list` shows the clients found on the machine and `install <client> --uninstall` removes the entry. By hand instead, the config blocks below; the key is `iris-eval` on every surface.
 
@@ -30,7 +30,7 @@ Standard `mcpServers` JSON config (Claude Desktop, Cursor, Devin Desktop (Windsu
       "mcpServers": {
         "iris-eval": {
           "command": "npx",
-          "args": ["-y", "@iris-eval/mcp-server@0.24.0"]
+          "args": ["-y", "@iris-eval/mcp-server@0.25.0"]
         }
       }
     }
@@ -42,29 +42,29 @@ Claude Code (plugin — includes an agent-eval skill that guides eval workflows)
 
 Claude Code (plain MCP server, no plugin):
 
-    claude mcp add --transport stdio iris-eval -- npx -y @iris-eval/mcp-server@0.24.0
+    claude mcp add --transport stdio iris-eval -- npx -y @iris-eval/mcp-server@0.25.0
 
 VS Code (`.vscode/mcp.json`, uses `servers` key):
 
-    { "servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.24.0"] } } }
+    { "servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.25.0"] } } }
 
 Zed (`settings.json`, uses `context_servers`):
 
-    { "context_servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.24.0"], "env": {} } } }
+    { "context_servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.25.0"], "env": {} } } }
 
 OpenAI Codex CLI (`~/.codex/config.toml`):
 
     [mcp_servers.iris-eval]
     command = "npx"
-    args = ["-y", "@iris-eval/mcp-server@0.24.0"]
+    args = ["-y", "@iris-eval/mcp-server@0.25.0"]
 
 Docker:
 
-    docker run -p 3000:3000 -p 6920:6920 -v iris-data:/data -e IRIS_API_KEY="$(openssl rand -hex 32)" ghcr.io/iris-eval/mcp-server:v0.24.0
+    docker run -p 3000:3000 -p 6920:6920 -v iris-data:/data -e IRIS_API_KEY="$(openssl rand -hex 32)" ghcr.io/iris-eval/mcp-server:v0.25.0
 
 Port 3000 is the MCP HTTP transport; 6920 is the dashboard, which also serves the `POST /api/v1/traces` ingest endpoint. The image listens on every interface inside the container, so it refuses to start without `IRIS_API_KEY`.
 
-Iris is a standard stdio MCP server: if a client supports MCP, it supports Iris. Point the client at `npx -y @iris-eval/mcp-server@0.24.0`.
+Iris is a standard stdio MCP server: if a client supports MCP, it supports Iris. Point the client at `npx -y @iris-eval/mcp-server@0.25.0`.
 
 Every snippet here pins the current release, so a config copied today keeps running the version it was copied for; change the version after `@` to upgrade. `-y` answers npx's install prompt, which a client that starts the server has no terminal to answer.
 
@@ -117,7 +117,7 @@ Every snippet here pins the current release, so a config copied today keeps runn
 12. `verify_citations` — Is each citation in an output supported by its source? Extracts, fetches (opt-in, SSRF-guarded) and judges on your key.
    - What it does: Three phases. Extraction, no network: [N] references, (Author, Year), bare URLs and DOIs. Fetch of URL and DOI citations only when the operator set IRIS_CITATION_ALLOW_FETCH=1 (allow_fetch: false skips it for a call; true cannot turn it on), through a scheme allowlist, private and cloud-metadata address blocking, an optional hostname allowlist (domain_allowlist, merged with IRIS_CITATION_DOMAINS), a per-source timeout and byte cap, and at most three re-checked redirects. Then one judge call per resolved citation on your own key, reading the first part of each source, capped in total by max_cost_usd_total, which can lower the operator's IRIS_CITATION_MAX_COST_USD_TOTAL and never raise it. An argument that asks for more than the operator allows is narrowed, with an IRIS_ARGUMENT_NARROWED warning. Each judge call's worst case must also fit in what is left of the day's IRIS_LLM_JUDGE_DAILY_BUDGET_USD, which every judge call on the key shares; past it the citation gets judge_error daily_budget_reached and later ones are not attempted. Up to max_citations are verified; extras are skipped, not errored. overall_score is supported / judged and null when nothing was judged. Per-citation failures are reported on the citation, never scored as unsupported: resolve_error when the source was not resolved (fetch disabled, bad scheme, blocked address, fetch timeout, bad status), judge_error when it was and the judge gave no verdict (cost cap, provider error, unreadable reply). One evaluation row is stored.
    - When another call is better: When the output has no citations: the score is null, and evaluate_output's hallucination signals are the cheap check. Without a key (IRIS_ANTHROPIC_API_KEY or IRIS_OPENAI_API_KEY): the call returns IRIS_JUDGE_NOT_ENABLED with the enable steps. With fetch enabled and an open allowlist on untrusted output: you are running a user-directed fetcher — set IRIS_CITATION_DOMAINS.
-   - Errors: IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL and IRIS_UNKNOWN_TRACE before any fetch or spend. IRIS_JUDGE_FAILED when citations resolved but the judge failed on every one — an error, not a passing verdict; nothing is stored.
+   - Errors: IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL and IRIS_UNKNOWN_TRACE before any fetch or spend. IRIS_JUDGE_FAILED when citations resolved but none was judged — an error, not a passing verdict; nothing is stored.
 
 `evaluate_with_llm_judge` ships 7 templates (accuracy, helpfulness, safety, correctness, faithfulness, task_completed, relevance); it and `verify_citations` call the provider on your own key (`IRIS_ANTHROPIC_API_KEY` or `IRIS_OPENAI_API_KEY`) — Iris does not proxy or relay model calls. The other tools make no model call.
 
@@ -133,7 +133,7 @@ Safety depth: 21 PII patterns (SSN, credit card, phone, email, IBAN, passport, D
 
 ## Evaluator accuracy
 
-Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules: 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus, with no human label yet), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure); corpus 6472cc8e8fa1, generated 2026-12-23 from the source these numbers were measured on; reproduce with `npm run proof`.
+Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules: 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus, with no human label yet), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure); corpus 6472cc8e8fa1, generated 2026-12-25 from the source these numbers were measured on; reproduce with `npm run proof`.
 
 The verdict itself is measured on 700 AgentDojo agent runs Iris did not write, against AgentDojo's own labels (https://iris-eval.com/proof): judged alone, it passed 312 of 419 bad runs (74.5%) and 213 of 281 good ones (75.8%), so a pass told these good runs from bad ones hardly at all. Read against each agent's own other runs of a task, on the test half of a second sample, the successful attacks it passed went from 70 of 91 to 35 of 91. Re-run it with `npm run proof -- --outside --check`.
 

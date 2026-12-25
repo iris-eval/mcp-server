@@ -27,7 +27,8 @@
  * cross-site fetch, XHR or form POST — the CSRF vectors; still sent on a
  * plain link into the dashboard so a shared URL opens without re-signing
  * in), Path=/ (this origin only), Secure when the request arrived over
- * HTTPS. Sessions die with the process; there is no persistence to leak.
+ * HTTPS, directly or through a proxy that `security.trustProxy` names.
+ * Sessions die with the process; there is no persistence to leak.
  *
  * A session is only as good as the key it came from. Each one records the
  * id of the key the browser presented; its expiry, and the cookie's
@@ -142,11 +143,8 @@ function signInPage(error?: string): string {
 export function createSessionAuth(opts: SessionAuthOptions): RequestHandler {
   const { keys, bearerAuth } = opts;
   const maxSessions = opts.maxSessions ?? MAX_SESSIONS;
-  if (keys.empty) {
-    // No key configured: the Bearer middleware is a pass-through and so is
-    // this. A `?key=` on the URL is left alone — nothing to exchange.
-    return bearerAuth;
-  }
+  // Set on the first request that finds a key in the ring, and never cleared.
+  let required = false;
 
   /** token → session. Insertion order doubles as age order. */
   const sessions = new Map<string, Session>();
@@ -204,6 +202,7 @@ export function createSessionAuth(opts: SessionAuthOptions): RequestHandler {
       // The browser drops the cookie when the server stops honouring it.
       `Max-Age=${Math.floor((created.expires - now) / 1000)}`,
     ];
+    // Over https, or behind a proxy security.trustProxy names that says the client spoke https (X-Forwarded-Proto).
     if (req.protocol === 'https') attrs.push('Secure');
     res.append('Set-Cookie', attrs.join('; '));
     return true;
@@ -275,6 +274,21 @@ export function createSessionAuth(opts: SessionAuthOptions): RequestHandler {
     if (req.path === '/health' || req.path === '/api/v1/health') {
       next();
       return;
+    }
+    /*
+     * No key configured: the Bearer middleware is a pass-through and so is
+     * this, and a `?key=` on the URL is left alone, as there is nothing to
+     * exchange. Asked on every request: on a server started without keys,
+     * the first request after a key appears in the live ring is held to it,
+     * and a browser signs in (src/security/live-key-ring.ts). Once the ring
+     * has held a key this layer stays on, whatever the ring says later.
+     */
+    if (!required) {
+      if (keys.empty) {
+        bearerAuth(req, res, next);
+        return;
+      }
+      required = true;
     }
     /*
      * The exchange runs BEFORE the session check on purpose: a browser

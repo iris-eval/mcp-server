@@ -7,6 +7,8 @@ import { assertValidCriticality } from '../eval/criticality.js';
 import { irisHome } from '../utils/iris-home.js';
 import { validateConfigFile, SEARCH_BUDGET_RANGE_MS, INPUT_ELEMENTS_RULE, INPUT_DEPTH_RANGE, INPUT_DEPTH_RULE } from './schema.js';
 import { setPricingSettings } from '../cost/model-lookup.js';
+import { trustProxyOf } from '../security/trust-proxy.js';
+import { DISABLED_TOOLS_KEY, DISABLED_TOOLS_VAR, parseDisabledToolsEnv, unionOfLayers } from '../tools/tool-switch.js';
 
 /*
  * Owner-only (0700) for the iris home directory, matching the 0600 the data
@@ -125,6 +127,15 @@ function parseInputDepthEnv(value: string): number {
   return n;
 }
 
+/** IRIS_TRUST_PROXY: a hop count, or comma-separated addresses and subnets, as config.json's security.trustProxy; anything else refuses startup. */
+function parseTrustProxyEnv(value: string): number | string[] | false {
+  try {
+    return trustProxyOf(value) ?? false;
+  } catch (err) {
+    throw new Error(`IRIS_TRUST_PROXY=${JSON.stringify(value)} is not valid: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** IRIS_SEARCH_INDEX: `on` or `off`, as config.json's storage.searchIndex; anything else refuses startup. */
 function parseSearchIndexEnv(value: string): 'on' | 'off' {
   const v = value.trim().toLowerCase();
@@ -218,6 +229,9 @@ function loadEnvVars(): Partial<IrisConfig> {
       allowedOrigins: process.env.IRIS_ALLOWED_ORIGINS.split(',').map((s) => s.trim()),
     };
   }
+  if (process.env.IRIS_TRUST_PROXY) {
+    config.security = { ...(config.security as object), trustProxy: parseTrustProxyEnv(process.env.IRIS_TRUST_PROXY) };
+  }
   // IRIS_MAX_TOOL_INPUT_ELEMENTS is its name before 0.21.0, when it bounded tool calls only: read when the new name is unset.
   const inputElements = process.env.IRIS_MAX_INPUT_ELEMENTS
     ? { name: 'IRIS_MAX_INPUT_ELEMENTS', value: process.env.IRIS_MAX_INPUT_ELEMENTS }
@@ -235,6 +249,10 @@ function loadEnvVars(): Partial<IrisConfig> {
       ...(config.security as object),
       maxInputDepth: parseInputDepthEnv(process.env.IRIS_MAX_INPUT_DEPTH),
     };
+  }
+  // Tools taken off the list; loadConfig adds them to config.json's (src/tools/tool-switch.ts).
+  if (process.env.IRIS_DISABLED_TOOLS) {
+    config.tools = { disabled: parseDisabledToolsEnv(process.env.IRIS_DISABLED_TOOLS) };
   }
 
   return config as Partial<IrisConfig>;
@@ -324,6 +342,17 @@ export function loadConfig(cliArgs?: CliArgs): IrisConfig {
   // Likewise the prior: the shipped 0.5 and a deployment's own 0.5 are the
   // same number and different facts, and the verdict's provenance says which.
   config.eval.priorConfigured = (fileConfig as Partial<IrisConfig>).eval?.prior !== undefined;
+  /*
+   * The tools turned off add up across the layers: the merge above lets the
+   * environment's list take the place of the file's, and a switch that
+   * turns things off must not be undone by a layer that names fewer
+   * (src/tools/tool-switch.ts). Which layer named each tool is kept for the
+   * startup log and iris://capabilities.
+   */
+  config.tools = unionOfLayers([
+    [DISABLED_TOOLS_KEY, (fileConfig as Partial<IrisConfig>).tools?.disabled],
+    [DISABLED_TOOLS_VAR, (envConfig as Partial<IrisConfig>).tools?.disabled],
+  ]);
 
   ensureIrisDirectory(dirname(config.storage.path), 'the database directory (IRIS_DB_PATH / --db-path)');
 
