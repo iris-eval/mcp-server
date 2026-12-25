@@ -159,6 +159,7 @@ export const CI_ONLY = {
   'ci.yml#sdk-js-exit': "the JavaScript SDK's delivery at process exit, repeated on each OS and Node",
   'ci.yml#langchain-js': 'the LangChain.js handler, its own install, build and tests, and a packed consumer',
   'ci.yml#otel-recipes': 'the OpenTelemetry recipes against a running server, in Python and JavaScript',
+  'ci.yml#http-example-python': "the HTTP walkthrough's Python client, with the MCP Python SDK installed",
   'claims-alignment.yml#required-checks': "reads branch protection, which needs the repository's API",
   'codeql.yml#analyze': "GitHub's CodeQL analysis",
   'lighthouse.yml#lighthouse': 'Lighthouse against a built site in a browser',
@@ -193,7 +194,7 @@ export function stepsFor(full, changed) {
 }
 
 /** A test file of the root suite; the other folders run under their own CI jobs. */
-const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade)\//.test(f);
+const rootSuite = (f) => /^tests\/.*\.test\.ts$/.test(f) && !/^tests\/(real-clients|mcpb|stall|upgrade|http-example-python)\//.test(f);
 
 /**
  * The tests that read a changed file as text. vitest's import graph sees what

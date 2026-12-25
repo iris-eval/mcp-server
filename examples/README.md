@@ -15,9 +15,9 @@ Configure Iris as an MCP server in Claude Desktop for automatic agent observabil
 
 Use Iris over HTTP for multi-client access, REST integrations, and frontend dashboards.
 
-- [`http-transport/README.md`](http-transport/README.md) — Full guide: starting in HTTP mode, authentication, curl/fetch/Python examples, CORS config
-- [`http-transport/client.ts`](http-transport/client.ts) — TypeScript: log traces, evaluate, query dashboard API over HTTP
-- [`http-transport/client.py`](http-transport/client.py) — Python: same workflow using `requests`
+- [`http-transport/README.md`](http-transport/README.md) — Full guide: starting in HTTP mode, authentication, a curl session from initialize to end, the MCP SDK in TypeScript and Python, CORS config
+- [`http-transport/client.ts`](http-transport/client.ts) — TypeScript, with the MCP SDK: log traces, evaluate, query dashboard API over HTTP
+- [`http-transport/client.py`](http-transport/client.py) — Python: same workflow with the MCP Python SDK
 
 ## Python
 

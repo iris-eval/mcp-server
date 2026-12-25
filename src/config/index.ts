@@ -7,6 +7,7 @@ import { assertValidCriticality } from '../eval/criticality.js';
 import { irisHome } from '../utils/iris-home.js';
 import { validateConfigFile, SEARCH_BUDGET_RANGE_MS, INPUT_ELEMENTS_RULE, INPUT_DEPTH_RANGE, INPUT_DEPTH_RULE } from './schema.js';
 import { setPricingSettings } from '../cost/model-lookup.js';
+import { trustProxyOf } from '../security/trust-proxy.js';
 
 /*
  * Owner-only (0700) for the iris home directory, matching the 0600 the data
@@ -125,6 +126,15 @@ function parseInputDepthEnv(value: string): number {
   return n;
 }
 
+/** IRIS_TRUST_PROXY: a hop count, or comma-separated addresses and subnets, as config.json's security.trustProxy; anything else refuses startup. */
+function parseTrustProxyEnv(value: string): number | string[] | false {
+  try {
+    return trustProxyOf(value) ?? false;
+  } catch (err) {
+    throw new Error(`IRIS_TRUST_PROXY=${JSON.stringify(value)} is not valid: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** IRIS_SEARCH_INDEX: `on` or `off`, as config.json's storage.searchIndex; anything else refuses startup. */
 function parseSearchIndexEnv(value: string): 'on' | 'off' {
   const v = value.trim().toLowerCase();
@@ -217,6 +227,9 @@ function loadEnvVars(): Partial<IrisConfig> {
       ...(config.security as object),
       allowedOrigins: process.env.IRIS_ALLOWED_ORIGINS.split(',').map((s) => s.trim()),
     };
+  }
+  if (process.env.IRIS_TRUST_PROXY) {
+    config.security = { ...(config.security as object), trustProxy: parseTrustProxyEnv(process.env.IRIS_TRUST_PROXY) };
   }
   // IRIS_MAX_TOOL_INPUT_ELEMENTS is its name before 0.21.0, when it bounded tool calls only: read when the new name is unset.
   const inputElements = process.env.IRIS_MAX_INPUT_ELEMENTS

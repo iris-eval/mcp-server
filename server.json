@@ -224,6 +224,13 @@
           "name": "IRIS_ALLOWED_ORIGINS"
         },
         {
+          "description": "The proxies in front of Iris whose X-Forwarded-For and X-Forwarded-Proto are believed: a hop count from 1 to 8, or comma-separated addresses and subnets (loopback, 10.0.0.0/8). Unset, none is; true is refused",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "IRIS_TRUST_PROXY"
+        },
+        {
           "description": "The most array elements and object keys one input may hold before it is validated (default 100000): a tool call's arguments, and a dashboard or OTLP JSON request body. A tool call over it gets an error result; a body, 413. OTLP protobuf has its own ceiling, one element per 5 bytes of the request size limit",
           "isRequired": false,
           "format": "number",

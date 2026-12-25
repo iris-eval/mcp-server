@@ -83,10 +83,14 @@ We ask that you:
 ## Security Best Practices for Self-Hosting
 
 - Run Iris behind a reverse proxy with TLS
+- Behind that proxy, set `security.trustProxy` (`IRIS_TRUST_PROXY`) to the number of proxies in front of Iris (1 to 8) or their addresses (`1`, `"loopback"`, `["10.0.0.0/8"]`): the session cookie is then marked `Secure` when the client spoke https, and each rate limit counts the client's own address. Unset, no forwarded header is believed, so every client the proxy forwards is one address to every limit, and one client's refused keys make the others wait; `true`, a count above 8, a subnet wider than an IPv4 /8 or an IPv6 /7, and one that holds every IPv4 address written as IPv6 (`::/80`) are refused
+- `security.trustProxy` assumes clients reach Iris only through the proxy: if the port is also reachable directly, a client can name its own address, so bind Iris where only the proxy reaches it
 - Restrict dashboard access to trusted networks
+- Make each key 32 random characters or more: `openssl rand -hex 32`. A shorter key is accepted, and the startup log names it
 - Keep the API key out of the environment block: `IRIS_API_KEY_FILE` reads it from a mounted secret file, and `security.apiKeys[].keyHash` lets `config.json` hold only the sha256 of a key
 - Rotate keys without a gap: add the new key to `security.apiKeys`, move the clients, remove the old key; give a temporary key an `expiresAt`. No restart is needed: the server re-reads `config.json` and its key files when they change.
 - Revoke a leaked key at once by removing it from `security.apiKeys` or deleting its key file: the next request with it is refused, and its browser sessions end. A key given in `IRIS_API_KEY` or `--api-key` needs a restart to change
+- Adding the first key to a server that started without one also takes effect on the next request: from then on every request needs a key, on the MCP transport, the dashboard API, OTLP ingest and the dashboard's pages, where a browser signs in, and removing every key later refuses every request rather than opening the server
 - Encrypt the disk or volume that holds the Iris home (`~/.iris`, `IRIS_HOME`, or the image's `/data`). Iris does not encrypt data at rest: `iris.db` and its write-ahead-log files are created owner-only (mode 600), and the Iris home directory is created mode 700; on Windows, file ACLs govern instead. The database stores no LLM provider keys: `IRIS_ANTHROPIC_API_KEY` and `IRIS_OPENAI_API_KEY` are read from the environment and never written to disk. It does store trace inputs and outputs verbatim. Full-disk encryption covers what file permissions do not: a lost or stolen disk, or a backup.
 - Keep Iris updated to the latest version
 - Review eval rule configurations for your specific compliance requirements

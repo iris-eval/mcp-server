@@ -25,6 +25,7 @@ import { WEBHOOK_EVENTS, WEBHOOK_FORMATS } from '../notify/event-names.js';
 import type { IrisConfig } from '../types/config.js';
 import { parseSizeLimit } from '../utils/size-limit.js';
 import { MAX_EVALUATED_DEPTH } from '../utils/element-count.js';
+import { trustProxyProblem } from '../security/trust-proxy.js';
 
 /**
  * storage.searchBudgetMs and IRIS_SEARCH_BUDGET_MS, in milliseconds: long
@@ -149,6 +150,14 @@ export const configFileSchema = z.strictObject({
         .optional(),
       allowUnauthenticated: z.boolean().optional(),
       allowedOrigins: z.array(name).optional(),
+      // A hop count, or addresses and subnets; `true` is refused with the sentence that says why (src/security/trust-proxy.ts).
+      trustProxy: z
+        .unknown()
+        .superRefine((value, ctx) => {
+          const problem = trustProxyProblem(value);
+          if (problem !== null) ctx.addIssue({ code: 'custom', message: problem });
+        })
+        .optional(),
       rateLimit: z
         .strictObject({
           api: z.number().int().min(1).optional(),

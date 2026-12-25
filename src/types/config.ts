@@ -287,6 +287,14 @@ export interface IrisConfig {
      */
     allowUnauthenticated: boolean;
     allowedOrigins: string[];
+    /**
+     * The proxies in front of Iris whose X-Forwarded-For and
+     * X-Forwarded-Proto are believed (IRIS_TRUST_PROXY): a hop count, or
+     * their addresses and subnets (`loopback`, `10.0.0.0/8`). Unset, no
+     * hop is trusted. `true` is refused at startup. See
+     * src/security/trust-proxy.ts.
+     */
+    trustProxy?: number | string | string[] | false;
     rateLimit: {
       api: number;
       mcp: number;

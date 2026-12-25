@@ -157,7 +157,8 @@ src/
     auth.ts             Bearer token auth with timing-safe comparison
     cors.ts             Origin allowlist with wildcard pattern matching
     rate-limit.ts       Separate rate limiters for API (600/min) and MCP (20/min), plus the
-                        per-address auth-gate limiter mounted ahead of the dashboard's session/Bearer layer
+                        per-address auth-gate limiter ahead of the dashboard's key check, and the MCP
+                        port's per-address limit on refused key checks
     error-handler.ts    Centralized error handler (Zod, HTTP, 500s)
     index.ts            Barrel exports
   resources/
@@ -509,7 +510,7 @@ MCP Client (remote)            Iris HTTP Server (Express)
 - Uses `@modelcontextprotocol/sdk`'s `StreamableHTTPServerTransport`, one per session.
 - Each `initialize` opens a session with a random UUID session id and an MCP server of its own, over the one engine and store, so any number of clients connect to one address. Until 0.20.0 the endpoint held one transport for the life of the process: a second client got `400 Server already initialized`, and after the first ended its session every client got `404` until a restart.
 - Up to 256 sessions at a time. Clients often leave without `DELETE /mcp`, so at the limit a new client takes the place of the session used least recently, if that session has no event stream open and has been quiet for a minute; when every session is in use the new client gets `503` with `Retry-After`. A request naming a session the server no longer holds gets `404`, which the protocol answers by initializing again.
-- Express middleware stack: `helmet` -> `express.json` (with size limit) -> auth -> rate limiting -> error handler.
+- Express middleware stack: `helmet` -> DNS-rebinding guard -> `express.json` (with size limit) -> `/health` -> per-address limit on refused key checks (`security.rateLimit.api`, keyed and keyless requests apart, its 429 a JSON-RPC error) -> auth -> the key-check count taken back for a request auth let through -> MCP rate limit (`POST`/`DELETE /mcp`) -> error handler.
 - Security headers set by Helmet (no CSP since it's API-only).
 - Best for: multi-agent environments, remote agents, CI/CD pipelines, shared team servers.
 
@@ -524,6 +525,7 @@ MCP Client (remote)            Iris HTTP Server (Express)
 | Dashboard bind address | `--dashboard-host <host>` | `IRIS_DASHBOARD_HOST=127.0.0.1` | `127.0.0.1` |
 | API key | `--api-key <key>` | `IRIS_API_KEY=<key>` | (none) |
 | Run open beyond loopback | (none) | `IRIS_ALLOW_UNAUTHENTICATED=1` | unset — refused |
+| Proxies whose forwarded headers are believed | (config file: `security.trustProxy`) | `IRIS_TRUST_PROXY=1` (a hop count from 1 to 8, or addresses and subnets) | unset: none; `true`, a count above 8, a subnet wider than /8 (IPv4) or /7 (IPv6), and one holding every IPv4 address written as IPv6 (`::/80`) refused |
 
 Both HTTP surfaces bind to loopback by default — nothing is reachable from the network until you deliberately change the bind address. When you do with no API key set, the server **refuses to start** (`src/utils/bind-policy.ts`, checked before any port is taken and again inside each server factory): an unauthenticated non-loopback bind accepts writes from anyone who can route to it. `IRIS_ALLOW_UNAUTHENTICATED=1` lifts the refusal for a network you have fenced some other way. Loopback with no key keeps its warning.
 
@@ -620,6 +622,13 @@ Request
 [CORS]             Origin allowlist with wildcard patterns (default: http://localhost:*)
   |                Preflight (OPTIONS) returns 204 with cached headers (86400s max-age)
   v
+[Key-check limit]  Per client address, before any key is compared: security.rateLimit.api
+  |                (600/min); an IPv6 client by its /56. Dashboard: each request that reaches
+  |                it counts (GET /api/v1/health and CORS preflights never do). MCP port:
+  |                each missing or wrong key counts, keyed (Bearer and a key) and keyless
+  |                requests apart; a taken key does not.
+  |                The address is the connection's, or the forwarded one with security.trustProxy
+  v
 [Auth]             Bearer token in Authorization header
   |                Timing-safe comparison (crypto.timingSafeEqual) prevents timing attacks
   |                Health endpoints bypass auth
@@ -646,8 +655,8 @@ Request
 ### Auth configuration
 
 - **stdio mode**: No auth needed -- the transport is local IPC.
-- **HTTP mode without API key**: Iris logs a warning. All endpoints are open. Suitable for local development only.
-- **HTTP mode with API key**: Set via `--api-key`, `IRIS_API_KEY`, or config file. All requests except `/health` require `Authorization: Bearer <key>`. Comparison uses `timingSafeEqual` to prevent timing side-channels. A browser opening the dashboard cannot send a Bearer header, so the dashboard's session layer (`src/dashboard/session-auth.ts`, in front of the Bearer middleware) lets it present the key once — `?key=<api key>` on any dashboard URL, or the sign-in form at `POST /session` — and exchanges it for a random session token in an HttpOnly, SameSite=Lax, path-scoped cookie (`Secure` over HTTPS), redirecting to the same URL with the key stripped. Sessions live in process memory (30-day TTL, capped at the expiry of the key that opened them and ended as soon as that key expires or leaves the ring; capped at 256 live sessions — expired ones are swept first, and a sign-in at the cap is refused with 503 rather than evicting a live one) and die with the process; the key exchange is capped at 10 attempts per client address per minute, and the whole layer sits behind the per-address auth-gate limiter. API clients keep sending Bearer; with no key configured both layers are pass-throughs. The key ring the Bearer middleware and the session layer share is live (`src/security/live-key-ring.ts`): each question it answers first stats `config.json` and every key file it names, and rebuilds the ring when one has changed, so a removed key is refused on the next request without a restart; a reload that fails keeps only the key from `IRIS_API_KEY` or `--api-key`.
+- **HTTP mode without API key**: Iris logs a warning. All endpoints are open. Suitable for local development only. A key added while it runs (to `config.json` or a key file it names) is required from the next request on, on every endpoint, and removing it later refuses every request rather than opening them again. Until a key has loaded, a reload that fails (a `config.json` that does not parse, an empty key file) leaves the endpoints open, and the log says so.
+- **HTTP mode with API key**: Set via `--api-key`, `IRIS_API_KEY`, or config file. All requests except `/health` require `Authorization: Bearer <key>`. Comparison uses `timingSafeEqual` to prevent timing side-channels. A browser opening the dashboard cannot send a Bearer header, so the dashboard's session layer (`src/dashboard/session-auth.ts`, in front of the Bearer middleware) lets it present the key once — `?key=<api key>` on any dashboard URL, or the sign-in form at `POST /session` — and exchanges it for a random session token in an HttpOnly, SameSite=Lax, path-scoped cookie (`Secure` over HTTPS, directly or through a proxy `security.trustProxy` names), redirecting to the same URL with the key stripped. Sessions live in process memory (30-day TTL, capped at the expiry of the key that opened them and ended as soon as that key expires or leaves the ring; capped at 256 live sessions — expired ones are swept first, and a sign-in at the cap is refused with 503 rather than evicting a live one) and die with the process; the key exchange is capped at 10 attempts per client address per minute, and the whole layer sits behind the per-address auth-gate limiter. API clients keep sending Bearer; with no key configured both layers are pass-throughs. The key ring the Bearer middleware and the session layer share is live (`src/security/live-key-ring.ts`): each question it answers first stats `config.json` and every key file it names, and rebuilds the ring when one has changed, so a removed key is refused on the next request without a restart; on a server that holds a key, a reload that fails keeps only the key from `IRIS_API_KEY` or `--api-key`.
 
 ### CORS
 
