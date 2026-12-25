@@ -1,4 +1,4 @@
-FROM node:24-alpine@sha256:8a32c8cf649a49915a66e81e7a609223c708d0adabf288ee3f4077d765542f85 AS builder
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS builder
 
 WORKDIR /app
 
@@ -36,7 +36,7 @@ COPY scripts/build-dashboard.mjs scripts/
 COPY src/ src/
 RUN npm run build
 
-FROM node:24-alpine@sha256:8a32c8cf649a49915a66e81e7a609223c708d0adabf288ee3f4077d765542f85 AS production
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS production
 
 # OCI image labels. The GHCR package page and `docker inspect`
 # read these; until 0.15.0 the image carried none, so the package page had
