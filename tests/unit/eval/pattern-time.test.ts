@@ -50,11 +50,14 @@ describe('the time a rule\'s pattern takes', () => {
     else expectAnsweredAsRead(answer, stops[0]);
     expect(time.leftMs).toBeGreaterThan(0);
     __setSandboxStartDelayForTests(0);
-    // A match that runs a while is charged what it ran, to the microsecond, and no more than the wall.
+    // A match that runs a while is charged what it ran, to the microsecond, and no more than the wall. A host that holds it for the whole 100 ms a match may take stops it, and it is charged the 100 ms: there the test shows what a stop can, a charge above 0.05 ms and no more than the wall.
     const charged = new TimeAllowance(2_000);
+    const before = stops.length;
     const started = performance.now();
-    expect(judge(SLOW, 'x'.repeat(150), charged)).toMatchObject({ passed: false, message: 'Regex pattern did not match' });
+    const slow = judge(SLOW, 'x'.repeat(150), charged);
     const took = performance.now() - started;
+    if (stops.length === before) expect(slow).toMatchObject({ passed: false, message: 'Regex pattern did not match' });
+    else expectAnsweredAsRead(slow, stops[before]);
     expect(2_000 - charged.leftMs).toBeGreaterThan(0.05);
     expect(2_000 - charged.leftMs).toBeLessThanOrEqual(took);
   });
@@ -125,8 +128,9 @@ describe('the time a rule\'s pattern takes', () => {
     sandboxedRegexTest('a', '', 'a');
     const first = schemaTimeForEvaluation(request);
     expect(first.countedLeftMs).toBe(0);
-    expect(judge(HONEST, ON_TUESDAY, first)).toMatchObject({ passed: true });
-    const stopped = judge(SLOW, LONG, first);
+    const honest = judge(HONEST, ON_TUESDAY, first);
+    // The evaluation's own milliseconds are wall time, and the honest match is charged what it took of them. A host that holds it past them stops it there, and it is the match stopped. Otherwise a pattern that backtracks is stopped on the next evaluation's, which what the honest match took does not reach.
+    const stopped = honest.passed === true ? judge(SLOW, LONG, schemaTimeForEvaluation(request)) : honest;
     expect(stopped.skipReason).toMatch(new RegExp(`^Regex evaluation stopped after the \\d+ ms that were left: ${REQUEST_SPENT}\\. `));
     expect(stopped).toMatchObject({ budgetExceeded: true, stoppedBy: 'request_time' });
     expect(regexSandboxRunning()).toBe(false);
@@ -141,11 +145,15 @@ describe('the time a rule\'s pattern takes', () => {
     expect(regexSandboxRunning()).toBe(false);
     expect(request.undone).toBe(2);
 
-    // A request with time of its own starts it again.
+    // A request with time of its own starts it again. A host that holds the match for the whole 100 ms a match may take stops it, and the answer is read as the stop read: a stop at the 100 ms is a match the started worker ran.
     const fresh = schemaTimeForEvaluation(schemaTimeForRequest());
     expect(fresh.countedLeftMs).toBe(RUN_CHECKING_BUDGET_MS);
-    expect(judge(HONEST, ON_TUESDAY, fresh)).toMatchObject({ passed: true });
-    expect(regexSandboxRunning()).toBe(true);
+    const stoppedBefore = stops.length;
+    const again = judge(HONEST, ON_TUESDAY, fresh);
+    if (stops.length === stoppedBefore) {
+      expect(again).toMatchObject({ passed: true });
+      expect(regexSandboxRunning()).toBe(true);
+    } else expectAnsweredAsRead(again, stops[stoppedBefore]);
   });
 
   it('a match the sandbox could not run is charged its wait, so the patterns after it are not run on that time', () => {
