@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { SqliteAdapter, type SqliteAdapterOptions } from '../../../src/storage/sqlite-adapter.js';
 import { Checkpointer, STEP_TRUNCATE_PAGES, TAIL_CHECKPOINT_PAGES } from '../../../src/storage/checkpointer.js';
 import { EvalEngine } from '../../../src/eval/engine.js';
-import type { Driver } from '../../../src/storage/driver.js';
+import { openDriver, type Driver } from '../../../src/storage/driver.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { CELL_DRIVER, driverHasFts5 } from './fts5-here.js';
 
@@ -348,4 +348,185 @@ describe('WAL checkpoints on a worker thread', () => {
     await s.initialize();
     expect(worker(s)).toBeUndefined();
   });
+});
+
+/*
+ * A TRUNCATE checkpoint holds the write lock from its start to its end, and
+ * copying the log into the file is most of its work: on a loaded disk the
+ * copy can take seconds, longer than another process's write waits beside
+ * the background steps (lock-shared.test.ts). The worker copies the log
+ * ahead of it with PASSIVE checkpoints, which take no write lock. Nothing
+ * here compares a time with a fixed number: the lock as another connection
+ * saw it while the TRUNCATE ran is read against the TRUNCATE's own time, on
+ * a log large enough for that connection's tries to judge it, grown to
+ * LOG_AT_MOST_MB if it is not.
+ */
+describe('a TRUNCATE of the log', () => {
+  const LOG_AT_MOST_MB = 256;
+  const TRIES = 8;
+
+  /** A store's file with a log of about `mb` MB that no checkpoint has copied, a worker on it, and a connection that tries the write lock without waiting. */
+  function logOf(mb: number, readerAt?: number) {
+    const dir = mkdtempSync(join(tmpdir(), 'iris-ckpt-'));
+    dirs.push(dir);
+    const path = join(dir, 'iris.db');
+    // The writing connection stays open, so its log stays.
+    const writer = openDriver(path, { driver: CELL_DRIVER });
+    writer.pragma('journal_mode = WAL');
+    writer.pragma('wal_autocheckpoint = 0');
+    writer.exec('CREATE TABLE t (x BLOB)');
+    const fill = (pages: number) => writer.exec(`WITH RECURSIVE i(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM i WHERE k < ${pages}) INSERT INTO t SELECT randomblob(3800) FROM i`);
+    const pages = mb * 256;
+    // A reader whose snapshot ends `readerAt` of the way into the log: no checkpoint copies a frame written after it while it reads.
+    let reader: Driver | undefined;
+    let reading = false;
+    if (readerAt === undefined) fill(pages);
+    else {
+      fill(Math.round(pages * readerAt));
+      reader = openDriver(path, { driver: CELL_DRIVER, timeout: 0 });
+      reader.exec('BEGIN');
+      reader.prepare('SELECT COUNT(*) AS n FROM t').get();
+      reading = true;
+      fill(pages - Math.round(pages * readerAt));
+    }
+    const endRead = () => {
+      if (reading) reader!.exec('COMMIT');
+      reading = false;
+    };
+    const w = new Checkpointer({ path, driver: CELL_DRIVER === 'node' ? 'node' : 'better-sqlite3', busyMs: 5000, onReady: () => undefined, onFailed: () => undefined });
+    const other = openDriver(path, { driver: CELL_DRIVER, timeout: 0 });
+    const close = async () => {
+      other.close();
+      endRead();
+      reader?.close();
+      await w.close();
+      writer.close();
+    };
+    return { path, writer, w, other, endRead, pages, close };
+  }
+
+  /** truncate(), with `other` trying the write lock on every turn of this thread's event loop until it answers; `eachTurn` runs on each of those turns too. */
+  async function truncateWatched(w: Checkpointer, other: Driver, eachTurn: () => void = () => undefined) {
+    const tries: Array<[number, boolean]> = [];
+    let answered = false;
+    const watching = (async () => {
+      while (!answered) {
+        eachTurn();
+        let free = false;
+        try {
+          other.exec('BEGIN IMMEDIATE');
+          free = true;
+          other.exec('ROLLBACK');
+        } catch {
+          // Held.
+        }
+        tries.push([performance.now(), free]);
+        await new Promise((r) => setImmediate(r));
+      }
+    })();
+    const began = performance.now();
+    const emptied = await w.truncate();
+    const ended = performance.now();
+    answered = true;
+    await watching;
+    // The longest the lock was held inside the TRUNCATE's time: from a try that found it held to the next that found it free, or to the answer.
+    let heldMs = 0;
+    let heldFrom: number | null = null;
+    let tryGapMs = 0;
+    let last = began;
+    for (const [at, free] of tries.filter(([t]) => t >= began && t <= ended)) {
+      tryGapMs = Math.max(tryGapMs, at - last);
+      last = at;
+      if (!free && heldFrom === null) heldFrom = at;
+      else if (free && heldFrom !== null) {
+        heldMs = Math.max(heldMs, at - heldFrom);
+        heldFrom = null;
+      }
+    }
+    tryGapMs = Math.max(tryGapMs, ended - last);
+    if (heldFrom !== null) heldMs = Math.max(heldMs, ended - heldFrom);
+    return { emptied, tookMs: ended - began, heldMs, tryGapMs, tries: tries.length };
+  }
+
+  const seenOf = (mb: number, m: Awaited<ReturnType<typeof truncateWatched>>) =>
+    ({ mb, emptied: m.emptied, tookMs: Math.round(m.tookMs), heldMs: Math.round(m.heldMs), tryGapMs: Math.round(m.tryGapMs * 10) / 10, tries: m.tries });
+
+  it('copies the log into the file while another connection can write, then empties it', async (ctx) => {
+    const notJudged: Array<Record<string, unknown>> = [];
+    let mb = 16;
+    for (let attempt = 1; attempt <= TRIES && mb <= LOG_AT_MOST_MB; attempt++) {
+      const s = logOf(mb);
+      try {
+        expect(await s.w.started).toBe(true);
+        const m = await truncateWatched(s.w, s.other);
+        const seen = seenOf(mb, m);
+        // Too short for the tries to see: a log twice as large.
+        if (m.tookMs < 20 * m.tryGapMs) {
+          notJudged.push({ ...seen, why: 'too short' });
+          mb *= 2;
+          continue;
+        }
+        // A try of the other connection's held the write lock at the instant the TRUNCATE asked for it, so it copied what it could and answered busy: a new log of the same size.
+        if (!m.emptied) {
+          notJudged.push({ ...seen, why: 'held off' });
+          continue;
+        }
+        // Most of the TRUNCATE's time, the lock was free to the other connection: the copy ran without it.
+        expect(m.heldMs, JSON.stringify(seen)).toBeLessThanOrEqual(m.tookMs / 2);
+        expect(size(`${s.path}-wal`), JSON.stringify(seen)).toBe(0);
+        expect((s.writer.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n).toBe(s.pages);
+        return;
+      } finally {
+        await s.close();
+      }
+    }
+    const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
+    process.stdout.write(`${why}\n`);
+    ctx.skip(why);
+  }, 120_000);
+
+  /*
+   * A reader's snapshot ends a quarter of the way into the log, and the
+   * reader ends its read while the copy of that quarter runs: once the copy
+   * has written a sixteenth of the log into the file, read from the file's
+   * size on each turn. What the reader held back is copied by a PASSIVE
+   * checkpoint after it, not by the TRUNCATE under the lock. A TRUNCATE
+   * that answered busy (the read had not ended in time, or a try of the
+   * other connection's turned it away) is not judged, and the next log is
+   * twice as large.
+   */
+  it('copies what a reader held back once it ends its read, while another connection can write', async (ctx) => {
+    const notJudged: Array<Record<string, unknown>> = [];
+    let mb = 16;
+    for (let attempt = 1; attempt <= TRIES && mb <= LOG_AT_MOST_MB; attempt++) {
+      const s = logOf(mb, 0.25);
+      try {
+        expect(await s.w.started).toBe(true);
+        const fileAt = size(s.path);
+        let endedAtBytes: number | null = null;
+        const m = await truncateWatched(s.w, s.other, () => {
+          if (endedAtBytes !== null) return;
+          const now = size(s.path);
+          if (now - fileAt < (s.pages * 4096) / 16) return;
+          s.endRead();
+          endedAtBytes = now - fileAt;
+        });
+        const seen = { ...seenOf(mb, m), endedAtMB: endedAtBytes === null ? null : Math.round(endedAtBytes / 1e5) / 10 };
+        if (m.tookMs < 20 * m.tryGapMs || !m.emptied) {
+          notJudged.push({ ...seen, why: m.emptied ? 'too short' : 'held off' });
+          mb *= 2;
+          continue;
+        }
+        expect(m.heldMs, JSON.stringify(seen)).toBeLessThanOrEqual(m.tookMs / 2);
+        expect(size(`${s.path}-wal`), JSON.stringify(seen)).toBe(0);
+        expect((s.writer.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n).toBe(s.pages);
+        return;
+      } finally {
+        await s.close();
+      }
+    }
+    const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
+    process.stdout.write(`${why}\n`);
+    ctx.skip(why);
+  }, 120_000);
 });

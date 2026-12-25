@@ -40,8 +40,12 @@
  * after delete_trace, a retention sweep or a purge, so the WAL keeps no
  * copy of what was deleted, answering when it is done or that a reader
  * held it off, in which case the adapter tries again while the reader
- * reads. A TRUNCATE holds the write lock while it runs: a request that
- * writes meanwhile waits for it. So does the rewrite of the file after a
+ * reads. Ahead of each TRUNCATE the worker copies the log into the file
+ * with PASSIVE checkpoints, which take no write lock: on a loaded disk a
+ * copy can take seconds, and another process's write goes on while it
+ * runs (checkpoint-worker.ts). The TRUNCATE holds the write lock while it
+ * copies what is left and starts the log over: a request that writes then
+ * waits for it. So does the rewrite of the file after a
  * retention sweep that deleted rows (VACUUM, sqlite-adapter.ts
  * rewriteFile), which the worker runs too.
  *
@@ -122,7 +126,7 @@ export class Checkpointer {
   /** Each request still unanswered, what it asked and when: what close() names when it has to stop the thread. */
   private readonly inFlight = new Map<number, { what: string; at: number }>();
   private readonly createdAt = performance.now();
-  /** A TRUNCATE in flight: it holds the write lock, so a write step started meanwhile would wait for it on the event loop. */
+  /** A TRUNCATE in flight: it holds the write lock once its copies are done, so a write step started meanwhile could wait for it on the event loop, or hold the lock when it asks for it and turn it away. */
   private truncating: Promise<boolean> | undefined;
   private settle: (active: boolean) => void = () => undefined;
   /** Resolves true once the worker checkpoints, false if it failed first. */
@@ -219,7 +223,8 @@ export class Checkpointer {
   /**
    * A TRUNCATE checkpoint on the worker's connection, which gives up at once
    * rather than wait for a reader (a search reading the file, say: a delete
-   * must not wait for it). Resolves true when the log was copied and
+   * must not wait for it), after PASSIVE checkpoints that copy the log
+   * without the write lock (checkpoint-worker.ts). Resolves true when the log was copied and
    * emptied, false when a reader held it off; throws when the worker failed.
    */
   async truncate(): Promise<boolean> {
