@@ -215,12 +215,12 @@ The result (`result.structuredContent`), shortened:
 
 ```json
 {
+  "verdict": {"state": "pass", "passed": true, "basis": "clean", "...": "..."},
   "id": "a7a98f1e-a47e-4838-9849-73b09f5ef5cb",
   "reference_trace_id": "86e5f7f69c24f1a76e146ed502f17453",
   "eval_type": "completeness",
   "score": 0.884,
   "passed": true,
-  "verdict": {"state": "pass", "passed": true, "basis": "clean", "...": "..."},
   "rule_results": [
     {"ruleName": "min_output_length", "state": "pass", "score": 1, "message": "Output length (57) meets minimum (50)", "...": "..."},
     {"ruleName": "non_empty_output", "state": "pass", "score": 1, "message": "Output is non-empty", "...": "..."},

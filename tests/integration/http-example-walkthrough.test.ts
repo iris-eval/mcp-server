@@ -126,7 +126,15 @@ describe.skipIf(!toolsPresent && !process.env.CI)('the HTTP transport walkthroug
         traceId = /^([0-9a-f]{32})\r?$/m.exec(output)?.[1] ?? '';
         expect(traceId, where).not.toBe('');
       }
-      if (block.body.includes('"name": "evaluate_output"')) expect(output, where).toMatch(/"structuredContent":\{"id":"[^"]+".*"passed":(true|false)/);
+      if (block.body.includes('"name": "evaluate_output"')) {
+        // The tool's result read as JSON, by its keys and not their order: the response opens with the verdict.
+        const line = output.split('\n').find((l) => l.trim().startsWith('{') && l.includes('"structuredContent"'));
+        const result = (JSON.parse(line ?? '{}') as { result?: { structuredContent?: { id?: unknown; passed?: unknown; verdict?: { state?: unknown } } } }).result?.structuredContent;
+        expect(Object.keys(result ?? {})[0], where).toBe('verdict');
+        expect(typeof result?.id, where).toBe('string');
+        expect(typeof result?.passed, where).toBe('boolean');
+        expect(typeof result?.verdict?.state, where).toBe('string');
+      }
       if (block.body.includes('"name": "get_traces"')) expect(output, where).toContain(`"trace_id":"${traceId}"`);
       if (block.body.includes('/api/v1/traces/$TRACE_ID')) expect(output, where).toContain(`{"trace":{"trace_id":"${traceId}"`);
     });
