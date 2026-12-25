@@ -2006,3 +2006,35 @@ jobs:
         env:
           IRIS_RECIPE: ${{ matrix.recipe }}
         run: python -m pytest tests/otel-recipes -q -rs
+
+  # examples/http-transport/client.py, run as the walkthrough's reader runs
+  # it (tests/http-example-python): as Option A it starts Iris from this
+  # checkout through a stand-in npx and keeps the walkthrough's data in the
+  # walkthrough's home, and it starts nothing when its ports already answer.
+  # client.ts runs the same two cases in the root suite. client.py needs the
+  # MCP Python SDK, which most machines lack, so the root suite leaves it out
+  # and counts the same tests everywhere. Here the SDK is the version pinned
+  # beside the test, and a Python without it fails the file, never skips it.
+  http-example-python:
+    name: HTTP walkthrough, Python client
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      # npm drops this optional native module silently when its download fails; the script says why it checks.
+      - run: bash scripts/ci/native-sqlite-installed.sh
+      - name: The MCP Python SDK client.py needs, at its pinned version
+        run: python -m pip install --quiet -r tests/http-example-python/requirements.txt
+      - name: client.py as Option A, against this checkout's Iris
+        run: npx vitest run --config tests/http-example-python/vitest.config.ts

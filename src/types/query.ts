@@ -406,6 +406,13 @@ export interface IStorageAdapter {
   searchWorkerStatus?(): SearchWorkerStatus;
   initialize(): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Which MCP tools the server that reads this store registers (an operator
+   * can turn some off: src/tools/tool-switch.ts), so a stored evaluation's
+   * sentences, composed again on read, name a tool where it is registered
+   * and not elsewhere. Optional: a store whose server does not say has every tool.
+   */
+  setToolSwitch?(on: (tool: string) => boolean): void;
   /** Applied migrations against the ones this build knows; the health contract's `checks.migrations`. */
   migrations(): Promise<MigrationState>;
   /** Where the trace search index is: health's `search` and the self-test read it. Optional: a store without an index has none. */

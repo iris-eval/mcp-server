@@ -24,6 +24,8 @@ deterministic rules, optional LLM-as-judge (bring your own key). No SDK. No code
 
 Iris runs as an MCP server: add it to your client config (Quick Start below) or start it with `npx -y @iris-eval/mcp-server`.
 
+An operator can turn off `deploy_rule`, `delete_rule` and `delete_trace` (`tools.disabled` in `config.json` in the Iris home, or `IRIS_DISABLED_TOOLS`): `iris://capabilities` lists the tools this server has under `tools`, and the ones turned off under `disabledTools`.
+
 ## When to Use
 
 - An agent returned output and you want to verify its quality

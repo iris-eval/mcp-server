@@ -878,25 +878,32 @@ export class DuplicateRuleNameError extends Error {
   readonly existing: DeployedCustomRule[];
   /** The entries in quarantine of the same name: stored, not running, and run beside the new rule by any later read that passes them. */
   readonly quarantined: QuarantinedRule[];
+  /** What is taken and why that is refused, without the ways out: the MCP tool names those for the tools it has (src/tools/errors.ts). */
+  readonly taken: string;
 
   constructor(name: string, existing: DeployedCustomRule[], quarantined: QuarantinedRule[] = []) {
     const listed = existing
       .map((r) => `${r.id} (eval_type ${r.evalType}, severity ${r.severity}, ${r.enabled ? 'enabled' : 'disabled'})`)
       .join('; ');
-    super(
+    const taken =
       quarantined.length === 0
         ? `A rule named "${name}" is already deployed: ${listed}. Deploying a second rule with the same name ` +
-            'would make both fire with indistinguishable rule_results. Pass replace: true to delete the existing rule ' +
-            'and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.'
+          'would make both fire with indistinguishable rule_results.'
         : `A rule named "${name}" is already stored: ${[listed, ...quarantined.map((q) => `${q.id} (in quarantine)`)].filter(Boolean).join('; ')}. ` +
-            'A rule in quarantine does not run, because this version refused its stored definition when it read the file; ' +
-            'a later read that passes it, such as at a restart, runs it beside a second rule of the same name, with indistinguishable rule_results. ' +
+          'A rule in quarantine does not run, because this version refused its stored definition when it read the file; ' +
+          'a later read that passes it, such as at a restart, runs it beside a second rule of the same name, with indistinguishable rule_results.';
+    super(
+      quarantined.length === 0
+        ? `${taken} Pass replace: true to delete the existing rule ` +
+            'and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.'
+        : `${taken} ` +
             'Pass replace: true to delete every rule of this name, those in quarantine too, and deploy this one in its place; ' +
             `call delete_rule with ${quarantined.length === 1 && existing.length === 0 ? `rule_id ${quarantined[0]!.id}` : 'each id'} first; or choose a different name. Nothing was deployed.`,
     );
     this.name = 'DuplicateRuleNameError';
     this.existing = existing;
     this.quarantined = quarantined;
+    this.taken = taken;
   }
 }
 

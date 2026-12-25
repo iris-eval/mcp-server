@@ -173,6 +173,7 @@ Set when `resolve_status` is `ok` and `judge` is absent. Until 0.20.0 these were
 |---------------------------|---------------------------------------------------------------------------|
 | `cost_cap_reached`        | The next judge call would pass `max_cost_usd_total`; later citations are not attempted |
 | `daily_budget_reached`    | The next judge call does not fit in what is left of the day's `IRIS_LLM_JUDGE_DAILY_BUDGET_USD`; later citations are not attempted |
+| `escape_levels`           | The claim or the page it cites writes JSON escapes nested more than four levels deep, deeper than Iris decodes when it replaces what `no_pii` flags in the texts a judge call sends, so neither was sent and nothing was spent; the next citation is checked |
 | `malformed_judge_response`| The judge replied, but not with a readable verdict: the reply is not the JSON object it was asked for (asked for as structured output, the whole reply must be that object; from `o1-mini`, asked in text, it is read from the first brace to the last), or the object has no boolean under `supported`, or no number from 0 to 1 under `confidence`. The judge is asked once for each citation. The citation is not judged and takes no part in `passed`: the verdict rests on the citations that were judged. Until 0.22.0 a reply with no `supported`, or with `null` or `"true"` in quotes there, read as "not supported" and counted against the output, and a confidence of `null` read as 0 |
 | `auth`                    | The key was refused: by the provider, or before any request where it holds an ASCII control character other than a tab inside it, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space |
 | `rate_limit`              | The provider rate-limited the call: asked again once where its wait ended before the call's deadline, else answered at once |
@@ -183,7 +184,7 @@ Set when `resolve_status` is `ok` and `judge` is absent. Until 0.20.0 these were
 | `malformed_response`      | The provider's reply was not of the shape its API documents, its compressed body could not be decoded, or it held no answer: an OpenAI model declined (its `refusal`), or its reply reached its output limit before any answer (`finish_reason: "length"`). The message says which |
 | `unknown`, `llm_judge_error` | Any other failure of the judge call                                    |
 
-When every resolved citation fails at the judge, the call returns `IRIS_JUDGE_FAILED` naming the kinds, and nothing is stored.
+When no resolved citation is judged, because the judge failed on each or it was not sent (`escape_levels`), the call returns `IRIS_JUDGE_FAILED` naming the kinds, and nothing is stored. With every citation not sent, it says that no judge call was made.
 
 The stored evaluation keeps the split too. Its rule message names what was not judged, by stage: for example `1/1 judged sources supported the output. Not judged: the judge failed on 1 resolved source (timeout); 1 source was not resolved (bad_status).`
 

@@ -13,7 +13,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CustomRuleStore, ReplacedEntry } from '../custom-rule-store.js';
-import { RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../custom-rule-store.js';
+import { DuplicateRuleNameError, RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../custom-rule-store.js';
 import type { EvalEngine } from '../eval/engine.js';
 import { builtInNameRefusal, isBuiltInRuleName } from '../eval/built-in-names.js';
 import { createCustomRule } from '../eval/rules/custom.js';
@@ -25,9 +25,10 @@ import { strictInput, strictNested } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
-import { irisError } from './errors.js';
+import { duplicateRuleError, irisError } from './errors.js';
 import { carriesFence, FENCE_RECOVERY } from './untrusted.js';
 import { schemaTimeOfPost } from './post-time.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
 const EvalTypeSchema = z.enum(['completeness', 'relevance', 'safety', 'cost', 'custom']);
 
@@ -86,7 +87,12 @@ const CustomRuleDefinitionSchema = strictNested(
   'definition',
 );
 
-const inputSchema = {
+/*
+ * Built per server: where delete_rule is turned off (tool-switch.ts),
+ * replace: true is refused, since it deletes a rule, and the descriptions
+ * say so instead of offering it.
+ */
+const inputSchemaFor = (on: ToolIsOn) => ({
   // 80 mirrors the persisted store's cap (custom-rule-store.ts). The tool
   // used to allow 120, so a 100-char name passed the tool schema and then
   // surfaced the store's ZodError as a raw 500 (#332). One limit, enforced
@@ -96,7 +102,11 @@ const inputSchema = {
     .min(1)
     .max(80)
     .regex(RULE_NAME_PATTERN, RULE_NAME_MESSAGE)
-    .describe('Rule name, 1-80 letters, digits, dots, dashes and underscores (used in eval results). Must be unique among deployed rules unless replace=true, and may not be the name of a rule Iris ships'),
+    .describe(
+      on('delete_rule')
+        ? 'Rule name, 1-80 letters, digits, dots, dashes and underscores (used in eval results). Must be unique among deployed rules unless replace=true, and may not be the name of a rule Iris ships'
+        : 'Rule name, 1-80 letters, digits, dots, dashes and underscores (used in eval results). Must be unique among deployed rules, and may not be the name of a rule Iris ships',
+    ),
   description: z
     .string()
     .max(500)
@@ -124,15 +134,19 @@ const inputSchema = {
   replace: z
     .boolean()
     .default(false)
-    .describe('true replaces a deployed rule of the same name, or one stored in quarantine (fresh id, audit kept); false (default) refuses'),
-};
+    .describe(
+      on('delete_rule')
+        ? 'true replaces a deployed rule of the same name, or one stored in quarantine (fresh id, audit kept); false (default) refuses'
+        : 'false (default) refuses a name taken by a deployed rule or one stored in quarantine. true is refused on this server: it deletes those rules, and the operator turned that off over MCP',
+    ),
+});
 
 /*
  * Exactly one spelling of each aliased argument. Both spellings present
  * (even with equal values) is refused rather than reconciled — a caller
  * sending both has a bug somewhere, and silently picking one hides it.
  */
-const inputSchemaWithAliases = strictInput(inputSchema).superRefine((args, ctx) => {
+const inputSchemaWithAliases = (on: ToolIsOn) => strictInput(inputSchemaFor(on)).superRefine((args, ctx) => {
   if (args.eval_type === undefined && args.evalType === undefined) {
     ctx.addIssue({ code: 'custom', path: ['eval_type'], message: 'eval_type is required (evalType is the accepted camelCase alias)' });
   } else if (args.eval_type !== undefined && args.evalType !== undefined) {
@@ -154,7 +168,10 @@ export function registerDeployRuleTool(
   server: McpServer,
   customRuleStore: CustomRuleStore,
   evalEngine: EvalEngine,
+  on: ToolIsOn = ALL_TOOLS_ON,
 ): void {
+  // replace: true deletes a rule, which is delete_rule's to do: where delete_rule is turned off, so is replace.
+  const canReplace = on('delete_rule');
   server.registerTool(
     'deploy_rule',
     {
@@ -163,23 +180,27 @@ export function registerDeployRuleTool(
         summary:
           'Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited.',
         does:
-          'Stores the rule and loads it into the running engine. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure does: low and medium lower the score, high and critical fail the verdict. definition.type picks the check, definition.config its keys. A taken name is refused unless replace is true.',
-        whenNot:
-          'For a one-off check (custom_rules on evaluate_output). To pause a rule (delete_rule with enabled: false).',
+          'Stores the rule and loads it into the engine. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure does: low and medium lower the score, high and critical fail the verdict. definition.type picks the check, definition.config its keys. ' +
+          (canReplace ? 'A taken name is refused; replace: true deletes the old rule.' : 'A taken name is refused, and this server refuses replace: true.'),
+        whenNot: canReplace
+          ? 'For a one-off check (custom_rules on evaluate_output). To pause a rule (delete_rule with enabled: false).'
+          : 'For a one-off check (custom_rules on evaluate_output). To pause a rule: the dashboard; to replace one: the dashboard API.',
         returns: deployRuleOutputSchema,
         errors:
-          "IRIS_DUPLICATE_RULE; IRIS_INVALID_ARGUMENT for a built-in rule's name; IRIS_INVALID_RULE_CONFIG, naming the field; IRIS_STORAGE_ERROR. " + ERROR_ENVELOPE_SENTENCE,
+          `IRIS_DUPLICATE_RULE; IRIS_INVALID_ARGUMENT for a built-in rule's name${canReplace ? '' : ' or for replace: true'}; IRIS_INVALID_RULE_CONFIG, naming the field; IRIS_STORAGE_ERROR. ` + ERROR_ENVELOPE_SENTENCE,
         siblings: {
           list_rules: 'see what is deployed',
           delete_rule: 'remove or disable',
           evaluate_output: 'where it fires',
         },
+        on,
       }),
-      inputSchema: inputSchemaWithAliases,
+      inputSchema: inputSchemaWithAliases(on),
       outputSchema: advertisedOutput(deployRuleOutputSchema),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        // replace: true deletes the rule it replaces, so the tool may destroy: the specification's "may perform destructive updates".
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: false,
       },
@@ -211,6 +232,22 @@ export function registerDeployRuleTool(
         const evalType = (args.eval_type ?? args.evalType) as EvalType;
         const sourceMomentId = args.source_moment_id ?? args.sourceMomentId;
 
+        // One name governs removing a rule: on a server without delete_rule, replace: true is refused before anything is read or written.
+        if (args.replace && !canReplace) {
+          throw irisError(
+            'IRIS_INVALID_ARGUMENT',
+            'replace: true deletes every rule of the same name, those stored in quarantine too, once this one has passed its checks, and the operator of this server turned off removing rules over MCP. Nothing was deployed.',
+            {
+              field: 'replace',
+              recovery: [
+                'Ask the person who runs this server to replace it through the dashboard API.',
+                'Or deploy this rule under a name that is not taken, without replace.',
+              ],
+              retryable: false,
+            },
+          );
+        }
+
         // Server overrides the inner definition's `name` so it always matches
         // the user-facing rule name — same normalization the dashboard's
         // deploy route applies. Also keeps the tool's 80-char cap authoritative
@@ -223,21 +260,28 @@ export function registerDeployRuleTool(
 
         // Same-name redeploy (#373), as the dashboard's deploy route does it
         // (DeployRuleInput.replace). The store throws, nothing deployed, when
-        // the name is taken and replace is false; `guarded` turns that into
-        // IRIS_DUPLICATE_RULE. With replace, it deletes what this rule
+        // the name is taken and replace is false; that becomes
+        // IRIS_DUPLICATE_RULE, with the ways out this server has. With replace, it deletes what this rule
         // replaces in the deploy's own change, once the rule has passed its checks.
         // OSS: MCP tools operate under LOCAL_TENANT. See list-rules.ts for context.
-        const { rule, replaced } = customRuleStore.deployReplacing(LOCAL_TENANT, {
-          replace: args.replace,
-          name: args.name,
-          description: args.description,
-          evalType,
-          severity: args.severity,
-          definition,
-          sourceMomentId,
-          user: 'mcp',
-          ...(post ? { checkTime: schemaTimeForEvaluation(post) } : {}),
-        });
+        let deployed: ReturnType<CustomRuleStore['deployReplacing']>;
+        try {
+          deployed = customRuleStore.deployReplacing(LOCAL_TENANT, {
+            replace: args.replace,
+            name: args.name,
+            description: args.description,
+            evalType,
+            severity: args.severity,
+            definition,
+            sourceMomentId,
+            user: 'mcp',
+            ...(post ? { checkTime: schemaTimeForEvaluation(post) } : {}),
+          });
+        } catch (err) {
+          if (err instanceof DuplicateRuleNameError) throw duplicateRuleError(err.message, err.taken, on);
+          throw err;
+        }
+        const { rule, replaced } = deployed;
 
         // Register with the live engine so the rule fires on the very next
         // evaluate_output call — the "activates immediately for the running

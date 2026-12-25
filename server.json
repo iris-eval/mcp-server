@@ -24,12 +24,12 @@
     "url": "https://github.com/iris-eval/mcp-server",
     "source": "github"
   },
-  "version": "0.24.0",
+  "version": "0.25.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@iris-eval/mcp-server",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       },
@@ -224,6 +224,13 @@
           "name": "IRIS_ALLOWED_ORIGINS"
         },
         {
+          "description": "The proxies in front of Iris whose X-Forwarded-For and X-Forwarded-Proto are believed: a hop count from 1 to 8, or comma-separated addresses and subnets (loopback, 10.0.0.0/8). Unset, none is; true is refused",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "IRIS_TRUST_PROXY"
+        },
+        {
           "description": "The most array elements and object keys one input may hold before it is validated (default 100000): a tool call's arguments, and a dashboard or OTLP JSON request body. A tool call over it gets an error result; a body, 413. OTLP protobuf has its own ceiling, one element per 5 bytes of the request size limit",
           "isRequired": false,
           "format": "number",
@@ -243,6 +250,13 @@
           "format": "number",
           "isSecret": false,
           "name": "IRIS_MAX_INPUT_DEPTH"
+        },
+        {
+          "description": "Comma-separated MCP tools to take off the tool list: deploy_rule, delete_rule and/or delete_trace (any other name refuses startup). Adds to tools.disabled in config.json; read at startup. Not a boundary against an agent that can run commands as the user who runs Iris (SECURITY.md)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "IRIS_DISABLED_TOOLS"
         },
         {
           "description": "Bind host for the dashboard (default 127.0.0.1); same as --dashboard-host",
@@ -290,8 +304,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/iris-eval/mcp-server/releases/download/v0.24.0/iris-eval.mcpb",
-      "version": "0.24.0",
+      "identifier": "https://github.com/iris-eval/mcp-server/releases/download/v0.25.0/iris-eval.mcpb",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       }

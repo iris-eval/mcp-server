@@ -31,6 +31,8 @@ const child = spawn(process.execPath, [entry], {
     IRIS_TRANSPORT: 'stdio',
     IRIS_DASHBOARD: 'false',
     IRIS_NO_AUTO_LAUNCH: '1',
+    // Every tool the truthbase names is expected: a shell's own switch would take some off (src/tools/tool-switch.ts).
+    IRIS_DISABLED_TOOLS: '',
   },
   stdio: ['pipe', 'pipe', 'inherit'],
 });

@@ -1,0 +1,4 @@
+# The MCP Python SDK that CI's http-example-python job runs examples/http-transport/client.py
+# with (tests/http-example-python). client.py takes mcp>=2.4,<3; this pin is the release it
+# was proven against, so the job runs the same SDK until a pull request moves it.
+mcp==2.4.0

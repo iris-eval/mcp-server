@@ -278,6 +278,8 @@ export const defaultConfig: IrisConfig = {
     apiKey: undefined,
     allowUnauthenticated: false,
     allowedOrigins: ['http://localhost:*'],
+    // No proxy is trusted until the operator names it (src/security/trust-proxy.ts).
+    trustProxy: undefined,
     rateLimit: {
       /* Dashboard polls ~6 endpoints every 5–10s (Health view alone hits
        * stats + trend + audit + 2× moments + priorStats). At 100/min the
@@ -291,5 +293,9 @@ export const defaultConfig: IrisConfig = {
     requestSizeLimit: '1mb',
     maxInputElements: DEFAULT_MAX_INPUT_ELEMENTS,
     maxInputDepth: DEFAULT_MAX_INPUT_DEPTH,
+  },
+  // Every tool is registered unless the operator names it (src/tools/tool-switch.ts).
+  tools: {
+    disabled: [],
   },
 };

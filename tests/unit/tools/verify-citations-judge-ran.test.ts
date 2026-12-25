@@ -18,6 +18,38 @@ describe('assertJudgeRan', () => {
     );
   });
 
+  /*
+   * A citation withheld for escape_levels was never sent, so no judge failed
+   * on it: the words say none was sent and why, and with a real failure beside
+   * it, which did which.
+   */
+  const withheld = { resolveStatus: 'ok', judgeError: { kind: 'escape_levels', message: 'the page it cites writes JSON escapes inside escapes more than 4 levels deep' } };
+  const timedOut = { resolveStatus: 'ok', judgeError: { kind: 'timeout', message: 'the judge timed out' } };
+  const thrown = (citations: Parameters<typeof assertJudgeRan>[0]['citations']) => {
+    try {
+      assertJudgeRan({ totalResolved: citations.length, totalJudged: 0, citations });
+    } catch (e) {
+      return (e as { envelope: { message: string; code: string; retryable: boolean } }).envelope;
+    }
+    throw new Error('assertJudgeRan did not throw');
+  };
+
+  it('with every citation withheld, says no judge call was made, never that a judge failed', () => {
+    const e = thrown([withheld, withheld]);
+    expect(e.code).toBe('IRIS_JUDGE_FAILED');
+    expect(e.retryable).toBe(false);
+    expect(e.message).toContain(
+      'could not judge any of the 2 resolved citation(s): no judge call was made: for each, the claim or the page it cites writes JSON escapes nested deeper than the redaction reads, so none was sent (escape_levels). Nothing was verified, nothing was spent and nothing was stored',
+    );
+    expect(e.message).not.toContain('the judge failed');
+  });
+
+  it('with some withheld and the judge failing on the rest, says which', () => {
+    const e = thrown([withheld, timedOut]);
+    expect(e.message).toContain('could not judge any of the 2 resolved citation(s): 1 was not sent to the judge (escape_levels), and the judge failed on the rest (timeout). Nothing was verified and nothing was stored');
+    expect(e.retryable).toBe(true);
+  });
+
   it('is silent when the judge ruled on at least one citation', () => {
     expect(() => assertJudgeRan({ totalResolved: 2, totalJudged: 1, citations: [judged, authFailed] })).not.toThrow();
   });

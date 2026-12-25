@@ -33,12 +33,12 @@ Iris has one maintainer. Every change reaches `main` through a pull request that
 
 ## Supported Versions
 
-The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.24.x` line.
+The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.25.x` line.
 
 | Version          | Supported                                   |
 |------------------|---------------------------------------------|
-| 0.24.x           | Yes                                         |
-| 0.23.x and lower | No                                          |
+| 0.25.x           | Yes                                         |
+| 0.24.x and lower | No                                          |
 
 <!--
   This table is release-gated (scripts/check-security-minor.mjs, run by
@@ -83,10 +83,18 @@ We ask that you:
 ## Security Best Practices for Self-Hosting
 
 - Run Iris behind a reverse proxy with TLS
+- Behind that proxy, set `security.trustProxy` (`IRIS_TRUST_PROXY`) to the number of proxies in front of Iris (1 to 8) or their addresses (`1`, `"loopback"`, `["10.0.0.0/8"]`): the session cookie is then marked `Secure` when the client spoke https, and each rate limit counts the client's own address. Unset, no forwarded header is believed, so every client the proxy forwards is one address to every limit, and one client's refused keys make the others wait; `true`, a count above 8, a subnet wider than an IPv4 /8 or an IPv6 /7, and one that holds every IPv4 address written as IPv6 (`::/80`) are refused
+- `security.trustProxy` assumes clients reach Iris only through the proxy: if the port is also reachable directly, a client can name its own address, so bind Iris where only the proxy reaches it
 - Restrict dashboard access to trusted networks
+- Make each key 32 random characters or more: `openssl rand -hex 32`. A shorter key is accepted, and the startup log names it
 - Keep the API key out of the environment block: `IRIS_API_KEY_FILE` reads it from a mounted secret file, and `security.apiKeys[].keyHash` lets `config.json` hold only the sha256 of a key
 - Rotate keys without a gap: add the new key to `security.apiKeys`, move the clients, remove the old key; give a temporary key an `expiresAt`. No restart is needed: the server re-reads `config.json` and its key files when they change.
 - Revoke a leaked key at once by removing it from `security.apiKeys` or deleting its key file: the next request with it is refused, and its browser sessions end. A key given in `IRIS_API_KEY` or `--api-key` needs a restart to change
+- Adding the first key to a server that started without one also takes effect on the next request: from then on every request needs a key, on the MCP transport, the dashboard API, OTLP ingest and the dashboard's pages, where a browser signs in, and removing every key later refuses every request rather than opening the server
 - Encrypt the disk or volume that holds the Iris home (`~/.iris`, `IRIS_HOME`, or the image's `/data`). Iris does not encrypt data at rest: `iris.db` and its write-ahead-log files are created owner-only (mode 600), and the Iris home directory is created mode 700; on Windows, file ACLs govern instead. The database stores no LLM provider keys: `IRIS_ANTHROPIC_API_KEY` and `IRIS_OPENAI_API_KEY` are read from the environment and never written to disk. It does store trace inputs and outputs verbatim. Full-disk encryption covers what file permissions do not: a lost or stolen disk, or a backup.
+- Turn off the MCP tools that change what Iris judges by, if the agents you evaluate should not change it. `tools.disabled` in `config.json` (or `IRIS_DISABLED_TOOLS`, comma-separated) takes `deploy_rule`, `delete_rule` and `delete_trace` off the tool list; any other name refuses startup. The recommended setting is `"tools": { "disabled": ["delete_rule", "delete_trace"] }`: with `delete_rule` off, `deploy_rule` also refuses `replace: true`, which deletes a rule. The file's list and the variable's add up, so a client's env block cannot turn back on a tool the file turned off. The setting is read at startup: start a new session, or restart the server, after changing it. `iris://capabilities` lists the tools turned off under `disabledTools`. Desktop bundle users set it in `config.json` in the Iris home.
+  - What it is for: it takes these tools off the list your agent's model sees, so a sentence planted in a trace cannot get the model to call them. A call to one is refused, naming the setting.
+  - Where the person who runs Iris still changes rules: the dashboard (start it with `--dashboard`) deploys a rule, and its Custom Rules page pauses and removes deployed rules. Its API on the dashboard port does what the page does not: `POST /api/v1/rules/custom` with `"replace": true` replaces a rule, and `DELETE /api/v1/rules/custom/<id>` deletes an entry in quarantine, which the page does not show. These requests are written here and in `docs/api-reference.md`, not in what the model reads (the tool list, `iris://capabilities`, the answer to a refused call), so a model refused at a turned-off tool is not handed the request that would do it.
+  - What it does not stop: it is not a boundary against an agent that can run commands or write files as the user who runs Iris. That agent can edit the rules file in the Iris home, or call the dashboard API on loopback when no key is set. Nor is it a boundary against a client that holds an API key over HTTP, since one key opens both the MCP endpoint and the dashboard API. To hold that line, run Iris under an account or in a container the agent cannot write to, and keep the key away from the agent's host.
 - Keep Iris updated to the latest version
 - Review eval rule configurations for your specific compliance requirements

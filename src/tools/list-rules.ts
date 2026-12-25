@@ -18,12 +18,13 @@ import { ruleProof } from '../capabilities.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { fenceRecord, fenceValue, newFence, untrustedHeader } from './untrusted.js';
 import { PROOF_RESOURCE_URI } from '../resources/uris.js';
 
-const inputSchema = {
+const inputSchemaFor = (on: ToolIsOn) => ({
   eval_type: z
     .enum(['completeness', 'relevance', 'safety', 'cost', 'custom'])
     .optional()
@@ -31,8 +32,22 @@ const inputSchema = {
   enabled_only: z
     .boolean()
     .default(false)
-    .describe('Return only enabled custom rules (a rule disabled with delete_rule stays in the store and does not fire)'),
-};
+    .describe(
+      on('delete_rule')
+        ? 'Return only enabled custom rules (a rule disabled with delete_rule stays in the store and does not fire)'
+        : 'Leave out the paused custom rules (a paused rule stays in the store and does not fire)',
+    ),
+});
+
+/** "When not to use it", naming the tools that change rules where this server registers them. */
+function changingRules(on: ToolIsOn): string {
+  const add = on('deploy_rule');
+  const remove = on('delete_rule');
+  if (add && remove) return 'To add, remove or pause a rule (deploy_rule, delete_rule); built-in rules cannot be.';
+  if (add) return 'To add a rule (deploy_rule); this server removes and pauses rules from the dashboard. Built-in rules cannot be changed.';
+  if (remove) return 'To remove or pause a rule (delete_rule); this server adds rules from the dashboard. Built-in rules cannot be changed.';
+  return 'To add, remove or pause a rule: this server does that from the dashboard, not over MCP. Built-in rules cannot be changed.';
+}
 
 export const listRulesOutputSchema = z.looseObject({
   untrusted: z
@@ -51,6 +66,7 @@ export function registerListRulesTool(
   server: McpServer,
   customRuleStore: CustomRuleStore,
   evalEngine: EvalEngine,
+  on: ToolIsOn = ALL_TOOLS_ON,
 ): void {
   server.registerTool(
     'list_rules',
@@ -61,8 +77,7 @@ export function registerListRulesTool(
           'The rule inventory: every built-in rule with what it needs, its effective criticality and published accuracy, plus every deployed custom rule.',
         does:
           'Read-only, no network. built_in is never narrowed by the filters; a rule whose needs are absent skips, never passes. Read critical and criticalSource before trusting passed: true. rules is the custom-rule store, filterable by eval_type and enabled_only.',
-        whenNot:
-          'To add, remove or pause a rule (deploy_rule, delete_rule); built-in rules cannot be.',
+        whenNot: changingRules(on),
         returns: listRulesOutputSchema,
         errors:
           'IRIS_INTERNAL_ERROR if the store cannot be read; a missing store is an empty list. ' + ERROR_ENVELOPE_SENTENCE,
@@ -70,9 +85,12 @@ export function registerListRulesTool(
           deploy_rule: 'add a custom rule',
           delete_rule: 'remove, disable or re-enable one',
           evaluate_output: 'run the rules',
+          // Registered on every server: where both rule tools are turned off, it keeps the list at two siblings. Listed only there, since tools/list at the default is within bytes of its cap.
+          ...(on('deploy_rule') || on('delete_rule') ? {} : { evaluate_runs: 'rescore a run under them' }),
         },
+        on,
       }),
-      inputSchema: strictInput(inputSchema),
+      inputSchema: strictInput(inputSchemaFor(on)),
       outputSchema: advertisedOutput(listRulesOutputSchema),
       annotations: {
         readOnlyHint: true,

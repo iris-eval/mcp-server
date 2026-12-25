@@ -173,6 +173,9 @@ export class EvalEngine {
   /** The verdict's six defaults, resolved once from the config this engine was built with. */
   private compose: ComposeConfig;
 
+  /** Whether the server that owns this engine registers deploy_rule (setToolSwitch); a sentence that names it is said where it is. */
+  private deployRuleTool = true;
+
   /**
    * The deployment's own labels, installed by
    * refreshLocalLabels at boot and after every label write. Null on an
@@ -313,9 +316,20 @@ export class EvalEngine {
     return { pi: this.compose.prior, source: 'default' };
   }
 
-  /** The composer configuration with the prior in force. */
+  /**
+   * Which MCP tools the server that owns this engine registers (an operator
+   * can turn some off: src/tools/tool-switch.ts). A sentence an evaluation
+   * carries names a tool where it is registered, and not elsewhere. It
+   * changes no verdict and no stamp. An engine whose server does not call
+   * this has every tool.
+   */
+  setToolSwitch(on: (tool: string) => boolean): void {
+    this.deployRuleTool = on('deploy_rule');
+  }
+
+  /** The composer configuration with the prior in force, and whether the sentences may name deploy_rule. */
   private effectiveCompose(): ComposeConfig {
-    return { ...this.compose, prior: this.effectivePrior().pi };
+    return { ...this.compose, prior: this.effectivePrior().pi, ...(this.deployRuleTool ? {} : { deployRuleTool: false }) };
   }
 
   /**
