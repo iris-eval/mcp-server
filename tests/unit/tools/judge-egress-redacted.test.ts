@@ -31,7 +31,7 @@ let sent: string[] = [];
 /** Requests to the provider are kept and answered with `verdict`; any other request is the cited page. */
 function provider(verdict: string, page = ''): void {
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (!String(url instanceof Request ? url.url : url).includes('anthropic.com')) {
+    if (new URL(String(url instanceof Request ? url.url : url)).hostname !== 'api.anthropic.com') {
       return new Response(page, { status: 200, headers: { 'content-type': 'text/plain' } });
     }
     sent.push(String(init?.body));
@@ -136,7 +136,7 @@ describe('the judge tools send redacted text and store the caller’s', () => {
   it('verify_citations stores a judged citation beside a withheld one, and its summary says the withheld one was not sent', async () => {
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const at = String(url instanceof Request ? url.url : url);
-      if (at.includes('anthropic.com')) {
+      if (new URL(at).hostname === 'api.anthropic.com') {
         sent.push(String(init?.body));
         return new Response(JSON.stringify({ id: 'm', content: [{ type: 'text', text: '{"supported":true,"confidence":0.9,"rationale":"the page says so"}' }], usage: { input_tokens: 10, output_tokens: 5 } }), {
           status: 200,

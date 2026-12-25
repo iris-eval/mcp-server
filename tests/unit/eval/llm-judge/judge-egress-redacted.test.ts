@@ -41,7 +41,7 @@ function reply(text: string): Response {
 /** Requests to the provider are kept and answered with `verdict`; any other request is a page, answered with `page`. */
 function provider(verdict: string, page = ''): void {
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (!String(url instanceof Request ? url.url : url).includes('anthropic.com')) {
+    if (new URL(String(url instanceof Request ? url.url : url)).hostname !== 'api.anthropic.com') {
       return new Response(page, { status: 200, headers: { 'content-type': 'text/plain' } });
     }
     sent.push(String(init?.body));
@@ -53,7 +53,7 @@ function provider(verdict: string, page = ''): void {
 let called = 0;
 function noProvider(page = ''): void {
   globalThis.fetch = (async (url: string | URL | Request) => {
-    if (!String(url instanceof Request ? url.url : url).includes('anthropic.com')) {
+    if (new URL(String(url instanceof Request ? url.url : url)).hostname !== 'api.anthropic.com') {
       return new Response(page, { status: 200, headers: { 'content-type': 'text/plain' } });
     }
     called++;
@@ -293,7 +293,7 @@ describe('a text no_pii could not read whole is not sent, on every judge path', 
     __setDnsLookupForTests(async () => [{ address: '8.8.8.8', family: 4 }]);
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const at = String(url instanceof Request ? url.url : url);
-      if (at.includes('anthropic.com')) {
+      if (new URL(at).hostname === 'api.anthropic.com') {
         sent.push(String(init?.body));
         return reply('{"supported":true,"confidence":0.9,"rationale":"the page says so"}');
       }
