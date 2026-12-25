@@ -17,7 +17,7 @@ import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
-import { appendAuditEntry } from '../custom-rule-store.js';
+import { appendAuditEntry, appendNotMade, causeCode, ChangeNotMadeError } from '../custom-rule-store.js';
 import { traceIsStored } from './trace-link.js';
 
 const inputSchema = {
@@ -73,15 +73,35 @@ export function registerDeleteTraceTool(
        * deletion that cannot be recorded is refused (AuditWriteError), so
        * the evidence against an agent cannot be removed without a line
        * saying it was. The entry used to be written afterwards, best effort.
+       * Where another process held the audit log's lock throughout, it is
+       * refused as one to send again (AuditLogLockedError), with no entry
+       * and the trace kept.
        */
       if (!(await traceIsStored(storage, LOCAL_TENANT, args.trace_id))) {
         return respond(deleteTraceOutputSchema, { deleted: false, trace_id: args.trace_id });
       }
-      appendAuditEntry(
-        { ts: new Date().toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete', user: 'local', traceId: args.trace_id },
-        auditPath,
-      );
-      const deleted = await storage.deleteTrace(LOCAL_TENANT, args.trace_id);
+      const entry = { ts: new Date().toISOString(), tenantId: LOCAL_TENANT, action: 'trace.delete' as const, user: 'local', traceId: args.trace_id };
+      appendAuditEntry(entry, auditPath);
+      /*
+       * A deletion the store did not make is recorded as not made, in a
+       * second entry naming the first. The deletion is one transaction, so
+       * where the call throws, the trace is read again: a store that threw
+       * after it committed (emptying its log) has deleted it, and one that
+       * cannot be read says neither, so its entry is left as it is.
+       */
+      let deleted: boolean;
+      try {
+        deleted = await storage.deleteTrace(LOCAL_TENANT, args.trace_id);
+      } catch (err) {
+        if ((await traceIsStored(storage, LOCAL_TENANT, args.trace_id).catch(() => undefined)) !== true) throw err;
+        const reason = `the trace could not be deleted from the store (${causeCode(err)})`;
+        throw new ChangeNotMadeError(reason, 'the trace store', err, appendNotMade([entry], reason, auditPath));
+      }
+      if (!deleted) {
+        const reason = 'no trace had this id when it was deleted: another call deleted it first';
+        const outcomeError = appendNotMade([entry], reason, auditPath);
+        if (outcomeError !== undefined) throw new ChangeNotMadeError(reason, 'the trace store', new Error(reason), outcomeError);
+      }
       return respond(deleteTraceOutputSchema, { deleted, trace_id: args.trace_id });
     }),
   );

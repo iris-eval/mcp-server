@@ -314,10 +314,45 @@ export function toIrisError(err: unknown): IrisError {
     });
   }
 
-  if (name === 'AuditWriteError') {
-    // The audit log could not be written, so the change it would have recorded was not made (custom-rule-store.ts).
+  /*
+   * A change whose audit entry waited out its time for the audit log's
+   * lock, held by another Iris process (custom-rule-store.ts,
+   * appendAuditLines): busy, as a held rules file is, so the change was not
+   * made and it is one to send again. A deletion's entry as well as a rule
+   * change's: delete_trace writes to the same log under the same lock.
+   */
+  if (name === 'AuditLogLockedError') {
+    const takenOverS = Math.round(((err as { takenOverAfterMs?: number }).takenOverAfterMs ?? 30_000) / 1000);
     return irisError('IRIS_STORAGE_ERROR', message, {
-      recovery: ['Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.'],
+      retryable: true,
+      recovery: [
+        'Nothing was changed. Another Iris process was writing the audit log: send the same call again in a few seconds.',
+        `If no other Iris process is running, one that stopped while writing it left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+      ],
+    });
+  }
+
+  if (name === 'AuditWriteError') {
+    // The audit log could not be written, or the lock file beside it could not be made, so the change it would have recorded was not made (custom-rule-store.ts).
+    const lockNotMade = (err as { lockNotMade?: unknown }).lockNotMade === true;
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      recovery: [
+        lockNotMade
+          ? 'Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.'
+          : 'Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.',
+      ],
+    });
+  }
+
+  if (name === 'ChangeNotMadeError') {
+    // Recorded, then not made: the rules file or the trace store could not be written (custom-rule-store.ts). Its sentence says whether the log records that; a store that was busy can be tried again as it is.
+    const said = (err as { outcomeRecorded?: unknown }).outcomeRecorded === true ? 'Nothing was changed, and the audit log says so.' : "Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made.";
+    const busy = isSqliteBusy((err as { cause?: unknown }).cause);
+    return irisError('IRIS_STORAGE_ERROR', message, {
+      retryable: busy,
+      recovery: busy
+        ? [`${said} Retry the same call in a few seconds.`]
+        : [`${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`, 'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.'],
     });
   }
 
