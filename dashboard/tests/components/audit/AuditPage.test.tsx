@@ -14,7 +14,7 @@ import { axe } from 'jest-axe';
 const useAuditLogMock = vi.fn();
 vi.mock('../../../src/api/hooks', () => ({ useAuditLog: (...args: unknown[]) => useAuditLogMock(...args) }));
 
-import { AuditPage, auditCount } from '../../../src/components/audit/AuditPage';
+import { AuditPage, auditCount, entryDetails } from '../../../src/components/audit/AuditPage';
 import { RecentAuditRow } from '../../../src/components/dashboard/RecentAuditRow';
 import { resolveRouteMeta } from '../../../src/components/layout/routeTitles';
 
@@ -38,6 +38,24 @@ describe('AuditPage', () => {
     expect(container.textContent).not.toMatch(/immutable/i);
     expect(container.textContent).not.toContain('~/.iris/audit.log');
     expect(resolveRouteMeta('/audit')?.subtitle).not.toMatch(/immutable/i);
+  });
+
+  it('lists a change recorded and not made as not made, with why, on the page and in the recent row', () => {
+    const notMade = { ts: '2026-09-02T12:00:00Z', action: 'rule.deploy', user: 'local', ruleId: 'rule-a', ruleName: 'a', details: { severity: 'high' }, notMade: { ts: '2026-09-02T12:00:01Z', reason: 'the rules file could not be written (ENOSPC)' } };
+    useAuditLogMock.mockReturnValue(query({ entries: [notMade, entry], total: 2, limit: 500, offset: 0, displayPath: '~/.iris/audit.log' }));
+    const { container } = render(<MemoryRouter><AuditPage /><RecentAuditRow /></MemoryRouter>);
+    const pills = [...container.querySelectorAll('tbody tr')].map((r) => [...r.querySelectorAll('span')].filter((span) => span.textContent === 'not made').length);
+    expect(pills).toEqual([1, 0]);
+    const rows = [...container.querySelectorAll('tbody tr')].map((r) => r.textContent);
+    expect(rows[0]).toContain('not made: the rules file could not be written (ENOSPC) (recorded 2026-09-02T12:00:01Z) · severity=high');
+    expect(rows[1]).not.toContain('not made');
+    expect(container.textContent).toContain('deploy not made');
+  });
+
+  it('says first, in an entry\'s details, that its change was not made', () => {
+    expect(entryDetails({ details: { severity: 'high' } })).toBe('severity=high');
+    expect(entryDetails({ notMade: { ts: 't', reason: 'r' } })).toBe('not made: r (recorded t)');
+    expect(entryDetails({ details: { severity: 'high' }, notMade: { ts: 't', reason: 'r' } })).toBe('not made: r (recorded t) · severity=high');
   });
 
   it('counts the log, not the page of it', () => {

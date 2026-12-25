@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import { createErrorHandler } from '../../../src/middleware/error-handler.js';
-import { AuditWriteError } from '../../../src/custom-rule-store.js';
+import { AuditLogLockedError, AuditWriteError } from '../../../src/custom-rule-store.js';
 import { recordOf } from '../../helpers/json.js';
 
 const mockLogger = {
@@ -39,6 +39,21 @@ describe('error handler middleware', () => {
     expect(body.code).toBe('IRIS_STORAGE_ERROR');
     expect(String(body.error)).toContain('so the change was refused');
     expect(JSON.stringify(body)).not.toMatch(/someone|audit\.log|EACCES/);
+  });
+
+  it("a change refused because the audit log's lock file could not be made says so, a 503 that names no path", async () => {
+    const app = express();
+    const lock = '/home/someone/.iris/audit.log.lock';
+    app.get('/test', async () => {
+      throw new AuditWriteError('/home/someone/.iris/audit.log', Object.assign(new Error(`EPERM: operation not permitted, open '${lock}'`), { code: 'EPERM', syscall: 'open', path: lock }));
+    });
+    app.use(createErrorHandler(mockLogger));
+    const { status, body } = await testError(app, '/test');
+    expect(status).toBe(503);
+    expect(body).toEqual({
+      error: "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause.",
+      code: 'IRIS_STORAGE_ERROR',
+    });
   });
 
   /*
@@ -223,6 +238,7 @@ describe('error handler middleware', () => {
       const zod = Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] });
       const cases: Array<[string, unknown, number]> = [
         ['an audit log that could not be written', new AuditWriteError('/home/someone/.iris/audit.log', new Error('EACCES: permission denied')), 1],
+        ['an audit log another process held', new AuditLogLockedError('/home/someone/.iris/audit.log', '/home/someone/.iris/audit.log.lock', 5000, 30000), 1],
         ['a 4xx with text', Object.assign(new Error('request entity too large'), { status: 413 }), 1],
         ['a plain Error', new Error('boom'), 1],
         ['a validation error', zod, 0],
@@ -236,6 +252,7 @@ describe('error handler middleware', () => {
       const cases = [
         Object.assign(new Error('not found here'), { status: 404 }),
         Object.assign(new Error('the audit log'), { name: 'AuditWriteError' }),
+        Object.assign(new Error('the audit log, held'), { name: 'AuditLogLockedError' }),
         Object.assign(new Error('no such file'), { code: 'ENOENT', syscall: 'stat', status: 404 }),
         Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] }),
         // Answered by the catch: its issues throw as they are walked.
