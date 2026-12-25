@@ -629,6 +629,41 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
     },
   );
 
+  it('a search that meets an index another process set aside, with a trace queued that no process indexes, answers whole and does not wait for the queue', async () => {
+    await fileThatKeptAnIndex();
+    // A short budget for a search: one that waited on the queue would run it out, and its answer would say it is not complete.
+    await reopen({ driver: keeper, searchBudgetMs: 2_000 });
+    expect(await adapter.whenSearchIndexReady()).toBe('ready');
+    expect((await adapter.queryTraces(ACME, { search: MARK })).search?.index).toBe('fts5');
+    const other = new SqliteAdapter(dbPath, { driver: keeper, fts5: false });
+    await other.initialize();
+    // This server's erasure of the set-aside index, held before its first step (each waits on beforeWriteStep), so nothing empties the queue meanwhile.
+    const paced = adapter as unknown as { beforeWriteStep: () => Promise<void> };
+    const step = paced.beforeWriteStep.bind(adapter);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    paced.beforeWriteStep = () => held.then(step);
+    try {
+      expect(await other.whenSearchIndexReady()).toBe('unavailable');
+      await other.whenIdle();
+      expect(indexRows()).toBe(0);
+      // A trace queued after the forfeit, as a writer that does not check leaves one, and which no process here indexes.
+      db().prepare('INSERT INTO trace_search_queue (trace_id) VALUES (?)').run(ACME_ID);
+      const found = await adapter.queryTraces(ACME, { search: MARK });
+      expect(found.search?.index).toBe('scan');
+      expect(found.search?.complete).toBe(true);
+      expect(found.traces.map((t) => t.trace_id)).toEqual([ACME_ID]);
+      // Anti-theater: the queue held the trace through the search, and this server stopped keeping the index.
+      expect(count('SELECT COUNT(*) AS n FROM trace_search_queue')).toBe(1);
+      expect((adapter as unknown as { searchIndex: string }).searchIndex).toBe('unavailable');
+    } finally {
+      release();
+      await other.close();
+    }
+    await adapter.whenIdle();
+    expect(count('SELECT COUNT(*) AS n FROM trace_search_queue')).toBe(0);
+  });
+
   /** A store told its SQLite has no FTS5 (this one's has), its background write steps each made `pauseMs` after the one before, so the test acts between two of them. */
   function pacedOther(pauseMs: number, log?: Array<[string, string]>): SqliteAdapter {
     const other = new SqliteAdapter(dbPath, { driver: keeper, fts5: false, ...(log ? { log: (level, line) => log.push([level, line]) } : {}) });
