@@ -626,8 +626,13 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                     <strong>{preview.notJudged}</strong> not judged
                   </span>
                 )}
-                <span><strong>{preview.wouldFail}</strong> would fail</span>
-                <span><strong>{preview.wouldPass}</strong> would pass</span>
+                {/* Where it judged none, no count of failures stands to be read as "none would fail". */}
+                {(preview.notJudged === 0 || preview.wouldFail + preview.wouldPass > 0) && (
+                  <>
+                    <span><strong>{preview.wouldFail}</strong> would fail</span>
+                    <span><strong>{preview.wouldPass}</strong> would pass</span>
+                  </>
+                )}
                 <span style={{ color: 'var(--text-muted)' }}>
                   {preview.wouldSkip} would skip{preview.notJudged === 0 ? ' · 0 not judged' : ''} · {previewScope(preview)}
                 </span>
