@@ -477,11 +477,11 @@ describe('the receipt opens with the state of your own rules', () => {
     // A built-in rule that does not record where it matched: whose limit it is, said in the cell.
     const short = JSON.stringify({ trace_id: 'm7', line: 7, evaluation_id: 'e7', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['min_output_length'] }, tripped: 'any' });
     expect((await receipt({ lines: [short], exitCode: 1, homeInput: '' })).markdown).toContain('| 7 | failed: a rule set to fail the trace | `min_output_length` | a rule of this kind does not record where it matched |');
-    // In a table cell a bar in the case key is escaped, which GitHub reads as a bar inside the code span; a key that starts with a backtick is padded.
+    // In a table cell the case key is a code element written in character references, so a bar in it cannot end the cell; in a sentence it is a code span, padded where the key starts with a backtick.
     const barred = JSON.stringify({ trace_id: 'm3', line: 9, case_key: '`a|b', evaluation_id: 'e3', passed: false, verdict: { state: 'fail', basis: 'detector_veto', by: ['no_pii'] }, tripped: 'any' });
     const barredYours = JSON.stringify({ trace_id: 'm4', line: 10, case_key: '`a|b', evaluation_id: 'e4', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' });
     const bar = await receipt({ read: read({ inFile: 1, custom: high }), lines: [barred, barredYours], exitCode: 1, homeInput: '' });
-    expect(bar.markdown).toContain('| 9 (case `` `a\\|b ``) | failed: a critical detector fired |');
+    expect(bar.markdown).toContain('| 9 (case <code>&#96;a&#124;b</code>) | failed: a critical detector fired |');
     expect(bar.markdown).toContain('failed line 10 (case `` `a|b ``) of `traces.ndjson`');
     // Two of yours that failed it: each named, and both traces' ids in one sentence.
     const two = JSON.stringify({ trace_id: 'm2', line: 4, evaluation_id: 'e2', passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table', 'no_secrets'] }, tripped: 'any' });
@@ -500,6 +500,38 @@ describe('the receipt opens with the state of your own rules', () => {
     // Ten ids, then how many more the dashboard lists.
     const yoursMany = await receipt({ read: read({ inFile: 1, custom: high }), lines: Array.from({ length: 12 }, (_, i) => JSON.stringify({ trace_id: `y${i}`, line: i + 1, evaluation_id: `e${i}`, passed: false, verdict: { state: 'fail', basis: 'policy_gate', by: ['no_drop_table'] }, tripped: 'any' })), exitCode: 1 });
     expect(yoursMany.markdown).toContain('Lines 1, 2, 3, 4, 5, 6, 7, 8, 9 and 10 are traces `y0`, `y1`, `y2`, `y3`, `y4`, `y5`, `y6`, `y7`, `y8` and `y9`, and the dashboard lists 2 more.');
+  });
+
+  it('a case key in a table cell is one cell and reads as written, whether a backslash escapes the character after it or a bar alone', async () => {
+    // A row split into its cells two ways: a backslash escapes the character after it (remark), or a bar right after a backslash is a bar in the cell (GitHub).
+    const cellsOf = (row: string, escapesAny: boolean): string[] => {
+      const cells: string[] = [];
+      let cell = '';
+      for (let i = 1; i < row.length; i += 1) {
+        if (row[i] === '\\' && i + 1 < row.length && (escapesAny || row[i + 1] === '|')) {
+          cell += row.slice(i, i + 2);
+          i += 1;
+        } else if (row[i] === '|') {
+          cells.push(cell.trim());
+          cell = '';
+        } else cell += row[i];
+      }
+      return cells;
+    };
+    const decoded = (refs: string) => refs.replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
+    for (const key of ['a|b', 'a\\|b', 'a\\\\|b', 'a\\']) {
+      const leak = JSON.stringify({ trace_id: 'm1', line: 1, case_key: key, evaluation_id: 'e1', passed: false, verdict: { state: 'fail', basis: 'detector_veto', by: ['no_pii'] }, tripped: 'any' });
+      const row = (await receipt({ lines: [leak], exitCode: 1, homeInput: '' })).markdown.split('\n').find((l) => l.startsWith('| 1 ')) ?? '';
+      for (const escapesAny of [true, false]) {
+        const cells = cellsOf(row, escapesAny);
+        const how = `${JSON.stringify(key)}, ${escapesAny ? 'a backslash escapes the character after it' : 'a backslash escapes a bar'}`;
+        expect(cells, how).toEqual([cells[0], 'failed: a critical detector fired', '`no_pii`', 'a rule of this kind does not record where it matched']);
+        const refs = /^1 \(case <code>([^<]*)<\/code>\)$/.exec(cells[0])?.[1];
+        // No bar, backslash or backtick of the key reaches the row: each is a character reference.
+        expect(refs?.replace(/&#\d+;/g, ''), how).toMatch(/^[A-Za-z0-9 ]*$/);
+        expect(decoded(refs ?? ''), how).toBe(key);
+      }
+    }
   });
 
   it('a version that does not report what it read: with iris-home empty, none of yours ran; with a folder named, the receipt leads with the fix that works', async () => {
@@ -612,7 +644,8 @@ describe('the receipt opens with the state of your own rules', () => {
       expect(err).toContain(
         `ingest: Iris ${pkgVersion} read the Iris home ${irisHome}: no ${join(irisHome, 'config.json')}, so default settings; rules from ${file}, 3 in the file; 1 custom rule loaded: no_internal_draft (medium); 0 plugins loaded; not run: style_guide (turned off), min_answer_length (in quarantine)\n`,
       );
-      expect(err).toMatch(new RegExp(`ingest: set aside min_answer_length in .*custom-rules\\.json: its entry does not validate in Iris ${pkgVersion.replace(/\./g, '\\.')}: definition\\.config\\.min_length: `));
+      const aside = /ingest: set aside min_answer_length in (.+?custom-rules\.json): its entry does not validate in Iris (\S+): definition\.config\.min_length: /.exec(err);
+      expect([aside?.[1], aside?.[2]]).toEqual([file, pkgVersion]);
       const printed = out.trim().split('\n').map((l) => JSON.parse(l) as { line: number; case_key?: string; reported?: string[] });
       expect(printed.map((l) => [l.line, l.case_key ?? null, l.reported ?? []])).toEqual([
         [2, null, ['no_internal_draft']],

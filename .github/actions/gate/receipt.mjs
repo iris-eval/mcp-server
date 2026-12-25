@@ -132,13 +132,15 @@ const code = (v) => `\`${String(v).replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 80)
 /**
  * Text the person wrote (a case key) or a check's message, as written, in a code span: a fence one backtick longer than
  * any run of backticks inside it, so a backtick in the text is shown and cannot end the span. Line breaks become spaces
- * (a code span reads them so), and in a table cell a bar is escaped, which GitHub reads as a bar inside the span.
- * At most `max` characters.
+ * (a code span reads them so). At most `max` characters. In a table cell the text is a code element instead, each
+ * character but a letter, a digit or a space written as a character reference: no bar and no backslash of the text
+ * reaches the row, so the cell is whole where a backslash escapes the character after it (remark) and where it escapes
+ * a bar alone (GitHub), and GitHub shows the text as written.
  */
 const said = (v, max = 200, inTable = false) => {
   let t = String(v).replace(/[\r\n]+/g, ' ').trim();
   if (t.length > max) t = `${t.slice(0, max - 1)}…`;
-  if (inTable) t = t.replace(/\|/g, '\\|');
+  if (inTable) return `<code>${t.replace(/[^A-Za-z0-9 ]/gu, (c) => `&#${c.codePointAt(0)};`)}</code>`;
   const fence = '`'.repeat(Math.max(0, ...(t.match(/`+/g) ?? []).map((run) => run.length)) + 1);
   const pad = t.startsWith('`') || t.endsWith('`') ? ' ' : '';
   return `${fence}${pad}${t}${pad}${fence}`;
