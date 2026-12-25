@@ -168,6 +168,11 @@ describe('the receipt', () => {
     const m = buildReceipt({ stdout: mixed + '\n', stderr: '', exitCode: 1, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '' });
     expect(m.markdown).toContain('| 8 | not checked: a check that had to answer could not and evidence your settings ask for was not sent; failed: the risk estimate cleared the loss cut | `no_injection_patterns`, `grounded` |');
     expect(m.markdown.split('\n')[0]).toBe('### Iris gate: failed: 1 of 1 trace not checked · your rules: none ran (iris-home not set)');
+    // A risk layer beside a veto is the vetoing detector read again, as a probability (src/eval/compose.ts): the row names the detector alone.
+    const vetoRisk = JSON.stringify({ trace_id: 't-veto', line: 9, evaluation_id: 'e3', passed: false, verdict: { state: 'fail', basis: 'detector_veto', by: ['no_pii'], also: [{ basis: 'risk_over_loss', state: 'fail', by: ['pii_leak'] }] }, tripped: 'any', spans: [{ rule: 'no_pii', label: 'SSN', source: 'output', start: 47, end: 58 }] });
+    const v = buildReceipt({ stdout: vetoRisk + '\n', stderr: '', exitCode: 1, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '' });
+    expect(v.markdown).toContain('| 9 | failed: a critical detector fired | `no_pii` | `no_pii`: SSN (output 47–58) |');
+    expect(v.markdown).not.toMatch(/loss cut|pii_leak/);
   });
 
   it('a gate that did not judge every trace says which sentence refused it; allow-empty is the one declared exception', async () => {
@@ -393,13 +398,13 @@ describe('the receipt opens with the state of your own rules', () => {
         '**0 of the 2 rules in `/srv/iris/custom-rules.json` loaded:**',
         '',
         '- `style_guide`: turned off (`"enabled": false`). To run it, set `"enabled": true` on it.',
-        '- `old_rule` needs a positive number at `definition.config.min_length` (also read as `length` or `min`).',
+        '- `old_rule` needs a positive number at `definition.config.min_length`.',
       ].join('\n'),
     );
     // More than one problem: the first in words, and how many more the job log names.
     const three = setAsideSentence({ label: 'old_rule', rulesPath: '/srv/iris/custom-rules.json', version: '9.9.9', problems: [found, 'severity: Invalid option: expected one of "low"|"medium"|"high"|"critical"', 'version: Too small: expected number to be >0', 'enabled: Invalid input: expected boolean, received string'] });
     const r3 = await receipt({ read: read({ inFile: 1, quarantined: ['old_rule'] }), extra: [three], lines: [line(1)] });
-    expect(r3.markdown).toContain('- `old_rule` needs a positive number at `definition.config.min_length` (also read as `length` or `min`); the job log names 3 more problems with it.');
+    expect(r3.markdown).toContain('- `old_rule` needs a positive number at `definition.config.min_length`; the job log names 3 more problems with it.');
     // In CI the file is the way, and nothing raises a worry the person did not have.
     expect(r.markdown).not.toMatch(/deploy_rule|list_rules|quarantine|set aside|did not write/);
     // With no problem named: what Iris said.
@@ -417,8 +422,8 @@ describe('the receipt opens with the state of your own rules', () => {
     const { plainProblem } = await receiptModule();
     // The messages storedEntryProblems gives for entries written wrong by hand, each as it printed it.
     const cases: Array<[string, string]> = [
-      ['definition.config.min_length: min_length rule requires config.min_length (aliases: config.length, config.min) (positive number)', 'needs a positive number at `definition.config.min_length` (also read as `length` or `min`)'],
-      ['definition.config.max_cost: cost_threshold rule requires config.max_cost (aliases: config.max_usd) (non-negative number)', 'needs a number of 0 or more at `definition.config.max_cost` (also read as `max_usd`)'],
+      ['definition.config.min_length: min_length rule requires config.min_length (aliases: config.length, config.min) (positive number)', 'needs a positive number at `definition.config.min_length`'],
+      ['definition.config.max_cost: cost_threshold rule requires config.max_cost (aliases: config.max_usd) (non-negative number)', 'needs a number of 0 or more at `definition.config.max_cost`'],
       ['definition.config.pattern: regex_no_match rule requires config.pattern (non-empty string)', 'needs a pattern at `definition.config.pattern`'],
       ['definition.config.keywords: contains_keywords rule requires config.keywords (non-empty string array)', 'needs a list of one or more keywords at `definition.config.keywords`'],
       ['definition.config.pattern: Invalid regex syntax: Invalid regular expression: /(/: Unterminated group', 'needs a pattern at `definition.config.pattern` that reads as a regular expression (this one: unterminated group)'],
@@ -620,7 +625,7 @@ describe('the receipt opens with the state of your own rules', () => {
       expect(r.markdown).toContain('- `no_internal_draft`, severity `medium`: fired on 1 of 2 traces: line 2 of `traces.ndjson`');
       expect(r.markdown).toContain(`<sub>Iris ${pkgVersion} · Iris home: a scratch folder, default settings ·`);
       expect(r.markdown).toContain('- `style_guide`: turned off');
-      expect(r.markdown).toContain('- `min_answer_length` needs a positive number at `definition.config.min_length` (also read as `length` or `min`).');
+      expect(r.markdown).toContain('- `min_answer_length` needs a positive number at `definition.config.min_length`.');
       // Fixed by hand, the entry loads on the next read.
       const fixed = JSON.parse(readFileSync(file, 'utf8')) as { rules: Array<{ name: string; definition: { config: Record<string, unknown> } }> };
       fixed.rules.find((x) => x.name === 'min_answer_length')!.definition.config = { min_length: 5 };

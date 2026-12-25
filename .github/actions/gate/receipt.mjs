@@ -199,17 +199,15 @@ export function plainProblem(problem) {
   const root = path === 'the entry';
   const where = root ? '' : ` at ${pathOf(path)}`;
   let x;
-  if ((x = /^\w+ rule requires config\.(\w+)(?: \(aliases: ([^)]*)\))? \(([^)]+)\)$/.exec(message))) {
-    const [, key, aliases, kind] = x;
+  if ((x = /^\w+ rule requires config\.(\w+)(?: \(aliases: [^)]*\))? \(([^)]+)\)$/.exec(message))) {
+    const [, key, kind] = x;
     const what = {
       'positive number': 'a positive number',
       'non-negative number': 'a number of 0 or more',
       'non-empty string': key === 'pattern' ? 'a pattern' : 'some text',
       'non-empty string array': key === 'keywords' ? 'a list of one or more keywords' : 'a list of one or more strings',
     }[kind] ?? `a ${plain(kind)}`;
-    const also = aliases ? aliases.split(', ').map((a) => `\`${a.replace(/^config\./, '').replace(/[^A-Za-z0-9_]/g, '')}\``) : [];
-    const alsoRead = also.length === 0 ? '' : ` (also read as ${also.length === 1 ? also[0] : `${also.slice(0, -1).join(', ')} or ${also[also.length - 1]}`})`;
-    return `needs ${what}${where}${alsoRead}`;
+    return `needs ${what}${where}`;
   }
   if ((x = /^Invalid regex syntax: (?:Invalid regular expression: \/.*\/[a-z]*: )?(.+)$/.exec(message))) return `needs a pattern${where} that reads as a regular expression (this one: ${plain(x[1]).toLowerCase()})`;
   if (/^Regex pattern rejected: potentially unsafe/.test(message)) return `needs a pattern${where} that cannot take very long to match, and this one can, on some text`;
@@ -338,8 +336,16 @@ export function ownState({ read, own, exitCode: code_, evaluated, version: spec 
   return `your rules: ${[...parts, ...notRun].join(', ')}`;
 }
 
-/** The layers of a verdict that decided or would have: the basis names one, and the one that tripped may be another. */
-const layersOf = (r) => [r.verdict, ...(Array.isArray(r.verdict?.also) ? r.verdict.also : [])].filter((l) => l && typeof l.basis === 'string');
+/**
+ * The layers of a verdict that decided or would have: the basis names one, and the one that tripped may be another. A risk
+ * layer beside a veto is left out, as the engine's own sentence leaves it out (src/eval/compose.ts): it is the vetoing
+ * detector read again, as a probability, and not a second finding.
+ */
+const layersOf = (r) => {
+  const all = [r.verdict, ...(Array.isArray(r.verdict?.also) ? r.verdict.also : [])].filter((l) => l && typeof l.basis === 'string');
+  const vetoed = all.some((l) => l.basis === 'detector_veto');
+  return all.filter((l) => !(vetoed && l.basis === 'risk_over_loss'));
+};
 
 /**
  * A trace the lines about your rules already explain: every layer that decided it failed, each by rules of yours
