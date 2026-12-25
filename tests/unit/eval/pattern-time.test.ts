@@ -42,10 +42,12 @@ afterEach(() => {
 describe('the time a rule\'s pattern takes', () => {
   it('is the match\'s own time in the worker, not the wait for the worker to be scheduled', () => {
     sandboxedRegexTest('a', '', 'a');
-    __setSandboxStartDelayForTests(60);
-    const time = new TimeAllowance(40);
-    expect(judge(HONEST, ON_TUESDAY, time)).toMatchObject({ passed: true });
-    // Charged the 60 ms it waited, it would have none of its 40 left. What it ran is a fraction of a millisecond on a quiet machine, and more on a busy one, which can stop the worker in the middle of a match.
+    __setSandboxStartDelayForTests(1_000);
+    const time = new TimeAllowance(500);
+    const answer = judge(HONEST, ON_TUESDAY, time);
+    // Charged the 1,000 ms it waited to start, the match would have none of its 500 ms left. What it is charged is its own wall time in the worker: a fraction of a millisecond on a quiet machine and more on a busy one, where a host that holds the thread for the whole 100 ms a match may take stops it, and the rule is answered as the stop read, charged the 100 ms. Either way most of the 500 is left.
+    if (stops.length === 0) expect(answer).toMatchObject({ passed: true });
+    else expectAnsweredAsRead(answer, stops[0]);
     expect(time.leftMs).toBeGreaterThan(0);
     __setSandboxStartDelayForTests(0);
     // A match that runs a while is charged what it ran, to the microsecond, and no more than the wall.
