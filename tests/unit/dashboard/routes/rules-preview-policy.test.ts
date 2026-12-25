@@ -125,7 +125,10 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     const store = await storeWith([READS, NO_CALLS, AS_SPANS]);
     const spansRead = vi.spyOn(store, 'getSpansByTraceId');
     const { body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
-    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1 });
+    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1, notJudged: 0 });
+    // A skip the deployed rule makes too, for want of calls: no limit stopped it.
+    expect(body.wouldSkipBy).toEqual({});
+    expect(body.notJudgedBy).toEqual({});
     expect(body.examples[0]).toMatchObject({ traceId: 'spans' });
     // One read of spans for each trace that carries no tool_calls, and none for the one that does.
     expect(spansRead.mock.calls.map((call) => call[1]).sort()).toEqual(['no-calls', 'spans']);

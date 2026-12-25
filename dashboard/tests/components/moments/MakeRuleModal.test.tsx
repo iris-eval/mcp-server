@@ -231,11 +231,16 @@ describe('MakeRuleModal — preview and confirm', () => {
     expect(box.textContent).toContain(sentence);
     if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
     expect(screen.getByText(new RegExp(`${result.notJudged} not judged`))).toBeInTheDocument();
+    // Beside the counts too, where the author reads them before deploying.
+    if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
   });
 
   it('names each limit that left traces not judged, with its count', () => {
     expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
       'The preview could not judge 3 traces (2: the host was too busy to run the pattern; 1: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+    );
+    expect(notJudgedSentence(answer({ notJudged: 4, notJudgedBy: { host: 2, request_time: 1, evaluation_time: 1 } }))).toBe(
+      'The preview could not judge 4 traces (2: the host was too busy to run the pattern; 2: the time for the checks was spent), so it cannot say whether this rule would fail them.',
     );
     expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe(
       'The preview could not judge 1 trace (the time for the checks was spent), so it cannot say whether this rule would fail it.',
