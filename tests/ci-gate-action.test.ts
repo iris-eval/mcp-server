@@ -165,7 +165,7 @@ describe('the receipt', () => {
     // Layers of two states: each state with its reasons, in the order they decided.
     const mixed = JSON.stringify({ trace_id: 't-mixed', line: 8, evaluation_id: 'e2', passed: false, verdict: { state: 'unknown', basis: 'critical_unknown', by: ['no_injection_patterns'], also: [{ basis: 'required_evidence_missing', state: 'unknown', by: [] }, { basis: 'risk_over_loss', state: 'fail', by: ['grounded'] }] }, tripped: 'any' });
     const m = buildReceipt({ stdout: mixed + '\n', stderr: '', exitCode: 1, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '' });
-    expect(m.markdown).toContain('| 8 | not checked: a check that had to answer could not and evidence your settings ask for was not sent; failed: the risk estimate cleared your loss cut | `no_injection_patterns`, `grounded` |');
+    expect(m.markdown).toContain('| 8 | not checked: a check that had to answer could not and evidence your settings ask for was not sent; failed: the risk estimate cleared the loss cut | `no_injection_patterns`, `grounded` |');
     expect(m.markdown.split('\n')[0]).toBe('### Iris gate: failed: 1 of 1 trace not checked · your rules: none ran (iris-home not set)');
   });
 

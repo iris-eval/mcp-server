@@ -152,7 +152,7 @@ const BASIS_WORDS = {
   detector_veto: 'a critical detector fired',
   critical_unknown: 'a check that had to answer could not',
   required_evidence_missing: 'evidence your settings ask for was not sent',
-  risk_over_loss: 'the risk estimate cleared your loss cut',
+  risk_over_loss: 'the risk estimate cleared the loss cut',
   no_rules: 'nothing could be judged',
 };
 /** "failed: a rule set to fail the trace and a critical detector fired"; layers of one state together, in the order they decided. */
