@@ -391,6 +391,16 @@ const PATTERNS = [
     fix: 'Retired claim: evaluate_output runs every bundle when eval_type is omitted. Delete the sentence.',
   },
   /*
+   * Three retired claims removed from README, site, and docs. Value-free:
+   * must not return to any live surface.
+   */
+  {
+    name: 'retired-claims',
+    re: /coined by Iris|scores every agent run|cannot be replaced by the agent it judges/gi,
+    skipPrefixes: ['docs/blog/', 'docs/launch/', 'tests/'],
+    fix: 'Retired claim: remove "coined by Iris", "scores every agent run", or "cannot be replaced by the agent it judges" from live surfaces.',
+  },
+  /*
    * A measurement claim with nothing to point at. The roadmap and a live
    * blog post said the safety rules were "measured against a labeled
    * corpus", the LLM-judge docs called its score "calibrated", and no
