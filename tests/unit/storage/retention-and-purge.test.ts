@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
@@ -19,6 +19,32 @@ import type { EvalResult } from '../../../src/types/eval.js';
  * trace sweep left every evaluation behind forever, and deleting rows by
  * any path left their bytes readable in the file and in iris.db-wal.
  */
+
+/*
+ * A file's bytes, in parts, for a check of what is left on disk. On Windows
+ * a read of bytes another connection has locked is refused (EBUSY), and
+ * SQLite locks bytes 120 to 128 of iris.db-shm (the wal-index locks and the
+ * open-connection mark) while a write or a checkpoint runs, on the store's
+ * checkpoint thread too. Bytes 120 to 135 of that file hold those locks and
+ * checkpoint counters, and no row, so its read leaves them out.
+ */
+function bytesOf(path: string): Buffer[] {
+  if (!path.endsWith('-shm')) return [readFileSync(path)];
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const parts: Buffer[] = [];
+    for (const [from, to] of [[0, Math.min(size, 120)], [Math.min(size, 136), size]]) {
+      if (to <= from) continue;
+      const part = Buffer.alloc(to - from);
+      readSync(fd, part, 0, to - from, from);
+      parts.push(part);
+    }
+    return parts;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /*
  * The cases that erase an index a file kept seed it, start a second store
@@ -224,7 +250,7 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
   const db = () => (adapter as unknown as { db: Driver }).db;
   const count = (sql: string, ...args: string[]) => Number((db().prepare(sql).get(...args) as { n: number }).n);
   const pragma = (name: string) => Number((db().prepare(`PRAGMA ${name}`).get() as Record<string, number>)[name]);
-  const fileHolds = (path: string, needle: string): boolean => existsSync(path) && readFileSync(path).includes(Buffer.from(needle, 'utf8'));
+  const fileHolds = (path: string, needle: string): boolean => existsSync(path) && bytesOf(path).some((part) => part.includes(Buffer.from(needle, 'utf8')));
   const SEARCH_ROWS = ['trace_search_docs', 'trace_search_queue', 'trace_search_cjk_docs', 'trace_search_cjk_pending'];
 
   async function seed(tenant: typeof ACME, id: string, output: string): Promise<EvalResult> {
