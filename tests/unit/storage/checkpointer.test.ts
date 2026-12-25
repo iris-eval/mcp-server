@@ -481,7 +481,7 @@ describe('a TRUNCATE of the log', () => {
       }
     }
     const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
-    console.warn(why);
+    process.stdout.write(`${why}\n`);
     ctx.skip(why);
   }, 120_000);
 
@@ -526,7 +526,7 @@ describe('a TRUNCATE of the log', () => {
       }
     }
     const why = `not judged: no TRUNCATE here emptied the log and took 20 of the other connection's gaps between tries, in ${TRIES} tries up to a log of ${LOG_AT_MOST_MB} MB: ${JSON.stringify(notJudged)}`;
-    console.warn(why);
+    process.stdout.write(`${why}\n`);
     ctx.skip(why);
   }, 120_000);
 });
