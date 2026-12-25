@@ -30,7 +30,7 @@ npx -y @iris-eval/mcp-server backup
 ```
 
 ```
-iris-eval backup: wrote /home/you/.iris/backups/iris-backup-20261223T234429Z.db (86.9 MB): 10,000 traces and 0 evaluations (schema 24 of 24, last migrated by Iris 0.24.0), checked with SQLite's integrity_check.
+iris-eval backup: wrote /home/you/.iris/backups/iris-backup-20261223T234429Z.db (86.9 MB): 10,000 traces and 0 evaluations (schema 24 of 24, last migrated by Iris 0.25.0), checked with SQLite's integrity_check.
 It is in /home/you/.iris/backups, on the same disk as the database: a copy on another disk or machine is what protects against losing this one.
 Not in it: config.json, custom-rules.json (deployed rules), audit.log and preferences.json in /home/you/.iris. Copy them yourself to move a whole install.
 ```
@@ -74,8 +74,8 @@ What it does, in order:
 6. **Reads it back:** the pages written, the migrations, the counts of traces and evaluations, and SQLite's `quick_check`.
 
 ```
-iris-eval restore: restored /home/you/.iris/iris.db from /home/you/.iris/backups/iris-backup-20261223T234350Z.db: 10,000 traces and 0 evaluations (schema 24 of 24, last migrated by Iris 0.24.0). It replaced 10,000 traces and 0 evaluations.
-The database it replaced is kept at /home/you/.iris/iris.db.0.24.0-before-restore.20261223T234432Z.bak; to undo, run iris-eval restore on it.
+iris-eval restore: restored /home/you/.iris/iris.db from /home/you/.iris/backups/iris-backup-20261223T234350Z.db: 10,000 traces and 0 evaluations (schema 24 of 24, last migrated by Iris 0.25.0). It replaced 10,000 traces and 0 evaluations.
+The database it replaced is kept at /home/you/.iris/iris.db.0.25.0-before-restore.20261223T234432Z.bak; to undo, run iris-eval restore on it.
 Deployed rules, the audit log, config.json and preferences in /home/you/.iris were not changed.
 iris-eval restore: 1,000 traces and 0 evaluations in it are older than retention.days (30), and the next server start deletes them. To keep them, raise retention.days in config.json (0 keeps everything) before you start Iris.
 ```
@@ -91,8 +91,8 @@ The last line is on stderr; the others are on stdout.
 `restore --list` shows what there is to restore, newest at the top, each labelled: your backup, taken before an upgrade, taken before a restore. Under their own headings it then names what a restore or copy that was stopped part-way left beside the database, or a stopped backup left in `backups/`, each with what deletes it (`--purge` deletes them all), and the backups in `backups/` of another database. What a stopped backup left beside a file you named is deleted by the next backup to that file once it is an hour old.
 
 ```
-2026-12-23T23:44:32.000Z    86.9 MB  taken before a restore (schema of Iris 0.24.0)
-    /home/you/.iris/iris.db.0.24.0-before-restore.20261223T234432Z.bak
+2026-12-23T23:44:32.000Z    86.9 MB  taken before a restore (schema of Iris 0.25.0)
+    /home/you/.iris/iris.db.0.25.0-before-restore.20261223T234432Z.bak
 2026-12-23T23:44:29.000Z    86.9 MB  your backup
     /home/you/.iris/backups/iris-backup-20261223T234429Z.db
 2026-12-23T23:43:50.000Z    86.9 MB  your backup
