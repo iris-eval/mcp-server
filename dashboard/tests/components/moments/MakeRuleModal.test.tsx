@@ -221,23 +221,23 @@ describe('MakeRuleModal — preview and confirm', () => {
     [
       'some',
       answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
-      'Of the 12 traces in the last 7 days, 4 of the 9 the preview checked would have failed it. The preview could not check 3 traces (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy skips and says why.',
+      'Of the 12 traces in the last 7 days, 4 of the 9 the preview checked would have failed it. The preview could not check 3 traces (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason.',
     ],
     [
       'all',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
-      'Of the 12 traces in the last 7 days, the preview could not check any (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy skips and says why.',
+      'Of the 12 traces in the last 7 days, the preview could not check any (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason.',
     ],
     [
       'the shared breaker',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 3, wouldSkipBy: { pattern: 3 }, notJudged: 9, notJudgedBy: { breaker: 9 } }),
-      'Of the 12 traces in the last 7 days, the preview could not check 9 (the pattern ran out of its matching time on 3 others, so the preview stopped running it).',
+      'Of the 12 traces in the last 7 days, the rule would skip 3 and the preview could not check 9 (the preview stopped running the pattern once it had run out of its matching time on 3 traces).',
     ],
   ])('with %s of the traces not checked, the confirm step counts failures only over those it checked', async (_state, result, sentence) => {
     const box = await confirmStep(result);
     expect(box.textContent).toContain(sentence);
     if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
-    const counts = screen.getByText(/the rule would skip/).parentElement!.textContent!;
+    const counts = screen.getByText(/\d the rule would skip/).parentElement!.textContent!;
     expect(counts).toContain(`${result.wouldSkip} the rule would skip`);
     expect(counts).toContain(`${result.notJudged} the preview could not check`);
     expect(counts.match(/could not check/g)).toHaveLength(1);
@@ -252,22 +252,22 @@ describe('MakeRuleModal — preview and confirm', () => {
 
   it('names each limit that left traces not checked, with its count, and what a deployed rule does on a machine as busy', () => {
     expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
-      'The preview could not check 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), and a deployed rule that finds the machine this busy skips and says why.',
+      'The preview could not check 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason.',
     );
     expect(notJudgedSentence(answer({ notJudged: 4, notJudgedBy: { host: 2, request_time: 1, evaluation_time: 1 } }))).toBe(
-      'The preview could not check 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), and a deployed rule that finds the machine this busy skips and says why.',
+      'The preview could not check 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason.',
     );
     expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { start_waits: 1 } }))).toBe(
-      'The preview could not check 1 trace (the machine running Iris was too busy to start the pattern), and a deployed rule that finds the machine this busy skips and says why.',
+      'The preview could not check 1 trace (the machine running Iris was too busy to start the pattern), and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason.',
     );
     expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe('The preview could not check 1 trace (the time for the checks was spent).');
-    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the pattern ran out of its matching time on 3 others, so the preview stopped running it).');
+    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the preview stopped running the pattern once it had run out of its matching time on 3 traces).');
     expect(notJudgedSentence(answer())).toBe('');
   });
 
   it('tells the author a pattern that ran out of its own matching time to rewrite it', async () => {
     const result = answer({ ...twelve, wouldFail: 4, wouldPass: 5, wouldSkip: 3, wouldSkipBy: { pattern: 3 } });
-    const sentence = 'The pattern ran out of its 100 ms matching time on 3 traces, so the deployed rule would skip them. Rewrite the pattern: bound its quantifiers (\\s{0,8}, not \\s*) and remove overlapping alternatives.';
+    const sentence = 'The pattern ran out of its 100 ms matching time on 3 traces, so the deployed rule would skip them. Rewrite the pattern so no two of its repeated parts can match the same text, and bound its quantifiers (\\s{0,8}, not \\s*).';
     expect(outOfTimeSentence(result)).toBe(sentence);
     expect(outOfTimeSentence(answer())).toBe('');
     await confirmStep(result);

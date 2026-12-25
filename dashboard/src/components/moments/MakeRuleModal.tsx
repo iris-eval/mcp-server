@@ -261,7 +261,7 @@ export function previewScope(preview: Pick<RulePreviewResult, 'tracesEvaluated' 
 /** Why a check was not made on a trace, by the limit that stopped it (`stoppedBy` on a rule's result). */
 const STOPPED_BECAUSE: Record<StoppedBy, string> = {
   pattern: 'the pattern ran out of its 100 ms matching time',
-  breaker: 'the pattern ran out of its matching time on 3 others, so the preview stopped running it',
+  breaker: 'the preview stopped running the pattern once it had run out of its matching time on 3 traces',
   host: 'the machine running Iris was too busy to run the pattern',
   start_waits: 'the machine running Iris was too busy to start the pattern',
   request_time: 'the time for the checks was spent',
@@ -280,7 +280,7 @@ function notCheckedWhy(preview: Pick<RulePreviewResult, 'notJudgedBy'>): string 
   }
   const why = byWords.size === 1 ? [...byWords.keys()][0] : [...byWords].map(([words, n]) => `${n.toLocaleString()}: ${words}`).join('; ');
   const busy = (preview.notJudgedBy.host ?? 0) + (preview.notJudgedBy.start_waits ?? 0) > 0;
-  return `(${why})${busy ? ', and a deployed rule that finds the machine this busy skips and says why' : ''}`;
+  return `(${why})${busy ? ', and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason' : ''}`;
 }
 
 /** The traces the preview could not check, and why, as one sentence; empty when it checked them all. */
@@ -293,7 +293,7 @@ export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' |
 export function outOfTimeSentence(preview: Pick<RulePreviewResult, 'wouldSkipBy'>): string {
   const n = preview.wouldSkipBy.pattern ?? 0;
   if (n === 0) return '';
-  return `The pattern ran out of its 100 ms matching time on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern: bound its quantifiers (\\s{0,8}, not \\s*) and remove overlapping alternatives.`;
+  return `The pattern ran out of its 100 ms matching time on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern so no two of its repeated parts can match the same text, and bound its quantifiers (\\s{0,8}, not \\s*).`;
 }
 
 /** What the confirm step says the preview found: a count of failures only over the traces it checked. */
@@ -309,7 +309,8 @@ function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
   const checked = preview.wouldFail + preview.wouldPass;
   return checked === 0 ? (
     <>
-      Of {scope}, the preview could not check<strong> {preview.notJudged === preview.tracesEvaluated ? 'any' : preview.notJudged.toLocaleString()}</strong> {notCheckedWhy(preview)}.
+      Of {scope}, {preview.wouldSkip > 0 ? `the rule would skip ${preview.wouldSkip.toLocaleString()} and ` : ''}the preview could not check
+      <strong> {preview.notJudged === preview.tracesEvaluated ? 'any' : preview.notJudged.toLocaleString()}</strong> {notCheckedWhy(preview)}.
     </>
   ) : (
     <>
