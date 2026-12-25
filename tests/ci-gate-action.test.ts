@@ -34,6 +34,7 @@ const receiptModule = async () =>
     buildReceipt: (a: Record<string, unknown>) => { stored: number; evaluated: number; tripped: number; gated: number; state: string; markdown: string; emptyGreen: boolean };
     parseRead: (said: string[]) => Record<string, unknown> | null;
     plainProblem: (problem: string) => string;
+    defaultVersionOf: (yml: string) => string;
   };
 const commentModule = async () =>
   commentScript as unknown as {
@@ -233,10 +234,10 @@ describe('the receipt opens with the state of your own rules', () => {
   const line = (n: number, extra: Record<string, unknown> = {}) => JSON.stringify({ trace_id: `minted-${n}`, line: n, evaluation_id: `e-${n}`, passed: true, verdict: { state: 'pass', basis: 'clean', by: [] }, ...extra });
   const read = (o: Partial<Parameters<typeof readSentence>[0]> = {}) =>
     readSentence({ version: '9.9.9', home: '/srv/iris', configPath: '/srv/iris/config.json', configFound: true, rulesPath: '/srv/iris/custom-rules.json', rulesFile: 'read', inFile: 0, custom: [], plugins: [], off: [], quarantined: [], ...o });
-  const receipt = async (o: { read?: string; extra?: string[]; lines: string[]; exitCode?: number; homeInput?: string; home?: string; version?: string; commandSet?: boolean; stderr?: string; failOn?: string }) => {
+  const receipt = async (o: { read?: string; extra?: string[]; lines: string[]; exitCode?: number; homeInput?: string; home?: string; version?: string; versionDefault?: string; commandSet?: boolean; stderr?: string; failOn?: string }) => {
     const { buildReceipt } = await receiptModule();
     const stderr = o.stderr ?? [...(o.read ? [o.read] : []), ...(o.extra ?? []), `iris-eval ingest: ${o.lines.length} stored, 0 tripped --fail-on any`, ''].join('\n');
-    return buildReceipt({ stdout: o.lines.join('\n') + '\n', stderr, exitCode: o.exitCode ?? 0, tracesPath: 'traces.ndjson', failOn: o.failOn ?? 'any', dataset: '', home: o.home ?? '/srv/iris', homeInput: o.homeInput ?? '/srv/iris', version: o.version ?? '', commandSet: o.commandSet ?? false });
+    return buildReceipt({ stdout: o.lines.join('\n') + '\n', stderr, exitCode: o.exitCode ?? 0, tracesPath: 'traces.ndjson', failOn: o.failOn ?? 'any', dataset: '', home: o.home ?? '/srv/iris', homeInput: o.homeInput ?? '/srv/iris', version: o.version ?? '', versionDefault: o.versionDefault ?? '', commandSet: o.commandSet ?? false });
   };
   const titleOf = (markdown: string) => markdown.split('\n')[0];
   const draft = [{ name: 'no_internal_draft', severity: 'medium' }];
@@ -521,6 +522,50 @@ describe('the receipt opens with the state of your own rules', () => {
     const stopped = await receipt({ lines: [], exitCode: 2, stderr: 'iris-eval ingest: --file x is not a file. Nothing was read.\n', home, homeInput: '' });
     expect(stopped.markdown).not.toMatch(/ls -l|Leave out/);
   });
+
+  it('`version` left out and the Iris it runs does not report what it read (a copy of the Action newer than its default, as on main between releases): the body names a release tag, not the input already left out', async () => {
+    const { defaultVersionOf } = await receiptModule();
+    // GitHub passes a left-out input as its default, so the receipt compares the version with the default in its own action.yml.
+    const own = defaultVersionOf(readFileSync(join(actionDir, 'action.yml'), 'utf8'));
+    expect(own).toBe(pkgVersion);
+    expect(defaultVersionOf('inputs:\n  traces:\n    required: true\n')).toBe('');
+    const tag = `The Iris this Action runs when \`version\` is left out (${own}) does not report the rules it read: it is older than this copy of the Action, as on \`main\` between releases. Use the Action at a release tag, as in \`uses: iris-eval/mcp-server/.github/actions/gate@v${own}\`, to run the Iris released with it.`;
+    const left = await receipt({ lines: [line(1)], version: own, versionDefault: own, homeInput: 'my rules' });
+    expect(titleOf(left.markdown)).toBe(`### Iris gate: passed: 1 trace judged · your rules: not reported (Iris ${own})`);
+    expect(left.markdown.split('\n')[2]).toBe(tag);
+    expect(left.markdown).not.toContain('Leave out');
+    // The pin it names is the one the setup shows.
+    expect(readFileSync(join(root, 'docs/ci-gate.md'), 'utf8')).toContain(`uses: iris-eval/mcp-server/.github/actions/gate@v${own}`);
+    // A default that is not a version number: the same sentence, with no number and no pin.
+    const named = await receipt({ lines: [line(1)], version: 'next', versionDefault: 'next', homeInput: 'my rules' });
+    expect(named.markdown.split('\n')[2]).toBe('The Iris this Action runs when `version` is left out does not report the rules it read: it is older than this copy of the Action, as on `main` between releases. Use the Action at a release tag to run the Iris released with it.');
+    // Another version given: leaving it out runs the Action's own.
+    const other = await receipt({ lines: [line(1)], version: '0.1.0', versionDefault: own, homeInput: 'my rules' });
+    expect(other.markdown.split('\n')[2]).toBe('Leave out the `version` input to run the Iris this Action ships with, which lists each rule it ran.');
+    // The `command` input ran Iris, so `version` did not: the command is what to leave out, with `version` too where it is not the default.
+    const command = await receipt({ lines: [line(1)], version: own, versionDefault: own, commandSet: true, homeInput: 'my rules' });
+    expect(command.markdown.split('\n')[2]).toBe('Leave out the `command` input to run the Iris this Action ships with, which lists each rule it ran.');
+    const both = await receipt({ lines: [line(1)], version: '0.1.0', versionDefault: own, commandSet: true, homeInput: 'my rules' });
+    expect(both.markdown.split('\n')[2]).toBe('Leave out the `command` and `version` inputs to run the Iris this Action ships with, which lists each rule it ran.');
+    // An Iris that says what it read: no fix line, whatever the version.
+    const said = await receipt({ read: read({ inFile: 1, custom: draft }), lines: [line(1)], version: own, versionDefault: own, homeInput: 'my rules' });
+    expect(said.markdown).not.toMatch(/release tag|Leave out/);
+
+    // As a step: the script reads the action.yml beside it.
+    const work = mkdtempSync(join(tmpdir(), 'iris-gate-default-'));
+    dirs.push(work);
+    writeFileSync(join(work, 'receipts.ndjson'), line(1) + '\n');
+    writeFileSync(join(work, 'ingest.log'), 'iris-eval ingest: 1 stored, 0 tripped --fail-on any\n');
+    const summary = join(work, 'step-summary.md');
+    const output = join(work, 'output.txt');
+    writeFileSync(summary, '');
+    writeFileSync(output, '');
+    const env: Record<string, string | undefined> = { ...process.env, GATE_WORK: work, GATE_EXIT_CODE: '0', GATE_TRACES: 'traces.ndjson', GATE_FAIL_ON: 'any', GATE_DATASET: '', GATE_HOME: '/srv/iris', GATE_HOME_INPUT: 'my rules', GATE_VERSION: own, GATE_COMMAND_SET: 'false', GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output };
+    delete env.GATE_RECEIPT_IMPORTED;
+    const code = await new Promise<number>((resolve) => spawn(process.execPath, [join(actionDir, 'receipt.mjs')], { env, windowsHide: true }).on('close', (c) => resolve(c ?? -1)));
+    expect(code).toBe(0);
+    expect(readFileSync(join(work, 'summary.md'), 'utf8').split('\n')[2]).toBe(tag);
+  }, SPAWN_TIMEOUT);
 
 
   it('end to end: what ingest prints is what the receipt reads: line numbers, your case key, rules that fired, that are off, and that are set aside with what is wrong', async () => {

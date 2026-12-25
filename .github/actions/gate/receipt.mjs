@@ -28,7 +28,8 @@
  * `iris-home` input; empty is the scratch default), GATE_VERSION (the
  * `version` input), GATE_COMMAND_SET (`true` when the `command` input ran
  * Iris instead of npx); GITHUB_OUTPUT and GITHUB_STEP_SUMMARY as the runner
- * sets them. Exit 0 always, but for an empty traces file: the verdict step
+ * sets them. The `version` input's default is read from the action.yml beside
+ * this script. Exit 0 always, but for an empty traces file: the verdict step
  * reads the exit code; this one describes.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -49,6 +50,16 @@ const read = (name) => {
   const p = join(work, name);
   return existsSync(p) ? readFileSync(p, 'utf8') : '';
 };
+
+/**
+ * The `version` input's default in an action.yml (version:sync sets it at each release): the Iris the Action runs when
+ * `version` is left out. Empty where the file holds none. GitHub passes a left-out input as its default, so this is how
+ * the receipt knows that the version it was given is the Action's own.
+ */
+export function defaultVersionOf(yml) {
+  const m = /\r?\n {2}version:\r?\n[\s\S]*?\r?\n {4}default: '([^']*)'/.exec(String(yml));
+  return m ? m[1] : '';
+}
 
 /** The JSON lines `ingest` printed; anything else on stdout is kept aside. */
 export function parseReceipts(stdout) {
@@ -427,7 +438,7 @@ function unjudgedLines(receipts, evaluated, file) {
  * Your rules, under the title: each rule in custom-rules.json (and each plugin), with what it did, up to twenty, the
  * rules that failed the job first; what to change in the file; and, where none of yours ran, what judged the job.
  */
-function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command = false }) {
+function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command = false, version: spec = '', versionDefault: base = '' }) {
   const out = [];
   const builtIn = "This job was judged on Iris's built-in checks alone.";
   const where = input ? `\`${folderOf(input)}\`` : 'the Iris home';
@@ -438,8 +449,21 @@ function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, fi
   if (!read) {
     if (code_ === 2) return out;
     if (!input) return notSet;
-    // The Iris an Action release runs by default is that release, which says what it read: the fix that works at any version.
-    return [`Leave out the ${command ? '`command` and `version` inputs' : '`version` input'} to run the Iris this Action ships with, which lists each rule it ran.`, ''];
+    // The Iris an Action release runs by default is that release, which says what it read. Where `version` holds the
+    // Action's own default and that Iris did not say, this copy of the Action is newer than its default, as on `main`
+    // between releases: leaving `version` out is what ran, and a release tag runs the Iris released with the Action.
+    const clean = (v) => String(v).replace(/[^A-Za-z0-9._~^<>=-]/g, '');
+    const asDefault = clean(base) !== '' && clean(spec) === clean(base);
+    if (!command && asDefault) {
+      const v = clean(base);
+      const numbered = /^\d+\.\d+\.\d+$/.test(v);
+      return [
+        `The Iris this Action runs when \`version\` is left out${numbered ? ` (${v})` : ''} does not report the rules it read: it is older than this copy of the Action, as on \`main\` between releases. Use the Action at a release tag${numbered ? `, as in \`uses: iris-eval/mcp-server/.github/actions/gate@v${v}\`,` : ''} to run the Iris released with it.`,
+        '',
+      ];
+    }
+    // Elsewhere, the fix that works at a release of the Action: leave out what was set.
+    return [`Leave out the ${command ? (asDefault ? '`command` input' : '`command` and `version` inputs') : '`version` input'} to run the Iris this Action ships with, which lists each rule it ran.`, ''];
   }
   const rulesRef = input ? `\`${folderOf(input)}/custom-rules.json\`` : `\`${read.rulesPath}\``;
   const loaded = read.custom.length + read.plugins.length;
@@ -502,7 +526,7 @@ function yourRules({ read, own, exitCode: code_, evaluated, homeInput: input, fi
 }
 
 /** The counts and the Markdown. Pure, so a test can hand it strings. */
-export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path, failOn: gateOn, dataset: set, allowEmpty: empty = false, homeInput: input = '', version: spec = '', commandSet: command = false }) {
+export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path, failOn: gateOn, dataset: set, allowEmpty: empty = false, homeInput: input = '', version: spec = '', versionDefault: base = '', commandSet: command = false }) {
   const { receipts } = parseReceipts(stdout);
   const stored = receipts.length;
   const evaluated = receipts.filter((r) => typeof r.evaluation_id === 'string').length;
@@ -536,7 +560,7 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
     if (rows.length > 0) lines_.push(...failingTable(rows, file, true, kept));
     lines_.push(...keepLines(file, kept, tripped.filter((r) => explainedByYours(r, yours))));
   }
-  lines_.push(...yourRules({ read: readOf, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command }));
+  lines_.push(...yourRules({ read: readOf, own, exitCode: code_, evaluated, homeInput: input, file, commandSet: command, version: spec, versionDefault: base }));
   if (refusal) lines_.push(`**The gate did not pass.** \`${refusal}\``, '');
   if (stored === 0 && !refusal) {
     lines_.push(
@@ -576,7 +600,13 @@ export function buildReceipt({ stdout, stderr, exitCode: code_, tracesPath: path
 }
 
 function main() {
-  const out = buildReceipt({ stdout: read('receipts.ndjson'), stderr: read('ingest.log'), exitCode, tracesPath, failOn, dataset, allowEmpty, home, homeInput, version, commandSet });
+  let versionDefault = '';
+  try {
+    versionDefault = defaultVersionOf(readFileSync(new URL('./action.yml', import.meta.url), 'utf8'));
+  } catch {
+    // No action.yml beside the script: the version input is read as given.
+  }
+  const out = buildReceipt({ stdout: read('receipts.ndjson'), stderr: read('ingest.log'), exitCode, tracesPath, failOn, dataset, allowEmpty, home, homeInput, version, versionDefault, commandSet });
   const summaryFile = join(work, 'summary.md');
   writeFileSync(summaryFile, out.markdown);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.markdown + '\n');
