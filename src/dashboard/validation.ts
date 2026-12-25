@@ -149,15 +149,15 @@ export const traceQuerySchema = strictQuery({
 const evalFilterShape = {
   eval_type: z.string().optional(),
   passed: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
-  since: z.string().optional(),
-  until: z.string().optional(),
+  since: isoTimestamp.optional(),
+  until: isoTimestamp.optional(),
 };
 
 export const evalQuerySchema = strictQuery({
   ...evalFilterShape,
   limit: z.coerce.number().int().min(1).max(1000).default(50),
   offset: z.coerce.number().int().min(0).default(0),
-});
+}).superRefine(addTraceRangeIssues);
 
 /*
  * The exports (#4): the list's own filters — the same shape, so an export
@@ -175,7 +175,7 @@ export const traceExportQuerySchema = strictQuery({
 export const evalExportQuerySchema = strictQuery({
   ...evalFilterShape,
   format: exportFormat,
-});
+}).superRefine(addTraceRangeIssues);
 
 export const runsQuerySchema = strictQuery({
   limit: z.coerce.number().int().min(1).max(500).default(50),
