@@ -280,7 +280,7 @@ function notCheckedWhy(preview: Pick<RulePreviewResult, 'notJudgedBy'>): string 
   }
   const why = byWords.size === 1 ? [...byWords.keys()][0] : [...byWords].map(([words, n]) => `${n.toLocaleString()}: ${words}`).join('; ');
   const busy = (preview.notJudgedBy.host ?? 0) + (preview.notJudgedBy.start_waits ?? 0) > 0;
-  return `(${why})${busy ? ', and a deployed rule that finds the machine this busy records a skip on that evaluation, with the reason' : ''}`;
+  return `(${why})${busy ? ', and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason' : ''}`;
 }
 
 /** The traces the preview could not check, and why, as one sentence; empty when it checked them all. */
@@ -293,7 +293,7 @@ export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' |
 export function outOfTimeSentence(preview: Pick<RulePreviewResult, 'wouldSkipBy'>): string {
   const n = preview.wouldSkipBy.pattern ?? 0;
   if (n === 0) return '';
-  return `The pattern ran out of its 100 ms matching time on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern so no two of its repeated parts can match the same text, and bound its quantifiers (\\s{0,8}, not \\s*).`;
+  return `The pattern ran out of the 100 ms one match may take on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern so that no two parts of it can match the same characters, and bound how often each may repeat (\\d{1,15}, not \\d+).`;
 }
 
 /** What the confirm step says the preview found: a count of failures only over the traces it checked. */
@@ -627,6 +627,8 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
           {preview && (
             <div style={styles.preview}>
               <div style={styles.previewStat}>
+                {/* The scope leads the line: at its end it read as one more count. */}
+                <span style={{ color: 'var(--text-muted)' }}>Of {previewScope(preview)}:</span>
                 {/* Each count says who stops: the rule would skip, the preview could not check. A count of failures is over the traces checked, and where none was, there is none to read as "none would fail". */}
                 {(preview.notJudged === 0 || preview.wouldFail + preview.wouldPass > 0) && (
                   <>
@@ -642,7 +644,7 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                   </span>
                 )}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} the rule would skip{preview.notJudged === 0 ? ' · 0 the preview could not check' : ''} · {previewScope(preview)}
+                  {preview.wouldSkip} the rule would skip{preview.notJudged === 0 ? ' · 0 the preview could not check' : ''}
                 </span>
               </div>
               {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}
