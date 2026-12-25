@@ -224,13 +224,16 @@ describe('MakeRuleModal — preview and confirm', () => {
     [
       'all',
       answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
-      'Of the 12 traces in the last 7 days, the preview judged none. The preview could not judge 12 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+      'Of the 12 traces in the last 7 days, the preview has no verdict for any. The preview could not judge 12 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
     ],
   ])('with %s of the traces not judged, the confirm step counts failures only over those it judged', async (_state, result, sentence) => {
     const box = await confirmStep(result);
     expect(box.textContent).toContain(sentence);
     if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
-    expect(screen.getByText(new RegExp(`${result.notJudged} not judged`))).toBeInTheDocument();
+    // The count line shows the traces not judged, first where there are any.
+    const counts = screen.getByText(/would skip/).parentElement!.textContent!;
+    expect(counts).toContain(`${result.notJudged} not judged`);
+    if (result.notJudged > 0) expect(counts.indexOf('not judged')).toBeLessThan(counts.indexOf('would fail'));
     // Beside the counts too, where the author reads them before deploying.
     if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
   });

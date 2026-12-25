@@ -303,7 +303,7 @@ function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
   const judged = preview.wouldFail + preview.wouldPass;
   return judged === 0 ? (
     <>
-      Of {scope}, the preview judged<strong> none</strong>. {notJudgedSentence(preview)}
+      Of {scope}, the preview has<strong> no verdict</strong> for any. {notJudgedSentence(preview)}
     </>
   ) : (
     <>
@@ -620,10 +620,16 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
           {preview && (
             <div style={styles.preview}>
               <div style={styles.previewStat}>
+                {/* Traces the preview could not judge come first: a count of failures beside them is over the rest only. */}
+                {preview.notJudged > 0 && (
+                  <span>
+                    <strong>{preview.notJudged}</strong> not judged
+                  </span>
+                )}
                 <span><strong>{preview.wouldFail}</strong> would fail</span>
                 <span><strong>{preview.wouldPass}</strong> would pass</span>
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} would skip · {preview.notJudged} not judged · {previewScope(preview)}
+                  {preview.wouldSkip} would skip{preview.notJudged === 0 ? ' · 0 not judged' : ''} · {previewScope(preview)}
                 </span>
               </div>
               {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}
