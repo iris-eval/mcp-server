@@ -97,7 +97,7 @@ export interface DecisionMoment {
   verdict: MomentVerdict;
   /** Weighted average score across all eval rules that fired (excludes skipped). */
   overallScore: number;
-  /** Count of distinct evaluations (one per eval_type) recorded for this trace. */
+  /** The trace's own evaluations. One kept beside it (reference_trace_id) is not counted and does not move the verdict. */
   evalCount: number;
   /** Per-rule pass/fail/skip breakdown. */
   ruleSnapshot: MomentRuleSnapshot;

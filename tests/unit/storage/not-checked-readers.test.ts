@@ -162,6 +162,19 @@ describe('a Decision Moment', () => {
     expect(deriveMoment(trace as never, [{ ...pass, id: 'a' }]).verdict).toBe('pass');
     expect(deriveMoment(trace as never, [{ ...unsent, id: 'b' }]).verdict).toBe('unevaluated');
   });
+
+  it('read back from the store, a passing evaluation kept beside a failed trace leaves it failed', async () => {
+    const store = await memory();
+    const failed = await put(store, 'fail', { run: 'a', caseKey: 'case-beside' });
+    const clean = await engine.evaluateAll(CONTEXTS.pass);
+    await store.insertEvalResult(LOCAL_TENANT, { ...clean, id: 'e-beside', reference_trace_id: failed.trace_id, created_at: new Date().toISOString() });
+    const evals = (await store.getEvalsByTraceIds(LOCAL_TENANT, [failed.trace_id!])).get(failed.trace_id!) ?? [];
+    expect(evals.map((e) => e.id).sort()).toEqual(['e-beside', failed.id].sort());
+    const stored = await store.getTrace(LOCAL_TENANT, failed.trace_id!);
+    const moment = deriveMoment(stored!, evals);
+    expect(moment.verdict).toBe('fail');
+    expect(moment.evalCount).toBe(1);
+  });
 });
 
 describe('rows from before the state was stored', () => {
