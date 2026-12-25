@@ -50,7 +50,8 @@ inputs:
     default: ''
   iris-home:
     description: >-
-      Where the database lives. Empty: a scratch directory under the runner's temp, gone after the job.
+      Where the database lives, and where your settings (config.json) and your rules (custom-rules.json) are read from.
+      Empty: a scratch directory under the runner's temp, gone after the job, so default settings and none of your rules.
       A cached directory keeps history across runs (and holds the dataset the gate reads).
     required: false
     default: ''
@@ -123,6 +124,7 @@ runs:
           echo "::error::traces: $INPUT_TRACES is not a file"
           echo "exit-code=2" >> "$GITHUB_OUTPUT"
           echo "work=$work" >> "$GITHUB_OUTPUT"
+          echo "home=$home" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         args=(ingest --file "$INPUT_TRACES" --evaluate --fail-on "$INPUT_FAIL_ON")
@@ -143,6 +145,7 @@ runs:
         cat "$work/ingest.log" >&2
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         echo "work=$work" >> "$GITHUB_OUTPUT"
+        echo "home=$home" >> "$GITHUB_OUTPUT"
 
     - name: The receipt
       id: receipt
@@ -154,6 +157,10 @@ runs:
         GATE_FAIL_ON: ${{ inputs.fail-on }}
         GATE_DATASET: ${{ inputs.dataset }}
         GATE_ALLOW_EMPTY: ${{ inputs.allow-empty }}
+        GATE_HOME: ${{ steps.ingest.outputs.home }}
+        GATE_HOME_INPUT: ${{ inputs.iris-home }}
+        GATE_VERSION: ${{ inputs.version }}
+        GATE_COMMAND_SET: ${{ inputs.command != '' }}
       run: node "$GITHUB_ACTION_PATH/receipt.mjs"
 
     - name: The comment
@@ -170,12 +177,11 @@ runs:
       shell: bash
       env:
         GATE_EXIT_CODE: ${{ steps.ingest.outputs.exit-code }}
-        GATE_TRIPPED: ${{ steps.receipt.outputs.tripped }}
-        GATE_STORED: ${{ steps.receipt.outputs.stored }}
-        GATE_FAIL_ON: ${{ inputs.fail-on }}
+        # The job half of the receipt's title (receipt.mjs jobState): the log reads in the words the receipt does.
+        GATE_STATE: ${{ steps.receipt.outputs.state }}
       run: |
         case "$GATE_EXIT_CODE" in
-          0) echo "Iris gate: $GATE_STORED stored, nothing tripped --fail-on $GATE_FAIL_ON" ;;
-          1) echo "::error::Iris gate: $GATE_TRIPPED verdict(s) tripped --fail-on $GATE_FAIL_ON — the receipt names each trace and the rules that fired"; exit 1 ;;
-          *) echo "::error::Iris gate: iris-eval ingest exited $GATE_EXIT_CODE — a usage error, nothing stored, or a trace the gate did not judge; the receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
+          0) echo "Iris gate: ${GATE_STATE:-passed}" ;;
+          1) echo "::error::Iris gate: ${GATE_STATE:-failed}. The receipt names the line of each, and the rule that failed it"; exit 1 ;;
+          *) echo "::error::Iris gate: ${GATE_STATE:-failed: ingest exited $GATE_EXIT_CODE} (a usage error, a trace not stored, or a trace the gate did not judge). The receipt and the log above say which"; exit "$GATE_EXIT_CODE" ;;
         esac

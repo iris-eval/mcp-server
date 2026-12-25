@@ -199,8 +199,8 @@ export const api = {
     return fetchJson<{ rules: DeployedCustomRule[] }>(`${API_BASE_URL}/rules/custom`);
   },
 
-  deployCustomRule(req: DeployRuleRequest): Promise<{ rule: DeployedCustomRule }> {
-    return postJson<{ rule: DeployedCustomRule }>(`${API_BASE_URL}/rules/custom`, req);
+  deployCustomRule(req: DeployRuleRequest): Promise<{ rule: DeployedCustomRule; effect?: string }> {
+    return postJson<{ rule: DeployedCustomRule; effect?: string }>(`${API_BASE_URL}/rules/custom`, req);
   },
 
   deleteCustomRule(id: string): Promise<void> {

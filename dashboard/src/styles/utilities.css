@@ -889,6 +889,17 @@
   margin: 0;
 }
 
+/* What the rule does to a trace: the server's sentence, read before the description a deployer wrote. */
+.rule-card__effect {
+  font-size: var(--text-body-sm);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.rule-card__effect code {
+  font-family: var(--font-mono);
+}
+
 .rule-card__meta {
   display: flex;
   gap: var(--space-3);

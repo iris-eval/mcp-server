@@ -29,7 +29,7 @@ export const SEVERITY_HARD_FAIL =
  * somebody reading the JSON needs and nobody filling in a form does.
  */
 export const VETO_SENTENCE = 'A run that fails this rule gets the verdict FAIL, whatever else passed.';
-export const SCORE_ONLY_SENTENCE = 'A failure lowers the score and is shown on the run. By default it does not decide the verdict.';
+export const SCORE_ONLY_SENTENCE = 'A failure lowers the score and is shown on the run; the rule fails no trace.';
 
 /** When a deployed rule runs: one sentence for the composer, the rules page and the toast. */
 export function whenRuleRuns(category: string): string {

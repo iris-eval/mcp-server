@@ -232,3 +232,20 @@ describe('RulesPage: how a deny rule reads the output', () => {
     expect(screen.queryByText('reads as sent')).not.toBeInTheDocument();
   });
 });
+
+describe('RulesPage: what a rule does to a trace', () => {
+  it('shows the server\'s sentence on the card, its code spans as code', () => {
+    const effect = 'This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity `high`.';
+    useCustomRulesMock.mockReturnValue(hookResult([makeRule({ severity: 'medium', effect })]));
+    const { container } = renderPage();
+    const line = container.querySelector('.rule-card__effect');
+    expect(line).toHaveTextContent('This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity high.');
+    expect(line?.querySelector('code')).toHaveTextContent(/^high$/);
+  });
+
+  it('a server that does not send it: no line, and nothing made up in its place', () => {
+    useCustomRulesMock.mockReturnValue(hookResult([makeRule()]));
+    const { container } = renderPage();
+    expect(container.querySelector('.rule-card__effect')).toBeNull();
+  });
+});

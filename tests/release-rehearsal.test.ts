@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { derive, readJobs, REHEARSAL_WORKFLOW, RELEASE_WORKFLOW, STEPS, TAG, treatments } from '../scripts/ci/release-rehearsal.mjs';
+import { derive, OVERLAY, readJobs, REHEARSAL_WORKFLOW, RELEASE_WORKFLOW, STEPS, TAG, treatments } from '../scripts/ci/release-rehearsal.mjs';
 
 const root = resolve(__dirname, '..');
 const read = (rel: string): string => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -173,15 +173,59 @@ describe('scripts/ci/release-rehearsal.mjs: every release.yml step has its row, 
 
   it("keeps each step it can run, in release.yml's order, and leaves each other out where it stood, with the reason", () => {
     const rehearsed = new Map(readJobs(rehearsal).map((j) => [j.id, j.steps.map((s) => s.label)]));
+    const own = (lines: string[]): string | undefined => /^ {6}- name: "(.*)"$/.exec(lines[0])?.[1];
     for (const [job, list] of Object.entries(STEPS)) {
       const want = (list as [string, { kind: string; lines?: string[] }][]).flatMap(([label, t]) =>
-        t.kind === 'out' ? [] : t.kind === 'replaced' ? [/^ {6}- name: "(.*)"$/.exec((t.lines as string[])[0])?.[1]] : [label],
+        t.kind === 'out'
+          ? []
+          : t.kind === 'replaced'
+            ? [own(t.lines as string[])]
+            : t.kind === 'last' && label === 'actions/checkout'
+              ? [label, own(OVERLAY)]
+              : [label],
       );
       expect(rehearsed.get(job), job).toEqual(want);
     }
     const left = rehearsal.split('\n').filter((l) => /^ {6}# Left out, ".+": .+\.$/.test(l));
     expect(left.length).toBe(rows.filter((r) => r.kind === 'out').length);
     for (const r of rows.filter((x) => x.kind === 'out')) expect(left, r.label).toContain(`      # Left out, "${r.label}": ${r.why}.`);
+  });
+
+  // The one step of the rehearsal's own inside a job release.yml has. Written
+  // out here rather than read from the script, so a change to what it copies
+  // is a change to this test.
+  const OVERLAY_TEXT = [
+    '      - name: "Rehearsal: this change\'s scripts/release, over the last release\'s checkout"',
+    '        run: |',
+    '          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"',
+    '          git checkout FETCH_HEAD -- scripts/release',
+    '          git ls-files -s -- scripts/release',
+  ];
+
+  it("copies this change's scripts/release/ over verify-release's checkout of the last release: that path alone, nothing deleted, once, right after the checkout", () => {
+    expect(OVERLAY).toEqual(OVERLAY_TEXT);
+    expect(rows.filter((r) => r.kind === 'last' && r.label === 'actions/checkout').map((r) => r.job)).toEqual(['verify-release']);
+    const text = rehearsal.split('\n');
+    const at = text.indexOf(OVERLAY_TEXT[0]);
+    expect(at).toBeGreaterThan(0);
+    expect(text.slice(at, at + OVERLAY_TEXT.length)).toEqual(OVERLAY_TEXT);
+    expect(text.slice(at - 4, at)).toEqual([
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1',
+      '        with:',
+      '          ref: ${{ needs.identity.outputs.last }}',
+      '          persist-credentials: false',
+    ]);
+    const label = /^ {6}- name: "(.*)"$/.exec(OVERLAY_TEXT[0])?.[1];
+    expect(readJobs(rehearsal).filter((j) => j.steps.some((s) => s.label === label)).map((j) => j.id)).toEqual(['verify-release']);
+    expect(text.filter((l) => l === OVERLAY_TEXT[0])).toHaveLength(1);
+    // No other line of the rehearsal fetches or checks out a path, and none removes or moves scripts/release.
+    expect(live(rehearsal).filter((l) => /FETCH_HEAD|\bgit\s+(fetch|checkout|restore|reset|clean|rm)\b/.test(l))).toEqual([OVERLAY_TEXT[2], OVERLAY_TEXT[3]]);
+    expect(live(rehearsal).filter((l) => l.includes('scripts/release') && /\b(rm|mv|cp|rsync)\s/.test(l))).toEqual([]);
+  });
+
+  it('is the rehearsal\'s alone: release.yml has no such step', () => {
+    expect(release).not.toMatch(/FETCH_HEAD|over the last release's checkout/);
+    expect(live(release).filter((l) => /\bgit\s+(fetch|checkout)\b/.test(l))).toEqual(['          git fetch --no-tags origin main']);
   });
 
   it('runs every step but those that publish, need a secret or the identity, or need the real tag', () => {

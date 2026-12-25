@@ -142,7 +142,8 @@ export function registerRuleRoutes(
 
   router.get('/rules/custom', (req, res) => {
     const tenantId = requireTenant(req);
-    const rules = opts.customRuleStore.list(tenantId);
+    // Each row says what the rule does to a trace, in the words deploy_rule and list_rules use (rule-effect.ts).
+    const rules = opts.customRuleStore.list(tenantId).map((r) => ({ ...r, effect: opts.evalEngine.customRuleEffect(r) }));
     // Quarantined entries ride along: they are on disk, never registered,
     // and a gating one is named on every verdict as coverage.dormant.
     res.json({ rules, quarantined: opts.customRuleStore.quarantined(tenantId) });
@@ -197,6 +198,7 @@ export function registerRuleRoutes(
       res.status(201).json({
         rule,
         ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(input.name, replaced) } : {}),
+        effect: opts.evalEngine.customRuleEffect(rule),
       });
     } catch (err) {
       if (err instanceof z.ZodError) {
