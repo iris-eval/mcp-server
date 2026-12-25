@@ -28,6 +28,8 @@ vi.mock('../../../src/api/client', async (importOriginal) => {
 import {
   MakeRuleModal,
   buildDefinition,
+  notJudgedSentence,
+  outOfTimeSentence,
   previewScope,
   suggestInitialState,
 } from '../../../src/components/moments/MakeRuleModal';
@@ -163,6 +165,9 @@ describe('MakeRuleModal — preview and confirm', () => {
     wouldFail: 1,
     wouldPass: 154,
     wouldSkip: 0,
+    wouldSkipBy: {},
+    notJudged: 0,
+    notJudgedBy: {},
     examples: [],
     windowSinceIso: '2026-08-25T12:00:00Z',
     ...over,
@@ -179,7 +184,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     previewMock.mockResolvedValue(result);
     renderModal(overCap(0.1));
     fireEvent.click(screen.getByRole('button', { name: /preview/i }));
-    await waitFor(() => expect(screen.getByText(/would skip/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/would skip ·/)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /^deploy/i }));
     return screen.getByRole('group', { name: 'Confirm deploy' });
   }
@@ -202,10 +207,55 @@ describe('MakeRuleModal — preview and confirm', () => {
     expect(previewScope(answer({ tracesEvaluated: 1, tracesInWindow: 1 }))).toBe('the 1 trace in the last 7 days');
   });
 
+  /*
+   * A trace the preview could not judge, where the deployed rule may, such
+   * as one whose match a busy host held up, is neither a pass nor a fail:
+   * the confirm step counts failures over the traces the preview judged, and
+   * says how many it could not judge and why.
+   */
+  const twelve = { tracesEvaluated: 12, tracesInWindow: 12 };
+  it.each([
+    ['none', answer(), 'Of the 155 traces in the last 7 days, 1 would have failed it.'],
+    [
+      'some',
+      answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
+      'Of the 12 traces in the last 7 days, the preview judged 9 traces, and 4 of them would have failed it. The preview could not judge 3 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+    ],
+    [
+      'all',
+      answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
+      'Of the 12 traces in the last 7 days, the preview judged none. The preview could not judge 12 traces (the host was too busy to run the pattern), so it cannot say whether this rule would fail them.',
+    ],
+  ])('with %s of the traces not judged, the confirm step counts failures only over those it judged', async (_state, result, sentence) => {
+    const box = await confirmStep(result);
+    expect(box.textContent).toContain(sentence);
+    if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
+    expect(screen.getByText(new RegExp(`${result.notJudged} not judged`))).toBeInTheDocument();
+  });
+
+  it('names each limit that left traces not judged, with its count', () => {
+    expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
+      'The preview could not judge 3 traces (2: the host was too busy to run the pattern; 1: the time for the checks was spent), so it cannot say whether this rule would fail them.',
+    );
+    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe(
+      'The preview could not judge 1 trace (the time for the checks was spent), so it cannot say whether this rule would fail it.',
+    );
+    expect(notJudgedSentence(answer())).toBe('');
+  });
+
+  it('tells the author a pattern that ran out of its own matching time to rewrite it', async () => {
+    const result = answer({ ...twelve, wouldFail: 4, wouldPass: 5, wouldSkip: 3, wouldSkipBy: { pattern: 3 } });
+    const sentence = 'The pattern ran out of its 100 ms matching time on 3 traces, so the deployed rule would skip them. Rewrite the pattern: bound its quantifiers (\\s{0,8}, not \\s*) and remove overlapping alternatives.';
+    expect(outOfTimeSentence(result)).toBe(sentence);
+    expect(outOfTimeSentence(answer())).toBe('');
+    await confirmStep(result);
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
   it('a count made for one check does not stand beside another', async () => {
     await confirmStep(answer());
     fireEvent.change(screen.getByLabelText('max_cost'), { target: { value: '0.01' } });
-    expect(screen.queryByText(/would skip/)).toBeNull();
+    expect(screen.queryByText(/would skip ·/)).toBeNull();
     expect(screen.queryByRole('group', { name: 'Confirm deploy' })).toBeNull();
   });
 });

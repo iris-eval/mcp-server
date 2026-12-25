@@ -1882,13 +1882,22 @@ Dry-run a rule definition before deploying it: replay it against recent stored t
   "wouldPass": 240,
   "wouldFail": 11,
   "wouldSkip": 2,
+  "wouldSkipBy": {},
+  "notJudged": 0,
+  "notJudgedBy": {},
   "examples": [ { "traceId": "...", "agentName": "...", "timestamp": "...", "outputPreview": "up to 200 chars of the output ..." } ],
   "windowSinceIso": "2026-08-27T12:00:00.000Z",
   "sample": { "passed": false, "score": 0, "message": "Pattern matched (should not match)", "skipped": false }
 }
 ```
 
-`tracesInWindow` is how many traces the window holds. It is above `tracesEvaluated` when the replay stopped at `maxTraces`, which reads the newest first. `examples` lists up to 5 traces that would fail. Each stored trace is judged as the deployed rule would judge it: its output and input, its cost and token usage, and for an `action_policy` its tool calls, read from `tool_calls` or, for a trace that arrived over OTLP, from its TOOL spans. A trace with no output, or one with no tool calls under a policy, counts under `wouldSkip`. `sample` is present only when `sampleOutput` was sent; it carries `passed`, `score`, `message`, `skipped`, and `skipReason` when the rule skipped (for example a regex that exceeded the sandbox budget on that text). The replay shares one regex budget across all traces — a sandbox-defeating pattern shows up as `wouldSkip` almost immediately rather than freezing the server — while the sample is judged with a budget of its own. A `json_schema` rule's checks share the 2 s one evaluation may spend on schemas across the sample, judged first, and the replay, each output with its first 20 ms to itself; an output whose check was left for want of that time counts under `wouldSkip`.
+`tracesInWindow` is how many traces the window holds. It is above `tracesEvaluated` when the replay stopped at `maxTraces`, which reads the newest first. `examples` lists up to 5 traces that would fail. Each stored trace is read as the deployed rule would read it: its output and input, its cost and token usage, and for an `action_policy` its tool calls, read from `tool_calls` or, for a trace that arrived over OTLP, from its TOOL spans. Each trace is counted once, so `wouldPass`, `wouldFail`, `wouldSkip` and `notJudged` add up to `tracesEvaluated`:
+
+- `wouldPass` and `wouldFail`: the rule judged the trace, as the deployed rule would.
+- `wouldSkip`: the deployed rule would not judge the trace either. A trace with no output, or one with no tool calls under a policy, counts here, and so does one the rule's pattern ran out of its 100 ms matching time on. `wouldSkipBy` counts the pattern's stops by the `stoppedBy` a rule's result carries: `pattern`, and `breaker` for the traces the pattern was not run on once it had run out of its time on three. A pattern that runs out of its time on stored outputs is one to rewrite.
+- `notJudged`: the preview could not judge the trace, where the deployed rule may, because a limit that is not the pattern's own cost on that trace left the check unmade. `notJudgedBy` counts them by that `stoppedBy`: `host` and `start_waits` where the host was too busy to run or start the match, `request_time`, `evaluation_time` and `schema_check` where the time for the request's checks was spent, and `sandbox_error` where the match threw in the sandbox. These traces are neither passing nor failing: preview again when the host is less busy, or over fewer traces.
+
+`sample` is present only when `sampleOutput` was sent; it carries `passed`, `score`, `message`, `skipped`, and `skipReason` when the rule skipped (for example a regex that exceeded the sandbox budget on that text), and `notJudged: true` with `notJudgedBy` where the preview could not judge it, for one of the limits above. The replay shares one regex budget across all traces: once the pattern has run out of its time on three, it is not run on the rest, so a pattern that backtracks shows up within three traces' time rather than holding the server. The sample is judged with a budget of its own. A `json_schema` rule's checks share the 2 s one evaluation may spend on schemas across the sample, judged first, and the replay, each output with its first 20 ms to itself; an output whose check was left for want of that time counts under `notJudged`.
 
 #### Error Responses
 

@@ -257,6 +257,10 @@ describe('over HTTP', () => {
     expect(tookMs).toBeLessThan(RUN_CHECKING_BUDGET_MS + (slowOutputs + 2) * PER_EVALUATION_MS + SLACK_MS);
     // The sample is judged first, before the stored outputs spend the time it shares with them, so a check that takes it a tenth of a second is made.
     expect(result.body.sample).toMatchObject({ skipped: false, passed: false });
-    expect(result.body).toMatchObject({ tracesEvaluated: slowOutputs + 1, wouldPass: 0, wouldFail: 1, wouldSkip: slowOutputs });
+    // The stored outputs whose checks the shared time left undone are not judged, not skipped: one scored on its own has a request's time to itself.
+    expect(result.body).toMatchObject({ tracesEvaluated: slowOutputs + 1, wouldPass: 0, wouldFail: 1, wouldSkip: 0, notJudged: slowOutputs });
+    const by = result.body.notJudgedBy as Record<string, number>;
+    expect(Object.keys(by).filter((limit) => limit !== 'request_time' && limit !== 'evaluation_time')).toEqual([]);
+    expect(Object.values(by).reduce((a, b) => a + b, 0)).toBe(slowOutputs);
   }, 30_000);
 });

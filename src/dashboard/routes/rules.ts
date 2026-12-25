@@ -10,7 +10,7 @@ import { builtInNameNotEnabled, builtInNameRefusal, isBuiltInRuleName } from '..
 import { requireTenant } from '../../middleware/tenant.js';
 import type { TenantId } from '../../types/tenant.js';
 import type { RulePreviewResult } from '../../types/custom-rule.js';
-import type { CustomRuleDefinition, EvalContext, EvalRuleResult } from '../../types/eval.js';
+import { stoppedByItsPatterns, type CustomRuleDefinition, type EvalContext, type EvalRuleResult, type StoppedBy } from '../../types/eval.js';
 import { nextTurn } from '../../eval/deadline.js';
 import { schemaTimeForEvaluation, schemaTimeForRequest } from '../../eval/schema-validator.js';
 import { replacedRulesWarning, unregisterReplaced } from '../../tools/deploy-rule.js';
@@ -317,7 +317,18 @@ export interface SamplePreview {
   message: string;
   skipped: boolean;
   skipReason?: string;
+  /** Present when the preview could not judge the sample, with the limit that left it unchecked (notJudgedHere). */
+  notJudged?: true;
+  notJudgedBy?: StoppedBy;
 }
+
+/**
+ * A rule the preview could not judge on an output, where the deployed rule
+ * may: a limit that is not the cost of its own pattern on that output left
+ * it unchecked, as evaluate_runs tells such verdicts apart
+ * (stoppedByItsPatterns).
+ */
+const notJudgedHere = (r: EvalRuleResult): boolean => r.skipped === true && r.budgetExceeded === true && !stoppedByItsPatterns(r);
 
 async function previewRule(
   tenantId: TenantId,
@@ -384,12 +395,19 @@ async function previewRule(
       message: r.message,
       skipped: r.skipped === true,
       ...(r.skipReason !== undefined ? { skipReason: r.skipReason } : {}),
+      ...(notJudgedHere(r) ? { notJudged: true as const, notJudgedBy: r.stoppedBy } : {}),
     };
   }
 
   let wouldPass = 0;
   let wouldFail = 0;
   let wouldSkip = 0;
+  let notJudged = 0;
+  const wouldSkipBy: Partial<Record<StoppedBy, number>> = {};
+  const notJudgedBy: Partial<Record<StoppedBy, number>> = {};
+  const add = (by: Partial<Record<StoppedBy, number>>, limit: StoppedBy): void => {
+    by[limit] = (by[limit] ?? 0) + 1;
+  };
   const examples: RulePreviewResult['examples'] = [];
 
   /*
@@ -463,8 +481,12 @@ async function previewRule(
       continue;
     }
     const result = await inATurn(context);
-    if (result.skipped) {
+    if (notJudgedHere(result)) {
+      notJudged++;
+      add(notJudgedBy, result.stoppedBy!);
+    } else if (result.skipped) {
       wouldSkip++;
+      if (result.budgetExceeded === true) add(wouldSkipBy, result.stoppedBy ?? 'pattern');
     } else if (result.passed) {
       wouldPass++;
     } else {
@@ -486,6 +508,9 @@ async function previewRule(
     wouldFail,
     wouldPass,
     wouldSkip,
+    wouldSkipBy,
+    notJudged,
+    notJudgedBy,
     examples,
     windowSinceIso: since,
     ...(sample ? { sample } : {}),

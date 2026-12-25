@@ -115,8 +115,8 @@ export interface EvalRuleResult {
   criticalSource?: 'default' | 'config';
   configInvalid?: boolean;
   budgetExceeded?: boolean;
-  /** On a budgetExceeded result, the limit that left the rule unjudged (src/types/eval.ts, StoppedBy). */
-  stoppedBy?: 'pattern' | 'breaker' | 'host' | 'start_waits' | 'request_time' | 'evaluation_time' | 'schema_check' | 'sandbox_error';
+  /** On a budgetExceeded result, the limit that left the rule unjudged. */
+  stoppedBy?: StoppedBy;
   /** The rule left checks undone for want of time: how many, whether its evaluation had the whole time to itself, whether scoring the trace again would leave the same, and whether its matches used up what a request waits for a busy host. */
   unfinished?: { undone: number; whole: boolean; final: boolean; heldUp?: true };
   /**
@@ -750,13 +750,22 @@ export interface RulePreviewRequest {
   sampleOutput?: string;
 }
 
+/** The limit that left a rule unjudged (src/types/eval.ts, StoppedBy). */
+export type StoppedBy = 'pattern' | 'breaker' | 'host' | 'start_waits' | 'request_time' | 'evaluation_time' | 'schema_check' | 'sandbox_error';
+
 export interface RulePreviewResult {
   tracesEvaluated: number;
   /** Traces the window holds: above tracesEvaluated when the replay stopped at its cap, newest first. */
   tracesInWindow: number;
   wouldFail: number;
   wouldPass: number;
+  /** Traces the deployed rule would not judge either (src/types/custom-rule.ts). */
   wouldSkip: number;
+  /** Of wouldSkip, those the pattern's own cost left unjudged, by the limit. */
+  wouldSkipBy: Partial<Record<StoppedBy, number>>;
+  /** Traces the preview could not judge, where the deployed rule may: not counted as passing, failing or skipping. */
+  notJudged: number;
+  notJudgedBy: Partial<Record<StoppedBy, number>>;
   examples: Array<{
     traceId: string;
     agentName: string;
@@ -771,6 +780,9 @@ export interface RulePreviewResult {
     message: string;
     skipped: boolean;
     skipReason?: string;
+    /** Present when the preview could not judge the sample, with the limit that left it unchecked. */
+    notJudged?: true;
+    notJudgedBy?: StoppedBy;
   };
 }
 

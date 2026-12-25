@@ -12,10 +12,11 @@
  * checks. These tests hit the REAL route with the REAL rule compiler —
  * only storage is stubbed.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { once } from 'node:events';
 import express from 'express';
 import { registerRuleRoutes } from '../../../../src/dashboard/routes/rules.js';
+import { __setSandboxHeldMidMatchForTests, shutdownRegexSandbox } from '../../../../src/eval/rules/regex-sandbox.js';
 import { createTenantMiddleware } from '../../../../src/middleware/tenant.js';
 import type { CustomRuleStore } from '../../../../src/custom-rule-store.js';
 import type { EvalEngine } from '../../../../src/eval/engine.js';
@@ -136,6 +137,8 @@ describe('POST /rules/custom/preview — sampleOutput', () => {
     const sample = res.body.sample as { skipped: boolean; skipReason?: string };
     expect(sample.skipped).toBe(true);
     expect(sample.skipReason).toBeTruthy();
+    // A skip the deployed rule makes too: the preview judged it.
+    expect(sample).not.toHaveProperty('notJudged');
   });
 
   it('omits `sample` entirely when no sample was sent', async () => {
@@ -253,12 +256,66 @@ describe('POST /rules/custom/preview — definition rejection', () => {
       });
       const body = (await res.json()) as Record<string, unknown>;
       expect(res.status).toBe(200);
-      // All 12 hostile traces report wouldSkip, and only 3 paid the budget:
-      // per-trace budgets would have run all 12 out, ≥12 × ~140 ms.
-      expect(body.wouldSkip).toBe(12);
-      expect(sandbox.timeouts).toBe(3);
+      /*
+       * Each of the 12 traces is stopped, and each by one of three things:
+       * its own pattern, run to the 100 ms it may take; the breaker its
+       * pattern's third such stop opened; or a busy host that held a match
+       * up, after which the request's later patterns are not run (custom.ts,
+       * runSandboxed). Which, and how many of each, is the host's to decide,
+       * so the test counts them: on a quiet host it is 3 and 9.
+       */
+      const skipBy = body.wouldSkipBy as Record<string, number>;
+      const notBy = body.notJudgedBy as Record<string, number>;
+      const pattern = skipBy.pattern ?? 0;
+      const breaker = skipBy.breaker ?? 0;
+      const host = notBy.host ?? 0;
+      expect(Object.keys(skipBy).filter((k) => k !== 'pattern' && k !== 'breaker')).toEqual([]);
+      expect(Object.keys(notBy).filter((k) => k !== 'host')).toEqual([]);
+      expect(pattern + breaker + host).toBe(12);
+      // The pattern's own stops, and the breaker's after them, count as skips; the host's as not judged.
+      expect(body.wouldSkip).toBe(pattern + breaker);
+      expect(body.notJudged).toBe(host);
+      expect(body.wouldPass).toBe(0);
+      expect(body.wouldFail).toBe(0);
+      // The breaker opens on the pattern's third stop, and a match held up runs to its deadline once.
+      expect(breaker === 0 || pattern === 3).toBe(true);
+      expect(sandbox.timeouts).toBe(pattern + (host > 0 ? 1 : 0));
+      // At most 3 paid the budget: per-trace budgets would have run all 12 out, ≥12 × ~140 ms.
+      expect(sandbox.timeouts).toBeLessThanOrEqual(3);
     } finally {
       server.close();
     }
+  });
+});
+
+describe('POST /rules/custom/preview — a host too busy to run the match', () => {
+  afterEach(() => {
+    __setSandboxHeldMidMatchForTests(0);
+    shutdownRegexSandbox();
+  });
+
+  it('counts the traces it could not judge apart from those the rule would skip', async () => {
+    /*
+     * The sandbox's test hook holds its worker, doing nothing, once each
+     * match has started, past the 100 ms a match may take, as a busy host
+     * does: the first match held up spends the request's waits, and the
+     * request's later patterns are not run (custom.ts, runSandboxed). ERROR
+     * passes t1 and fails t2 on a quiet host. Held, the preview has judged
+     * neither, and says so, apart from t3, which has no output and which the
+     * deployed rule would skip too.
+     */
+    __setSandboxHeldMidMatchForTests(300);
+    const res = await preview({ name: 'find-errors', type: 'regex_match', config: { pattern: 'ERROR' } });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ tracesEvaluated: 3, wouldFail: 0, wouldPass: 0, wouldSkip: 1, notJudged: 2 });
+    expect(res.body.notJudgedBy).toEqual({ host: 2 });
+  });
+
+  it('says it could not judge a sample the host held up', async () => {
+    __setSandboxHeldMidMatchForTests(300);
+    const res = await preview({ name: 'find-errors', type: 'regex_match', config: { pattern: 'ERROR' } }, { sampleOutput: 'ERROR: disk full' });
+    expect(res.status).toBe(200);
+    expect(res.body.sample).toMatchObject({ passed: false, skipped: true, notJudged: true, notJudgedBy: 'host' });
+    expect(res.body).toMatchObject({ wouldSkip: 1, notJudged: 2 });
   });
 });

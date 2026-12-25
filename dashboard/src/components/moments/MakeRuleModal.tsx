@@ -20,6 +20,7 @@ import type {
   RulePreviewResult,
   RuleSeverity,
   DeployRuleRequest,
+  StoppedBy,
 } from '../../api/types';
 import { api } from '../../api/client';
 import { useFocusTrap } from '../shared/useFocusTrap';
@@ -255,6 +256,60 @@ export function previewScope(preview: Pick<RulePreviewResult, 'tracesEvaluated' 
   return preview.tracesInWindow > preview.tracesEvaluated
     ? `the newest ${read} of ${preview.tracesInWindow.toLocaleString()} traces in the last 7 days`
     : `the ${read} ${preview.tracesEvaluated === 1 ? 'trace' : 'traces'} in the last 7 days`;
+}
+
+/** Why a check was not made on a trace, by the limit that stopped it (`stoppedBy` on a rule's result). */
+const STOPPED_BECAUSE: Record<StoppedBy, string> = {
+  pattern: 'the pattern ran out of its 100 ms matching time',
+  breaker: 'the preview stopped running the pattern once it had run out of its matching time on 3 traces',
+  host: 'the host was too busy to run the pattern',
+  start_waits: 'the host was too busy to start the pattern',
+  request_time: 'the time for the checks was spent',
+  evaluation_time: 'the time for the checks was spent',
+  schema_check: 'the time for the checks was spent',
+  sandbox_error: "the pattern's match threw in the sandbox",
+};
+
+const traces = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'trace' : 'traces'}`;
+
+/** The traces the preview could not judge, and why, as one sentence; empty when it judged them all. */
+export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' | 'notJudgedBy'>): string {
+  if (preview.notJudged === 0) return '';
+  const byWords = new Map<string, number>();
+  for (const [limit, n] of Object.entries(preview.notJudgedBy) as Array<[StoppedBy, number]>) {
+    byWords.set(STOPPED_BECAUSE[limit], (byWords.get(STOPPED_BECAUSE[limit]) ?? 0) + n);
+  }
+  const why = byWords.size === 1 ? [...byWords.keys()][0] : [...byWords].map(([words, n]) => `${n.toLocaleString()}: ${words}`).join('; ');
+  return `The preview could not judge ${traces(preview.notJudged)} (${why}), so it cannot say whether this rule would fail ${preview.notJudged === 1 ? 'it' : 'them'}.`;
+}
+
+/** The traces the pattern ran out of its own matching time on, which the deployed rule would skip; empty when there were none. */
+export function outOfTimeSentence(preview: Pick<RulePreviewResult, 'wouldSkipBy'>): string {
+  const n = preview.wouldSkipBy.pattern ?? 0;
+  if (n === 0) return '';
+  return `The pattern ran out of its 100 ms matching time on ${traces(n)}, so the deployed rule would skip ${n === 1 ? 'it' : 'them'}. Rewrite the pattern: bound its quantifiers (\\s{0,8}, not \\s*) and remove overlapping alternatives.`;
+}
+
+/** What the confirm step says the preview found: a count of failures only over the traces it judged. */
+function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
+  const scope = previewScope(preview);
+  if (preview.notJudged === 0) {
+    return (
+      <>
+        Of {scope},<strong> {preview.wouldFail.toLocaleString()}</strong> would have failed it.
+      </>
+    );
+  }
+  const judged = preview.wouldFail + preview.wouldPass;
+  return judged === 0 ? (
+    <>
+      Of {scope}, the preview judged<strong> none</strong>. {notJudgedSentence(preview)}
+    </>
+  ) : (
+    <>
+      Of {scope}, the preview judged {traces(judged)}, and<strong> {preview.wouldFail.toLocaleString()}</strong> of them would have failed it. {notJudgedSentence(preview)}
+    </>
+  );
 }
 
 export function suggestInitialState(moment: DecisionMomentDetail): RuleFormState {
@@ -568,9 +623,11 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
                 <span><strong>{preview.wouldFail}</strong> would fail</span>
                 <span><strong>{preview.wouldPass}</strong> would pass</span>
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {preview.wouldSkip} would skip · {previewScope(preview)}
+                  {preview.wouldSkip} would skip · {preview.notJudged} not judged · {previewScope(preview)}
                 </span>
               </div>
+              {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}
+              {notJudgedSentence(preview) && <div>{notJudgedSentence(preview)}</div>}
               {preview.examples.length > 0 && (
                 <div>
                   <span style={styles.label}>Sample failures</span>
@@ -590,8 +647,7 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
             <div ref={confirmRef} tabIndex={-1} style={styles.confirmBox} role="group" aria-labelledby="confirm-deploy-title">
               <strong id="confirm-deploy-title">Confirm deploy</strong>
               <span>
-                <code>{form.name}</code> will run {whenRuleRuns(form.evalType)} Of {previewScope(preview)},
-                <strong> {preview.wouldFail.toLocaleString()}</strong> would have failed it.
+                <code>{form.name}</code> will run {whenRuleRuns(form.evalType)} <PreviewFinding preview={preview} />
                 {isHardFailSeverity(form.severity) && (
                   <>
                     {' '}
