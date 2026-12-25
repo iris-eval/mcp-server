@@ -1214,8 +1214,10 @@ export class SqliteAdapter implements IStorageAdapter {
   /**
    * Run `work` as the indexer's next step: on a turn of the event loop of
    * its own, after the step before it (indexStep), and never while the
-   * checkpoint worker truncates the log, which holds the write lock (a
-   * step started then would wait for it with the event loop held).
+   * checkpoint worker truncates the log, which holds the write lock once
+   * its copies are done (a step started then would wait for it with the
+   * event loop held, or hold the lock when it asks for it and turn it
+   * away).
    */
   private indexerStep<T>(work: () => T): Promise<T> {
     const step = this.indexSteps.then(() => this.turnWithoutTruncate()).then(work);
@@ -1405,8 +1407,9 @@ export class SqliteAdapter implements IStorageAdapter {
    * (TAIL_CHECKPOINT_PAGES) lands in one step's commit in every few that
    * rewrite many rows, and holds the event loop with it (checkpointer.ts).
    * Also waits out a TRUNCATE someone else started, which holds the write
-   * lock while it runs: a step started meanwhile would wait for it in the
-   * busy handler, on the event loop. Checked in the turn the step runs in,
+   * lock once its copies are done: a step started meanwhile would wait for
+   * it in the busy handler, on the event loop, or hold the lock when it
+   * asks for it and turn it away. Checked in the turn the step runs in,
    * after its yield: the erasure's retry (eraseFromFile) can start a
    * TRUNCATE between the two.
    */
