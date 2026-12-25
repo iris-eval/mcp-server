@@ -55,7 +55,10 @@ async function run(m: Message): Promise<unknown> {
   if (m.op === 'sweep') return s.deleteTracesOlderThan(LOCAL_TENANT, m.days ?? 0);
   if (m.op === 'purge') return s.purge(LOCAL_TENANT);
   if (m.op === 'purgeEveryTenant') return s.purgeEveryTenant();
-  if (m.op === 'search') return (await s.queryTraces(LOCAL_TENANT, { search: m.search as string })).traces.map((t) => t.trace_id);
+  if (m.op === 'search') {
+    const found = await s.queryTraces(LOCAL_TENANT, { search: m.search as string, limit: 1_000 });
+    return { traces: found.traces.map((t) => t.trace_id), index: found.search?.index };
+  }
   if (m.op === 'idle') return s.whenIdle();
   if (m.op === 'log') return log;
   await s.close();
