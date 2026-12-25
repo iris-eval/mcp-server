@@ -36,13 +36,34 @@ export interface TraceQueryOptions {
 }
 
 /** What an export reads: a trace query without the page. */
-export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'>;
+export type TraceExportOptions = Omit<TraceQueryOptions, 'limit' | 'offset'> & {
+  /**
+   * Called for each trace the export leaves out because it holds a value
+   * nested too deep to read back (src/storage/stored-depth.ts), at its place
+   * in the order: after the batches with the traces before it are yielded,
+   * before the ones with the traces after it. Without it such a trace is
+   * left out of the batches and nothing is said.
+   */
+  onHeldBack?: (held: HeldBackTrace) => void;
+};
 
 /** One trace as an export writes it: the trace, its spans and its evaluations newest first — the shape GET /api/v1/traces/:id answers. */
 export interface TraceRecord {
   trace: Trace;
   spans: Span[];
   evals: EvalResult[];
+}
+
+/**
+ * A trace a list or an export left out because it holds a value nested
+ * deeper than the store reads back (src/storage/stored-depth.ts): which
+ * trace, its agent and time, and a sentence saying why and what to do.
+ */
+export interface HeldBackTrace {
+  trace_id: string;
+  agent_name: string;
+  timestamp: string;
+  reason: string;
 }
 
 /** The evaluation list's filters, shared by the page and the export. */
@@ -63,6 +84,8 @@ export interface TraceQueryResult {
   offset: number;
   /** Present when the query searched: the terms as parsed, and which path answered. */
   search?: TraceSearchInfo;
+  /** Present when a trace on this page holds a value nested too deep to read back: each such trace, left out of `traces`. `total` counts it. */
+  held_back?: HeldBackTrace[];
 }
 
 /**
@@ -81,7 +104,7 @@ export interface SearchWorkerStatus {
 export interface TraceSearchInfo {
   /** Each term as it was searched: `refund`, `"agent said"`, `refund*`. */
   terms: string[];
-  /** `fts5`: the full-text index, ranked by BM25. `scan`: this SQLite has no FTS5, storage.searchIndex is off, or the index is still being built, so the traces were read and ranked by how often the terms occur. */
+  /** `fts5`: the full-text index, ranked by BM25. `scan`: this SQLite has no FTS5, storage.searchIndex is off, the index is still being built, or another process on the file set it aside (until this server's next start), so the traces were read and ranked by how often the terms occur. */
   index: 'fts5' | 'scan';
   /**
    * false when the search stopped at its time budget (storage.searchBudgetMs,
@@ -323,6 +346,14 @@ export interface DashboardSummary {
   top_agents: Array<{ agent_name: string; count: number }>;
 }
 
+/** What IStorageAdapter.purgeEveryTenant removed. */
+export interface PurgeEveryTenantResult {
+  traces: number;
+  evalResults: number;
+  /** How many tenants held a trace, span or evaluation before the purge. */
+  tenants: number;
+}
+
 /** What IStorageAdapter.rewriteFile did. */
 export type FileRewrite =
   | {
@@ -375,6 +406,13 @@ export interface IStorageAdapter {
   searchWorkerStatus?(): SearchWorkerStatus;
   initialize(): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Which MCP tools the server that reads this store registers (an operator
+   * can turn some off: src/tools/tool-switch.ts), so a stored evaluation's
+   * sentences, composed again on read, name a tool where it is registered
+   * and not elsewhere. Optional: a store whose server does not say has every tool.
+   */
+  setToolSwitch?(on: (tool: string) => boolean): void;
   /** Applied migrations against the ones this build knows; the health contract's `checks.migrations`. */
   migrations(): Promise<MigrationState>;
   /** Where the trace search index is: health's `search` and the self-test read it. Optional: a store without an index has none. */
@@ -473,7 +511,9 @@ export interface IStorageAdapter {
    * Every trace a query matches, in page order, `batchSize` at a time, each
    * with its spans and evaluations. Membership and order are fixed when the
    * export starts; memory is bounded by the batch, not by the store; the
-   * generator yields to the event loop between batches.
+   * generator yields to the event loop between batches. A trace that holds
+   * a value nested too deep to read back is left out of the batches and
+   * reported to `options.onHeldBack`.
    */
   exportTraces(tenantId: TenantId, options: TraceExportOptions, batchSize?: number): AsyncGenerator<TraceRecord[]>;
   /** Every evaluation a filter matches, newest first, `batchSize` at a time — as exportTraces. */
@@ -503,10 +543,27 @@ export interface IStorageAdapter {
   /**
    * Delete EVERY trace, span and eval result for the tenant, then compact
    * the database so the deleted text does not linger in free pages or in
-   * the write-ahead log. Returns what was removed. Deployed rules, the
-   * audit log and preferences are not storage rows and are untouched.
+   * the write-ahead log. Returns what was removed. Verdict labels,
+   * datasets, runs and the pinned baseline, and the relevance judge's daily
+   * spend stay; deployed rules, the audit log and preferences are not
+   * storage rows and are untouched. Other tenants' rows stay;
+   * purgeEveryTenant deletes them all. A search index retired when
+   * storage.searchIndex was turned off is dropped whole: it is out of use,
+   * and holds this tenant's words. On a SQLite without FTS5, the index the
+   * file kept or retired is emptied in the same transaction instead.
    */
   purge(tenantId: TenantId): Promise<{ traces: number; evalResults: number }>;
+  /**
+   * What `--purge` runs: delete every tenant's traces, spans and eval
+   * results, in one transaction, then compact the database and truncate the
+   * write-ahead log once, as purge does for one tenant. A file can hold more
+   * than one tenant's rows (an embedder writes them through this
+   * interface), and the flag deletes every stored trace in it. `tenants` is
+   * how many tenants held a trace, span or evaluation. Optional, so an
+   * adapter written before it existed is still an IStorageAdapter; the
+   * SQLite store has it.
+   */
+  purgeEveryTenant?(): Promise<PurgeEveryTenantResult>;
   /**
    * Fold the write-ahead log into the main file and truncate it
    * (wal_checkpoint TRUNCATE). Best-effort; called after a retention sweep

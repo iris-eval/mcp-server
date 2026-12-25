@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { IStorageAdapter } from '../types/query.js';
 import type { RunTraceEvaluationState, VerdictInRun } from '../storage/sqlite-adapter.js';
 import type { EvalEngine } from '../eval/engine.js';
-import type { EvalContext, EvalResult, Unfinished } from '../types/eval.js';
+import { stoppedByItsPatterns, type EvalContext, type EvalResult, type Unfinished } from '../types/eval.js';
 import { caseHistoryFor, costHistoryFor } from '../eval/ingest.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { newJudgeRequest } from '../eval/llm-judge/budget.js';
@@ -20,6 +20,7 @@ import { recordOfTrace } from '../eval/evidence.js';
 import { unfinishedOf } from '../eval/unfinished.js';
 import { judgedAlike, minorOf } from '../eval/verdict.js';
 import { InputTooDeepError } from '../utils/element-count.js';
+import { StoredValueTooDeepError } from '../storage/stored-depth.js';
 import { RUN_CHECKING_BUDGET_MS, schemaTimeForRequest } from '../eval/schema-validator.js';
 import { START_WAIT_MS } from '../eval/start-waits.js';
 import { REGEX_MATCH_BUDGET_MS } from '../eval/rules/regex-sandbox.js';
@@ -263,8 +264,21 @@ export function registerEvaluateRunsTool(
       /** The date of the last verdict this call wrote. */
       let writtenAt = 0;
 
+      /** A read of one of the run's traces; a trace that holds a value nested too deep to read back (storage/stored-depth.ts) is named among those that could not be scored, and the rest of the run goes on. */
+      const readBack = async <T>(traceId: string, read: () => Promise<T>): Promise<{ value: T } | null> => {
+        try {
+          return { value: await read() };
+        } catch (err) {
+          if (!(err instanceof StoredValueTooDeepError)) throw err;
+          failed.push({ trace_id: traceId, reason: `the trace holds a value nested more than ${err.limit} levels deep, too deep to read back, so no rule read it` });
+          return null;
+        }
+      };
+
       for (const { traceId, whole, after, unfinished } of todo) {
-        const trace = await storage.getTrace(LOCAL_TENANT, traceId);
+        const read = await readBack(traceId, () => storage.getTrace(LOCAL_TENANT, traceId));
+        if (read === null) continue;
+        const trace = read.value;
         if (trace === null) {
           failed.push({ trace_id: traceId, reason: 'the trace was deleted between listing and reading' });
           continue;
@@ -281,10 +295,9 @@ export function registerEvaluateRunsTool(
          * evaluate_output: the step layer's precedence is whole-source, so a
          * stored tool_calls wins outright and the query would be wasted.
          */
-        const spans =
-          trace.tool_calls === undefined || trace.tool_calls.length === 0
-            ? await storage.getSpansByTraceId(LOCAL_TENANT, traceId)
-            : undefined;
+        const readSpans = trace.tool_calls === undefined || trace.tool_calls.length === 0 ? await readBack(traceId, () => storage.getSpansByTraceId(LOCAL_TENANT, traceId)) : { value: undefined };
+        if (readSpans === null) continue;
+        const spans = readSpans.value;
 
         const context: EvalContext = {
           output: trace.output,
@@ -371,8 +384,9 @@ export function registerEvaluateRunsTool(
         if (written.every((v) => v.passed)) passed += 1;
         else if (written.every((v) => v.passed || v.verdict?.state === 'unknown')) notChecked += 1;
         const marked = written.flatMap((v) => v.rule_results.filter((r) => r.unfinished !== undefined));
-        if (marked.some((r) => r.budgetExceeded !== true)) leftUnchecked += 1;
-        if (marked.some((r) => r.unfinished!.final === false && r.budgetExceeded === true)) stoppedOnce += 1;
+        // Each limit on time, the host or the sandbox carries budgetExceeded; a row stopped by its patterns' own time (a stop at the 100 ms, or the breaker such stops open) is counted as stopped, and one any other limit left as unchecked (types/eval.ts, StoppedBy).
+        if (marked.some((r) => !stoppedByItsPatterns(r))) leftUnchecked += 1;
+        if (marked.some((r) => r.unfinished!.final === false && stoppedByItsPatterns(r))) stoppedOnce += 1;
       }
       // The target, unless it holds none of these traces' verdicts, each having its own where it was scored as it was stored or where another call put it. A repeat names the same, wherever this one finished some.
       const settled = state.filter((s) => !s.toScore);
@@ -421,13 +435,13 @@ export function registerEvaluateRunsTool(
           ? `${leftUnchecked} of the new verdicts ${leftUnchecked === 1 ? 'was' : 'were'} reached with schema or pattern checks left undone for want of time: one call's traces share the ${RUN_CHECKING_BUDGET_MS / 1000} s one evaluation may spend on schemas and patterns${schemaTime.startWaits.spent ? `, and the ${START_WAIT_MS / 1000} s one request may wait for a busy host to start its patterns' matches` : ''}, and each such verdict names the checks it did not make.`
           : '',
         stoppedOnce > 0
-          ? `${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${stoppedOnce === 1 ? 'it' : 'them'} once more.`
+          ? `${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${stoppedOnce === 1 ? 'it' : 'them'} once more.`
           : '',
         left > 0
           ? `${left} ${are(left)} left to finish: call evaluate_runs again with run "${args.run}"${args.into === undefined ? '' : ` and into "${args.into}"`} to finish ${them(left)}${schemaTime.startWaits.spent ? ', once the host is less busy' : ''}.`
           : '',
         final > 0
-          ? `${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? 'it is' : 'they are'}.`
+          ? `${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? 'it is' : 'they are'}.`
           : '',
         evaluated > 0
           ? `${passed} of the ${evaluated} new verdict${evaluated === 1 ? '' : 's'} passed${notChecked > 0 ? `, and ${notChecked} ${notChecked === 1 ? 'was' : 'were'} not checked (not a pass, and not a failure)` : ''}.`

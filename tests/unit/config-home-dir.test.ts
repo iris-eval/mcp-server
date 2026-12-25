@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,6 +50,19 @@ describe('loadConfig creates IRIS_HOME', () => {
       // ACLs govern on Windows; the mode bits are not meaningful there.
       expect(statSync(home).isDirectory()).toBe(true);
     }
+  });
+
+  it('puts the database in IRIS_HOME when IRIS_DB_PATH is not set: <IRIS_HOME>/iris.db, beside config.json', async () => {
+    const home = join(scratch, 'home-of-its-own');
+    process.env.IRIS_HOME = home;
+    // The default database path is fixed when the config module loads, so this loads a fresh copy under this IRIS_HOME.
+    vi.resetModules();
+    const fresh = await import('../../src/config/index.js');
+
+    const config = fresh.loadConfig();
+
+    expect(config.storage.path).toBe(join(home, 'iris.db'));
+    expect(fresh.configFilePath()).toBe(join(home, 'config.json'));
   });
 
   it('creates the database directory when IRIS_DB_PATH points outside the home', () => {

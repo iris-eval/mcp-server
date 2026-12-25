@@ -108,6 +108,13 @@ describe('cpuAtAQuarterAndWhole', () => {
     expect(spent).toEqual([0, 0]);
   });
 
+  it('measures the pair again against the bound it is given, in place of the fourfold one', () => {
+    // A quarter that takes nothing has a bound of 100 ms here, so a whole of 200 is measured again; the fourfold bound would be 400.
+    const spent = [0, 0, 200, 0, 0];
+    cpuAtAQuarterAndWhole((n) => n, 64, () => spin(spent.shift()!), (quarterMs) => 2 * Math.max(quarterMs, 50));
+    expect(spent).toEqual([]);
+  });
+
   it('measures the pair again when the whole is at or over the bound, and returns the second pair', () => {
     // After the untimed sixteenth, the first quarter takes nothing, so its bound is 400 ms,
     // and its whole takes 500. The second quarter takes 100 ms, as on a machine that became

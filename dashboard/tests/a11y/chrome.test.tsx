@@ -253,6 +253,27 @@ describe('a11y · NotificationsPopover', () => {
     expect(results.violations).toEqual([]);
   });
 
+  it('names a change recorded and not made as not made', () => {
+    useAuditLogMock.mockReturnValue({
+      data: {
+        entries: [{ ts: '2026-09-02T12:00:00Z', action: 'rule.deploy', user: 'local', ruleId: 'rule-a', ruleName: 'a', notMade: { ts: '2026-09-02T12:00:01Z', reason: 'the rules file could not be written (ENOSPC)' } }],
+        total: 1,
+        limit: 10,
+        offset: 0,
+        path: '',
+      },
+      loading: false,
+      error: null,
+      rateLimitedUntil: null,
+      refetch: vi.fn(),
+    });
+    const container = wrap(<NotificationsPopover />);
+    fireEvent.click(container.querySelector('[aria-label*="Notifications"]')!);
+    const dialog = container.querySelector('[role="dialog"][aria-label="Notifications"]')!;
+    expect(dialog.textContent).toContain('Rule not deployed: a');
+    expect(dialog.textContent).not.toContain('Rule deployed');
+  });
+
   it('Escape closes the popover', () => {
     useAuditLogMock.mockReturnValue({
       data: { entries: auditFixture, total: 2, limit: 10, offset: 0, path: '' },

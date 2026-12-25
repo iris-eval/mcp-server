@@ -4,9 +4,10 @@ import type { IStorageAdapter } from '../types/query.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
-import { fenceRecord, fenceValue, newFence, TRACE_OWN_FIELDS, untrustedHeader } from './untrusted.js';
+import { fenceRecord, fenceValue, HELD_BACK_OWN_FIELDS, newFence, TRACE_OWN_FIELDS, untrustedHeader } from './untrusted.js';
 
 /** How much of each stored text a page carries unless include_text is true: enough to recognise a trace, not enough to carry a document. */
 export const SNIPPET_CHARS = 500;
@@ -116,9 +117,9 @@ const inputSchema = {
   session: z.string().optional().describe('Filter by session id — the turns of one conversation, as logged with session_id'),
   q: traceSearchText.optional().describe(`Full-text search over input, output, tool-call values, metadata values and span attribute and event values. Every word must appear; "quoted phrase"; word* for a prefix of ${SEARCH_MIN_PREFIX_CHARS}+ characters (1 for CJK). Case and accents ignored. At most ${SEARCH_MAX_TERMS} terms, ${SEARCH_MAX_PREFIXES} of them prefixes`),
   since: isoTimestamp.optional().describe('Inclusive lower bound, an ISO 8601 timestamp or date; anything else is rejected'),
-  until: isoTimestamp.optional().describe('ISO 8601 timestamp (or date) upper bound — return traces with timestamp <= this; must not be earlier than `since`'),
+  until: isoTimestamp.optional().describe('Inclusive upper bound, an ISO 8601 timestamp or date, at or after since'),
   min_score: z.number().min(0).max(1).optional().describe('Minimum score (0..1) of each trace\'s latest evaluation; at most max_score'),
-  max_score: z.number().min(0).max(1).optional().describe('Maximum eval score filter (0..1; values outside are rejected) — applied to LATEST eval per trace'),
+  max_score: z.number().min(0).max(1).optional().describe('Maximum score (0..1) of each trace\'s latest evaluation'),
   // Mirrors traceQuerySchema in dashboard/validation.ts — both capture paths
   // (MCP tool, HTTP query) enforce the same 1..1000 bound. Unclamped, limit:-1
   // meant "LIMIT -1" in SQLite, i.e. every row (#332).
@@ -158,7 +159,7 @@ export const getTracesOutputSchema = z.looseObject({
     .describe('with q: the terms searched, whether the full-text index or a scan answered, and complete: false when the search stopped at its time budget (budget_ms) — then traces and total cover only the newest traces it read. ignored lists repeated or implied terms not searched'),
 });
 
-export function registerGetTracesTool(server: McpServer, storage: IStorageAdapter): void {
+export function registerGetTracesTool(server: McpServer, storage: IStorageAdapter, on: ToolIsOn = ALL_TOOLS_ON): void {
   server.registerTool(
     'get_traces',
     {
@@ -178,6 +179,7 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
           evaluate_output: 'score one output',
           delete_trace: 'remove one trace',
         },
+        on,
       }),
       inputSchema: inputSchemaWithRanges,
       outputSchema: advertisedOutput(getTracesOutputSchema),
@@ -212,6 +214,8 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
       // Every stored text comes back fenced, and cut to a snippet unless the caller asked for it whole (untrusted.ts).
       const fence = newFence(args.include_text ? undefined : SNIPPET_CHARS);
       const traces = result.traces.map((t) => fenceRecord(fence, t, TRACE_OWN_FIELDS));
+      // A trace that holds a value nested too deep to read back is left out of the page and named here, with why (storage/stored-depth.ts).
+      const heldBack = result.held_back?.map((h) => fenceRecord(fence, h, HELD_BACK_OWN_FIELDS));
       const summary = args.include_summary ? fenceValue(fence, 'summary', await storage.getDashboardSummary(LOCAL_TENANT)) : undefined;
 
       return respond(getTracesOutputSchema, {
@@ -220,6 +224,7 @@ export function registerGetTracesTool(server: McpServer, storage: IStorageAdapte
         total: result.total,
         limit: result.limit,
         offset: result.offset,
+        ...(heldBack !== undefined ? { held_back: heldBack } : {}),
         ...(result.search ? { search: result.search } : {}),
         ...(summary !== undefined ? { summary } : {}),
       });

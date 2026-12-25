@@ -290,9 +290,10 @@ export function PassRateAreaChart({
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((v) => ({ y: y(v), label: `${v * 100}%` }));
 
+    // A change recorded and then not made changed nothing a pass rate could move with: no marker.
     const inWindow = (auditEntries ?? []).filter((e) => {
       const t = new Date(e.ts);
-      return t >= from && t <= to && MARK[e.action] !== undefined;
+      return t >= from && t <= to && MARK[e.action] !== undefined && e.notMade === undefined;
     });
     const clusters = clusterMarkers(inWindow, x, innerW);
 

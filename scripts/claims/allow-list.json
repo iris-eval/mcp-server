@@ -186,6 +186,12 @@
       "pattern": "pii-pattern-count",
       "line": "*",
       "reason": "Dated post (19 PII patterns when last revised) that keeps its period voice like the other blog entries; the current count is on /proof and in .claims.json. Editing a canonical post republishes it to dev.to on merge (devto-crosspost.yml), so a count refresh is a publication, not a docs fix. Surfaced 2026-09-23 when two credential patterns took the count to 21."
+    },
+    {
+      "file": "docs/upgrading-0.25.md",
+      "pattern": "product-version-prose",
+      "line": "*",
+      "reason": "The guide for upgrading from 0.24.0 to 0.25.0 names both versions by design: its comparison workflow runs each server at its own pinned version, and the page stays about those two releases after later ones ship."
     }
   ]
 }

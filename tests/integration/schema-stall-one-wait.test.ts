@@ -123,7 +123,7 @@ describe('a request over many traces against a tool schema not compiled, while t
 });
 
 /** A match that ran at once and did not match: what a quiet host answers for an honest pattern, with no time to it. */
-const RAN: Answer = { kind: 'match', matched: false, durationMs: 0, ranMs: 0 };
+const RAN: Answer = { kind: 'match', matched: false, ranMs: 0, cpuMs: 0 };
 const tools = [{ name: 'find', inputSchema: { type: 'object', properties: { q: { type: 'string', pattern: '^[a-z]+$' } } } }];
 const evaluateIn = (request: InstanceType<typeof import('../../src/eval/deadline.js').TimeAllowance>) =>
   validToolArguments.evaluate({ output: 'done', tools, toolCalls: [{ tool_name: 'find', input: { q: 'x' }, output: 'ok' }], schemaTime: schemaTimeForEvaluation(request) } as never);
@@ -174,7 +174,7 @@ describe('a probe whose match the sandbox did not run, answered at once', () => 
     expect(sandbox.reached).toBe(1);
     expect(first).toMatchObject({ skipped: true });
     // Not for want of time: the request's time is still there.
-    expect(first.skipReason).toBe('no call could be checked: find (a pattern in the inputSchema was not probed: the sandbox did not run its match)');
+    expect(first.skipReason).toBe("no call could be checked: find (a pattern in the inputSchema was not probed: its probe's match threw in the sandbox)");
     expect(request.undone).toBe(0);
     expect(request.countedLeftMs).toBeGreaterThan(400);
 

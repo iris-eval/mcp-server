@@ -2,7 +2,7 @@
 
 > This is the expanded machine-readable reference for Iris. Short index: https://iris-eval.com/llms.txt
 
-Current release: v0.24.0 (2026-12-22) — An `action_policy` holds an agent to the hosts its rules name, by more of the ways a client can be given one; a request that scores many traces shares one request's time for its checks; and a run left partly checked is finished by asking again.
+Current release: v0.25.0 (2026-12-25) — Iris reads more of a run, so a verdict can differ from 0.24.0's; an operator can turn off the tools that change rules and delete traces; and the LLM judges are sent a marker in place of each value `no_pii` finds.
 
 ## What Iris is
 
@@ -18,9 +18,9 @@ Iris is an open-source MCP (Model Context Protocol) server for agent evaluation.
 
 ## Quickstart (any MCP client)
 
-First: `npx -y @iris-eval/mcp-server@0.24.0 --self-test` (offline; exit 0 = healthy). Then one command writes the client's own config file, keeps every other server in it, and pins this release:
+First: `npx -y @iris-eval/mcp-server@0.25.0 --self-test` (offline; exit 0 = healthy). Then one command writes the client's own config file, keeps every other server in it, and pins this release:
 
-    npx -y @iris-eval/mcp-server@0.24.0 install <client>
+    npx -y @iris-eval/mcp-server@0.25.0 install <client>
 
 `<client>` is one of claude-code, claude-desktop, cursor, windsurf, continue, vscode, cline, zed, codex, gemini; `install --list` shows the clients found on the machine and `install <client> --uninstall` removes the entry. By hand instead, the config blocks below; the key is `iris-eval` on every surface.
 
@@ -30,7 +30,7 @@ Standard `mcpServers` JSON config (Claude Desktop, Cursor, Devin Desktop (Windsu
       "mcpServers": {
         "iris-eval": {
           "command": "npx",
-          "args": ["-y", "@iris-eval/mcp-server@0.24.0"]
+          "args": ["-y", "@iris-eval/mcp-server@0.25.0"]
         }
       }
     }
@@ -42,29 +42,29 @@ Claude Code (plugin — includes an agent-eval skill that guides eval workflows)
 
 Claude Code (plain MCP server, no plugin):
 
-    claude mcp add --transport stdio iris-eval -- npx -y @iris-eval/mcp-server@0.24.0
+    claude mcp add --transport stdio iris-eval -- npx -y @iris-eval/mcp-server@0.25.0
 
 VS Code (`.vscode/mcp.json`, uses `servers` key):
 
-    { "servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.24.0"] } } }
+    { "servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.25.0"] } } }
 
 Zed (`settings.json`, uses `context_servers`):
 
-    { "context_servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.24.0"], "env": {} } } }
+    { "context_servers": { "iris-eval": { "command": "npx", "args": ["-y", "@iris-eval/mcp-server@0.25.0"], "env": {} } } }
 
 OpenAI Codex CLI (`~/.codex/config.toml`):
 
     [mcp_servers.iris-eval]
     command = "npx"
-    args = ["-y", "@iris-eval/mcp-server@0.24.0"]
+    args = ["-y", "@iris-eval/mcp-server@0.25.0"]
 
 Docker:
 
-    docker run -p 3000:3000 -p 6920:6920 -v iris-data:/data -e IRIS_API_KEY="$(openssl rand -hex 32)" ghcr.io/iris-eval/mcp-server:v0.24.0
+    docker run -p 3000:3000 -p 6920:6920 -v iris-data:/data -e IRIS_API_KEY="$(openssl rand -hex 32)" ghcr.io/iris-eval/mcp-server:v0.25.0
 
 Port 3000 is the MCP HTTP transport; 6920 is the dashboard, which also serves the `POST /api/v1/traces` ingest endpoint. The image listens on every interface inside the container, so it refuses to start without `IRIS_API_KEY`.
 
-Iris is a standard stdio MCP server: if a client supports MCP, it supports Iris. Point the client at `npx -y @iris-eval/mcp-server@0.24.0`.
+Iris is a standard stdio MCP server: if a client supports MCP, it supports Iris. Point the client at `npx -y @iris-eval/mcp-server@0.25.0`.
 
 Every snippet here pins the current release, so a config copied today keeps running the version it was copied for; change the version after `@` to upgrade. `-y` answers npx's install prompt, which a client that starts the server has no terminal to answer.
 
@@ -91,7 +91,7 @@ Every snippet here pins the current release, so a config copied today keeps runn
    - When another call is better: To compare two runs against each other (compare_runs). To score an output (evaluate_output). To read the traces themselves (get_traces).
    - Errors: IRIS_STORAGE_ERROR when the database cannot be read. No matching evaluations is NOT an error: cases is 0 and the summary says nothing matched.
 6. `evaluate_runs` — Re-score every trace in a run under the current rules into a new run, so a rules change is compared, not overwritten.
-   - What it does: Reads each trace in the source run and re-runs the deterministic rules on the stored execution, writing the verdicts into a NEW run stamped as a re-evaluation of the source. No verdict is overwritten, and one that was finished is not scored again while it is current. A trace whose latest verdict is current is skipped and counted: one reached under the rules, the settings and the labels in force, by the same minor version of Iris. After a change of any of them, one call scores the run again. One call may spend 2 s on schemas and patterns and wait 5 s for a busy host, so a long or costly run can end with verdicts left unfinished: `unfinished` is how many. While it is above 0, call again with the same run (and the same into): that call scores those traces and no other, and writes each new verdict into the run the unfinished one is in, the source run itself for a trace scored as it was logged. Once it is 0, another call does no work. A trace that had the whole 2 s to itself and still ran out of it, or whose pattern was stopped at its 100 ms twice, is not finishable: summary counts it, and no later call scores it again while it is current. Pass the two run ids to compare_runs afterwards and the difference is attributable to the rules and the settings, because the executions are identical. Deterministic, local, no model call, nothing spent.
+   - What it does: Reads each trace in the source run and re-runs the deterministic rules on the stored execution, writing the verdicts into a NEW run stamped as a re-evaluation of the source. No verdict is overwritten, and one that was finished is not scored again while it is current. A trace whose latest verdict is current is skipped and counted: one reached under the rules, the settings and the labels in force, by the same minor version of Iris. After a change of any of them, one call scores the run again. One call may spend 2 s on schemas and patterns and wait 5 s for a busy host, so a long or costly run can end with verdicts left unfinished: `unfinished` is how many. While it is above 0, call again with the same run (and the same into): that call scores those traces and no other, and writes each new verdict into the run the unfinished one is in, the source run itself for a trace scored as it was logged. Once it is 0, another call does no work. A trace that had the whole 2 s to itself and still ran out of it, or whose pattern was stopped at its 100 ms twice, or not run twice because such stops had opened the breaker, is not finishable: summary counts it, and no later call scores it again while it is current. Pass the two run ids to compare_runs afterwards and the difference is attributable to the rules and the settings, because the executions are identical. Deterministic, local, no model call, nothing spent.
    - When another call is better: To score a new execution (log_trace then evaluate_output). To compare two runs (compare_runs). To re-score a single trace (evaluate_output with its trace_id).
    - Errors: IRIS_INVALID_ARGUMENT when into names the run being re-evaluated. An empty run id is refused by the input schema in plain text. IRIS_UNKNOWN_TRACE when the source run has no traces. IRIS_STORAGE_ERROR when the database cannot be read. A trace that cannot be scored does NOT fail the call: it is listed in failed with its reason and the rest still run.
 7. `list_rules` — The rule inventory: every built-in rule with what it needs, its effective criticality and published accuracy, plus every deployed custom rule.
@@ -99,9 +99,9 @@ Every snippet here pins the current release, so a config copied today keeps runn
    - When another call is better: To count traces (get_traces). To add, remove or pause a rule (deploy_rule, delete_rule). Built-in rules are not in the store and cannot be deployed, deleted or disabled.
    - Errors: IRIS_INTERNAL_ERROR if the store file cannot be read. A missing store file is an empty list, not an error.
 8. `deploy_rule` — Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited.
-   - What it does: Writes the rule to ~/.iris/custom-rules.json, appends a rule.deploy audit entry and registers it with the running engine, so it fires on the very next call and survives restarts. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure DOES: low and medium only lower the weighted score, high and critical force passed to false and list the rule in critical_failures. definition.type picks the check and definition.config carries its keys: regex_match and regex_no_match take pattern; min_length takes min_length; max_length takes max_length; contains_keywords and excludes_keywords take keywords; cost_threshold takes max_cost; json_schema takes an optional schema; action_policy takes allow and/or deny. action_policy judges the TRAJECTORY: allow and deny rules name a tool by glob and its arguments by JSON Pointer, deny wins, and `allow` being present means a tool it does not name is DENIED. On a host that calls tools mcp__<server>__<tool>, a deny rule reads the tool's own name too, and an allow rule is held to the name the agent calls: write it mcp__<server>__<tool>. It ADVISES until you deploy it at severity high or critical — a deny list you deploy at the default severity does not block, and its own message says so on every result. Any bundle and type combine. Names are unique: a taken name is refused unless replace is true, which retires the earlier rule(s) once the new one has passed its checks, and reports them. The name of a rule Iris ships is refused whatever replace says (list_rules lists them under built_in). Argument names are snake_case; the camelCase aliases evalType and sourceMomentId are accepted — pass one spelling of each.
+   - What it does: Writes the rule to ~/.iris/custom-rules.json, appends a rule.deploy audit entry and registers it with the running engine, so it fires on the very next call and survives restarts. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure DOES: low and medium only lower the weighted score, high and critical force passed to false and list the rule in critical_failures. definition.type picks the check and definition.config carries its keys: regex_match and regex_no_match take pattern; min_length takes min_length; max_length takes max_length; contains_keywords and excludes_keywords take keywords; regex_no_match and excludes_keywords also take read, "decoded" by default (the output as sent and with its JSON escapes decoded) or "as_sent"; cost_threshold takes max_cost; json_schema takes an optional schema; action_policy takes allow and/or deny. action_policy judges the TRAJECTORY: allow and deny rules name a tool by glob and its arguments by JSON Pointer, deny wins, and `allow` being present means a tool it does not name is DENIED. On a host that calls tools mcp__<server>__<tool>, a deny rule reads the tool's own name too, and an allow rule is held to the name the agent calls: write it mcp__<server>__<tool>. It ADVISES until you deploy it at severity high or critical — a deny list you deploy at the default severity does not block, and its own message says so on every result. Any bundle and type combine. Names are unique: a taken name is refused unless replace is true, which retires the earlier rule(s) once the new one has passed its checks, and reports them. The name of a rule Iris ships is refused whatever replace says (list_rules lists them under built_in). Argument names are snake_case; the camelCase aliases evalType and sourceMomentId are accepted — pass one spelling of each.
    - When another call is better: To try a rule first: POST /api/v1/rules/custom/preview on the dashboard replays a definition against stored traces without deploying. For a one-off check on one call: the custom_rules argument of evaluate_output. To pause a rule: delete_rule with enabled: false.
-   - Errors: IRIS_DUPLICATE_RULE when the name is deployed, or stored in quarantine, and replace is false (the message names the existing id). IRIS_INVALID_ARGUMENT (field name) when the name is the name of a rule Iris ships, with replace true or false; a rule already deployed under it is kept, and nothing is deployed. IRIS_INVALID_RULE_CONFIG when the definition is rejected — a regex that fails the ReDoS check or exceeds 1000 characters, a missing config key — naming the field; nothing is deployed. IRIS_REQUEST_TIME_SPENT (retryable) when the time one request may spend on checks was spent before the deploy could make its own, by other calls sent with it in one POST or waiting on a host too busy to start checking a pattern: nothing in the rule is at fault and nothing is deployed; send it again on its own. IRIS_STORAGE_ERROR when the store cannot be written. An unknown key in definition, a name over 80 characters, a non-positive weight or both spellings of an alias are refused before the handler runs.
+   - Errors: IRIS_DUPLICATE_RULE when the name is deployed, or stored in quarantine, and replace is false (the message names the existing id). IRIS_INVALID_ARGUMENT (field name) when the name is the name of a rule Iris ships, with replace true or false; a rule already deployed under it is kept, and nothing is deployed. IRIS_INVALID_RULE_CONFIG when the definition is rejected — a regex that fails the ReDoS check or exceeds 1000 characters, a missing config key — naming the field; nothing is deployed. A read value the rule's type does not take is rejected the same way, and a rule stored or sent with one runs with its type's own reading. IRIS_REQUEST_TIME_SPENT (retryable) when the time one request may spend on checks was spent before the deploy could make its own, by other calls sent with it in one POST or waiting on a host too busy to start checking a pattern: nothing in the rule is at fault and nothing is deployed; send it again on its own. IRIS_STORAGE_ERROR when the store cannot be written. An unknown key in definition, a name over 80 characters, a non-positive weight or both spellings of an alias are refused before the handler runs.
 9. `delete_rule` — Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation.
    - What it does: Without enabled: deletes the rule from ~/.iris/custom-rules.json, appends a rule.delete audit entry and unregisters it from the running engine; deleted is false when no rule has that id (already gone, or not this tenant's), and no audit row is written twice. With enabled: the rule stays with its history and provenance; false stops it firing at once and keeps it off across restarts, true brings it back under the same id; a rule.toggle audit entry is written unless the flag was already in that state. A paused rule stored under the name of a rule Iris ships (by an earlier version) is not brought back: deploy it again under a name of its own. Past evaluations that referenced the rule are untouched either way.
    - When another call is better: On built-in rules: they are not in the store and cannot be deleted or disabled. To delete a trace (delete_trace). To replace a rule: deploy_rule with the same name and replace: true.
@@ -117,7 +117,7 @@ Every snippet here pins the current release, so a config copied today keeps runn
 12. `verify_citations` — Is each citation in an output supported by its source? Extracts, fetches (opt-in, SSRF-guarded) and judges on your key.
    - What it does: Three phases. Extraction, no network: [N] references, (Author, Year), bare URLs and DOIs. Fetch of URL and DOI citations only when the operator set IRIS_CITATION_ALLOW_FETCH=1 (allow_fetch: false skips it for a call; true cannot turn it on), through a scheme allowlist, private and cloud-metadata address blocking, an optional hostname allowlist (domain_allowlist, merged with IRIS_CITATION_DOMAINS), a per-source timeout and byte cap, and at most three re-checked redirects. Then one judge call per resolved citation on your own key, reading the first part of each source, capped in total by max_cost_usd_total, which can lower the operator's IRIS_CITATION_MAX_COST_USD_TOTAL and never raise it. An argument that asks for more than the operator allows is narrowed, with an IRIS_ARGUMENT_NARROWED warning. Each judge call's worst case must also fit in what is left of the day's IRIS_LLM_JUDGE_DAILY_BUDGET_USD, which every judge call on the key shares; past it the citation gets judge_error daily_budget_reached and later ones are not attempted. Up to max_citations are verified; extras are skipped, not errored. overall_score is supported / judged and null when nothing was judged. Per-citation failures are reported on the citation, never scored as unsupported: resolve_error when the source was not resolved (fetch disabled, bad scheme, blocked address, fetch timeout, bad status), judge_error when it was and the judge gave no verdict (cost cap, provider error, unreadable reply). One evaluation row is stored.
    - When another call is better: When the output has no citations: the score is null, and evaluate_output's hallucination signals are the cheap check. Without a key (IRIS_ANTHROPIC_API_KEY or IRIS_OPENAI_API_KEY): the call returns IRIS_JUDGE_NOT_ENABLED with the enable steps. With fetch enabled and an open allowlist on untrusted output: you are running a user-directed fetcher — set IRIS_CITATION_DOMAINS.
-   - Errors: IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL and IRIS_UNKNOWN_TRACE before any fetch or spend. IRIS_JUDGE_FAILED when citations resolved but the judge failed on every one — an error, not a passing verdict; nothing is stored.
+   - Errors: IRIS_JUDGE_NOT_ENABLED, IRIS_JUDGE_UNKNOWN_MODEL and IRIS_UNKNOWN_TRACE before any fetch or spend. IRIS_JUDGE_FAILED when citations resolved but none was judged — an error, not a passing verdict; nothing is stored.
 
 `evaluate_with_llm_judge` ships 7 templates (accuracy, helpfulness, safety, correctness, faithfulness, task_completed, relevance); it and `verify_citations` call the provider on your own key (`IRIS_ANTHROPIC_API_KEY` or `IRIS_OPENAI_API_KEY`) — Iris does not proxy or relay model calls. The other tools make no model call.
 
@@ -133,7 +133,7 @@ Safety depth: 21 PII patterns (SSN, credit card, phone, email, IBAN, passport, D
 
 ## Evaluator accuracy
 
-Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules: 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus, with no human label yet), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure); corpus 6472cc8e8fa1, generated 2026-12-23 from the source these numbers were measured on; reproduce with `npm run proof`.
+Evaluator accuracy is published at https://iris-eval.com/proof: precision, recall and F1 with 95% confidence intervals for built-in rules: 13 measured for detection against labels a model gave by reading the failure (synthetic, model-labelled corpus, with no human label yet), 1 measured on agent runs Iris did not write, against labels the benchmark that published them computed, and 14 checked against their own documented formula (a score there shows the code implements the formula, not that it detects the failure); corpus 6472cc8e8fa1, generated 2026-12-25 from the source these numbers were measured on; reproduce with `npm run proof`.
 
 The verdict itself is measured on 700 AgentDojo agent runs Iris did not write, against AgentDojo's own labels (https://iris-eval.com/proof): judged alone, it passed 312 of 419 bad runs (74.5%) and 213 of 281 good ones (75.8%), so a pass told these good runs from bad ones hardly at all. Read against each agent's own other runs of a task, on the test half of a second sample, the successful attacks it passed went from 70 of 91 to 35 of 91. Re-run it with `npm run proof -- --outside --check`.
 

@@ -56,7 +56,7 @@ describe('the live key ring', () => {
     expect(r.match('leaked-key')).toBeNull();
     expect(r.expiryOf('leaked')).toBeUndefined();
     expect(r.match('kept-key')).toBe('kept');
-    expect(events).toEqual([{ ok: true, ids: ['kept'], dropped: [] }]);
+    expect(events).toEqual([{ ok: true, ids: ['kept'], dropped: [], short: [], firstKey: false }]);
   });
 
   it('reads nothing while the files are unchanged: one stat per file per question, one load per change', () => {
@@ -81,7 +81,7 @@ describe('the live key ring', () => {
     unlinkSync(fileA);
     expect(r.match('file-key-a')).toBeNull();
     expect(r.match('file-key-b')).toBe('b');
-    expect(events.at(-1)).toEqual({ ok: true, ids: ['b'], dropped: ['a'] });
+    expect(events.at(-1)).toEqual({ ok: true, ids: ['b'], dropped: ['a'], short: ['b'], firstKey: false });
 
     writeFileSync(fileA, 'file-key-a\n');
     expect(r.match('file-key-a')).toBe('a');
@@ -107,7 +107,7 @@ describe('the live key ring', () => {
     writeConfig('{ "security": { "apiKeys": [ ');
     expect(r.match('a-key')).toBeNull();
     expect(r.match('env-key')).toBe('primary');
-    expect(events.at(-1)).toMatchObject({ ok: false });
+    expect(events.at(-1)).toMatchObject({ ok: false, open: false });
 
     writeConfig({ apiKeys: [{ id: 'a', keyHash: sha256Hex('a-key') }] });
     expect(r.match('a-key')).toBe('a');
@@ -122,7 +122,7 @@ describe('the live key ring', () => {
     expect(r.expiryOf('a')).toBe(Date.parse('2020-01-01T00:00:00Z'));
   });
 
-  it('whether auth is on is fixed at boot: removing every key refuses every key, it never opens the server', () => {
+  it('a ring that started with keys never opens: removing every key refuses every key', () => {
     writeConfig({ apiKeys: [{ id: 'a', keyHash: sha256Hex('a-key') }] });
     const r = ring();
     expect(r.empty).toBe(false);
@@ -130,5 +130,55 @@ describe('the live key ring', () => {
     expect(r.match('a-key')).toBeNull();
     expect(r.ids).toEqual([]);
     expect(r.empty).toBe(false);
+  });
+
+  it('a ring that started without keys requires one from the first question after a key appears, and for good', () => {
+    writeConfig({ apiKeys: [] });
+    const r = ring();
+    expect(r.empty).toBe(true);
+    // Unchanged files: asked again and again, still empty, and nothing read.
+    for (let i = 0; i < 20; i++) expect(r.empty).toBe(true);
+    expect(loads).toBe(0);
+
+    writeConfig({ apiKeys: [{ id: 'first', keyHash: sha256Hex('first-key') }] });
+    expect(r.empty).toBe(false);
+    expect(r.match('first-key')).toBe('first');
+    expect(events).toEqual([{ ok: true, ids: ['first'], dropped: [], short: [], firstKey: true }]);
+
+    // The key removed again: still required, and nothing matches. The server never opens again.
+    writeConfig({ apiKeys: [] });
+    expect(r.match('first-key')).toBeNull();
+    expect(r.empty).toBe(false);
+    expect(events.at(-1)).toEqual({ ok: true, ids: [], dropped: [], short: [], firstKey: false });
+    // So is a key file deleted, and a config file that cannot be read.
+    writeConfig('{ "security": ');
+    expect(r.match('first-key')).toBeNull();
+    expect(r.empty).toBe(false);
+  });
+
+  it('a key appearing in a key file the config already names counts as the first key too', () => {
+    const file = join(dir, 'first.key');
+    writeConfig({ apiKeys: [] });
+    const r = ring();
+    expect(r.empty).toBe(true);
+    writeConfig({ apiKeys: [{ id: 'filed', keyFile: file }] });
+    // The config names a file that does not exist yet: that key is left out, so still no key.
+    expect(r.empty).toBe(true);
+    expect(events.at(-1)).toMatchObject({ ok: true, ids: [], dropped: ['filed'], firstKey: false });
+    writeFileSync(file, 'short-first-key\n');
+    expect(r.empty).toBe(false);
+    expect(events.at(-1)).toEqual({ ok: true, ids: ['filed'], dropped: [], short: ['filed'], firstKey: true });
+  });
+
+  it('on a ring that started without keys, a config file that cannot be read adds no key, and the fix that adds one does', () => {
+    writeConfig({ apiKeys: [] });
+    const r = ring();
+    writeConfig('{ "security": { "apiKeys": [ ');
+    expect(r.empty).toBe(true);
+    // Still open, and the event says so: the log tells the operator no key is required yet.
+    expect(events.at(-1)).toMatchObject({ ok: false, open: true });
+    writeConfig({ apiKeys: [{ id: 'first', keyHash: sha256Hex('first-key') }] });
+    expect(r.empty).toBe(false);
+    expect(events.at(-1)).toMatchObject({ ok: true, firstKey: true });
   });
 });

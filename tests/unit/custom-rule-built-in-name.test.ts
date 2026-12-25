@@ -10,6 +10,7 @@
  * stored under one before the doors refused it keeps running, and no label
  * on its fire weighs the rule Iris ships.
  */
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,10 +86,11 @@ function envelope(result: unknown): { code: string; message: string; field?: str
 }
 
 async function call(app: express.Express, method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
-  const listening = app.listen(0);
+  const listening = app.listen(0, '127.0.0.1');
+  await once(listening, 'listening');
   const { port } = listening.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${port}${path}`, {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
       headers: body !== undefined ? { 'content-type': 'application/json' } : {},
       body: body !== undefined ? JSON.stringify(body) : undefined,

@@ -102,7 +102,7 @@ describe('MCP Protocol Integration', () => {
       },
       deploy_rule: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,    // replace: true deletes the rule it replaces
         idempotentHint: false,
         openWorldHint: false,
       },

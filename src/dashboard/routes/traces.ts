@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { sessionFromBaggage, traceContextFrom, withTraceContext } from '../../otel/trace-context.js';
-import { evaluateStoredTrace } from '../../eval/ingest.js';
+import { EVALUATION_HELD, evaluateStoredTraceUnlessHeld } from '../../eval/ingest.js';
 import { dormantRulesFrom } from '../../eval/dormant.js';
 import type { CustomRuleStore } from '../../custom-rule-store.js';
 import type { IStorageAdapter } from '../../types/query.js';
@@ -11,7 +11,7 @@ import { generateTraceId, generateSpanId } from '../../utils/ids.js';
 import { bestEffortExport } from '../../otel/lazy.js';
 import { traceQuerySchema, traceExportQuerySchema, ingestTraceSchema } from '../validation.js';
 import { sendExport } from '../export-response.js';
-import { traceEncoder } from '../../export/format.js';
+import { traceEncoder, withHeldBackNotes } from '../../export/format.js';
 import { searchOf } from '../../tools/get-traces.js';
 import { costFieldsOf, resolveTraceCost } from '../../cost/trace-cost.js';
 import { canonicalCapture } from '../../eval/evidence.js';
@@ -107,12 +107,17 @@ export function registerTraceRoutes(
       // the log_trace tool's evaluate: true and the CLI: the same context,
       // the same bundle default, the same serializer. The superRefine on
       // ingestTraceSchema guarantees output is present.
-      const { response } = await evaluateStoredTrace(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
+      const evaluated = await evaluateStoredTraceUnlessHeld(options.evalEngine, storage, tenantId, trace as Trace & { output: string }, {
         evalType: body.eval_type,
         dormant: options?.customRuleStore ? dormantRulesFrom(options.customRuleStore.quarantined(tenantId)) : undefined,
         rulesChanged: options?.customRuleStore?.changesSinceStart(tenantId),
       });
-      res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: response });
+      // Stored and not scored, the database held by another writer: answered as stored, not as one to send again (src/eval/ingest.ts).
+      if (evaluated === undefined) {
+        res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: null, evaluation_error: EVALUATION_HELD });
+        return;
+      }
+      res.status(201).json({ trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: evaluated.response });
     } catch (err) {
       if (err instanceof Error && err.name === 'ZodError') {
         res.status(400).json(validationErrorBody('Invalid trace payload', (err as unknown as { issues: unknown }).issues));
@@ -163,20 +168,24 @@ export function registerTraceRoutes(
       const tenantId = requireTenant(req);
       const query = traceExportQuerySchema.parse(req.query);
       const search = searchOf(query.q);
-      const batches = storage.exportTraces(tenantId, {
-        ...(search !== undefined ? { search } : {}),
-        filter: {
-          agent_name: query.agent_name,
-          framework: query.framework,
-          session_id: query.session,
-          since: query.since,
-          until: query.until,
-          min_score: query.min_score,
-          max_score: query.max_score,
-        },
-        ...(query.sort_by !== undefined ? { sort_by: query.sort_by } : {}),
-        sort_order: query.sort_order,
-      });
+      // A note in the place of each trace held back (export/format.ts).
+      const batches = withHeldBackNotes((onHeldBack) =>
+        storage.exportTraces(tenantId, {
+          ...(search !== undefined ? { search } : {}),
+          filter: {
+            agent_name: query.agent_name,
+            framework: query.framework,
+            session_id: query.session,
+            since: query.since,
+            until: query.until,
+            min_score: query.min_score,
+            max_score: query.max_score,
+          },
+          ...(query.sort_by !== undefined ? { sort_by: query.sort_by } : {}),
+          sort_order: query.sort_order,
+          onHeldBack,
+        }),
+      );
       await sendExport(res, 'traces', query.format, traceEncoder(query.format), batches);
     } catch (err) {
       if (err instanceof Error && err.name === 'ZodError') {

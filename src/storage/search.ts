@@ -579,12 +579,25 @@ export function searchableText(trace: { input?: unknown; output?: unknown; tool_
   };
 }
 
-/** String and number leaves of a JSON value, depth first — what the index's json_tree reads. */
-function leafValues(value: unknown, out: string[] = []): string[] {
-  if (typeof value === 'string') out.push(value);
-  else if (typeof value === 'number' && Number.isFinite(value)) out.push(String(value));
-  else if (Array.isArray(value)) for (const v of value) leafValues(v, out);
-  else if (value !== null && typeof value === 'object') for (const v of Object.values(value)) leafValues(v, out);
+/**
+ * String and number leaves of a JSON value, depth first: what the index's
+ * json_tree reads. The walk keeps a list of its own, so a stored value is
+ * read however deep it nests: one that called itself for each level ran out
+ * of stack on a trace stored before the depth limits existed.
+ */
+function leafValues(value: unknown): string[] {
+  const out: string[] = [];
+  // What is left to read, the next value last.
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const v = pending.pop();
+    if (typeof v === 'string') out.push(v);
+    else if (typeof v === 'number' && Number.isFinite(v)) out.push(String(v));
+    else if (v !== null && typeof v === 'object') {
+      const children: unknown[] = Array.isArray(v) ? Array.from(v as unknown[]) : Object.values(v);
+      for (let i = children.length - 1; i >= 0; i -= 1) pending.push(children[i]);
+    }
+  }
   return out;
 }
 

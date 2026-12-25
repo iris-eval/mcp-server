@@ -5,8 +5,9 @@ export default defineConfig({
     globals: true,
     include: ['tests/**/*.test.ts'],
     // The real-client tests start installed MCP clients, the MCPB tests a
-    // built bundle, the stall guard measures time and must run alone, and the
-    // upgrade tests the previous release from npm; only their CI jobs run them,
+    // built bundle, the stall guard measures time and must run alone, the
+    // upgrade tests the previous release from npm, and the HTTP walkthrough's
+    // Python client needs the MCP Python SDK; only their CI jobs run them,
     // through each folder's own vitest.config.ts.
     //
     // tests/integration stays in, here and in every CI test cell but one: CI's
@@ -19,6 +20,7 @@ export default defineConfig({
       'tests/mcpb/**',
       'tests/stall/**',
       'tests/upgrade/**',
+      'tests/http-example-python/**',
       ...(process.env.INTEGRATION_IN_ITS_OWN_JOB === 'true' ? ['tests/integration/**'] : []),
     ],
     /*

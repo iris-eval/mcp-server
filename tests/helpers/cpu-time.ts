@@ -97,8 +97,17 @@ export interface Timed<R> {
  * start at a random moment during the check, measuring the whole alone again
  * failed a linear read 4 times in 12, and the fresh pair 0 times in 12. A cost
  * that grows with the square of the length fails both pairs.
+ *
+ * `bound` is the most the whole may cost for its quarter's CPU, fourfoldBound
+ * unless another is given: a cost that is not to grow with the length at all
+ * is measured again against a bound of its own (a-later-call-is-looked-for).
  */
-export function cpuAtAQuarterAndWhole<V, R>(value: (length: number) => V, length: number, run: (value: V) => R): { quarter: Timed<R>; whole: Timed<R> } {
+export function cpuAtAQuarterAndWhole<V, R>(
+  value: (length: number) => V,
+  length: number,
+  run: (value: V) => R,
+  bound: (quarterMs: number) => number = fourfoldBound,
+): { quarter: Timed<R>; whole: Timed<R> } {
   const timed = (v: V): Timed<R> => {
     let result!: R;
     const cpu = cpuMs(() => (result = run(v)));
@@ -108,7 +117,7 @@ export function cpuAtAQuarterAndWhole<V, R>(value: (length: number) => V, length
   const [short, long] = [value(length / 4), value(length)];
   const quarter = timed(short);
   const whole = timed(long);
-  if (whole.cpu < fourfoldBound(quarter.cpu)) return { quarter, whole };
+  if (whole.cpu < bound(quarter.cpu)) return { quarter, whole };
   return { quarter: timed(short), whole: timed(long) };
 }
 

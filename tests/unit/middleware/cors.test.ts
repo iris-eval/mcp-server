@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { createCorsMiddleware } from '../../../src/middleware/cors.js';
 
@@ -6,10 +7,11 @@ async function testCors(allowedOrigins: string[], origin: string, method = 'GET'
   const app = express();
   app.use(createCorsMiddleware(allowedOrigins));
   app.get('/test', (_req, res) => res.json({ ok: true }));
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}/test`, {
+    const res = await fetch(`http://127.0.0.1:${addr.port}/test`, {
       method,
       headers: { Origin: origin },
     });

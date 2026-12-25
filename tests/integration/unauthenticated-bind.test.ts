@@ -8,8 +8,18 @@
  *     any bind, and the sentence names IRIS_API_KEY and
  *     IRIS_ALLOW_UNAUTHENTICATED;
  *   - the dashboard alone on 0.0.0.0 under stdio, no key → same;
- *   - IRIS_ALLOW_UNAUTHENTICATED=1 → the refusal is lifted and the process
- *     boots (proven by its own "listening" line, then killed).
+ *   - http transport on ::ffff:127.0.0.1, no key → the same refusal, so the
+ *     bind policy counts that host as beyond loopback;
+ *   - the same host with IRIS_ALLOW_UNAUTHENTICATED=1 → no refusal, and the
+ *     transport goes on to bind: its own "listening" line naming the host
+ *     (then killed), or, on an OS that cannot bind that address, the
+ *     transport's own bind failure naming it, with the OS's error code. The
+ *     test records which of the two it saw.
+ *
+ * The case with the variable uses ::ffff:127.0.0.1, 127.0.0.1 written as an
+ * IPv4-mapped IPv6 address, rather than 0.0.0.0: the policy refuses it like
+ * any host it does not name as loopback, and a server bound to it answers
+ * this machine and no other, so the suite opens nothing to the network.
  *
  * A boot where a refusal was expected is caught by the race below: the
  * process is killed once it announces a bind, and that is the failure.
@@ -95,6 +105,9 @@ function runCli(args: string[], env: Record<string, string>, listeningPattern: R
 
 const LISTENING = /listening on|Dashboard available at/;
 
+/** 127.0.0.1 as an IPv4-mapped IPv6 address: beyond loopback to the bind policy, on this machine to the network. */
+const MAPPED_LOOPBACK = '::ffff:127.0.0.1';
+
 /** A high port for the one case that actually binds; the refusal cases never reach a bind. */
 function freePort(): number {
   return 20_000 + Math.floor(Math.random() * 20_000);
@@ -123,13 +136,30 @@ describe('binding beyond loopback without an API key', () => {
     expect(out.output).toContain('dashboard');
   }, 45_000);
 
-  it('IRIS_ALLOW_UNAUTHENTICATED=1 lifts the refusal on purpose and the server boots', async () => {
+  it(`http transport on ${MAPPED_LOOPBACK} with no key is refused the same way: the policy counts it as beyond loopback`, async () => {
+    const out = await runCli([], { IRIS_TRANSPORT: 'http', IRIS_HOST: MAPPED_LOOPBACK, IRIS_PORT: String(freePort()), IRIS_DASHBOARD: 'false' }, LISTENING);
+    expect(out.exited, `expected a refusal, got a running server:\n${out.output}`).toBe(true);
+    expect(out.code).not.toBe(0);
+    expect(out.output).toContain(`Refusing to bind the HTTP transport to ${MAPPED_LOOPBACK} without an API key`);
+    expect(out.output).toContain('IRIS_ALLOW_UNAUTHENTICATED');
+    expect(out.output).not.toMatch(LISTENING);
+  }, 45_000);
+
+  it('IRIS_ALLOW_UNAUTHENTICATED=1 lifts the refusal on purpose: the transport goes on to bind', async ({ annotate }) => {
+    const port = freePort();
     const out = await runCli(
       [],
-      { IRIS_TRANSPORT: 'http', IRIS_HOST: '0.0.0.0', IRIS_PORT: String(freePort()), IRIS_DASHBOARD: 'false', IRIS_ALLOW_UNAUTHENTICATED: '1' },
+      { IRIS_TRANSPORT: 'http', IRIS_HOST: MAPPED_LOOPBACK, IRIS_PORT: String(port), IRIS_DASHBOARD: 'false', IRIS_ALLOW_UNAUTHENTICATED: '1' },
       LISTENING,
     );
-    expect(out.exited, `expected a running server, got an exit ${out.code}:\n${out.output}`).toBe(false);
-    expect(out.output).toMatch(LISTENING);
+    expect(out.output, `the policy refused a bind the variable allows:\n${out.output}`).not.toContain('Refusing to bind');
+    // Either outcome below counts: what is under test is the policy letting the bind through, not whether this OS can bind an IPv4-mapped address.
+    const listened = !out.exited && out.output.includes(`HTTP transport listening on ${MAPPED_LOOPBACK}:${port}`);
+    const failure = out.output.match(/HTTP transport failed to bind (\S+): listen (E[A-Z]+)/);
+    const bindCode = failure && failure[1] === `${MAPPED_LOOPBACK}:${port}` ? failure[2] : undefined;
+    const bindFailed = out.exited && out.code !== 0 && out.code !== null && bindCode !== undefined;
+    const outcome = listened ? `listened on ${MAPPED_LOOPBACK}` : bindFailed ? `the transport's own bind failed with ${bindCode}` : out.exited ? `exit ${out.code}` : 'a running server with no listening line for this host';
+    expect(listened || bindFailed, `expected a listen on ${MAPPED_LOOPBACK}:${port} or the transport's own bind failure for it; got ${outcome}:\n${out.output}`).toBe(true);
+    await annotate(`with IRIS_ALLOW_UNAUTHENTICATED=1 on ${MAPPED_LOOPBACK}: ${outcome}`);
   }, 45_000);
 });

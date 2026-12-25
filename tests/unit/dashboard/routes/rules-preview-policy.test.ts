@@ -11,6 +11,7 @@
  * Through the real route and a real store, so the path from a stored
  * trace's calls to the rule is the one a dashboard takes.
  */
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,7 @@ import type { CustomRuleStore } from '../../../../src/custom-rule-store.js';
 import type { EvalEngine } from '../../../../src/eval/engine.js';
 import type { Trace } from '../../../../src/types/trace.js';
 import { MAX_EVALUATED_DEPTH } from '../../../../src/utils/element-count.js';
+import { StoredValueTooDeepError } from '../../../../src/storage/stored-depth.js';
 
 // Every stored trace a previewed rule is handed, so a test can say what the rule was never given; the rule judges as it
 // would. The preview's first call, on an empty output, checks the rule's definition and is not a trace.
@@ -68,10 +70,11 @@ async function preview(store: SqliteAdapter, definition: Record<string, unknown>
   const router = express.Router();
   registerRuleRoutes(router, store, { customRuleStore: {} as unknown as CustomRuleStore, evalEngine: {} as unknown as EvalEngine });
   app.use('/api/v1', router);
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${port}/api/v1/rules/custom/preview`, {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/rules/custom/preview`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ definition }),
@@ -123,7 +126,10 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     const store = await storeWith([READS, NO_CALLS, AS_SPANS]);
     const spansRead = vi.spyOn(store, 'getSpansByTraceId');
     const { body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
-    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1 });
+    expect(body).toMatchObject({ wouldFail: 1, wouldPass: 1, wouldSkip: 1, notJudged: 0 });
+    // A skip the deployed rule makes too: with no calls, it had nothing to judge.
+    expect(body.wouldSkipBy).toEqual({ not_applicable: 1 });
+    expect(body.notJudgedBy).toEqual({});
     expect(body.examples[0]).toMatchObject({ traceId: 'spans' });
     // One read of spans for each trace that carries no tool_calls, and none for the one that does.
     expect(spansRead.mock.calls.map((call) => call[1]).sort()).toEqual(['no-calls', 'spans']);
@@ -160,15 +166,20 @@ describe('POST /rules/custom/preview — an action_policy', () => {
      * measure the engine takes before its first rule has to be taken here.
      * A trace as an earlier version would have stored it: the denied call,
      * its input nested one level deeper than an evaluation reads. The trace,
-     * its list of calls and the call are three levels around the input.
+     * its list of calls and the call are three levels around the input. The
+     * one far past it is a thousand levels deep, which the store can write out
+     * on each of CI's runners (on Windows, Node 22 threw at 3,000: run
+     * 51358062992).
      */
     const deletes = (id: string, agoMs: number, levels: number): Trace => trace(id, agoMs, { tool_calls: [{ tool_name: 'mcp__files__delete_file', input: nested(levels), output: 'ok' }] });
-    const store = await storeWith([READS, deletes('at-the-limit', 3_000, MAX_EVALUATED_DEPTH - 3), deletes('past-the-limit', 2_000, MAX_EVALUATED_DEPTH - 2), deletes('far-past', 1_000, 3_000)]);
+    const store = await storeWith([READS, deletes('at-the-limit', 3_000, MAX_EVALUATED_DEPTH - 3), deletes('past-the-limit', 2_000, MAX_EVALUATED_DEPTH - 2), deletes('far-past', 1_000, 1_000)]);
     handed.length = 0;
     const { status, body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
     expect(status).toBe(200);
     // The run at the limit is judged and fails the rule; the two past it are not read.
     expect(body).toMatchObject({ tracesEvaluated: 4, wouldFail: 1, wouldPass: 1, wouldSkip: 2 });
+    // An evaluation of either is refused: the deployed rule could not judge them.
+    expect(body.wouldSkipBy).toEqual({ defeated: 2 });
     expect(body.examples.map((e: { traceId: string }) => e.traceId)).toEqual(['at-the-limit']);
     // Two runs handed to the rule; the two past the limit never were.
     expect(handed).toHaveLength(2);
@@ -182,7 +193,17 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     handed.length = 0;
     const { body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
     expect(body).toMatchObject({ tracesEvaluated: 2, wouldFail: 0, wouldPass: 1, wouldSkip: 1 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
     expect(handed).toHaveLength(1);
+  });
+
+  it('a trace whose TOOL spans nest too deep to read back counts as one the rule would not judge', async () => {
+    const store = await storeWith([READS, NO_CALLS]);
+    vi.spyOn(store, 'getSpansByTraceId').mockRejectedValue(new StoredValueTooDeepError('no-calls', false));
+    const { status, body } = await preview(store, { type: 'action_policy', config: { deny: [{ tool: 'delete_*' }] } });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ tracesEvaluated: 2, wouldFail: 0, wouldPass: 1, wouldSkip: 1, notJudged: 0 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
   });
 
   it('a rule that does not read the calls is not handed a trace whose catalogue nests deeper than an evaluation reads', async () => {
@@ -191,6 +212,7 @@ describe('POST /rules/custom/preview — an action_policy', () => {
     handed.length = 0;
     const { body } = await preview(store, { type: 'contains_keywords', config: { keywords: ['tidy'] } });
     expect(body).toMatchObject({ tracesEvaluated: 2, wouldPass: 1, wouldSkip: 1 });
+    expect(body.wouldSkipBy).toEqual({ defeated: 1 });
     expect(handed).toHaveLength(1);
   });
 

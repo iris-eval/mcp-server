@@ -9,6 +9,7 @@
  * be a cross-tenant insert in Cloud.
  */
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { registerTraceRoutes } from '../../../../src/dashboard/routes/traces.js';
 import type { IStorageAdapter } from '../../../../src/types/query.js';
@@ -35,10 +36,11 @@ function makeAppWithoutTenant() {
 describe('POST /traces — tenant gate', () => {
   it('refuses when tenant middleware is not mounted, without touching storage', async () => {
     const app = makeAppWithoutTenant();
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const addr = server.address() as { port: number };
     try {
-      const res = await fetch(`http://localhost:${addr.port}/api/v1/traces`, {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/traces`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ agent_name: 'gate-test' }),

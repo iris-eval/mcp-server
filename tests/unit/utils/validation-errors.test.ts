@@ -7,6 +7,7 @@
  * held in tests/integration/bounded-validation-errors.test.ts.
  */
 import { describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { z } from 'zod';
 import {
@@ -91,9 +92,10 @@ describe('the HTTP error handler and the MCP rule error', () => {
       z.array(z.string()).parse(Array(3_000).fill(0));
     });
     app.use(createErrorHandler({ debug() {}, info() {}, warn() {}, error() {} }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     try {
-      const res = await fetch(`http://localhost:${(server.address() as { port: number }).port}/test`);
+      const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/test`);
       const body = (await res.json()) as { error: string; details: unknown[]; issueCount: number; detailsNote?: string };
       expect(res.status).toBe(400);
       expect(body.error).toBe('Validation error');

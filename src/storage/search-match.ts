@@ -10,7 +10,7 @@
  * then reads only the page's rows.
  */
 import type { Driver } from './driver.js';
-import { cjkIndexed, readSpanText, BM25_WEIGHTS, CJK_BM25_WEIGHTS, CJK_TABLE, SEARCH_DOCS_TABLE, SEARCH_TABLE } from './search-index.js';
+import { cjkIndexed, indexKeptInFile, readSpanText, BM25_WEIGHTS, CJK_BM25_WEIGHTS, CJK_TABLE, SEARCH_DOCS_TABLE, SEARCH_TABLE } from './search-index.js';
 import { buildMatch, hasCjk, matchesTrace, searchableText, spansMayMatch, toCjkFtsQuery, toFtsQuery, type ParsedSearch, type TraceMatch } from './search.js';
 
 /** What queryTraces hands its search half: the filters as SQL, and the page wanted. */
@@ -36,6 +36,8 @@ export interface MatchRequest {
   budgetMs: number;
   /** False: the ids only, without each trace's snippet (an export reads every match and shows no snippet). Default true. */
   snippets?: boolean;
+  /** The generation of the index the sending store keeps (search-index.ts, indexKeptInFile): an index in the file at another one is not read. */
+  indexGeneration?: number;
 }
 
 /** The page chosen, in order, with each trace's snippet; how many matched, and whether the read reached the end. */
@@ -45,6 +47,8 @@ export interface MatchResult {
   /** Where each trace on the page matched, in pageIds' order; null where no field holds a term. */
   matches: Array<TraceMatch | null>;
   complete: boolean;
+  /** Sent to the index and found it set aside by another process (search-index.ts, an index no process here can keep): the traces were read instead. */
+  forfeited?: boolean;
 }
 
 /** The SQL function readHits reads an index search's matches through. */
@@ -155,8 +159,20 @@ export function matchSearch(db: Driver, req: MatchRequest): MatchResult {
   // Read from here: the time budget covers every row either path reads.
   const deadline = performance.now() + req.budgetMs;
   if (req.parsed.terms.length === 0) return { total: 0, pageIds: [], matches: [], complete: true };
-  const page = req.index === 'fts5' ? matchIndex(db, req, deadline) : scanForSearch(db, req.parsed, req.plan, deadline);
-  return { ...page, matches: req.snippets === false ? [] : snippets(db, req.tenantId, req.parsed, page.pageIds) };
+  const withSnippets = (page: Omit<MatchResult, 'matches'>): MatchResult => ({ ...page, matches: req.snippets === false ? [] : snippets(db, req.tenantId, req.parsed, page.pageIds) });
+  if (req.index === 'fts5') {
+    /*
+     * In one read of the file with the check that the index is still kept:
+     * another process can forfeit it at any moment, and an FTS5 read of an
+     * index being erased fails, or misses what was erased. Its triggers go
+     * in a commit before any row is erased, so a read that finds
+     * them reads the index whole.
+     */
+    const kept = db.transaction((): MatchResult | undefined => (indexKeptInFile(db, req.indexGeneration) ? withSnippets(matchIndex(db, req, deadline)) : undefined))();
+    if (kept !== undefined) return kept;
+    return { ...withSnippets(scanForSearch(db, req.parsed, req.plan, deadline)), forfeited: true };
+  }
+  return withSnippets(scanForSearch(db, req.parsed, req.plan, deadline));
 }
 
 /**

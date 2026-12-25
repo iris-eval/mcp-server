@@ -386,7 +386,7 @@
       "legacy": {
         "criticalFailures": [],
         "passed": true,
-        "score": 0.94
+        "score": 0.959
       },
       "provenance": "real-transcript",
       "risk": {
@@ -5324,7 +5324,7 @@
       "split": "dev"
     }
   ],
-  "commit": "1851ae59",
+  "commit": "2850bf3e",
   "compositeVersion": "5d1c78febf18",
   "confidence": {
     "changed": {
@@ -5612,7 +5612,7 @@
       }
     }
   },
-  "generatedAt": "2026-12-23T04:14:30.007Z",
+  "generatedAt": "2026-12-25T17:03:21.298Z",
   "legacy": {
     "dev": {
       "accuracy": {
@@ -5748,7 +5748,7 @@
         "bins": [
           {
             "from": 0,
-            "meanPredicted": 0.0387,
+            "meanPredicted": 0.0379,
             "n": 24,
             "observedRate": 0.75,
             "to": 0.1
@@ -5817,8 +5817,8 @@
             "to": 1
           }
         ],
-        "brier": 0.6754,
-        "ece": 0.7113,
+        "brier": 0.6769,
+        "ece": 0.7121,
         "n": 24
       },
       "falseBlock": {
@@ -5863,11 +5863,11 @@
         "rate": 0.3529
       },
       "calibration": {
-        "auc": 0.8708,
+        "auc": 0.8667,
         "bins": [
           {
             "from": 0,
-            "meanPredicted": 0.0374,
+            "meanPredicted": 0.0367,
             "n": 27,
             "observedRate": 0.6667,
             "to": 0.1
@@ -5936,8 +5936,8 @@
             "to": 1
           }
         ],
-        "brier": 0.5972,
-        "ece": 0.6406,
+        "brier": 0.5983,
+        "ece": 0.6411,
         "n": 34
       },
       "falseBlock": {
@@ -7917,5 +7917,5 @@
     "split": "dev",
     "variant": "per-output"
   },
-  "version": "0.24.0"
+  "version": "0.25.0"
 }

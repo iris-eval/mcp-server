@@ -1,7 +1,7 @@
-import rateLimit, { ipKeyGenerator, MemoryStore } from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator, MemoryStore, type RateLimitInfo } from 'express-rate-limit';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IrisConfig } from '../types/config.js';
-import type { AuthedRequest } from './auth.js';
+import { presentedKey, type AuthedRequest } from './auth.js';
 
 export function createApiRateLimiter(config: Pick<IrisConfig, 'security'>) {
   return rateLimit({
@@ -31,6 +31,78 @@ export function createAuthGateRateLimiter(config: Pick<IrisConfig, 'security'>) 
   });
 }
 
+/** The MCP port's key-check limit: `gate` is mounted directly in front of the Bearer middleware, `release` directly behind it. */
+export interface McpKeyCheckLimit {
+  gate: RequestHandler;
+  release: RequestHandler;
+}
+
+/**
+ * The MCP port's limit on refused key checks. Per client address it counts
+ * the requests the Bearer middleware refuses, for a missing or a wrong key
+ * (401, 403). `gate` counts every request on arrival, and past
+ * `security.rateLimit.api` in a minute answers 429 before any key is
+ * compared, the right key included, so a guess past the limit learns
+ * nothing. `release` runs only for a request the Bearer middleware let
+ * through, and takes it back off the count before it is answered. So a
+ * request whose key is taken holds no count once its key check is over: an
+ * event stream (`GET /mcp`) held open or dropped, and a long call, hold
+ * none, and what `security.rateLimit.mcp` counts is as it was without this
+ * limit.
+ *
+ * Requests that present no key are counted apart from requests that
+ * present one, by the test the Bearer middleware applies before it compares
+ * a key (presentedKey: `Bearer ` and a key after it). A request with no
+ * Authorization header, a bare `Bearer`, or another scheme is refused 401
+ * without a compare and guesses nothing, so a client that sends one (a
+ * probe, a client not yet configured) does not make a keyed client at its
+ * address wait. A client that sends as many wrong keys as the limit does,
+ * at its address, until that count's minute ends: behind a reverse proxy
+ * every client is the proxy's one address until `security.trustProxy`
+ * names the proxy. An address is bucketed as ipKeyGenerator does, an IPv6
+ * one by its /56 (express-rate-limit 8.7.6, dist/index.mjs:95-110).
+ *
+ * A count from a minute that has ended is not taken back from the next
+ * one, as the library does for its own take-backs (express-rate-limit
+ * 8.7.6, dist/index.mjs:987-990).
+ */
+export function createMcpKeyCheckRateLimiter(config: Pick<IrisConfig, 'security'>): McpKeyCheckLimit {
+  const limit = config.security.rateLimit.api;
+  const store = new MemoryStore();
+  // What the gate counted for each request it let on: the bucket, and the end of that bucket's minute.
+  const counted = new WeakMap<Request, RateLimitInfo>();
+  const limiter = rateLimit({
+    windowMs: 60_000,
+    limit,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    store,
+    keyGenerator: (req: Request) => `${ipKeyGenerator(req.ip ?? '')}|${presentedKey(req.headers.authorization) === null ? 'no-key' : 'key'}`,
+    handler: (req: Request, res: Response) =>
+      sendJsonRpcRateLimited(req, res, limit, (wait) =>
+        `Rate limit exceeded: this server answers ${limit} requests a minute with a missing or wrong key from one client address. ` +
+        `Retry in ${wait}s, or raise security.rateLimit.api in config.json. Behind a reverse proxy, set security.trustProxy so each client is counted by its own address.`,
+      ),
+  });
+  const gate: RequestHandler = async (req, res, next) => {
+    await limiter(req, res, ((err?: unknown) => {
+      // The library calls next only for a request within the limit, with its count on req.rateLimit.
+      const info = (req as Request & { rateLimit?: RateLimitInfo }).rateLimit;
+      if (err === undefined && info !== undefined) counted.set(req, info);
+      next(err);
+    }) as NextFunction);
+  };
+  const release: RequestHandler = async (req, _res, next) => {
+    const info = counted.get(req);
+    counted.delete(req);
+    if (info !== undefined && !(info.resetTime !== undefined && Date.now() >= info.resetTime.getTime())) {
+      await store.decrement(info.key);
+    }
+    next();
+  };
+  return { gate, release };
+}
+
 /**
  * JSON-RPC 2.0 application error code for "rate limited". The reserved
  * server range is -32000..-32099; the MCP SDK uses -32000/-32001 for
@@ -38,6 +110,28 @@ export function createAuthGateRateLimiter(config: Pick<IrisConfig, 'security'>) 
  * Mirrors HTTP 429 in the low digits so a log line reads at a glance.
  */
 export const JSON_RPC_RATE_LIMITED = -32029;
+
+/** A 429 as a JSON-RPC error: the request's id when it carried one, the limit, and the wait the limiter computed. */
+function sendJsonRpcRateLimited(req: Request, res: Response, limit: number, message: (retryAfterSeconds: number) => string): void {
+  const body: unknown = req.body;
+  const requestId =
+    body !== null && typeof body === 'object' && !Array.isArray(body) && 'id' in body
+      ? (body as { id: unknown }).id
+      : null;
+  const id = typeof requestId === 'string' || typeof requestId === 'number' ? requestId : null;
+  const resetTime = (req as Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
+  const retryAfterSeconds =
+    resetTime instanceof Date ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000)) : 60;
+  res.status(429).json({
+    jsonrpc: '2.0',
+    id,
+    error: {
+      code: JSON_RPC_RATE_LIMITED,
+      message: message(retryAfterSeconds),
+      data: { limit, windowMs: 60_000, retryAfterSeconds },
+    },
+  });
+}
 
 /** How many JSON-RPC messages a POST /mcp body carries: each one of a batch, or the one message (a DELETE has no body and is one). */
 export function messagesIn(body: unknown): number {
@@ -88,28 +182,11 @@ export function createMcpRateLimiter(config: Pick<IrisConfig, 'security'>): Requ
     legacyHeaders: false,
     store,
     ...(keyBy === 'apiKey' ? { keyGenerator: byKey } : {}),
-    handler: (req: Request, res: Response) => {
-      const body: unknown = req.body;
-      const requestId =
-        body !== null && typeof body === 'object' && !Array.isArray(body) && 'id' in body
-          ? (body as { id: unknown }).id
-          : null;
-      const id = typeof requestId === 'string' || typeof requestId === 'number' ? requestId : null;
-      const resetTime = (req as Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
-      const retryAfterSeconds =
-        resetTime instanceof Date ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000)) : 60;
-      res.status(429).json({
-        jsonrpc: '2.0',
-        id,
-        error: {
-          code: JSON_RPC_RATE_LIMITED,
-          message:
-            `Rate limit exceeded: this MCP endpoint allows ${limit} requests per minute per ${keyBy === 'apiKey' ? 'API key' : 'client address'}. ` +
-            `Retry in ${retryAfterSeconds}s, or raise security.rateLimit.mcp in config.json for an interactive session.`,
-          data: { limit, windowMs: 60_000, retryAfterSeconds },
-        },
-      });
-    },
+    handler: (req: Request, res: Response) =>
+      sendJsonRpcRateLimited(req, res, limit, (wait) =>
+        `Rate limit exceeded: this MCP endpoint allows ${limit} requests per minute per ${keyBy === 'apiKey' ? 'API key' : 'client address'}. ` +
+        `Retry in ${wait}s, or raise security.rateLimit.mcp in config.json for an interactive session.`,
+      ),
   });
   /*
    * Every call counts, sent alone or in a batch. The library counts one hit

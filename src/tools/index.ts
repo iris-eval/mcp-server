@@ -18,12 +18,14 @@ import { registerVerifyCitationsTool, verifyCitationsOutputSchema } from './veri
 import { dormantRulesFrom } from '../eval/dormant.js';
 import { evaluateOutputResponseSchema } from '../eval/response-schema.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
 /**
- * Every tool this server registers, by name. The capabilities object
- * lists it, the docs contract checks prose against it, and a test asserts
- * it equals what tools/list returns — so a tool added below without a
- * name here (or the reverse) fails before it ships.
+ * Every tool Iris ships, by name. The docs contract checks prose against
+ * it, and a test asserts it equals what tools/list returns at the default
+ * configuration, so a tool added below without a name here (or the
+ * reverse) fails before it ships. A server lists the ones it registers
+ * (registeredToolNames): an operator can turn three off.
  */
 export const TOOL_NAMES = [
   'log_trace',
@@ -61,30 +63,43 @@ export const OUTPUT_SCHEMAS: Record<ToolName, z.ZodObject<z.ZodRawShape>> = {
   evaluate_runs: evaluateRunsOutputSchema,
 };
 
+/** The tools a server with this switch registers, in TOOL_NAMES order. */
+export function registeredToolNames(on: ToolIsOn = ALL_TOOLS_ON): ToolName[] {
+  return TOOL_NAMES.filter((name) => on(name));
+}
+
+/**
+ * Registers every tool `on` leaves on. The three an operator can turn off
+ * (src/tools/tool-switch.ts) are not registered when off, and the tools
+ * whose texts name one of them are told which are on, so no description,
+ * input description or recovery step points at a tool this server lacks.
+ */
 export function registerAllTools(
   server: McpServer,
   storage: IStorageAdapter,
   evalEngine: EvalEngine,
   customRuleStore: CustomRuleStore,
+  on: ToolIsOn = ALL_TOOLS_ON,
 ): void {
   registerLogTraceTool(server, storage, evalEngine, {
     dormant: () => dormantRulesFrom(customRuleStore.quarantined(LOCAL_TENANT)),
     rulesChanged: () => customRuleStore.changesSinceStart(LOCAL_TENANT),
+    on,
   });
   registerEvaluateOutputTool(server, storage, evalEngine, {
     dormant: () => dormantRulesFrom(customRuleStore.quarantined(LOCAL_TENANT)),
     rulesChanged: () => customRuleStore.changesSinceStart(LOCAL_TENANT),
   });
-  registerGetTracesTool(server, storage);
+  registerGetTracesTool(server, storage, on);
   registerCompareRunsTool(server, storage, () => evalEngine.judgesUnder());
   registerCompareTracesTool(server, storage);
   registerEvaluateRunsTool(server, storage, evalEngine, {
     rulesChanged: () => customRuleStore.changesSinceStart(LOCAL_TENANT),
   });
-  registerListRulesTool(server, customRuleStore, evalEngine);
-  registerDeployRuleTool(server, customRuleStore, evalEngine);
-  registerDeleteRuleTool(server, customRuleStore, evalEngine);
-  registerDeleteTraceTool(server, storage, customRuleStore.auditPath);
+  registerListRulesTool(server, customRuleStore, evalEngine, on);
+  if (on('deploy_rule')) registerDeployRuleTool(server, customRuleStore, evalEngine, on);
+  if (on('delete_rule')) registerDeleteRuleTool(server, customRuleStore, evalEngine, on);
+  if (on('delete_trace')) registerDeleteTraceTool(server, storage, customRuleStore.auditPath, on);
   registerEvaluateWithLLMJudgeTool(server, storage, evalEngine);
   registerVerifyCitationsTool(server, storage, evalEngine);
 }

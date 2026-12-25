@@ -1,10 +1,11 @@
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import { createErrorHandler } from '../../../src/middleware/error-handler.js';
-import { AuditWriteError } from '../../../src/custom-rule-store.js';
+import { AuditLogLockedError, AuditWriteError } from '../../../src/custom-rule-store.js';
 import { recordOf } from '../../helpers/json.js';
 
 const mockLogger = {
@@ -15,10 +16,11 @@ const mockLogger = {
 };
 
 async function testError(app: express.Application, path: string) {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`);
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`);
     return { status: res.status, body: recordOf(await res.json()) };
   } finally {
     server.close();
@@ -37,6 +39,21 @@ describe('error handler middleware', () => {
     expect(body.code).toBe('IRIS_STORAGE_ERROR');
     expect(String(body.error)).toContain('so the change was refused');
     expect(JSON.stringify(body)).not.toMatch(/someone|audit\.log|EACCES/);
+  });
+
+  it("a change refused because the audit log's lock file could not be made says so, a 503 that names no path", async () => {
+    const app = express();
+    const lock = '/home/someone/.iris/audit.log.lock';
+    app.get('/test', async () => {
+      throw new AuditWriteError('/home/someone/.iris/audit.log', Object.assign(new Error(`EPERM: operation not permitted, open '${lock}'`), { code: 'EPERM', syscall: 'open', path: lock }));
+    });
+    app.use(createErrorHandler(mockLogger));
+    const { status, body } = await testError(app, '/test');
+    expect(status).toBe(503);
+    expect(body).toEqual({
+      error: "The audit log's lock file could not be made beside the log, so the change was refused. Nothing was changed. Let Iris create files in the Iris home; the server log names the cause.",
+      code: 'IRIS_STORAGE_ERROR',
+    });
   });
 
   /*
@@ -221,6 +238,7 @@ describe('error handler middleware', () => {
       const zod = Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] });
       const cases: Array<[string, unknown, number]> = [
         ['an audit log that could not be written', new AuditWriteError('/home/someone/.iris/audit.log', new Error('EACCES: permission denied')), 1],
+        ['an audit log another process held', new AuditLogLockedError('/home/someone/.iris/audit.log', '/home/someone/.iris/audit.log.lock', 5000, 30000), 1],
         ['a 4xx with text', Object.assign(new Error('request entity too large'), { status: 413 }), 1],
         ['a plain Error', new Error('boom'), 1],
         ['a validation error', zod, 0],
@@ -234,6 +252,7 @@ describe('error handler middleware', () => {
       const cases = [
         Object.assign(new Error('not found here'), { status: 404 }),
         Object.assign(new Error('the audit log'), { name: 'AuditWriteError' }),
+        Object.assign(new Error('the audit log, held'), { name: 'AuditLogLockedError' }),
         Object.assign(new Error('no such file'), { code: 'ENOENT', syscall: 'stat', status: 404 }),
         Object.assign(new Error('Validation failed'), { name: 'ZodError', issues: [{ path: ['limit'], message: 'Expected number' }] }),
         // Answered by the catch: its issues throw as they are walked.
@@ -328,10 +347,11 @@ describe('error handler middleware', () => {
         throw new Error('the route failed');
       });
       app.use(createErrorHandler(logger));
-      const server = app.listen(0);
+      const server = app.listen(0, '127.0.0.1');
+      await once(server, 'listening');
       const { port } = server.address() as { port: number };
       try {
-        const res = await fetch(`http://localhost:${port}/test`);
+        const res = await fetch(`http://127.0.0.1:${port}/test`);
         expect(res.status).toBe(500);
         expect(res.headers.get('content-type') ?? '').toContain('text/html');
         await res.text();
@@ -360,14 +380,15 @@ describe('error handler middleware', () => {
           throw thrown;
         });
         app.use(createErrorHandler(logger));
-        const server = app.listen(0);
+        const server = app.listen(0, '127.0.0.1');
+        await once(server, 'listening');
         const { port } = server.address() as { port: number };
         try {
           const seen = await new Promise<{ ending: string; status?: number; body: string }>((done) => {
             let body = '';
             let status: number | undefined;
             const timer = setTimeout(() => done({ ending: 'still open after 2 s', status, body }), 2_000);
-            const request = get(`http://localhost:${port}/test`, (response) => {
+            const request = get(`http://127.0.0.1:${port}/test`, (response) => {
               status = response.statusCode;
               response.setEncoding('utf8');
               response.on('data', (chunk: string) => {
@@ -424,3 +445,62 @@ describe('error handler middleware', () => {
     expect(body.error).toBe('Validation error');
   });
 });
+
+describe('a held database is answered 503 to send again; a failure that quotes its words is not', () => {
+  /** The status, Retry-After and body that answer `thrown`. */
+  async function answerTo(thrown: unknown): Promise<{ status: number; retryAfter: string | null; body: Record<string, unknown> }> {
+    const app = express();
+    app.get('/test', async () => {
+      throw thrown;
+    });
+    app.use(createErrorHandler(mockLogger));
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/test`);
+      return { status: res.status, retryAfter: res.headers.get('retry-after'), body: recordOf(await res.json()) };
+    } finally {
+      server.close();
+    }
+  }
+  const words = 'database is locked';
+
+  it('an error carrying SQLite\'s busy code, as either driver throws it: 503, Retry-After, retryable, and nothing changed', async () => {
+    for (const thrown of [
+      Object.assign(new Error(words), { code: 'SQLITE_BUSY' }),
+      Object.assign(new Error(words), { code: 'SQLITE_BUSY_SNAPSHOT' }),
+      Object.assign(new Error(words), { code: 'UNKNOWN_SQLITE_ERROR_773' }),
+      Object.assign(new Error(words), { code: 'ERR_SQLITE_ERROR', errcode: 5 }),
+    ]) {
+      const { status, retryAfter, body } = await answerTo(thrown);
+      expect(status, String(thrown.code)).toBe(503);
+      expect(retryAfter).toBe('5');
+      expect(body).toMatchObject({ code: 'IRIS_STORAGE_ERROR', retryable: true });
+      expect(String(body.error)).toContain('so nothing was changed. Send it again in a few seconds.');
+    }
+  });
+
+  it('a status the failure names is kept, even beside a busy code: a 404 or a 400 that quotes the words', async () => {
+    expect((await answerTo(Object.assign(new Error(`no trace: ${words}`), { status: 404 }))).status).toBe(404);
+    const refused = await answerTo(Object.assign(new Error(`Unexpected token 'd', "${words}" is not valid JSON`), { status: 400, type: 'entity.parse.failed' }));
+    expect(refused.status).toBe(400);
+    expect(refused.retryAfter).toBeNull();
+    expect(refused.body).not.toHaveProperty('retryable');
+    expect((await answerTo(Object.assign(new Error(words), { status: 400, code: 'SQLITE_BUSY' }))).status).toBe(400);
+  });
+
+  it('the words alone, a bare number, or a table lock (SQLITE_LOCKED) are not a held database: 500', async () => {
+    for (const thrown of [
+      new Error(words),
+      Object.assign(new Error(words), { errcode: 5 }),
+      Object.assign(new Error('database table is locked'), { code: 'SQLITE_LOCKED' }),
+      Object.assign(new Error('database table is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 6 }),
+    ]) {
+      const { status, retryAfter, body } = await answerTo(thrown);
+      expect(status, thrown.message).toBe(500);
+      expect(retryAfter).toBeNull();
+      expect(body).toEqual({ error: 'Internal server error' });
+    }
+  });
+});
+

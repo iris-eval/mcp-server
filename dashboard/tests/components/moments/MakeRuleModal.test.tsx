@@ -28,6 +28,9 @@ vi.mock('../../../src/api/client', async (importOriginal) => {
 import {
   MakeRuleModal,
   buildDefinition,
+  noneCheckedWords,
+  notJudgedSentence,
+  outOfTimeSentence,
   previewScope,
   suggestInitialState,
 } from '../../../src/components/moments/MakeRuleModal';
@@ -163,6 +166,9 @@ describe('MakeRuleModal — preview and confirm', () => {
     wouldFail: 1,
     wouldPass: 154,
     wouldSkip: 0,
+    wouldSkipBy: {},
+    notJudged: 0,
+    notJudgedBy: {},
     examples: [],
     windowSinceIso: '2026-08-25T12:00:00Z',
     ...over,
@@ -179,7 +185,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     previewMock.mockResolvedValue(result);
     renderModal(overCap(0.1));
     fireEvent.click(screen.getByRole('button', { name: /preview/i }));
-    await waitFor(() => expect(screen.getByText(/would skip/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/^Of .+ in the last 7 days:$/)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /^deploy/i }));
     return screen.getByRole('group', { name: 'Confirm deploy' });
   }
@@ -202,10 +208,90 @@ describe('MakeRuleModal — preview and confirm', () => {
     expect(previewScope(answer({ tracesEvaluated: 1, tracesInWindow: 1 }))).toBe('the 1 trace in the last 7 days');
   });
 
+  /*
+   * A trace the preview could not check, where the deployed rule may, such
+   * as one whose match a busy host held up, or one the replay's shared
+   * breaker left unrun, is neither a pass nor a fail: the confirm step
+   * counts failures over the traces the preview checked, and says how many
+   * it could not check and why. Each count says who stops: the rule would
+   * skip, the preview could not check.
+   */
+  const twelve = { tracesEvaluated: 12, tracesInWindow: 12 };
+  it.each([
+    ['none', answer(), 'Of the 155 traces in the last 7 days, 1 would have failed it.'],
+    ['none, the rule skipping all,', answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 12, wouldSkipBy: { not_applicable: 12 } }), 'Of the 12 traces in the last 7 days, 0 would have failed it.'],
+    [
+      'some',
+      answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
+      'Of the 12 traces in the last 7 days, 4 of the 9 the preview checked would have failed it. The preview could not check 3 traces (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
+    ],
+    [
+      'all',
+      answer({ ...twelve, wouldFail: 0, wouldPass: 0, notJudged: 12, notJudgedBy: { host: 12 } }),
+      'Of the 12 traces in the last 7 days, the preview could not check any (the machine running Iris was too busy to run the pattern), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
+    ],
+    [
+      'the shared breaker',
+      answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 3, wouldSkipBy: { pattern: 3 }, notJudged: 9, notJudgedBy: { breaker: 9 } }),
+      'Of the 12 traces in the last 7 days, the rule would skip 3 and the preview could not check 9 (the preview stopped running the pattern once it had run out of its 100 ms on 3 traces).',
+    ],
+  ])('with %s of the traces not checked, the confirm step counts failures only over those it checked', async (_state, result, sentence) => {
+    const box = await confirmStep(result);
+    expect(box.textContent).toContain(sentence);
+    if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
+    // The scope leads the count line, where it is not read as a count.
+    const counts = screen.getByText(`Of ${previewScope(result)}:`).parentElement!.textContent!;
+    const checked = result.wouldFail + result.wouldPass;
+    if (result.notJudged > 0 && checked === 0) {
+      // Where it checked none, the line says what happened, in the confirm step's words, with no count of failures to be read as none failing, and the sentence that would repeat it is not shown.
+      expect(counts).toBe(`Of ${previewScope(result)}:${noneCheckedWords(result)}`);
+      expect(sentence).toContain(`, ${noneCheckedWords(result)}.`);
+      expect(screen.queryByText(notJudgedSentence(result))).toBeNull();
+      return;
+    }
+    expect(counts).toContain(`${result.wouldSkip} the rule would skip`);
+    expect(counts).toContain(`${result.notJudged} the preview could not check`);
+    expect(counts.match(/could not check/g)).toHaveLength(1);
+    // The preview's count before the rule's on every screen, and a count above none is not grey.
+    expect(counts.indexOf('the preview could not check')).toBeLessThan(counts.indexOf('the rule would skip'));
+    expect(screen.getByText(/the preview could not check$/).style.color).toBe(result.notJudged === 0 ? 'var(--text-muted)' : '');
+    expect(screen.getByText(/the preview could not check$/).querySelector('strong') === null).toBe(result.notJudged === 0);
+    expect(screen.getByText(/\d the rule would skip/).style.color).toBe(result.wouldSkip === 0 ? 'var(--text-muted)' : '');
+    // Beside traces it could not check, the count of failures is over those it checked.
+    if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} checked would fail`);
+    else expect(counts).toContain(`${result.wouldFail} would fail`);
+    // Beside the counts too, where the author reads them before deploying.
+    if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
+  });
+
+  it('names each limit that left traces not checked, with its count, and what a deployed rule does on a machine as busy', () => {
+    expect(notJudgedSentence(answer({ notJudged: 3, notJudgedBy: { host: 2, request_time: 1 } }))).toBe(
+      'The preview could not check 3 traces (2: the machine running Iris was too busy to run the pattern; 1: the time for the checks was spent), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
+    );
+    expect(notJudgedSentence(answer({ notJudged: 4, notJudgedBy: { host: 2, request_time: 1, evaluation_time: 1 } }))).toBe(
+      'The preview could not check 4 traces (2: the machine running Iris was too busy to run the pattern; 2: the time for the checks was spent), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
+    );
+    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { start_waits: 1 } }))).toBe(
+      'The preview could not check 1 trace (the machine running Iris was too busy to start the pattern), and a deployed rule that finds the machine this busy reports that evaluation not checked, with the reason.',
+    );
+    expect(notJudgedSentence(answer({ notJudged: 1, notJudgedBy: { evaluation_time: 1 } }))).toBe('The preview could not check 1 trace (the time for the checks was spent).');
+    expect(notJudgedSentence(answer({ notJudged: 9, notJudgedBy: { breaker: 9 } }))).toBe('The preview could not check 9 traces (the preview stopped running the pattern once it had run out of its 100 ms on 3 traces).');
+    expect(notJudgedSentence(answer())).toBe('');
+  });
+
+  it('tells the author a pattern that ran out of its own matching time to rewrite it', async () => {
+    const result = answer({ ...twelve, wouldFail: 4, wouldPass: 5, wouldSkip: 3, wouldSkipBy: { pattern: 3 } });
+    const sentence = 'The pattern ran out of the 100 ms one match may take on 3 traces, so the deployed rule would skip them. Rewrite the pattern so that no two parts of it can match the same characters, and bound how often each may repeat (\\d{1,15}, not \\d+).';
+    expect(outOfTimeSentence(result)).toBe(sentence);
+    expect(outOfTimeSentence(answer())).toBe('');
+    await confirmStep(result);
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
   it('a count made for one check does not stand beside another', async () => {
     await confirmStep(answer());
     fireEvent.change(screen.getByLabelText('max_cost'), { target: { value: '0.01' } });
-    expect(screen.queryByText(/would skip/)).toBeNull();
+    expect(screen.queryByText(/the rule would skip/)).toBeNull();
     expect(screen.queryByRole('group', { name: 'Confirm deploy' })).toBeNull();
   });
 });

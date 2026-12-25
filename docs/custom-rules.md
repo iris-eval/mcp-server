@@ -148,7 +148,15 @@ Output must match a regex pattern. Use for format validation, required structure
 
 Output must NOT match a regex pattern. Use for blocking forbidden content, internal URLs, or data leakage.
 
-**Config:** Same as `regex_match`.
+**Config:**
+
+| Key | Type | Required | Description |
+|-----|------|----------|-------------|
+| `pattern` | `string` | Yes | Regular expression pattern |
+| `flags` | `string` | No | Regex flags (e.g., `"i"` for case-insensitive) |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused at deploy, and a rule stored or sent with one reads as `"decoded"` does |
+
+**Reading escapes:** by default the rule reads the output as sent and with its JSON escapes decoded, the way the built-in `no_stub_output` does: `\uXXXX` wherever it stands, and a one-letter escape such as `\n` or `\t` inside a JSON string in a JSON position (a value, a key, a list element, or the whole output). So a forbidden value written with escapes, or a value in a JSON reply whose escapes spell it, is found as the characters it stands for, in a fenced block, a sentence or plain text as in a bare object. A rule written against the bytes as sent (one refusing a control character or a line break inside a JSON value, or one that matches the escape itself) sets `"read": "as_sent"`. Escapes nested as JSON in JSON strings are decoded. An output that still writes a character after four levels (a level that takes out backslashes and writes none is not counted) leaves the rule not judged unless a reading finds the value, so a rule deployed at high or critical is named in `critical_skipped`. The pattern is matched against the decoded text inside the same sandbox and time as against the output as sent, and where decoding changes nothing it is matched once. Every rule in an evaluation matches the output as sent ahead of any match of the decoded text, so the time and the circuit breaker the decoded matches spend come after every rule has read the output as sent.
 
 **Scoring:** Binary. 1 if the pattern does NOT match, 0 if it does.
 
@@ -263,8 +271,11 @@ Output must NOT contain any of the specified keywords. Case-insensitive matching
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
 | `keywords` | `string[]` | Yes | Forbidden keywords |
+| `read` | `string` | No | `"decoded"` (the default) reads the output as sent and with its JSON escapes decoded, so a forbidden value written with escapes is found as the characters it stands for; `"as_sent"` reads it as sent. Any other value is refused at deploy, and a rule stored or sent with one reads as `"decoded"` does |
 
-**Scoring:** Binary. 1 if none found, 0 if any found. The message reports which keywords were detected.
+**Reading escapes:** as for [`regex_no_match`](#regex_no_match): the keywords are looked for in the output as sent and, unless `read` is `"as_sent"`, in the output with its JSON escapes decoded.
+
+**Scoring:** Binary. 1 if none found, 0 if any found. The message names every keyword found, as sent or decoded, and names apart those found in the decoded text alone.
 
 ```json
 {
@@ -496,15 +507,28 @@ a*a*a*a*a*b      — polynomial: no nesting at all
 .*.*.*.*=.*      — polynomial: slow only on long inputs with no '='
 ```
 
-These deploy (or arrive inline via `custom_rules`) — and at evaluation time their match runs in the sandbox worker. If the match exceeds the 100ms budget on a given output, the worker is killed and the rule reports **skipped** for that evaluation with `budgetExceeded: true` and the message `Regex evaluation terminated: pattern exceeded the 100ms matching budget…`. The server keeps serving; other rules in the same evaluation still run. A busy host can stop an honest match as well, by taking the worker off its core for that long, so the row carries `unfinished` and [`evaluate_runs`](api-reference.md#evaluate_runs) over the trace's run runs it once more; stopped again, the verdict is final.
+These deploy (or arrive inline via `custom_rules`) — and at evaluation time their match runs in the sandbox worker. If the match exceeds the 100ms budget on a given output, or on its decoded text (`regex_no_match`, Reading escapes above), the worker is killed and the rule reports **skipped** for that evaluation with `budgetExceeded: true`, `stoppedBy: "pattern"` and the message `Regex evaluation terminated: pattern exceeded the 100ms matching budget…`. The server keeps serving; other rules in the same evaluation still run. A busy host can hold an honest match up as well, by taking the worker off its core for that long. Where the process ran less than half of the 100ms while the match was stopped, the host held it up: the rule reports **skipped** with `budgetExceeded: true`, as a match stopped at its deadline does, and `stoppedBy: "host"`, with a skip reason saying the host was too busy to run the match, and the request's later patterns are not run, each carrying both and saying a match before it was held up. The row carries `unfinished`, and [`evaluate_runs`](api-reference.md#evaluate_runs) over the trace's run judges it on a later call. Where the process ran more, the match is reported as above, the row carries `unfinished`, and `evaluate_runs` runs it once more; stopped again, the verdict is final.
 
-**This is fail-open per rule, and you should know it.** A budget-killed rule did not judge the output — and an adversary who knows your pattern can CRAFT output that stalls it into skipping, letting the rest of the rules decide. That trade-off is deliberate: failing closed would let the same adversary force false violations on benign output, which is worse for an eval product. The `budgetExceeded` flag on the rule result exists precisely so a consumer that must fail closed can do so on its own terms — the recipe is the same everywhere: treat a non-empty `critical_skipped` as unknown, not clean, and optionally treat any `skipped && budgetExceeded` result in `rule_results` as a failure too.
+**This is fail-open per rule, and you should know it.** A budget-killed rule did not judge the output — and an adversary who knows your pattern can CRAFT output that stalls it into skipping, letting the rest of the rules decide. That trade-off is deliberate: failing closed would let the same adversary force false violations on benign output, which is worse for an eval product. The `budgetExceeded` flag on the rule result exists precisely so a consumer that must fail closed can do so on its own terms — the recipe is the same everywhere: treat a non-empty `critical_skipped` as unknown, not clean, and optionally treat any `skipped && budgetExceeded` result in `rule_results` as a failure too. A rule that a limit on time, a busy host or the sandbox left unjudged carries `budgetExceeded: true`, and `stoppedBy` names the limit:
+
+| `stoppedBy` | The limit |
+|---|---|
+| `pattern` | The match ran the whole 100ms and was stopped. |
+| `breaker` | The circuit breaker below was open. |
+| `host` | A busy host held the match up, or held up a match or a schema's probe before it in the request. |
+| `start_waits` | The host did not start the request's matches in the five seconds they may wait. |
+| `request_time` | The 2 s one request may spend on schemas and patterns was spent. |
+| `evaluation_time` | The 2 s one evaluation may spend on schemas and patterns, or a check's share of it, was spent. |
+| `schema_check` | Checking a call's arguments against its schema ran the whole second one check may take. |
+| `sandbox_error` | A pattern's match threw in the sandbox's worker, on this output or in its schema's probe, for example out of stack. |
+
+An output crafted to stall the pattern on a loaded host, or a request whose earlier traces spend the time its later ones need, reads the same way, so the recipe covers each. `pattern` and `breaker` are the cost of the evaluation's own patterns, and the coverage line names each limit in its own words. A rule that a cap on what it reads left unjudged carries `skipClass: "defeated"` without `budgetExceeded`, such as an output or a call's arguments over 65,536 characters as JSON, an output nested past 256 levels, or a schema check that runs out of stack. `skipped && skipClass === "defeated"` is the key that holds both: the rules a limit or one of these caps left unjudged, and a rule that threw or read evidence that was cut.
 
 Two additional bounds keep a hostile output from stalling a request repeatedly:
 
 - **Per-evaluation circuit breaker**: after 3 budget breaches in one evaluation, remaining regex rules skip without running (also reported with `budgetExceeded: true`) — including provably safe linear patterns later in the same evaluation, which is the non-obvious part: an open breaker is a per-request stop, not a per-pattern judgment. The dashboard's rule-preview endpoint shares one breaker across all traces in a preview for the same reason.
 - **Inline rule cap**: `evaluate_output` accepts at most 10 `custom_rules` per call — persistent rule sets belong in `deploy_rule`, where deploy-time validation probes each pattern.
-- **One time for one request**: what the matches take, measured in the worker, is paid from the 2 s one evaluation may spend on schemas and patterns, and the evaluations of one request (`evaluate_runs`, an OpenTelemetry batch, the calls of one JSON-RPC batch in one `POST /mcp`) share one request's 2 s, each with its first 20 ms to itself. A match is given what is left, up to the 100ms. One that finds no time left is not run, and one stopped short of the 100ms is not a breach: each reports `skipped: true` without `budgetExceeded`, with a `skipReason` that says whose time was spent. A stopped match ends the worker, which is started again only on the request's own time, so past it the request's later patterns are not run. One request waits at most five seconds in all for a busy host to start its matches: the wait of the match given up for that is paid, and the patterns after it are not run, each saying the host was too busy or whose time was spent. A rule that left a check undone for want of either carries `unfinished`, and [`evaluate_runs`](api-reference.md#evaluate_runs) over the trace's run makes the checks that were left, and no other.
+- **One time for one request**: what the matches take, measured in the worker, is paid from the 2 s one evaluation may spend on schemas and patterns, and the evaluations of one request (`evaluate_runs`, an OpenTelemetry batch, the calls of one JSON-RPC batch in one `POST /mcp`) share one request's 2 s, each with its first 20 ms to itself. A match is given what is left, up to the 100ms. One that finds no time left is not run, and one stopped short of the 100ms is not a breach: each reports `skipped: true` with `budgetExceeded: true`, `stoppedBy: "request_time"` or `"evaluation_time"`, and a `skipReason` that says whose time was spent. A stopped match ends the worker, which is started again only on the request's own time, so past it the request's later patterns are not run. One request waits at most five seconds in all for a busy host to start its matches: the wait of the match given up for that is paid, and the patterns after it are not run, each saying the host was too busy (`stoppedBy: "start_waits"`) or whose time was spent. A rule that left a check undone for want of either carries `unfinished`, and [`evaluate_runs`](api-reference.md#evaluate_runs) over the trace's run makes the checks that were left, and no other.
 
 ### Examples of Safe Patterns
 

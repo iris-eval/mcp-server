@@ -1,5 +1,5 @@
 {
-  "commit": "da1b30ca",
+  "commit": "2850bf3e",
   "corpusVersion": "6472cc8e8fa1",
   "custom": {
     "method": "each custom rule type built by createCustomRule under the family's config and run on cases labelled by its documented definition; a disagreement is a rule defect or a definition error, never an opinion",
@@ -628,7 +628,7 @@
       "rule": "no_pii"
     }
   ],
-  "generatedAt": "2026-12-23T05:04:26.711Z",
+  "generatedAt": "2026-12-25T17:03:19.216Z",
   "humanAgreement": {
     "note": "no human label yet; the labels are same-model dual annotation, and proof/blind-sample.json is the 140-case sample a blind label would read (see proof/README.md)",
     "status": "pending"
@@ -642,8 +642,8 @@
     },
     "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
     "n": 1384,
-    "p50Ms": 0.753,
-    "p95Ms": 5.194
+    "p50Ms": 0.762,
+    "p95Ms": 3.035
   },
   "method": {
     "ci": "wilson-95",
@@ -2503,5 +2503,5 @@
       }
     ]
   },
-  "version": "0.24.0"
+  "version": "0.25.0"
 }

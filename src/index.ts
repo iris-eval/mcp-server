@@ -12,6 +12,7 @@ import { createStorage } from './storage/index.js';
 import { storeGate, STORE_READY_WAIT_MS } from './storage/ready.js';
 import { withDemoIngestGuard } from './storage/demo-guard.js';
 import { createIrisServer } from './server.js';
+import { disabledToolLines, toolSwitchOf } from './tools/tool-switch.js';
 import { runRetentionSweep, scheduleRetentionSweep } from './retention.js';
 import { installWebhookNotifier } from './notify/index.js';
 import { createStdioTransport } from './transport/stdio.js';
@@ -28,6 +29,7 @@ import { LOCAL_TENANT } from './types/tenant.js';
 import { validatePortConfig } from './utils/validate-port-config.js';
 import { validateBindPolicy } from './utils/bind-policy.js';
 import { createLiveKeyRing } from './security/live-key-ring.js';
+import { MIN_KEY_LENGTH } from './security/keys.js';
 import { registerPlugins } from './eval/plugins.js';
 import { irisHome } from './utils/iris-home.js';
 import { requestSizeLimitBytes } from './utils/size-limit.js';
@@ -204,10 +206,12 @@ Options:
                            isolated temp home. Exit code 0 = healthy, 1 = a check failed.
   --purge                  Delete EVERY stored trace, span and evaluation from the configured
                            database, compact the file and truncate the write-ahead log so the
-                           deleted text does not linger on disk, then exit. Deployed rules, the
-                           audit log and preferences are kept, and the copies of the database
-                           taken before an upgrade are deleted too. Not reversible. Stop any running
-                           Iris server first — the file is compacted in place.
+                           deleted text does not linger on disk, then exit. The copies of the
+                           database taken before an upgrade are deleted too. Kept: deployed
+                           rules, the audit log, preferences, labels with their notes, datasets,
+                           runs and the pinned baseline, and the relevance judge's daily spend.
+                           Not reversible. Stop any running Iris server before you run it:
+                           the file is compacted in place.
   --version                Print the version and exit
   -h, --help               Show this help message
 
@@ -268,6 +272,10 @@ Environment variables (CLI flags take precedence):
   IRIS_ALLOWED_ORIGINS                 Comma-separated origin allowlist. Dashboard: CORS headers (supports globs, e.g. http://localhost:*).
                                        HTTP transport: exact-match Origin allowlist for DNS-rebinding protection (globs ignored;
                                        this server's own loopback origins are always allowed).
+  IRIS_TRUST_PROXY                     The proxies in front of Iris whose X-Forwarded-For and X-Forwarded-Proto are
+                                       believed: a hop count from 1 to 8, or comma-separated addresses and subnets
+                                       (e.g. loopback, 10.0.0.0/8). Unset, none is. true is refused. Also
+                                       security.trustProxy in config.json
   IRIS_MAX_INPUT_ELEMENTS              The most array elements and object keys one input may hold before it is validated
                                        (default: 100000): a tool call's arguments on every transport, and a request body on the
                                        dashboard port (the API's JSON bodies and POST /v1/traces as JSON). A tool call over it
@@ -281,6 +289,12 @@ Environment variables (CLI flags take precedence):
                                        or as protobuf, and a line of iris-eval ingest. An array or an object is one level more
                                        than the deepest thing it holds. A tool call nested deeper gets an error result; a body,
                                        413. Also security.maxInputDepth in config.json
+  IRIS_DISABLED_TOOLS                  Comma-separated MCP tools to take off the tool list: deploy_rule, delete_rule and/or
+                                       delete_trace (any other name refuses startup). Adds to tools.disabled in config.json;
+                                       read at startup. It keeps a model steered by text planted in a trace from calling
+                                       them. It is not a boundary against an agent that can run commands or write files as
+                                       this user (it can edit the rules file or call the dashboard API), nor against a client
+                                       holding an API key over HTTP, which opens the dashboard API too
   IRIS_NO_AUTO_LAUNCH                  Set to 1 to disable first-run dashboard auto-launch
   IRIS_ANTHROPIC_API_KEY               Required by evaluate_with_llm_judge + verify_citations (provider=anthropic)
   IRIS_OPENAI_API_KEY                  Required by evaluate_with_llm_judge + verify_citations (provider=openai)
@@ -435,9 +449,12 @@ const logger = createLogger(config);
  * --purge (#372): the retention sweep only ever trimmed by age, and
  * deleting iris.db by hand left every row readable in iris.db-wal. This
  * is the one-command answer to "remove everything Iris stored about my
- * agents" — every trace, span and evaluation for the local tenant,
- * followed by VACUUM + a TRUNCATE checkpoint so the text is gone from the
- * main file and the write-ahead log alike. Rules, audit log and
+ * agents": every trace, span and evaluation in the file, every
+ * tenant's, followed by VACUUM + a TRUNCATE checkpoint so the text is gone
+ * from the main file and the write-ahead log alike. Every tenant's, because
+ * a file an embedder writes through the storage adapter can hold more than
+ * one tenant's rows, and the flag deletes every stored trace (through
+ * 0.24.0 it deleted the local tenant's alone). Rules, audit log and
  * preferences are not storage rows and stay. Prints what it removed and
  * exits 0; runs against the configured database, never the demo one
  * (--demo-clear handles that).
@@ -447,13 +464,15 @@ async function runPurge(): Promise<void> {
   await storage.initialize();
   announceUpgrade(storage.upgradeReport?.());
   try {
-    const { traces, evalResults } = await storage.purge(LOCAL_TENANT);
+    if (!storage.purgeEveryTenant) throw new Error('this storage adapter cannot delete every tenant’s rows, so nothing was deleted');
+    const { traces, evalResults, tenants } = await storage.purgeEveryTenant();
     // The copies taken before a migration hold the same traces (storage/backup.ts).
     const backups = config.storage.path === ':memory:' ? [] : pruneBackups(config.storage.path, { keep: 0 });
     process.stderr.write(
       `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${config.storage.path}" ` +
         `(database compacted, write-ahead log truncated${backups.length > 0 ? `; ${backups.length} copy(ies) of it taken before an upgrade deleted` : ''}). ` +
-        'Deployed rules, audit log and preferences were kept.\n',
+        `Every tenant's traces, spans and evaluations were deleted${tenants > 1 ? ` (${tenants} tenants)` : ''}. ` +
+        "Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.\n",
     );
   } finally {
     await storage.close();
@@ -475,6 +494,12 @@ async function main(): Promise<void> {
 
   // F-006: fail fast on HTTP+dashboard port collision. See validatePortConfig.
   validatePortConfig(config);
+  // A key under MIN_KEY_LENGTH characters is accepted and named, at startup and on each reload that still holds it.
+  function warnShortKeys(ids: readonly string[]): void {
+    for (const id of ids) {
+      logger.warn(`API key "${id}" is shorter than ${MIN_KEY_LENGTH} characters, short enough to guess. Make one with: openssl rand -hex 32.`);
+    }
+  }
   // Every configured key, read now: an unreadable key file, a
   // malformed hash or a duplicate id is one sentence here, before any port
   // is bound, rather than a 403 later. The ring is live: removing a key
@@ -488,6 +513,15 @@ async function main(): Promise<void> {
       if (event.ok) {
         logger.info(`API keys reloaded: ${event.ids.length} key(s) (${event.ids.join(', ') || 'none'})`);
         for (const id of event.dropped) logger.warn(`API key "${id}" is revoked: its key file no longer exists`);
+        if (event.firstKey) {
+          logger.warn('A key was added to a server that started without one: from this request on, every request needs a key, and a browser signs in. Removing the key later refuses every request; only a restart runs the server without a key again.');
+        }
+        warnShortKeys(event.short);
+      } else if (event.open) {
+        logger.error(
+          `API keys could not be reloaded: ${event.error}. This server is still open, and no key is required: ` +
+            'it started without a key, and no key has loaded since. Fix the file, and the first key in it is required from the next request.',
+        );
       } else {
         logger.error(`API keys could not be reloaded, so only a key from IRIS_API_KEY or --api-key is accepted until the files are fixed: ${event.error}`);
       }
@@ -521,6 +555,8 @@ async function main(): Promise<void> {
   const customRuleStore = createCustomRuleStore();
 
   const { mcpServer, newMcpServer, evalEngine } = createIrisServer(config, storage, customRuleStore, { warn: (line) => logger.warn(line), gate });
+  // Each tool the operator turned off, once, with the setting that turned it off (src/tools/tool-switch.ts).
+  for (const line of disabledToolLines(toolSwitchOf(config))) logger.info(line);
 
   // The deployed rules (~/.iris/custom-rules.json), registered with the engine
   // under their bundles, and kept in step from here on: every client's server
@@ -643,6 +679,7 @@ async function main(): Promise<void> {
     for (const id of keyRing.expired) {
       logger.warn(`API key "${id}" is past its expiresAt and will not authenticate — remove it from security.apiKeys`);
     }
+    warnShortKeys(keyRing.short);
   } else if (config.transport.type === 'http') {
     logger.warn('HTTP transport running without API key authentication — set IRIS_API_KEY (or IRIS_API_KEY_FILE) for production');
   }

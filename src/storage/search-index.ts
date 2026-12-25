@@ -130,8 +130,10 @@
  * by reading the traces themselves with the same tokenizer (slower, the same
  * matches), and on the first start with FTS5 the index is built. A file whose
  * index exists but whose SQLite cannot load FTS5 has its triggers dropped at
- * start — otherwise every delete would fail on "no such module" — and the
- * index is rebuilt from scratch on the next start that can. An index built
+ * start (otherwise every delete would fail on "no such module"), and its
+ * words erased after the start (an index no process here can keep, at the
+ * end of this file); the index is rebuilt from scratch on the next start
+ * that can. An index built
  * before the span column (four columns) is dropped and rebuilt the same
  * way on the first start with FTS5.
  */
@@ -575,8 +577,9 @@ export function indexCjkPending(db: Driver, max: number): number | null {
 /** FTS5's default automerge. */
 const AUTOMERGE = 4;
 
-/** Run `write` with automerge off on the FTS5 tables, restored after it in the same transaction. In the caller's transaction. */
+/** Run `write` with automerge off on the FTS5 tables, restored after it in the same transaction. In the caller's transaction, which refuses an index no longer kept (IndexForfeitedError). */
 export function withoutAutomerge<T>(db: Driver, write: () => T): T {
+  assertIndexKept(db);
   const tables = ftsTables(db).filter((t) => objectExists(db, 'table', t));
   for (const t of tables) db.exec(`INSERT INTO ${t} (${t}, rank) VALUES ('automerge', 0)`);
   try {
@@ -604,6 +607,7 @@ function totalChanges(db: Driver): number {
 export function levelMergeStep(db: Driver, pages: number): number {
   return db
     .transaction((): number => {
+      assertIndexKept(db);
       let written = 0;
       for (const t of ftsTables(db)) {
         if (!objectExists(db, 'table', t)) continue;
@@ -697,7 +701,7 @@ const SHADOWS = [
 function retireIndex(db: Driver): void {
   for (const t of ALL_TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${t}`);
   // One retired index at a time: a second retirement before the first was erased drops what is left of that one now.
-  for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+  dropRetiredIndex(db);
   db.exec(`ALTER TABLE ${SEARCH_TABLE} RENAME TO ${RETIRED_TABLE}`);
   if (objectExists(db, 'table', CJK_TABLE)) db.exec(`ALTER TABLE ${CJK_TABLE} RENAME TO ${RETIRED_CJK_TABLE}`);
   if (objectExists(db, 'table', CJK_DOCS_TABLE)) db.exec(`ALTER TABLE ${CJK_DOCS_TABLE} RENAME TO ${RETIRED_CJK_DOCS_TABLE}`);
@@ -715,9 +719,25 @@ export function retiredRemain(db: Driver): boolean {
   return [...RETIRED_FTS, ...RETIRED_PLAIN].some((t) => objectExists(db, 'table', t));
 }
 
-/** Delete up to `rows` rows of `table`, chosen by `key`; how many went. */
-function deleteSome(db: Driver, table: string, key: string, rows: number): number {
-  return db.prepare(`DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} LIMIT ?)`).run(rows).changes;
+/**
+ * Drop what is left of a retired index, all of it, in the caller's
+ * transaction. A retired index is out of use (a search reads the traces,
+ * and a start that turns the index on builds a new one), so nothing is
+ * lost; a purge drops it so its commit leaves no word of a deleted trace in
+ * it. Its FTS5 tables need FTS5 to drop.
+ */
+export function dropRetiredIndex(db: Driver): void {
+  for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+}
+
+/** Whether the file holds an FTS5 index, kept or retired: what a connection without FTS5 can neither empty nor drop. */
+export function fts5IndexPresent(db: Driver): boolean {
+  return [SEARCH_TABLE, CJK_TABLE, ...RETIRED_FTS].some((t) => objectExists(db, 'table', t));
+}
+
+/** Delete up to `rows` rows of `table`, chosen by `key`, but none that `keep` (an SQL condition) holds for; how many went. */
+function deleteSome(db: Driver, table: string, key: string, rows: number, keep?: string): number {
+  return db.prepare(`DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table}${keep ? ` WHERE NOT ${keep}` : ''} LIMIT ?)`).run(rows).changes;
 }
 
 /**
@@ -740,7 +760,7 @@ export function eraseRetiredStep(db: Driver, rows: number, oneStatement = false)
         }
         for (const table of RETIRED_PLAIN) if (objectExists(db, 'table', table) && deleteSome(db, table, 'rowid', rows) > 0) return true;
       }
-      for (const t of [...RETIRED_FTS, ...RETIRED_PLAIN]) if (objectExists(db, 'table', t)) db.exec(`DROP TABLE ${t}`);
+      dropRetiredIndex(db);
       return false;
     })
     .immediate();
@@ -810,6 +830,9 @@ export function readSpanText(db: Driver, traceIds: readonly string[]): Map<strin
   return out;
 }
 
+/** The index's CREATE statements, as installSearchIndex runs them: a test builds real FTS5 tables from them (EMPTY_FTS5_DATA). */
+export const SEARCH_TABLES_SQL = [CREATE_TABLES, CREATE_CJK_TABLES] as const;
+
 /**
  * Create the index, empty. The migration's body; idempotent. The traces
  * already stored are indexed after the server has started, in steps
@@ -818,6 +841,8 @@ export function readSpanText(db: Driver, traceIds: readonly string[]): Map<strin
  * that waited for it would leave a stdio MCP client timing out on connect.
  */
 export function installSearchIndex(db: Driver): void {
+  // A store that keeps an index made before this one stops keeping it (indexKeptInFile).
+  raiseGeneration(db);
   db.exec(CREATE_TABLES);
   db.exec(CREATE_CJK_TABLES);
   db.exec(CREATE_OWED);
@@ -885,7 +910,8 @@ export function searchIndexProgress(db: Driver, state?: SearchIndexState): Searc
  *
  * Nothing here indexes a trace: that is the caller's background build.
  *   - no FTS5, triggers present: drop them, so deletes and updates keep
- *     working; search reads the traces instead.
+ *     working; search reads the traces instead, and the adapter erases the
+ *     index after the start (an index no process here can keep, below).
  *   - FTS5 here, the index turned off (`wanted` false, storage.searchIndex):
  *     drop the triggers and retire the index for the adapter to erase;
  *     `off`, and search reads the traces.
@@ -897,9 +923,9 @@ export function reconcileSearchIndex(db: Driver, available = fts5Available(db), 
     const hasTable = objectExists(db, 'table', SEARCH_TABLE);
     const triggersPresent = TRIGGERS.filter((t) => objectExists(db, 'trigger', t)).length;
     if (!available || !wanted) {
-      for (const t of [...ALL_TRIGGERS, ...QUEUE_TRIGGERS]) db.exec(`DROP TRIGGER IF EXISTS ${t}`);
       // Nothing indexes the queue here; the index is rebuilt from the traces on the next start that can.
-      if (objectExists(db, 'table', QUEUE_TABLE)) db.exec(`DELETE FROM ${QUEUE_TABLE}`);
+      forfeitIndex(db);
+      // No FTS5: the adapter erases the index after the start (an index no process here can keep, below).
       if (!available) return;
       /*
        * Turned off (storage.searchIndex): nothing keeps the index, so it
@@ -949,6 +975,24 @@ export function reconcileSearchIndex(db: Driver, available = fts5Available(db), 
       (db.prepare(`SELECT COUNT(*) AS n FROM ${QUEUE_TABLE} q WHERE NOT EXISTS (SELECT 1 FROM ${SEARCH_DOCS_TABLE} d WHERE d.trace_id = q.trace_id)`).get() as { n: number }).n,
     );
     state = docs + queued < traces || pending || retiredRemain(db) ? 'building' : 'ready';
+  }).immediate();
+  return state;
+}
+
+/**
+ * reconcileSearchIndex, and the generation this connection's store keeps
+ * the index at, recorded in the same transaction (indexKeptInFile): one an
+ * index made by a release from before it had none gets one now.
+ */
+export function reconcileAndKeep(db: Driver, available = fts5Available(db), wanted = true): SearchIndexState {
+  let state: SearchIndexState = 'unavailable';
+  db.transaction(() => {
+    state = reconcileSearchIndex(db, available, wanted);
+    keptGeneration.delete(db);
+    keptAtSchema.delete(db);
+    if (state !== 'ready' && state !== 'building') return;
+    if (indexGeneration(db) === 0) raiseGeneration(db);
+    keptGeneration.set(db, indexGeneration(db));
   }).immediate();
   return state;
 }
@@ -1106,6 +1150,7 @@ export function mergeOwed(db: Driver): boolean {
 export function mergeOwedStep(db: Driver, pages: number): { owed: boolean; written: number; padded: number } {
   return db
     .transaction((): { owed: boolean; written: number; padded: number } => {
+      assertIndexKept(db);
       const paid = db.prepare(`DELETE FROM ${ERASE_OWED_TABLE} WHERE fts = ?`);
       let written = 0;
       let padded = 0;
@@ -1287,4 +1332,243 @@ export function bulkIndexDelete<T>(db: Driver, going: number, remove: () => T): 
   } finally {
     for (const t of tables) db.exec(`INSERT INTO ${t} (${t}, rank) VALUES ('secure-delete', 1)`);
   }
+}
+
+/*
+ * An index no process here can keep. A SQLite without FTS5 (Node's
+ * built-in before 22.16) can neither write an FTS5 index nor drop one, and
+ * with the index's triggers in place its every delete and update of a
+ * trace or a span fails on "no such module". So a start without FTS5
+ * forfeits the index (reconcileSearchIndex drops the triggers), and its
+ * words leave the file after the start, in steps (eraseForfeitedStep):
+ * every row of the FTS5 tables' shadow tables and of the plain tables
+ * beside them, deleted as plain tables, each freed page zeroed by the
+ * connection's secure_delete. To that SQLite they are plain tables, and on
+ * Node 22.13.0 every one of those DELETEs runs. What stays is the tables
+ * themselves, each FTS5 table's `_config` rows, which FTS5 reads to open
+ * the table, and, written by the last step, the two `_data` records FTS5
+ * itself writes for an empty table (EMPTY_FTS5_DATA): a process with FTS5
+ * that still reads or writes the table (an Iris release from before this
+ * one, which does not check, below) finds an empty index, not an
+ * unreadable one. A start with FTS5 finds the triggers gone, retires the
+ * index (a rename, which reads none of what was erased), drops it, and
+ * builds a new one from the traces. A process without FTS5 that finds the
+ * forfeited index holding rows again (that older release indexing) erases
+ * them again at its next sweep.
+ *
+ * Another process can have the file open meanwhile. One with FTS5 that
+ * keeps the index checks, inside each transaction that reads or writes it
+ * (indexKeptInFile), that the index in the file is still the one it
+ * keeps: every trigger in place, and the generation it recorded at its
+ * start (GENERATION_TABLE), which every forfeit and every new index
+ * raises, so a forfeit that a later start with FTS5 covered by a new
+ * index is seen too. When it is not, the process stops keeping it: its
+ * searches read the traces until its next start. And a start with FTS5
+ * while a process without it runs puts the triggers back, so that process's
+ * next write of a trace or a span fails on "no such module": the adapter
+ * forfeits the index again and makes the write once more.
+ */
+/** Every FTS5 table a file can hold, kept or retired. */
+const FORFEIT_FTS = [SEARCH_TABLE, CJK_TABLE, ...RETIRED_FTS] as const;
+/** The plain tables beside them, each with the key a step deletes by: ids, the CJK stream's text, the queues, the merges owed (the queue is WITHOUT ROWID). */
+const FORFEIT_PLAIN = [
+  ...[SEARCH_DOCS_TABLE, CJK_DOCS_TABLE, CJK_PENDING_TABLE, ERASE_OWED_TABLE, ...RETIRED_PLAIN].map((table) => [table, 'rowid'] as const),
+  [QUEUE_TABLE, 'trace_id'] as const,
+];
+
+/**
+ * The index's generation, one row: raised in the transaction of every
+ * forfeit (forfeitIndex) and of every new index (installSearchIndex). A
+ * store that keeps the index records it at its start (reconcileSearchIndex)
+ * and keeps the index while the file holds that value. VACUUM keeps it, as
+ * it keeps every row; a table's root page or a schema row's rowid it may
+ * not.
+ */
+export const GENERATION_TABLE = 'search_index_generation';
+
+function raiseGeneration(db: Driver): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${GENERATION_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL)`);
+  db.exec(`INSERT INTO ${GENERATION_TABLE} (id, generation) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET generation = generation + 1`);
+}
+
+/** The generation in the file; 0 where none was ever recorded (an index made by an Iris release from before it). */
+export function indexGeneration(db: Driver): number {
+  if (!objectExists(db, 'table', GENERATION_TABLE)) return 0;
+  const row = db.prepare(`SELECT generation FROM ${GENERATION_TABLE} WHERE id = 1`).get() as { generation: number } | undefined;
+  return row === undefined ? 0 : Number(row.generation);
+}
+
+/** The generation each connection's store keeps the index at, recorded in its start's transaction (reconcileSearchIndex). */
+const keptGeneration = new WeakMap<Driver, number>();
+
+/** The generation this connection's store keeps the index at; undefined where it keeps none, or has recorded none. */
+export function keptIndexGeneration(db: Driver): number | undefined {
+  return keptGeneration.get(db);
+}
+
+/**
+ * The `_data` rows of an FTS5 table that holds nothing, as FTS5 writes them
+ * when the table is made or emptied with 'delete-all': the averages record
+ * (id 1, empty) and the structure record (id 10, seven zero bytes: no
+ * levels, no segments). The erasure leaves exactly these in each kept FTS5
+ * table (above); a test derives them again from a real FTS5 table, so a
+ * SQLite that writes them differently fails a test rather than a reader.
+ */
+export const EMPTY_FTS5_DATA: ReadonlyArray<readonly [number, Uint8Array]> = [
+  [1, new Uint8Array(0)],
+  [10, new Uint8Array(7)],
+];
+/** The FTS5 tables whose `_data` keeps those records: the kept index's, which an older release may still read. A retired one is dropped. */
+const EMPTY_KEPT = [SEARCH_TABLE, CJK_TABLE] as const;
+const hex = (b: Uint8Array) => `X'${Buffer.from(b).toString('hex')}'`;
+/** A `_data` row that is one of those records. */
+const IS_EMPTY_RECORD = `(${EMPTY_FTS5_DATA.map(([id, block]) => `(id = ${id} AND block = ${hex(block)})`).join(' OR ')})`;
+
+/** A process that kept the index found it forfeited by another (above): what it was doing is not done, and nothing of it was written. */
+export class IndexForfeitedError extends Error {
+  constructor() {
+    super('the search index was set aside by another process on this database, whose SQLite has no FTS5');
+    this.name = 'IndexForfeitedError';
+  }
+}
+
+/**
+ * The schema version (the file header's count of schema changes, which
+ * every process's CREATE and DROP raises) at which each connection last
+ * found the index kept, with the generation it found. A forfeit drops
+ * triggers and a new index creates tables, and each raises the generation
+ * in the same transaction, so both raise the version: while the version is
+ * the same, the index is still kept, and the check reads the header alone.
+ */
+const keptAtSchema = new WeakMap<Driver, { version: number; generation: number | undefined }>();
+
+/**
+ * Whether the file holds the index this connection's store keeps: the FTS5
+ * table, every trigger, and the generation the store recorded at its start
+ * (`generation`, by default this connection's; a search thread's
+ * connection recorded none and is sent its store's). False once a start
+ * without FTS5 forfeited it, and once a later start with FTS5 replaced it.
+ */
+export function indexKeptInFile(db: Driver, generation: number | undefined = keptGeneration.get(db)): boolean {
+  const version = Number((db.prepare('PRAGMA schema_version').get() as { schema_version: number }).schema_version);
+  const known = keptAtSchema.get(db);
+  if (known !== undefined && known.version === version && known.generation === generation) return true;
+  // One statement, so the version is the one the schema was read at; the generation, read next, is the same snapshot in a transaction.
+  const row = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (${TRIGGERS.map(() => '?').join(', ')})) AS triggers, ` +
+        `EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?) AS fts, ` +
+        `(SELECT schema_version FROM pragma_schema_version) AS version`,
+    )
+    .get(...TRIGGERS, SEARCH_TABLE) as { triggers: number; fts: number; version: number };
+  const kept = Number(row.triggers) === TRIGGERS.length && Number(row.fts) === 1 && (generation === undefined || indexGeneration(db) === generation);
+  if (kept) keptAtSchema.set(db, { version: Number(row.version), generation });
+  else keptAtSchema.delete(db);
+  return kept;
+}
+
+/** In a transaction that reads or writes the index: refuse, changing nothing, when it is no longer kept (IndexForfeitedError). */
+function assertIndexKept(db: Driver): void {
+  if (!indexKeptInFile(db)) throw new IndexForfeitedError();
+}
+
+/** Whether any of the index's triggers is in the file: what makes a write fail on a SQLite without FTS5. */
+export function indexTriggersPresent(db: Driver): boolean {
+  return db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name IN (${ALL_TRIGGERS.map(() => '?').join(', ')}) LIMIT 1`).get(...ALL_TRIGGERS) !== undefined;
+}
+
+/** Forfeit the index: its triggers dropped, its queue and the merges owed it emptied, in the caller's transaction. Its words go by eraseForfeitedStep. */
+export function forfeitIndex(db: Driver): void {
+  for (const t of [...ALL_TRIGGERS, ...QUEUE_TRIGGERS]) db.exec(`DROP TRIGGER IF EXISTS ${t}`);
+  // A store that keeps the index at the generation before this one stops keeping it (indexKeptInFile), whatever a later start puts back.
+  raiseGeneration(db);
+  if (objectExists(db, 'table', QUEUE_TABLE)) db.exec(`DELETE FROM ${QUEUE_TABLE}`);
+  if (objectExists(db, 'table', ERASE_OWED_TABLE)) db.exec(`DELETE FROM ${ERASE_OWED_TABLE}`);
+}
+
+/**
+ * The tables a forfeited index is erased from, each with the key a step
+ * deletes by, whether it is an FTS5 shadow table, and the rows it keeps
+ * (`keep`, an SQL condition: a kept FTS5 table's empty records).
+ */
+function forfeitTables(db: Driver): Array<{ table: string; key: string; shadow: boolean; keep?: string }> {
+  const out: Array<{ table: string; key: string; shadow: boolean; keep?: string }> = [];
+  for (const fts of FORFEIT_FTS) {
+    for (const [s, key] of SHADOWS) out.push({ table: `${fts}_${s}`, key, shadow: true, ...(s === 'data' && (EMPTY_KEPT as readonly string[]).includes(fts) ? { keep: IS_EMPTY_RECORD } : {}) });
+  }
+  for (const [table, key] of FORFEIT_PLAIN) out.push({ table, key, shadow: false });
+  return out.filter((t) => objectExists(db, 'table', t.table));
+}
+
+/** The kept FTS5 tables' `_data` tables that do not hold exactly the empty records. */
+function emptyRecordsOwed(db: Driver): string[] {
+  return EMPTY_KEPT.map((fts) => `${fts}_data`).filter(
+    (data) => objectExists(db, 'table', data) && Number((db.prepare(`SELECT COUNT(*) AS n FROM ${data} WHERE ${IS_EMPTY_RECORD}`).get() as { n: number }).n) !== EMPTY_FTS5_DATA.length,
+  );
+}
+
+/** Write the empty records into each `_data` table that lacks them (emptyRecordsOwed), in the caller's transaction. */
+function writeEmptyRecords(db: Driver, tables: readonly string[]): void {
+  // As literals: a zero-length blob is bound differently by the two drivers, and these must be blobs, byte for byte.
+  const values = EMPTY_FTS5_DATA.map(([id, block]) => `(${id}, ${hex(block)})`).join(', ');
+  for (const data of tables) writeShadow(db, () => db.exec(`INSERT OR REPLACE INTO ${data} (id, block) VALUES ${values}`));
+}
+
+/** Whether a forfeited index is still to erase while no trigger keeps it: a row besides the empty records, or those records not yet written. What eraseForfeitedStep is for. */
+export function forfeitedRemain(db: Driver): boolean {
+  if (indexTriggersPresent(db)) return false;
+  return forfeitTables(db).some(({ table, keep }) => db.prepare(`SELECT 1 FROM ${table}${keep ? ` WHERE NOT ${keep}` : ''} LIMIT 1`).get() !== undefined) || emptyRecordsOwed(db).length > 0;
+}
+
+/**
+ * One step of erasing a forfeited index, under one write lock: up to
+ * `rows` rows of the next of its tables that has any, each freed page
+ * zeroed; once none has any, the empty records written (above). The
+ * tables stay. `erased`: a step was made, and there may be more. `done`:
+ * nothing is left. `stopped`: a start with FTS5 has put the triggers back,
+ * so what is in the file is that start's index, and nothing was erased.
+ */
+export function eraseForfeitedStep(db: Driver, rows: number): 'erased' | 'done' | 'stopped' {
+  return db
+    .transaction((): 'erased' | 'done' | 'stopped' => {
+      if (indexTriggersPresent(db)) return 'stopped';
+      for (const { table, key, shadow, keep } of forfeitTables(db)) {
+        const gone = shadow ? writeShadow(db, () => deleteSome(db, table, key, rows, keep)) : deleteSome(db, table, key, rows);
+        if (gone > 0) return 'erased';
+      }
+      const owed = emptyRecordsOwed(db);
+      if (owed.length === 0) return 'done';
+      writeEmptyRecords(db, owed);
+      return 'erased';
+    })
+    .immediate();
+}
+
+/** Every row of a forfeited index deleted at once, and the empty records written, in the caller's transaction: what --purge does on a SQLite without FTS5. */
+export function emptyForfeitedIndex(db: Driver): void {
+  for (const { table, shadow, keep } of forfeitTables(db)) {
+    const sql = `DELETE FROM ${table}${keep ? ` WHERE NOT ${keep}` : ''}`;
+    if (shadow) writeShadow(db, () => db.exec(sql));
+    else db.exec(sql);
+  }
+  writeEmptyRecords(db, emptyRecordsOwed(db));
+}
+
+/**
+ * A write to an FTS5 shadow table, as a plain table: as it is where this
+ * SQLite has no FTS5, to which it is one, and with defensive mode off for
+ * it where FTS5 refuses it (Driver.writeShadowTables).
+ */
+function writeShadow<R>(db: Driver, write: () => R): R {
+  try {
+    return write();
+  } catch (err) {
+    if (!isShadowWriteRefused(err)) throw err;
+    return db.writeShadowTables(write);
+  }
+}
+
+/** Whether an error is a SQLite without FTS5 refusing a statement that reaches an FTS5 table (a trigger another process put back). */
+export function isNoFts5Module(err: unknown): boolean {
+  return err instanceof Error && /no such module: fts5/.test(err.message);
 }

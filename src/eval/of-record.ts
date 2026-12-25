@@ -31,6 +31,11 @@ export type RecordField = (typeof RECORD_FIELDS)[number];
 /** Why an evaluation sits beside a trace: the fields that differed, the narrowed bundle, or the tool that asked another question. */
 export type BesideReason = RecordField | 'eval_type' | 'no_stored_output' | 'judge' | 'citations';
 
+/** Whether an evaluation was made beside a trace (reference_trace_id, no trace_id): listed with the trace, never its verdict. */
+export function isBeside(e: Pick<EvalResult, 'trace_id' | 'reference_trace_id'>): boolean {
+  return (e.trace_id === undefined || e.trace_id === null || e.trace_id === '') && typeof e.reference_trace_id === 'string' && e.reference_trace_id !== '';
+}
+
 /** The newest evaluation that is a verdict on its trace; undefined when the trace has only evaluations made beside it. */
 export function verdictOfRecord<T extends Pick<EvalResult, 'trace_id'>>(evals: readonly T[]): T | undefined {
   return evals.find((e) => e.trace_id !== undefined && e.trace_id !== null && e.trace_id !== '');

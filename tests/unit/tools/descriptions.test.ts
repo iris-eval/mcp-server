@@ -4,6 +4,11 @@
  * siblings that are registered tools, and none of the phrases the truth
  * patch removed (era stamps, status numbers, a hosted tier, "calibrated"
  * while the judge measurement is pending).
+ *
+ * An operator can turn off deploy_rule, delete_rule and delete_trace
+ * (src/tools/tool-switch.ts), so each check runs on all eight servers that
+ * can make: with every tool, and without each subset of the three. On each,
+ * no text an agent reads names a tool the server does not have.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -14,6 +19,7 @@ import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { createIrisServer } from '../../../src/server.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { DESCRIPTION_BYTE_CAP, DESCRIPTION_HEADINGS, describeTool, descriptionBytes } from '../../../src/tools/describe.js';
+import { DISABLEABLE_TOOLS, type DisableableTool } from '../../../src/tools/tool-switch.js';
 import { z } from 'zod';
 
 const root = resolve(__dirname, '..', '..', '..');
@@ -23,7 +29,15 @@ const claims = JSON.parse(readFileSync(resolve(root, '.claims.json'), 'utf8')) a
 };
 const judgeMeasured = claims.proof?.judge?.status === 'measured';
 
-describe('tool descriptions', () => {
+/** Every subset of the tools an operator can turn off: the empty one (the default), then the seven others. */
+const SUBSETS: DisableableTool[][] = Array.from({ length: 2 ** DISABLEABLE_TOOLS.length }, (_, bits) =>
+  DISABLEABLE_TOOLS.filter((_, i) => bits & (1 << i)),
+);
+
+/** A tool name as a word, so delete_rule is not found inside a longer name. */
+const named = (text: string, tool: string): boolean => new RegExp(`(?<![A-Za-z0-9_])${tool}(?![A-Za-z0-9_])`).test(text);
+
+describe.each(SUBSETS.map((off) => [off.length === 0 ? 'every tool on' : `${off.join(', ')} turned off`, off] as const))('tool descriptions, %s', (_label, off) => {
   let client: Client;
   let storage: SqliteAdapter;
   let tools: Array<{ name: string; description?: string }>;
@@ -31,7 +45,7 @@ describe('tool descriptions', () => {
   beforeEach(async () => {
     storage = new SqliteAdapter(':memory:');
     await storage.initialize();
-    const { mcpServer } = createIrisServer(defaultConfig, storage);
+    const { mcpServer } = createIrisServer({ ...defaultConfig, tools: { disabled: [...off] } }, storage);
     const [c, s] = InMemoryTransport.createLinkedPair();
     await mcpServer.connect(s);
     client = new Client({ name: 'descriptions', version: '0.1.0' });
@@ -46,7 +60,9 @@ describe('tool descriptions', () => {
   it('every registered tool carries the five headings in order', () => {
     // Read from the truthbase, never typed: a literal here passes today and
     // rots at the next tool, which is the exact drift this repo keeps finding.
-    expect(tools.length).toBe(claims.mcpTools.count);
+    // A tool turned off is not registered.
+    expect(tools.length).toBe(claims.mcpTools.count - off.length);
+    for (const name of off) expect(tools.map((t) => t.name)).not.toContain(name);
     for (const t of tools) {
       const d = t.description ?? '';
       let last = -1;
@@ -123,9 +139,47 @@ describe('tool descriptions', () => {
       const params = Object.keys((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {});
       for (const p of Object.keys(g.parameters ?? {})) expect(params, `${t.name}: ${p}`).toContain(p.split('.')[0]);
     }
+    // The guide is the guide of the tools this server has, no more.
+    expect(Object.keys(caps.toolGuide).sort()).toEqual(listed.map((t) => t.name).sort());
   });
 
-  it('describeTool refuses an undescribed output field and an overlong description', () => {
+  it('no text an agent reads names a tool this server does not have', async () => {
+    // tools/list whole: every description, every input schema, every advertised output.
+    const list = JSON.stringify(await client.listTools());
+    const instructions = client.getInstructions() ?? '';
+    const read = await client.readResource({ uri: 'iris://capabilities' });
+    const caps = JSON.parse((read.contents[0] as { text: string }).text) as Record<string, unknown> & {
+      tools: string[];
+      disabledTools: Array<{ name: string; setBy: string[] }>;
+    };
+    // iris://capabilities names a tool turned off in one place: the list that says it is off.
+    const { disabledTools, ...rest } = caps;
+    for (const name of off) {
+      expect(named(list, name), `tools/list names ${name}`).toBe(false);
+      expect(named(instructions, name), `the instructions name ${name}`).toBe(false);
+      expect(named(JSON.stringify(rest), name), `iris://capabilities names ${name}`).toBe(false);
+    }
+    expect(caps.tools.sort()).toEqual(tools.map((t) => t.name).sort());
+    expect(disabledTools).toEqual(off.map((name) => ({ name, setBy: ['tools.disabled'] })));
+  });
+
+  it('a call to a tool turned off is refused with Iris\'s own envelope, saying the operator turned it off', async () => {
+    for (const name of off) {
+      const result = (await client.callTool({ name, arguments: {} })) as { isError?: boolean; content: Array<{ type: string; text?: string }> };
+      expect(result.isError, name).toBe(true);
+      const envelope = JSON.parse(result.content[0].text ?? '') as { error: { code: string; message: string; recovery: string[] } };
+      expect(envelope.error.code, name).toBe('IRIS_INVALID_ARGUMENT');
+      expect(envelope.error.message, name).toBe(`${name} is not on this server's tool list: its operator turned it off (tools.disabled). Nothing was done.`);
+      expect(envelope.error.recovery.join(' '), name).toContain('ask the person who runs this server');
+      expect(envelope.error.recovery.join(' '), name).toContain('dashboard');
+      expect(result.content[0].text, name).not.toMatch(/not found/i);
+    }
+  });
+
+});
+
+describe('describeTool', () => {
+  it('refuses an undescribed output field and an overlong description', () => {
     const base = { summary: 's', does: 'd', whenNot: 'w', errors: 'e', siblings: { log_trace: 'x', get_traces: 'y' } };
     expect(() => describeTool({ ...base, returns: z.looseObject({ a: z.string() }) })).toThrow(/no description/);
     expect(() => describeTool({ ...base, does: 'x'.repeat(DESCRIPTION_BYTE_CAP), returns: z.looseObject({ a: z.string().describe('a') }) })).toThrow(/the cap is/);

@@ -145,6 +145,8 @@ export function RecentAuditRow() {
 
       {data && data.entries.length > 0 && data.entries.slice(0, 3).map((entry, i) => {
         const action = ACTION_STYLE[entry.action];
+        // A change recorded and then not made says so where its action is named.
+        const label = entry.notMade ? `${action.label} not made` : action.label;
         return (
           <Link
             key={`${entry.ts}-${i}`}
@@ -152,9 +154,9 @@ export function RecentAuditRow() {
             style={styles.row}
             title="Open audit log"
           >
-            <Tooltip content={action.label}>
-              <span style={{ ...styles.actionPill, background: action.bg, color: action.fg }} tabIndex={0}>
-                {action.label}
+            <Tooltip content={entry.notMade ? `${label}: ${entry.notMade.reason}` : label}>
+              <span style={{ ...styles.actionPill, ...(entry.notMade ? { background: 'transparent', color: 'var(--text-muted)' } : { background: action.bg, color: action.fg }) }} tabIndex={0}>
+                {label}
               </span>
             </Tooltip>
             <span style={styles.ruleName}>{entry.ruleName ?? entry.ruleId ?? entry.traceId}</span>

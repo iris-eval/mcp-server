@@ -28,19 +28,24 @@ import { LOCAL_TENANT } from '../types/tenant.js';
 import { irisError } from './errors.js';
 import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
+import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 
-const inputSchema = {
+const inputSchemaFor = (on: ToolIsOn) => ({
   rule_id: z
     .string()
     .regex(/^rule-[a-z0-9]+$/)
-    .describe('Rule id to delete or toggle (format: rule-<hex>); obtained from list_rules or deploy_rule response'),
+    .describe(
+      on('deploy_rule')
+        ? 'Rule id to delete or toggle (format: rule-<hex>); obtained from list_rules or deploy_rule response'
+        : 'Rule id to delete or toggle (format: rule-<hex>); obtained from list_rules',
+    ),
   enabled: z
     .boolean()
     .optional()
     .describe('When present the rule is kept: false disables it (stops firing), true re-enables it. Omit to delete'),
-};
+});
 
 export const deleteRuleOutputSchema = z.looseObject({
   deleted: z.boolean().describe('true when a rule was removed; always false on a toggle'),
@@ -54,7 +59,10 @@ export function registerDeleteRuleTool(
   server: McpServer,
   customRuleStore: CustomRuleStore,
   evalEngine: EvalEngine,
+  on: ToolIsOn = ALL_TOOLS_ON,
 ): void {
+  // Where deploy_rule is turned off (tool-switch.ts), no text here points at it.
+  const canDeploy = on('deploy_rule');
   server.registerTool(
     'delete_rule',
     {
@@ -64,8 +72,9 @@ export function registerDeleteRuleTool(
           'Remove a deployed custom rule — or, with enabled, disable or re-enable it without removing it — effective on the next evaluation.',
         does:
           'Without enabled: deletes the rule, or the entry in quarantine with that id (list_rules shows both), and writes an audit entry; deleted is false when neither has that id. With enabled: false stops it firing and keeps it stored, true re-enables it. Past evaluations are untouched.',
-        whenNot:
-          'On built-in rules (they are not in the store). To replace a rule (deploy_rule with replace: true).',
+        whenNot: canDeploy
+          ? 'On built-in rules (they are not in the store). To replace a rule (deploy_rule with replace: true).'
+          : 'On built-in rules (they are not in the store). To replace a rule: the dashboard API.',
         returns: deleteRuleOutputSchema,
         errors:
           "IRIS_STORAGE_ERROR. A malformed rule_id is refused. IRIS_INVALID_ARGUMENT for turning on a paused rule under a built-in rule's name. " + ERROR_ENVELOPE_SENTENCE,
@@ -74,8 +83,9 @@ export function registerDeleteRuleTool(
           list_rules: 'find the id',
           evaluate_output: 'where the rule fires',
         },
+        on,
       }),
-      inputSchema: strictInput(inputSchema),
+      inputSchema: strictInput(inputSchemaFor(on)),
       outputSchema: advertisedOutput(deleteRuleOutputSchema),
       annotations: {
         readOnlyHint: false,
@@ -92,7 +102,11 @@ export function registerDeleteRuleTool(
         if (stored && !stored.enabled && isBuiltInRuleName(stored.name)) {
           throw irisError('IRIS_INVALID_ARGUMENT', builtInNameNotEnabled(stored), {
             field: 'enabled',
-            recovery: ['Deploy the rule again under a name of its own (deploy_rule), then delete this one (delete_rule without enabled).'],
+            recovery: [
+              canDeploy
+                ? 'Deploy the rule again under a name of its own (deploy_rule), then delete this one (delete_rule without enabled).'
+                : 'Deploy the rule again under a name of its own from the dashboard, then delete this one (delete_rule without enabled).',
+            ],
             retryable: false,
           });
         }

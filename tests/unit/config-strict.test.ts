@@ -96,7 +96,8 @@ describe('config.json is strict', () => {
     const message = refusal();
     expect(message).toContain('"eval.priorConfigured" is reserved — Iris sets it at startup');
     expect(message).toContain('"eval.configuredThresholdKeys" is reserved');
-    expect([...RESERVED_CONFIG_KEYS]).toEqual(['eval.configuredThresholdKeys', 'eval.priorConfigured']);
+    // tools.disabledBy: which setting turned each tool off (tests/unit/config-tool-switch.test.ts holds its refusal).
+    expect([...RESERVED_CONFIG_KEYS]).toEqual(['eval.configuredThresholdKeys', 'eval.priorConfigured', 'tools.disabledBy']);
   });
 
   it('a top level that is not an object is refused', () => {
@@ -188,7 +189,7 @@ describe('the did-you-mean', () => {
   });
 
   it('knownKeysAt walks optional objects and answers [] off the schema', () => {
-    expect(knownKeysAt([])).toEqual(['storage', 'server', 'transport', 'dashboard', 'eval', 'otel', 'logging', 'pricing', 'retention', 'notify', 'security']);
+    expect(knownKeysAt([])).toEqual(['storage', 'server', 'transport', 'dashboard', 'eval', 'otel', 'logging', 'pricing', 'retention', 'notify', 'security', 'tools']);
     expect(knownKeysAt(['security', 'rateLimit'])).toEqual(['api', 'mcp', 'mcpKeyBy']);
     expect(knownKeysAt(['security', 'apiKeys', 0])).toEqual(['id', 'keyFile', 'keyHash', 'expiresAt']);
     expect(knownKeysAt(['nope'])).toEqual([]);

@@ -32,14 +32,8 @@
  */
 
 import { StartWaits } from '../start-waits.js';
-import { sandboxedRegexTest } from './regex-sandbox.js';
+import { cpuClockStepMs, sandboxedRegexTest } from './regex-sandbox.js';
 
-/** Total match-execution time a candidate pattern may spend across all
- * probes, as measured INSIDE the sandbox worker. Metering on worker-measured
- * time (not wall-clock) matters: wall-clock includes OS scheduling, and on a
- * busy host a 1ms match can take 60ms of wall time — the original wall-clock
- * budget rejected perfectly ordinary patterns whenever the machine was loaded
- * (every parallel test run reproduced it). */
 /**
  * The longest pattern any caller may supply — a custom rule's `pattern`, or
  * a `pattern` inside a tool's JSON Schema. Lives here rather than with the
@@ -48,15 +42,65 @@ import { sandboxedRegexTest } from './regex-sandbox.js';
  */
 export const MAX_PATTERN_LENGTH = 1000;
 
+/**
+ * The CPU time a candidate pattern's matches may run across all probes, as
+ * the sandbox worker reads it (regex-sandbox.ts), unrounded. Not wall-clock,
+ * which counts OS scheduling: on a busy host a 1ms match can take 60ms of
+ * wall time, and the original wall-clock budget rejected perfectly ordinary
+ * patterns whenever the machine was loaded (every parallel test run
+ * reproduced it). Nor the wall time inside the worker, which counts a host
+ * taking the CPU from the worker in the middle of a match; nor each match
+ * rounded up to a millisecond, which made twenty matches of a few
+ * microseconds 20ms of the 50. Together the two refused `^[a-z]+$` on CI's
+ * macOS runner, and told the author to fix it.
+ */
 const BUDGET_MS = 50;
+/**
+ * The step of the sandbox's CPU clock a probe allows for, in ms: the step
+ * the clock was measured to move in (cpuClockStepMs) where one in each of a
+ * probe's matches could come to its budget, else 0. A match of a few
+ * microseconds can read a step, so a smaller one cannot by itself carry an
+ * honest probe past the budget: CI's Linux runners read moves of about
+ * 1 ms, and twenty of them are 20 ms.
+ */
+export function allowedClockStepMs(): number {
+  const stepMs = cpuClockStepMs();
+  return stepMs * PROBE_MATCHES_AT_MOST >= BUDGET_MS ? stepMs : 0;
+}
+
+/**
+ * Whether what a probe's matches read, `readMs` in all, comes past its
+ * budget, where the probe allows for a clock step of `stepMs`
+ * (allowedClockStepMs). There each reading is a sample, up to a step from
+ * what its match ran: the readings of n matches of microseconds that read
+ * any time spread over about a step times the square root of n, and the
+ * probe allows twice that. On a clock of 16 ms steps, nine readings of a
+ * step (144 ms) are allowed and ten (160 ms) are not; under 18 busy
+ * processes on 20 cores, no probe of ^[a-z]+$ of 1,000 read more than 3.
+ * Where the step is 0, the budget is what was read.
+ */
+function pastBudget(readMs: number, readings: number, stepMs: number): boolean {
+  return Math.round(readMs - 2 * stepMs * Math.sqrt(readings)) > BUDGET_MS;
+}
 /** Wall-clock ceiling per single probe call — the hang-killer, not the
  * meter. Generous so scheduling noise can never trip it; a genuinely
  * superlinear pattern burns through BUDGET_MS of measured time long before
  * this fires. */
 const PROBE_WALL_DEADLINE_MS = 1000;
-/** A match over one of these sizes that runs this long is superlinear and not a busy machine: ten times the whole budget. */
+/**
+ * A match stopped at a deadline shorter than this says nothing of the
+ * pattern: its caller had too little time left to give it. At this or
+ * longer, ten times the whole budget, a stop is the pattern's when the CPU
+ * the process ran while the match was stopped (no less than the match ran)
+ * takes the probe past its budget; short of that, the host did not run the
+ * worker for it, and the pattern is not probed.
+ */
 const PROBE_SURE_MS = 500;
 const PROBE_SIZES = [16, 32, 64, 128];
+/** The alphabets every probe runs; a pattern with letters in it adds one of its own (probeAlphabets). */
+const PROBE_ALPHABETS = ['a', ' ', 'a.', 'ab'];
+/** The most matches one probe runs: each size on each alphabet. */
+const PROBE_MATCHES_AT_MOST = PROBE_SIZES.length * (PROBE_ALPHABETS.length + 1);
 /** Appended to every probe payload to force a failed match (backtracking
  * happens on failure). NUL beats a space here: space matches `\s` and
  * several probe alphabets contain it, which would let the match succeed
@@ -74,7 +118,7 @@ const TERMINATOR = '\0';
 function probeAlphabets(source: string): string[] {
   const literals = source.replace(/[^A-Za-z0-9 ._@-]/g, '');
   const fromPattern = [...new Set(literals)].join('').slice(0, 4);
-  const alphabets = ['a', ' ', 'a.', 'ab'];
+  const alphabets = [...PROBE_ALPHABETS];
   if (fromPattern.length > 0) alphabets.unshift(fromPattern);
   return alphabets;
 }
@@ -98,7 +142,8 @@ export const NO_TIME_TO_PROBE = Symbol('no time to probe');
 /**
  * No answer about the pattern, and none about the time its caller gave the
  * probe: the sandbox did not run one of its matches, its worker not started
- * on it in what was left of the waits (start-waits.ts), or the match threw.
+ * on it in what was left of the waits (start-waits.ts), or stopped at its
+ * deadline having run less than the budget; or the match threw.
  */
 export const PROBE_NOT_RUN = Symbol('probe not run');
 
@@ -129,13 +174,15 @@ export function inOneWait<T>(work: () => T): T {
 /**
  * The same probe inside what is left of a caller's own time. A caller that
  * meters the probe passes `charge`, and is charged for each match what it
- * ran in the worker, or all it was given when the deadline stopped it: never
- * the wait for the worker to be scheduled or started, which on a busy host
- * is most of a match's wall time, unless the worker never started the match
- * and the sandbox gave up on it. A rule's match at evaluation is charged the
- * same way (custom.ts, runSandboxed). `waits` is what the caller's matches
- * may wait for the worker in all; inside inOneWait, that work's waits stand
- * in its place. A match the sandbox did not run ends the probe with
+ * ran in the worker, or all it was given when the deadline stopped it, or,
+ * stopped while the host held the worker up (PROBE_SURE_MS), what it can
+ * have run: never the wait for the worker to be scheduled or started, which
+ * on a busy host is most of a match's wall time, unless the worker never
+ * started the match and the sandbox gave up on it. A rule's match at
+ * evaluation is charged what it ran or all it was given (custom.ts,
+ * runSandboxed). `waits` is what the caller's matches may wait for the
+ * worker in all; inside inOneWait, that work's waits stand in its place. A
+ * match the sandbox did not run, or the host held up, ends the probe with
  * PROBE_NOT_RUN: what the matches before it found is not enough to pass the
  * pattern.
  */
@@ -154,22 +201,52 @@ export function probePattern(
   }
 
   let spentMs = 0;
+  let readings = 0;
   for (const size of PROBE_SIZES) {
     for (const alphabet of probeAlphabets(source)) {
       const payload = alphabet.repeat(Math.ceil(size / alphabet.length)).slice(0, size) + TERMINATOR;
       // The wall deadline is only the hang-killer; the budget meters on the
-      // worker-measured match duration, immune to scheduling noise.
+      // CPU time the match ran, which neither a host slow to start the
+      // worker nor one that takes the CPU from it mid-match adds to.
       const wallMs = Math.min(PROBE_WALL_DEADLINE_MS, leftMs());
       if (wallMs < 1) return NO_TIME_TO_PROBE;
       const asked = performance.now();
-      const outcome = sandboxedRegexTest(source, flags, payload, wallMs, oneWait ?? waits);
+      const probeWaits = oneWait ?? waits;
+      const outcome = sandboxedRegexTest(source, flags, payload, wallMs, probeWaits);
+      // The clock step this probe allows for, known once the sandbox's worker has measured it.
+      const stepMs = allowedClockStepMs();
+      /*
+       * What the matches read with this one, and how many read any time. A
+       * match's reading is a sample where a step is allowed for, and cut to
+       * its wall time would read low (matches of 5 ms read 1.6 ms on average,
+       * measured on Windows); where none is, a reading past the match's wall
+       * time is that wall time. A stop is read as the most it can have run.
+       */
+      const readMs = outcome.kind === 'match' ? (stepMs > 0 ? outcome.cpuMs : Math.min(outcome.cpuMs, outcome.ranMs)) : outcome.kind === 'timeout' ? outcome.cpuMs : 0;
+      const read = readings + (readMs > 0 ? 1 : 0);
+      const past = pastBudget(spentMs + readMs, read, stepMs);
+      /*
+       * Stopped at a deadline it was given in full, and the most it can have
+       * run leaves the probe inside its budget: the host held the worker up,
+       * and nothing is known of the pattern. It is charged what it can have
+       * run, the rest being the host's, as a wait for the worker to start a
+       * match is. As for a match the worker did not start, no other match of
+       * this read, deploy or request waits on the host (start-waits.ts), and
+       * what it was for says the host held a match up (heldUp).
+       */
+      const heldUp = outcome.kind === 'timeout' && wallMs >= PROBE_SURE_MS && !past;
       // A match the sandbox gave up on, its worker not started on it in the time it might wait, is charged that wait: no match ran.
-      charge?.(outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+      charge?.(heldUp ? outcome.cpuMs : outcome.kind === 'timeout' ? wallMs : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
+      if (heldUp) {
+        probeWaits.heldUp();
+        return PROBE_NOT_RUN;
+      }
       if (outcome.kind === 'not_started' || outcome.kind === 'error') return PROBE_NOT_RUN;
       if (outcome.kind === 'timeout' && wallMs < PROBE_SURE_MS) return NO_TIME_TO_PROBE;
-      if (outcome.kind === 'match') spentMs += outcome.durationMs;
-      const elapsed = Math.round(spentMs);
-      if (outcome.kind === 'timeout' || elapsed > BUDGET_MS) {
+      spentMs += readMs;
+      readings = read;
+      if (past) {
+        const elapsed = Math.round(spentMs);
         return (
           `Regex pattern rejected: superlinear backtracking (still running after ${elapsed}ms ` +
           `on a ${size}-character input). safe-regex2 only catches exponential blowup, so ` +

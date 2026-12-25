@@ -144,4 +144,10 @@ describe('launchCommand', () => {
     expect(launchCommand(profileFor('gemini', linux), '1.2.3', 'darwin')).toEqual({ command: 'npx', args: ['-y', '@iris-eval/mcp-server@1.2.3'] });
     expect(SUPPORTED_CLIENTS.filter((id) => profileFor(id, win).windowsLaunch === 'cmd-c')).toEqual(['gemini']);
   });
+
+  it('gives Gemini CLI\'s entry the timeout a Gemini CLI session waits by default, on every platform, and no other client one', () => {
+    // `gemini mcp list` waits 5 s for a server with no `timeout`; a session waits 600,000 ms (src/cli/install/clients.ts says where).
+    for (const e of [linux, mac, win]) expect(profileFor('gemini', e).entryTimeout).toBe(600_000);
+    expect(SUPPORTED_CLIENTS.filter((id) => profileFor(id, linux).entryTimeout !== undefined)).toEqual(['gemini']);
+  });
 });

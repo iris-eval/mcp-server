@@ -1,4 +1,5 @@
 import type { WebhookEventName, WebhookFormat } from '../notify/event-names.js';
+import type { DisableableTool, DisabledBy } from '../tools/tool-switch.js';
 
 /**
  * An outbound webhook on a moment. `url` is the only required
@@ -287,6 +288,14 @@ export interface IrisConfig {
      */
     allowUnauthenticated: boolean;
     allowedOrigins: string[];
+    /**
+     * The proxies in front of Iris whose X-Forwarded-For and
+     * X-Forwarded-Proto are believed (IRIS_TRUST_PROXY): a hop count, or
+     * their addresses and subnets (`loopback`, `10.0.0.0/8`). Unset, no
+     * hop is trusted. `true` is refused at startup. See
+     * src/security/trust-proxy.ts.
+     */
+    trustProxy?: number | string | string[] | false;
     rateLimit: {
       api: number;
       mcp: number;
@@ -323,5 +332,21 @@ export interface IrisConfig {
      * before the key existed still type-checks; it gets the default.
      */
     maxInputDepth?: number;
+  };
+  /**
+   * MCP tools the operator took off the list (src/tools/tool-switch.ts):
+   * `disabled` may name deploy_rule, delete_rule and delete_trace, and a
+   * tool it names is not registered. config.json's list and
+   * IRIS_DISABLED_TOOLS add up. Optional, so that a config object built
+   * before the key existed still type-checks; it turns nothing off.
+   */
+  tools?: {
+    disabled: DisableableTool[];
+    /**
+     * Internal, set by loadConfig: which setting named each tool turned
+     * off, for the startup log and iris://capabilities. Not written by a
+     * user; a strict config validator treats it as reserved.
+     */
+    disabledBy?: DisabledBy;
   };
 }

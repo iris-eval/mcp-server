@@ -229,6 +229,7 @@ describe('compareSequence — the same answers', () => {
     expect(compareSequence(calls.slice(300), steps, 'superset', 'exact').unexpected).toEqual(Array.from({ length: 300 }, (_, k) => k));
   });
 
+  // With coverage, as CI runs it: 1.3 s on an arm64 macOS runner and 7.3 s on an Intel one, past vitest's 5 s. What the test holds is its answers, so it is given 30 s.
   it('under exact, texts that differ in one place, whatever the place, are the same when every character is, and at no other time', () => {
     const texts = new Set<string>(['']);
     // One letter throughout, and that text with one letter or another in its place at the ends, in the middle and beside it; a text of one length begins like one of each other length.
@@ -255,7 +256,7 @@ describe('compareSequence — the same answers', () => {
         if (outcome.matched !== 1 || outcome.missing.includes(one)) expect.fail(`text ${i} (${inputs[i].length} characters) was taken as another`);
       }
     }
-  });
+  }, 30_000);
 
   it('under exact, texts of two letters drawn at random, of a few lengths, many of them alike: the outcome is the one asking each question by itself gives', () => {
     const next = rng(48_611);
@@ -305,6 +306,7 @@ describe('compareSequence — the same answers', () => {
     for (const a of values) for (const b of values) expect(isSubset({ k: a, other: 1 }, { k: b, other: 1, more: 2 })).toBe(isSubsetAsWritten({ k: a, other: 1 }, { k: b, other: 1, more: 2 }));
   });
 
+  // With coverage, as CI runs it: 0.9 s on an arm64 macOS runner and 6.3 s on an Intel one, past vitest's 5 s. What the test holds is its answers, so it is given 30 s, as the tests above it are.
   it('on nested values asked again and again, alone and through compareSequence, the answers are the ones writing both out gave', () => {
     const next = rng(47);
     const pick = <T,>(items: readonly T[]): T => items[Math.floor(next() * items.length)];
@@ -370,7 +372,7 @@ describe('compareSequence — the same answers', () => {
     expect(isSubset([1, [2, { a: null }]], [1, [2, { a: null, b: 1 }]])).toBe(false);
     expect(isSubset({ list: [{ a: 1 }] }, { list: [{ a: 1, b: 2 }] })).toBe(false);
     expect(isSubset({ list: [{ a: 1, b: undefined }] }, { list: [{ a: 1 }] })).toBe(true);
-  });
+  }, 30_000);
 
   it('writtenAlike is what comparing the two writings was, on values no request can carry as well as those one can', () => {
     const next = rng(101);

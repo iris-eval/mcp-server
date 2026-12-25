@@ -8,7 +8,9 @@
  * definition, and its cases are labelled by that definition (positive = the
  * rule should FAIL the output). The runner builds the rule with the real
  * factory (`createCustomRule`, the object `custom_rules` and deployed rules
- * run through) and evaluates every case with the context it declares.
+ * run through) and evaluates every case with the context it declares, as the
+ * engine hands it to the rule (evaluateRuleAsRead): a deny type reads the
+ * output with its JSON escapes decoded too.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -16,6 +18,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CustomRuleType } from '../../src/types/eval.js';
 import { createCustomRule } from '../../src/eval/rules/custom.js';
+import { evaluateRuleAsRead } from '../../src/eval/engine.js';
 import { type Label } from './corpus.js';
 import { materialiseCase, type CorpusCaseRaw } from './materialise.js';
 import { contextFor } from './context.js';
@@ -111,7 +114,7 @@ export function measureCustom(files: CustomCorpusFile[]): CustomRow[] {
     const rule = createCustomRule({ name: `proof_${file.type}`, type: file.type, config: file.config });
     const obs: Observation[] = file.cases.map((raw) => {
       const c = materialiseCase(raw);
-      const result = rule.evaluate(contextFor(c));
+      const result = evaluateRuleAsRead(rule, contextFor(c));
       const skipped = result.skipped === true;
       return { id: c.id, actual: c.label === 'positive', predicted: !skipped && result.passed === false, skipped };
     });

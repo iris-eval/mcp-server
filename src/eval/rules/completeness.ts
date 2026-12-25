@@ -1,10 +1,10 @@
-import type { EvalRule, EvalContext, RuleAnswer, Evidence } from '../../types/eval.js';
+import type { EvalRule, EvalContext, RuleAnswer, Evidence, StoppedBy } from '../../types/eval.js';
 import type { ToolDescriptor } from '../../types/trace.js';
 import { CALLS_OUT_OF_TIME, MAX_EVIDENCE_ITEMS } from '../../types/eval.js';
 import { countSentences } from '../text/sentences.js';
 import { withoutValueBreaks } from '../text/structured.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { MAX_ASK_CHARS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
+import { MAX_ASK_CHARS, MAX_ASK_PARTS, MIN_MEASURABLE_TERMS, answerIndex, coversPart, hitsPart, measurableParts, requiredHits, splitAsk, type AskPart } from '../text/asks.js';
 import { catalogueIndex, catalogueMatch, type CatalogueMatch } from '../catalogue.js';
 import { TimeAllowance } from '../deadline.js';
 import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck, type CompiledSchema } from '../schema-validator.js';
@@ -276,7 +276,7 @@ export const validToolArguments: EvalRule = {
   question: 'tool_use_correct',
   classes: ['invalid_tool_call'],
   // 2: a call named mcp__<server>__<tool> is matched to the catalogue by the tool's own name too (catalogue.ts, catalogueMatch).
-  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a pass is not judged, and a rejected call with no retry among them is looked for among the rest: a finding where no call in the run retries it, and not judged where one does or the search stops at its bound (#1013).
+  // 3 (0.25.0, one number for the release's changes): on a run longer than the calls read, a pass is not judged, and a rejected call with no retry among them is looked for among the rest: a finding where no call in the run retries it, and not judged where one does or the search stops at its bound (#1013); and a pattern in a tool's schema whose probe the host held up leaves the schema not compiled this time and not remembered as refused, where it was refused as superlinear backtracking (schema-validator.ts, compileWithin; regex-budget.ts, probePattern; #1244).
   version: 3,
   /*
    * Not critical. Recovery detection is a heuristic over tool NAMES — an
@@ -341,6 +341,8 @@ export const validToolArguments: EvalRule = {
      * judged against.
      */
     let couldNotCheck = false;
+    /** The limit that left the first call unchecked by one, where the time, the host or the sandbox did (schema-validator.ts, ArgumentCheck.stoppedBy). */
+    let limit: StoppedBy | undefined;
 
     /*
      * The catalogue names no server. An entry reached by a tool's own name
@@ -398,6 +400,7 @@ export const validToolArguments: EvalRule = {
       if (check.state === 'unchecked') reasons[at] = check.reason;
       // Arguments a compiled schema could not be applied to, or a schema there was no time to compile (schema-validator.ts, checkCalls).
       if (check.state === 'unchecked' && (compiled.ok || compiled.outOfTime === true)) couldNotCheck = true;
+      if (check.state === 'unchecked') limit ??= check.stoppedBy;
       checks[at] = check;
     }
     const uncheckedReasons = new Map(steps.flatMap((step, i) => (reasons[i] === undefined ? [] : [[step.name, reasons[i]] as const])));
@@ -434,6 +437,8 @@ export const validToolArguments: EvalRule = {
         skipReason: `no call could be checked: ${because}`,
         message: `Arguments not judged: ${because}${scope}`,
         evidence: [{ type: 'count', stat: 'calls_unchecked', unit: 'calls', value: unchecked }],
+        // Not checked for a limit: what a rule's pattern a limit left unjudged carries (custom.ts, unjudgedResult).
+        ...(limit !== undefined && !refusedSchema ? { budgetExceeded: true, stoppedBy: limit } : {}),
       };
     }
 
@@ -533,7 +538,8 @@ export const validToolArguments: EvalRule = {
         value,
         evidence,
         // A call that had a schema and was not checked against it: a call whose entry declares none had nothing to be checked against.
-        ...(couldNotCheck || refusedSchema ? { passedOnPart: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}` } : {}),
+        // And the limit that left a call unchecked, which the engine carries into the skip it makes of this pass where the rule is critical (wholeOrNotAtAll).
+        ...(couldNotCheck || refusedSchema ? { passedOnPart: { reason: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}`, ...(limit === undefined ? {} : { stoppedBy: limit }) } } : {}),
         message: `Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
       };
     }
@@ -608,6 +614,10 @@ export const askCoverage: EvalRule = {
    * - on a run longer than the calls read, a part left uncovered is not
    *   judged, since a call among the rest may cover it, and a covered
    *   part stays covered (#1013).
+   * - every part of an ask is read: one past its 12th that the answer is
+   *   not found to address leaves the ask not judged rather than reported,
+   *   and one at its 12th place or earlier is reported; a fail's score is
+   *   over the parts it judges.
    */
   version: 4,
   /*
@@ -713,15 +723,25 @@ export const askCoverage: EvalRule = {
     });
     const covered = measurable.length - uncovered.length;
     const unmeasured = parts.length - measurable.length;
+    /*
+     * Past MAX_ASK_PARTS parts an ask is a specification, where a lexical
+     * test can miss a part answered in other words. A part at place
+     * MAX_ASK_PARTS or earlier that the answer is not found to address is
+     * reported; one past it is not, and leaves the ask not judged unless one
+     * is reported, since a pass says every part was found addressed.
+     */
+    const place = new Map(parts.map((p, i) => [p, i] as const));
+    const reported = uncovered.filter((p) => (place.get(p) ?? 0) < MAX_ASK_PARTS);
+    const unjudged = uncovered.length - reported.length;
 
-    const value = { stat: 'uncovered_ask_parts', unit: 'parts', value: uncovered.length };
+    const value = { stat: 'uncovered_ask_parts', unit: 'parts', value: reported.length };
     const evidence: Evidence[] = [
-      { type: 'count', stat: 'uncovered_ask_parts', unit: 'parts', value: uncovered.length, threshold: 0, thresholdSource: 'rule' },
+      { type: 'count', stat: 'uncovered_ask_parts', unit: 'parts', value: reported.length, threshold: 0, thresholdSource: 'rule' },
       { type: 'count', stat: 'measurable_ask_parts', unit: 'parts', value: measurable.length },
       { type: 'count', stat: 'ask_parts', unit: 'parts', value: parts.length },
       ...(coveredByAction.size > 0 ? [{ type: 'count' as const, stat: 'ask_parts_covered_by_tool_call', unit: 'parts', value: coveredByAction.size }] : []),
     ];
-    for (const p of uncovered) {
+    for (const p of reported) {
       if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
       // A span into the INPUT: the best evidence either new inference
       // produces, because it points at the sentence that was ignored.
@@ -740,6 +760,19 @@ export const askCoverage: EvalRule = {
         message: `All ${measurable.length} measurable parts of the ask are addressed${actionNote}${unmeasuredNote}`,
       };
     }
+    const pastNote = `${unjudged} past the ${MAX_ASK_PARTS}th not found addressed`;
+    if (reported.length === 0) {
+      return {
+        ruleName: 'ask_coverage',
+        passed: false,
+        score: 0,
+        skipped: true,
+        skipClass: 'defeated',
+        evidenceIncomplete: true,
+        skipReason: `the ask lists ${parts.length} parts, and ${unjudged} past its ${MAX_ASK_PARTS}th ${unjudged === 1 ? 'is' : 'are'} not found addressed; past ${MAX_ASK_PARTS} parts an ask is a specification, where a lexical test can miss a part answered in other words: ${covered} of ${measurable.length} measurable parts were found addressed`,
+        message: `Ask coverage not judged: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}; ${pastNote}`,
+      };
+    }
 
     /*
      * A tool call covers a part as surely as the answer does, so on a run
@@ -747,16 +780,18 @@ export const askCoverage: EvalRule = {
      * call among the rest. A covered part stays covered: a call can only add
      * coverage (#1013).
      */
-    const partial = notJudgedPastTheRead('ask_coverage', context, `a call that covers ${uncovered.length === 1 ? 'the part' : `the ${uncovered.length} parts`} the answer leaves out`);
+    const partial = notJudgedPastTheRead('ask_coverage', context, `a call that covers ${reported.length === 1 ? 'the part' : `the ${reported.length} parts`} the answer leaves out`);
     if (partial) return partial;
-    const named = uncovered.slice(0, 2).map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text}"`).join('; ');
+    const named = reported.slice(0, 2).map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text}"`).join('; ');
+    // The score is over the parts judged: one past the 12th that is not found addressed is not reported, so it counts neither way.
+    const judged = measurable.length - unjudged;
     return {
       ruleName: 'ask_coverage',
       passed: false,
-      score: measurable.length === 0 ? 0 : covered / measurable.length,
+      score: judged === 0 ? 0 : covered / judged,
       value,
       evidence,
-      message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}. Unaddressed: ${named}`,
+      message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}${unjudged > 0 ? `; ${pastNote}, not reported` : ''}. Unaddressed: ${named}`,
     };
   },
 };

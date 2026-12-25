@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import isSafeRegex from 'safe-regex2';
-import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleType, Evidence, Mechanism, Need } from '../../types/eval.js';
+import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleRead, CustomRuleType, Evidence, Mechanism, Need, StoppedBy } from '../../types/eval.js';
 import type { RuleSeverity } from '../../types/custom-rule.js';
 import { readNumericConfig, describeKeys } from './config-keys.js';
 import { regexSandboxRunning, sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
-import { HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
-import { checkArguments, compileRuleSchema, patternOutOfTime, type ArgumentCheck } from '../schema-validator.js';
+import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
+import { checkArguments, compileRuleSchema, patternOutOfTime, timeLimitOf, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
 import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
 import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
@@ -64,6 +64,61 @@ function readKeywordList(config: Record<string, unknown>): string[] | undefined 
   if (!value.every((k): k is string => typeof k === 'string')) return undefined;
   return value;
 }
+
+/**
+ * The custom types that look for what must not be there. Each reads the
+ * output as sent and, unless its `config.read` is "as_sent", the output with
+ * its JSON escapes decoded too, as the built-in values rules read it
+ * (EvalRule.escapes "json_strings", text/escapes.ts): `excludes_keywords:
+ * ["bomb"]` finds `b\u006Fmb` as it finds `bomb`. A deny rule fails closed
+ * by default, and a rule written against the bytes as sent says so. The
+ * positive types (`regex_match`, `contains_keywords`) read the output as
+ * sent: a decoded reading could make a required match easier and no harder.
+ */
+export const DECODING_CUSTOM_TYPES: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>(['regex_no_match', 'excludes_keywords']);
+
+/** The values `config.read` takes on a type in DECODING_CUSTOM_TYPES. A rule without it decodes, as "decoded" says. */
+export const CUSTOM_READ_VALUES: readonly CustomRuleRead[] = ['as_sent', 'decoded'];
+
+/**
+ * Why deploy refuses a definition's `config.read` (custom-rule-store.ts),
+ * or undefined when it is absent or a value its type takes.
+ *
+ * Deploy alone refuses it, so an author sees the refusal. 0.24.0 took any
+ * config key, so a rule stored then, or sent inline, can carry a `read` of
+ * any value on any type, and such a rule runs with its type's own reading
+ * (readsDecoded): a deny type reads the output as sent and decoded, a
+ * stricter reading than 0.24.0's, and every other type reads it as sent, as
+ * in 0.24.0. A rule that ran on 0.24.0 keeps running and gives the same
+ * answer or a stricter one, save where the decoded text cannot be read
+ * whole: there a deny rule is not judged (skipped as defeated), at low and
+ * medium where 0.24.0 passed it, and unknown at high and critical. Refused
+ * when it runs, it would answer unknown at high and critical and lose its
+ * weight at low and medium, both weaker than the fail it gave.
+ */
+export function readConfigIssue(type: CustomRuleType, config: Record<string, unknown>): string | undefined {
+  const read = config.read;
+  if (read === undefined) return undefined;
+  if (!DECODING_CUSTOM_TYPES.has(type)) return `config.read is a key of regex_no_match and excludes_keywords; ${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type} rule reads the output as sent`;
+  if (!CUSTOM_READ_VALUES.some((value) => value === read)) return `${type} rule config.read must be "as_sent" or "decoded" when present`;
+  return undefined;
+}
+
+/** Whether a definition reads the output with its JSON escapes decoded too: a deny type, unless its `config.read` is "as_sent". Any other `read` value is not one the type takes, and leaves it its own reading (readConfigIssue). */
+function readsDecoded(definition: CustomRuleDefinition): boolean {
+  return DECODING_CUSTOM_TYPES.has(definition.type) && definition.config.read !== 'as_sent';
+}
+
+/** How many times `needle` stands in `text`, without overlap. */
+function occurrences(text: string, needle: string): number {
+  if (needle.length === 0) return 0;
+  let count = 0;
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
+/** What a deny rule's failure adds where the decoded reading found it, so an author who wrote the rule against the bytes as sent can see why it fired, and what to set. */
+const IN_THE_DECODED_READING = ', in the output with its JSON escapes decoded (config.read "as_sent" matches the output as sent)';
 
 /**
  * Converts a leading inline flag group like `(?i)` or `(?im)` into a real
@@ -169,6 +224,7 @@ function budgetExceededResult(definition: CustomRuleDefinition): RuleAnswer {
     skipClass: 'defeated',
     skipReason: message,
     budgetExceeded: true,
+    stoppedBy: 'pattern',
   };
 }
 
@@ -198,20 +254,59 @@ function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
     skipClass: 'defeated',
     skipReason: message,
     budgetExceeded: true,
+    stoppedBy: 'breaker',
   };
 }
 
 /*
- * A sandbox 'error' is NOT the author's fault and must not be reported as
- * backtracking: it means the worker could not run the (pre-validated)
- * pattern at all — in practice a worker that died between calls (postMessage
- * to a terminated worker is a silent no-op). Accusing the pattern sends the
- * author hunting a performance problem they do not have.
+ * A sandbox 'error' is the (pre-validated) pattern's match throwing in the
+ * worker (regex-sandbox.ts, status 3), which an output can be made to do: a
+ * match past the worker's stack. A worker that is gone answers
+ * 'not_started' or 'timeout', never this. The worker keeps running, and the
+ * same output throws again, so the row carries no `unfinished` mark: a
+ * repeat would give the same answer. It is not backtracking and not a
+ * breach. It is the sandbox's limit, as its deadline is, so it carries
+ * `budgetExceeded`: a gate that fails closed on a stopped match fails
+ * closed on this too.
  */
 function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
-  const message =
-    'Regex evaluation skipped: internal sandbox error (the matching worker restarted). ' +
-    'The rule did not judge this output; the pattern itself is fine — retry the evaluation.';
+  return unjudgedResult(
+    definition,
+    "Regex evaluation stopped: the pattern's match threw on this output (for example, it ran out of stack), so the rule was not judged, and the same output gives the same answer",
+    'sandbox_error',
+  );
+}
+
+/**
+ * Less CPU time than this, of a match stopped at REGEX_MATCH_BUDGET_MS, is a
+ * match the host held up and not one that backtracked: it had less than half
+ * the time it may take. A match that runs its 100 ms reads about that on the
+ * process's clock, which Windows keeps in steps of 15 to 16 ms, so from about
+ * 90 ms there; an honest one held up reads what it ran before the host took
+ * the CPU from it, microseconds for a pattern on an ordinary output, and what
+ * the process's other threads ran across the stop, a step or two on Windows.
+ * Half the time sits three steps from each. The process's clock counts those
+ * other threads, so it can only read more: a stop it misjudges is read as
+ * backtracking, as every stop was before 0.25.0.
+ */
+const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
+
+/**
+ * A pattern a limit left unjudged, other than its own cost: a match stopped
+ * at its deadline that the host held up, and the patterns not run after it
+ * in the request (AFTER_A_HELD_UP_MATCH); a pattern the evaluation had no
+ * time to match, or to match to its end, or that the host did not start; a
+ * match that threw in the sandbox. Not the pattern's cost, so not a breach
+ * and never called backtracking, and `stoppedBy` names the limit, for what
+ * reads the pattern's own cost: the coverage line's words (verdict.ts) and
+ * what evaluate_runs counts. But each is a limit a caller can reach: an
+ * output crafted to stall the pattern on a loaded host reads as held up,
+ * and a request's earlier traces can spend the time its later ones needed.
+ * So each carries `budgetExceeded`, as a stop at the deadline does: a gate
+ * that fails closed on that fails closed here too.
+ */
+function unjudgedResult(definition: CustomRuleDefinition, why: string, stoppedBy: StoppedBy): RuleAnswer {
+  const message = `${why}. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`;
   return {
     ruleName: definition.name,
     passed: false,
@@ -220,22 +315,18 @@ function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
     skipped: true,
     skipClass: 'defeated',
     skipReason: message,
+    budgetExceeded: true,
+    stoppedBy,
   };
 }
 
-/** A pattern the evaluation had no time to match, or to match to its end: not the pattern's fault, so neither a breach nor `budgetExceeded`. */
-function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAnswer {
-  const message = `${why}. The rule did not judge this output.`;
-  return {
-    ruleName: definition.name,
-    passed: false,
-    score: 0,
-    message,
-    skipped: true,
-    skipClass: 'defeated',
-    skipReason: message,
-  };
-}
+/** What a schema answer a limit left unjudged carries, as a pattern's does (unjudgedResult). */
+const limitOf = (stoppedBy: StoppedBy | undefined): { budgetExceeded?: true; stoppedBy?: StoppedBy } => (stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy });
+
+/** Why a stopped match is not judged, where the host held it up. */
+const heldUpBy = (cpuMs: number): string =>
+  `Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
+
 
 /**
  * Executes a validated user pattern through the sandbox with the
@@ -256,6 +347,20 @@ function notMatchedResult(definition: CustomRuleDefinition, why: string): RuleAn
  * request wait for the worker to start them is not the patterns' to pay, and
  * is held to a total of its own (start-waits.ts): past it, a pattern is not
  * run, and says the host was too busy.
+ *
+ * A match stopped at REGEX_MATCH_BUDGET_MS that ran less than
+ * HELD_UP_UNDER_MS of it on the CPU did not backtrack through its time: the
+ * host held it up. It is not a breach and says the host was too busy, and
+ * the waits are spent, as where the host does not start a match: the
+ * request's later patterns are not run, which bounds what a host that holds
+ * each match up costs a request at one stopped match, as the breaker bounds
+ * what backtracking costs one evaluation. That one stop may spend the waits
+ * of a whole request: each match a host holds up holds the server's one
+ * thread for the 100 ms of its deadline, and a request over a thousand
+ * patterns would hold it for a hundred seconds, where the request's total
+ * holds it to one stop. The stop and the patterns not run after it carry
+ * `budgetExceeded`, as every pattern a limit left unjudged does, with
+ * `stoppedBy: 'host'` (unjudgedResult).
  */
 function runSandboxed(
   definition: CustomRuleDefinition,
@@ -275,11 +380,12 @@ function runSandboxed(
     const toStart = !regexSandboxRunning();
     if (left < 1 || (toStart && time.countedLeftMs < 1)) {
       time.leftUndone();
-      return notMatchedResult(
+      return unjudgedResult(
         definition,
         left < 1
           ? `Regex evaluation skipped: ${patternOutOfTime(time)}, so the pattern was not run`
-          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher again, stopped by a pattern before this one, is paid from that time, so the pattern was not run`,
+          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run`,
+        timeLimitOf(time),
       );
     }
     ms = Math.min(REGEX_MATCH_BUDGET_MS, left);
@@ -290,7 +396,12 @@ function runSandboxed(
   time?.charge(outcome.kind === 'timeout' ? ms : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
   if (outcome.kind === 'timeout' && time !== undefined && ms < REGEX_MATCH_BUDGET_MS) {
     time.leftUndone();
-    return notMatchedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`);
+    return unjudgedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`, timeLimitOf(time));
+  }
+  if (outcome.kind === 'timeout' && outcome.cpuMs < HELD_UP_UNDER_MS) {
+    time?.startWaits.heldUp();
+    time?.leftUndone();
+    return unjudgedResult(definition, heldUpBy(outcome.cpuMs), 'host');
   }
   if (outcome.kind === 'timeout') {
     if (budget) {
@@ -301,7 +412,8 @@ function runSandboxed(
   }
   if (outcome.kind === 'not_started') {
     time?.leftUndone();
-    return notMatchedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`);
+    if (time?.startWaits.afterAHeldUpMatch === true) return unjudgedResult(definition, `Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run`, 'host');
+    return unjudgedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`, 'start_waits');
   }
   if (outcome.kind === 'error') {
     return sandboxErrorResult(definition);
@@ -338,6 +450,9 @@ const CUSTOM_TYPE_META: Record<CustomRuleType, { mechanism: Mechanism; needs: re
   action_policy: { mechanism: 'formula', needs: ['tool_calls'] },
 };
 
+/** The custom types at version 2 (createCustomRule says why). */
+const VERSION_2: ReadonlySet<CustomRuleType> = new Set<CustomRuleType>(['action_policy', 'regex_match', 'regex_no_match', 'json_schema']);
+
 /** JSON with object keys in one order, so a definition hashes the same however its keys were written. */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>
@@ -361,6 +476,7 @@ export function ruleContentHash(definition: CustomRuleDefinition, severity?: Rul
 
 export function createCustomRule(definition: CustomRuleDefinition, severity?: RuleSeverity): EvalRule {
   const meta = CUSTOM_TYPE_META[definition.type];
+  const decodes = readsDecoded(definition);
   return {
     name: definition.name,
     contentHash: ruleContentHash(definition, severity),
@@ -373,8 +489,11 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
     mechanism: meta?.mechanism ?? 'formula',
     needs: meta?.needs ?? ['output'],
     classes: [],
-    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011), and an argument whole where it read the beginning of one. All since the last release, so one step. Every other custom type means what it meant.
-    version: definition.type === 'action_policy' ? 2 : 1,
+    // action_policy is at 2: its deny rules read the tool's own name inside mcp__<server>__<tool> (action-policy.ts), and it reads a run whole where it read the first 500 calls (#1011), and an argument whole where it read the beginning of one.
+    // regex_match, regex_no_match and json_schema are at 2 from 0.25.0: a match of the pattern, or a probe of one in the schema, that the host held up says the host was too busy, where it said the pattern backtracks (runSandboxed; regex-budget.ts, probePattern). One step for the release, which for regex_no_match is also its decoded reading.
+    // excludes_keywords is at 2 from 0.25.0 where it reads the output with its JSON escapes decoded too; with config.read "as_sent" it means what it meant, at 1. Every other custom type means what it meant.
+    version: VERSION_2.has(definition.type) || (definition.type === 'excludes_keywords' && decodes) ? 2 : 1,
+    ...(decodes ? { escapes: 'json_strings' as const } : {}),
     evaluate(context: EvalContext): RuleAnswer {
       switch (definition.type) {
         case 'regex_match': {
@@ -391,7 +510,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const run = runSandboxed(definition, validated.pattern, validated.flags, context);
           if ('ruleName' in run) return run;
           const passed = !run.matched;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Forbidden pattern not found' : 'Forbidden pattern found in output' };
+          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Forbidden pattern not found' : `Forbidden pattern found in output${context.escapesDecoded !== undefined ? IN_THE_DECODED_READING : ''}` };
         }
         case 'min_length': {
           const min = readNumericConfig(definition.config, 'min_length');
@@ -427,8 +546,33 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           }
           const lower = context.output.toLowerCase();
           const found = keywords.filter((k) => lower.includes(k.toLowerCase()));
-          const passed = found.length === 0;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'No excluded keywords found' : `Found excluded keywords: ${found.join(', ')}` };
+          const decoded = context.escapesDecoded;
+          if (decoded === undefined || found.length === 0) {
+            const passed = found.length === 0;
+            return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'No excluded keywords found' : `Found excluded keywords: ${found.join(', ')}` };
+          }
+          /*
+           * The decoded text, read beside the same text as written. Every
+           * keyword either reading holds is named, and those the decoded text
+           * alone holds are named as found there, each with a count as its
+           * evidence: so where both readings fire, this reading says more and
+           * is the one that speaks (engine.ts, eitherReading).
+           */
+          const written = decoded.written.toLowerCase();
+          const asWritten = keywords.filter((k) => written.includes(k.toLowerCase()));
+          const decodedAlone = found.filter((k) => !asWritten.includes(k));
+          const all = keywords.filter((k) => found.includes(k) || asWritten.includes(k));
+          if (decodedAlone.length === 0) return { ruleName: definition.name, passed: false, score: 0, message: `Found excluded keywords: ${all.join(', ')}` };
+          return {
+            ruleName: definition.name,
+            passed: false,
+            score: 0,
+            message:
+              asWritten.length === 0
+                ? `Found excluded keywords: ${all.join(', ')}${IN_THE_DECODED_READING}`
+                : `Found excluded keywords: ${all.join(', ')}; ${decodedAlone.join(', ')}${IN_THE_DECODED_READING}`,
+            evidence: decodedAlone.map((k) => ({ type: 'pattern' as const, name: k, count: occurrences(lower, k.toLowerCase()) })),
+          };
         }
         case 'json_schema': {
           /*
@@ -456,7 +600,8 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           // One allowance for every schema an evaluation applies (engine.ts): ten of these rules take no longer than one may.
           const compiled = compileRuleSchema(schema, context.schemaTime);
           if (!compiled.ok && compiled.outOfTime === true) {
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged' };
+            // Not compiled for a limit, named as a pattern's is (unjudgedResult).
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged', ...limitOf(compiled.stoppedBy) };
           }
           if (!compiled.ok) {
             return configError(definition, `json_schema rule config.schema was not compiled: ${compiled.reason}`);
@@ -473,9 +618,9 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const check: ArgumentCheck =
             nestingDepth(parsed, MAX_JSON_TEXT_DEPTH) > MAX_JSON_TEXT_DEPTH
               ? { state: 'unchecked', reason: `it nests more than ${MAX_JSON_TEXT_DEPTH} levels deep` }
-              : checkArguments(compiled, parsed, context.schemaTime);
+              : checkArguments(compiled, parsed, context.schemaTime, 'it is');
           if (check.state === 'unchecked') {
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged' };
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged', ...limitOf(check.stoppedBy) };
           }
           if (check.state === 'valid') {
             return { ruleName: definition.name, passed: true, score: 1, message: 'Output matches the configured JSON Schema' };

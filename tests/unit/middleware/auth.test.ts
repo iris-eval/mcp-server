@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { once } from 'node:events';
 import express from 'express';
 import { createAuthMiddleware, type AuthedRequest } from '../../../src/middleware/auth.js';
-import { buildKeyRing, sha256Hex } from '../../../src/security/keys.js';
+import { buildKeyRing, sha256Hex, type KeyRing } from '../../../src/security/keys.js';
 import type { IrisConfig } from '../../../src/types/config.js';
 
 function makeConfig(apiKey?: string): Pick<IrisConfig, 'security'> {
@@ -18,10 +19,11 @@ function makeConfig(apiKey?: string): Pick<IrisConfig, 'security'> {
 }
 
 async function testRequest(app: express.Application, path: string, headers?: Record<string, string>) {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const addr = server.address() as { port: number };
   try {
-    const res = await fetch(`http://localhost:${addr.port}${path}`, { headers });
+    const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, { headers });
     return { status: res.status, body: await res.json() };
   } finally {
     server.close();
@@ -154,5 +156,41 @@ describe('auth middleware — the key ring', () => {
     expect((await testRequest(app, '/x')).status).toBe(401);
     expect((await testRequest(app, '/x', { authorization: 'Bearer k' })).status).toBe(200);
     expect((await testRequest(app, '/health')).status).toBe(200);
+  });
+
+  /*
+   * The ring is asked on every request, so a server started without keys
+   * checks the first request after a key appears. Once any request found a
+   * key, every later one is checked, whatever the ring says after: the
+   * direction is closed, never open, even for a ring that would report
+   * itself empty again.
+   */
+  it('a ring that started empty is held to the first key that appears, and never opens again', async () => {
+    const keys = new Map<string, string>();
+    const ring: KeyRing = {
+      get empty() {
+        return keys.size === 0;
+      },
+      get ids() {
+        return [...keys.keys()];
+      },
+      expired: [],
+      short: [],
+      match: (candidate) => [...keys].find(([, k]) => k === candidate)?.[0] ?? null,
+      expiryOf: (id) => (keys.has(id) ? null : undefined),
+    };
+    const app = express();
+    app.use(createAuthMiddleware(makeConfig(undefined), ring));
+    app.get('/x', (_req, res) => res.json({ ok: true }));
+    expect((await testRequest(app, '/x')).status).toBe(200);
+
+    keys.set('first', 'first-key');
+    expect((await testRequest(app, '/x')).status).toBe(401);
+    expect((await testRequest(app, '/x', { authorization: 'Bearer wrong' })).status).toBe(403);
+    expect((await testRequest(app, '/x', { authorization: 'Bearer first-key' })).status).toBe(200);
+
+    keys.clear();
+    expect((await testRequest(app, '/x')).status).toBe(401);
+    expect((await testRequest(app, '/x', { authorization: 'Bearer first-key' })).status).toBe(403);
   });
 });
