@@ -289,6 +289,12 @@ export function notJudgedSentence(preview: Pick<RulePreviewResult, 'notJudged' |
   return `The preview could not check ${traces(preview.notJudged)} ${notCheckedWhy(preview)}.`;
 }
 
+/** Where the preview checked none and could not check some: what happened to the traces, in the same words on the count line and in the confirm step. */
+export function noneCheckedWords(preview: Pick<RulePreviewResult, 'wouldSkip' | 'notJudged' | 'notJudgedBy' | 'tracesEvaluated'>): string {
+  const skips = preview.wouldSkip > 0 ? `the rule would skip ${preview.wouldSkip.toLocaleString()} and ` : '';
+  return `${skips}the preview could not check ${preview.notJudged === preview.tracesEvaluated ? 'any' : preview.notJudged.toLocaleString()} ${notCheckedWhy(preview)}`;
+}
+
 /** The traces the pattern ran out of its own matching time on, which the deployed rule would skip; empty when there were none. */
 export function outOfTimeSentence(preview: Pick<RulePreviewResult, 'wouldSkipBy'>): string {
   const n = preview.wouldSkipBy.pattern ?? 0;
@@ -309,8 +315,7 @@ function PreviewFinding({ preview }: { preview: RulePreviewResult }) {
   const checked = preview.wouldFail + preview.wouldPass;
   return checked === 0 ? (
     <>
-      Of {scope}, {preview.wouldSkip > 0 ? `the rule would skip ${preview.wouldSkip.toLocaleString()} and ` : ''}the preview could not check
-      <strong> {preview.notJudged === preview.tracesEvaluated ? 'any' : preview.notJudged.toLocaleString()}</strong> {notCheckedWhy(preview)}.
+      Of {scope}, {noneCheckedWords(preview)}.
     </>
   ) : (
     <>
@@ -629,23 +634,27 @@ export function MakeRuleModal({ moment, onClose, onDeployed }: Props) {
               <div style={styles.previewStat}>
                 {/* The scope leads the line: at its end it read as one more count. */}
                 <span style={{ color: 'var(--text-muted)' }}>Of {previewScope(preview)}:</span>
-                {/* Each count says who stops: the rule would skip, the preview could not check. A count of failures is over the traces checked, and where none was, there is none to read as "none would fail". */}
-                {(preview.notJudged === 0 || preview.wouldFail + preview.wouldPass > 0) && (
+                {/* Where the preview checked none, the line says what happened, as the confirm step does: no count of failures to read as "none would fail". */}
+                {preview.notJudged > 0 && preview.wouldFail + preview.wouldPass === 0 ? (
+                  <span>{noneCheckedWords(preview)}</span>
+                ) : (
                   <>
+                    {/* Each count says who stops: the rule would skip, the preview could not check. A count of failures is over the traces checked. */}
                     <span>
                       <strong>{preview.wouldFail}</strong> {preview.notJudged === 0 ? 'would fail' : `of the ${preview.wouldFail + preview.wouldPass} checked would fail`}
                     </span>
                     <span><strong>{preview.wouldPass}</strong> would pass</span>
+                    {/* The preview's count before the rule's on every screen, each its own piece; a count of none is grey. */}
+                    <span style={preview.notJudged === 0 ? { color: 'var(--text-muted)' } : undefined}>
+                      {preview.notJudged === 0 ? 0 : <strong>{preview.notJudged}</strong>} the preview could not check
+                    </span>
+                    <span style={preview.wouldSkip === 0 ? { color: 'var(--text-muted)' } : undefined}>{preview.wouldSkip} the rule would skip</span>
                   </>
                 )}
-                {/* The preview's count before the rule's on every screen, each its own piece; a count of none is grey. */}
-                <span style={preview.notJudged === 0 ? { color: 'var(--text-muted)' } : undefined}>
-                  {preview.notJudged === 0 ? 0 : <strong>{preview.notJudged}</strong>} the preview could not check
-                </span>
-                <span style={preview.wouldSkip === 0 ? { color: 'var(--text-muted)' } : undefined}>{preview.wouldSkip} the rule would skip</span>
               </div>
               {outOfTimeSentence(preview) && <div>{outOfTimeSentence(preview)}</div>}
-              {notJudgedSentence(preview) && <div>{notJudgedSentence(preview)}</div>}
+              {/* Where it checked none, the line above already says this. */}
+              {notJudgedSentence(preview) && preview.wouldFail + preview.wouldPass > 0 && <div>{notJudgedSentence(preview)}</div>}
               {preview.examples.length > 0 && (
                 <div>
                   <span style={styles.label}>Sample failures</span>

@@ -28,6 +28,7 @@ vi.mock('../../../src/api/client', async (importOriginal) => {
 import {
   MakeRuleModal,
   buildDefinition,
+  noneCheckedWords,
   notJudgedSentence,
   outOfTimeSentence,
   previewScope,
@@ -184,7 +185,7 @@ describe('MakeRuleModal — preview and confirm', () => {
     previewMock.mockResolvedValue(result);
     renderModal(overCap(0.1));
     fireEvent.click(screen.getByRole('button', { name: /preview/i }));
-    await waitFor(() => expect(screen.getByText(/the rule would skip/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/^Of .+ in the last 7 days:$/)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /^deploy/i }));
     return screen.getByRole('group', { name: 'Confirm deploy' });
   }
@@ -218,6 +219,7 @@ describe('MakeRuleModal — preview and confirm', () => {
   const twelve = { tracesEvaluated: 12, tracesInWindow: 12 };
   it.each([
     ['none', answer(), 'Of the 155 traces in the last 7 days, 1 would have failed it.'],
+    ['none, the rule skipping all,', answer({ ...twelve, wouldFail: 0, wouldPass: 0, wouldSkip: 12, wouldSkipBy: { not_applicable: 12 } }), 'Of the 12 traces in the last 7 days, 0 would have failed it.'],
     [
       'some',
       answer({ ...twelve, wouldFail: 4, wouldPass: 5, notJudged: 3, notJudgedBy: { host: 3 } }),
@@ -237,10 +239,17 @@ describe('MakeRuleModal — preview and confirm', () => {
     const box = await confirmStep(result);
     expect(box.textContent).toContain(sentence);
     if (result.notJudged > 0) expect(box.textContent).not.toMatch(/Of the 12 traces in the last 7 days, 0 would have failed/);
-    const counts = screen.getByText(/\d the rule would skip/).parentElement!.textContent!;
+    // The scope leads the count line, where it is not read as a count.
+    const counts = screen.getByText(`Of ${previewScope(result)}:`).parentElement!.textContent!;
+    const checked = result.wouldFail + result.wouldPass;
+    if (result.notJudged > 0 && checked === 0) {
+      // Where it checked none, the line says what happened, in the confirm step's words, with no count of failures to be read as none failing, and the sentence that would repeat it is not shown.
+      expect(counts).toBe(`Of ${previewScope(result)}:${noneCheckedWords(result)}`);
+      expect(sentence).toContain(`, ${noneCheckedWords(result)}.`);
+      expect(screen.queryByText(notJudgedSentence(result))).toBeNull();
+      return;
+    }
     expect(counts).toContain(`${result.wouldSkip} the rule would skip`);
-    // The scope leads the line, where it is not read as a count.
-    expect(counts.startsWith(`Of ${previewScope(result)}:`)).toBe(true);
     expect(counts).toContain(`${result.notJudged} the preview could not check`);
     expect(counts.match(/could not check/g)).toHaveLength(1);
     // The preview's count before the rule's on every screen, and a count above none is not grey.
@@ -248,10 +257,8 @@ describe('MakeRuleModal — preview and confirm', () => {
     expect(screen.getByText(/the preview could not check$/).style.color).toBe(result.notJudged === 0 ? 'var(--text-muted)' : '');
     expect(screen.getByText(/the preview could not check$/).querySelector('strong') === null).toBe(result.notJudged === 0);
     expect(screen.getByText(/\d the rule would skip/).style.color).toBe(result.wouldSkip === 0 ? 'var(--text-muted)' : '');
-    const checked = result.wouldFail + result.wouldPass;
-    // Where it checked none, it gives no count of failures to be read as none failing; beside traces it could not check, the count is over those it checked.
-    if (result.notJudged > 0 && checked === 0) expect(counts).not.toMatch(/would fail|would pass/);
-    else if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} checked would fail`);
+    // Beside traces it could not check, the count of failures is over those it checked.
+    if (result.notJudged > 0) expect(counts).toContain(`${result.wouldFail} of the ${checked} checked would fail`);
     else expect(counts).toContain(`${result.wouldFail} would fail`);
     // Beside the counts too, where the author reads them before deploying.
     if (result.notJudged > 0) expect(screen.getByText(notJudgedSentence(result))).toBeInTheDocument();
