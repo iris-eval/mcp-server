@@ -161,6 +161,7 @@ export const deployRuleOutputSchema = z.looseObject({
   rule: z.looseObject({ id: z.string(), name: z.string() }).describe('the rule as persisted: id (rule-<hex>, keep it for delete_rule), name, description, evalType, severity, definition, enabled, createdAt, updatedAt, version, sourceMomentId'),
   replaced: z.array(z.looseObject({ id: z.string() })).optional().describe('with replace: true, the earlier rule(s) of the same name that were retired'),
   warning: z.string().optional().describe('with replace: true, one sentence naming what was retired'),
+  effect: z.string().describe("what the rule does to a trace, in one sentence, from its severity and the settings this server runs with: whether it fails traces, or is reported and fails none"),
 });
 
 export function registerDeployRuleTool(
@@ -180,7 +181,7 @@ export function registerDeployRuleTool(
           'Deploy a custom rule that runs on every future evaluation of its bundle — persisted, active immediately, audited.',
         does:
           'Stores the rule and loads it into the engine. eval_type says WHEN it fires (that bundle, and eval_type="all"); severity says what a failure does: low and medium lower the score, high and critical fail the verdict. definition.type picks the check, definition.config its keys. ' +
-          (canReplace ? 'A taken name is refused; replace: true deletes the old rule.' : 'A taken name is refused, and this server refuses replace: true.'),
+          (canReplace ? 'A taken name is refused; replace: true deletes the old rule.' : 'A taken name is refused; this server refuses replace: true.'),
         whenNot: canReplace
           ? 'For a one-off check (custom_rules on evaluate_output). To pause a rule (delete_rule with enabled: false).'
           : 'For a one-off check (custom_rules on evaluate_output). To pause a rule: the dashboard; to replace one: the dashboard API.',
@@ -294,6 +295,8 @@ export function registerDeployRuleTool(
         return respond(deployRuleOutputSchema, {
           rule,
           ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(args.name, replaced) } : {}),
+          // What the rule just deployed does to a trace (rule-effect.ts): a rule stored at `medium` reports, and this says so where it was deployed.
+          effect: evalEngine.customRuleEffect(rule),
         });
       } finally {
         endTurn();

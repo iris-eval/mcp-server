@@ -11,7 +11,7 @@ echo '{"agent_name":"release-bot","input":"...","output":"...","tool_calls":[...
 npx -y @iris-eval/mcp-server ingest --file traces.ndjson --evaluate --fail-on detector_veto
 ```
 
-Each line printed is `{ "trace_id", "evaluation_id", "passed", "verdict": { "state", "basis", "by", "also"?: [{ "basis", "state", "by" }] }, "unjudged"?: [...], "spans"?: [{ "rule", "label", "source", "start", "end" }] }` and, when a verdict tripped the gate, `"tripped": "<basis>"`. Exit codes: **0** every trace read was judged and nothing tripped · **1** at least one verdict tripped `--fail-on` · **2** usage error, nothing was stored, or a gate that did not judge every trace it read ([below](#what-exit-0-means)).
+Each line printed is `{ "trace_id", "line", "case_key"?, "evaluation_id", "passed", "verdict": { "state", "basis", "by", "also"?: [{ "basis", "state", "by" }] }, "unjudged"?: [...], "reported"?: [...], "spans"?: [{ "rule", "label", "source", "start", "end" }] }` and, when a verdict tripped the gate, `"tripped": "<basis>"`. `line` is the line of the traces file the trace starts on, and `case_key` the key the trace set, when it set one. `reported` names the rules of your own (custom rules and plugins) that fired on the trace and failed no trace, such as a custom rule below severity `high`. Before it reads a trace, `ingest` says on stderr what it read: `iris-eval ingest: Iris <version> read the Iris home /srv/iris: settings from /srv/iris/config.json; rules from /srv/iris/custom-rules.json, 4 in the file; 2 custom rules loaded: no_internal_draft (medium), no_drop_table (high); 0 plugins loaded`, and, when the home holds rules that do not run, each with why: `; not run: style_guide (turned off), old_rule (in quarantine)`. For up to 10 entries set aside, it names what fails in each, by field, with the check `deploy_rule` runs: `iris-eval ingest: set aside old_rule in /srv/iris/custom-rules.json: its entry does not validate in Iris <version>: definition.config.min_length: ...`. Reading the file does not change what it holds: fix the entry by hand, and the next run reads it. A rule whose name holds characters other than letters, digits, dot, dash and underscore is named by its id, or `unnamed`. Exit codes: **0** every trace read was judged and nothing tripped · **1** at least one verdict tripped `--fail-on` · **2** usage error, nothing was stored, a run the database stopped, or a gate that did not judge every trace it read ([below](#what-exit-0-means)).
 
 ## `--fail-on`
 
@@ -41,7 +41,7 @@ Each line printed is `{ "trace_id", "evaluation_id", "passed", "verdict": { "sta
 
 ## What exit 0 means
 
-With `--fail-on`, exit 0 says every trace that was read was judged and none matched. A verdict that tripped is exit 1 whatever else happened. When none tripped and something was not judged, the exit is 2, with a sentence on stderr saying which:
+With `--fail-on`, exit 0 says every trace that was read was judged and none matched. A verdict that tripped is exit 1 whatever else happened, apart from a run the database stopped (the last row). When none tripped and something was not judged, the exit is 2, with a sentence on stderr saying which:
 
 | What happened | Exit |
 |---|---|
@@ -49,6 +49,8 @@ With `--fail-on`, exit 0 says every trace that was read was judged and none matc
 | A trace was stored without being evaluated: no `--evaluate`, and no `"evaluate": true` on the trace | 2 |
 | No trace was in the gate: an empty file, or with `--dataset` a run that held none of its cases | 2, or 0 with `--allow-empty` |
 | `--file` names a path that is not a file | 2 |
+| A trace was stored and not scored: the database was busy with another writer for longer than a write waits. Score it with `evaluate_output` and its trace id | 2 |
+| The database was busy with another writer for longer than a write waits, so a trace and the ones after it were not stored. The sentence names the trace and its line, to ingest from it again. Exit 2 with or without `--fail-on` | 2 |
 
 `--allow-empty` is for a job that legitimately has nothing to gate, such as one shard of a split run. It needs `--fail-on`, and it never excuses a rejected or unevaluated trace. Without `--fail-on` nothing is promised and an empty input is exit 0.
 
@@ -89,7 +91,7 @@ From 0.20.0 that runs `iris-eval ingest --file traces.ndjson --evaluate --fail-o
 | `allow-empty` | `false` | Pass the job when no trace was in the gate: an empty file, or a run with none of the dataset's cases |
 | `eval-type` | every bundle | `completeness` · `relevance` · `safety` · `cost` · `custom` · `all` |
 | `redact` | the server's default | `none` · `critical_spans` |
-| `iris-home` | a scratch directory | Where the database lives; a cached directory keeps history across runs and holds the dataset |
+| `iris-home` | a scratch directory | Where the database lives, and where your settings (`config.json`) and your rules (`custom-rules.json`) are read from. Empty: default settings and none of your rules. A cached directory keeps history across runs and holds the dataset |
 | `version` | the version this action was released with | The `@iris-eval/mcp-server` version `npx` runs. Pinned, so a workflow on `@vX.Y.Z` runs server X.Y.Z until you move the tag |
 | `command` | `npx -y @iris-eval/mcp-server@<version>` | Advanced: the command that runs `iris-eval` instead — `node dist/index.js` in a checkout of this repo |
 | `comment` | `true` | On a pull request, the comment |
@@ -97,7 +99,7 @@ From 0.20.0 that runs `iris-eval ingest --file traces.ndjson --evaluate --fail-o
 
 Outputs: `exit-code` (ingest's own: 0 · 1 · 2), `stored`, `evaluated`, `tripped`, `gated`, `summary-file`, and `comment` — `posted` · `updated` · `skipped-not-pr` · `skipped-fork` · `skipped-off` · `skipped-no-token` · `skipped-error`.
 
-The receipt is the trace ids, the verdict bases, the rules that fired and the span labels — never the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
+The receipt's title says whether the job passed and what happened, counted in traces (`passed: 4 traces judged`, `failed: 1 of 2 traces failed`, `failed: 1 of 2 traces not checked`), and what your own rules did: none ran, with why (`iris-home not set`, `no custom-rules.json in iris-config`, `1 turned off, 1 invalid`); some failed the job; some failed a trace but not the job; some fired without failing it; all were checked and none fired; or, with `iris-home` set and an Iris that does not list them, they were not reported (`not reported (Iris <version>)`), and the receipt opens with the fix: leave out the `version` input, and the Action runs the Iris it ships with, which lists each rule it ran. Where `version` was left out and the Iris it ran does not list them, that copy of the Action is newer than the Iris it runs by default, as on `main` between releases, and the receipt names the release tag to use the Action at. A job that failed opens with each rule of yours that failed it, with its severity and the lines it failed, then a row for each trace that failed the job for a reason those lines do not give (up to 20, then how many more): its line in the traces file and the case key it set (and its trace id, where `iris-home` names a folder), its verdict in words, the rules that decided, and the span labels that mark where. To read those lines after the job, it offers the traces file as a job artifact, and, where `iris-home` names a folder, the Iris home too, to open the traces on the dashboard ([below](#look-at-a-trace-after-the-job)). Then each rule in `custom-rules.json` and each plugin, up to 20, then how many more: its severity and how many traces it fired on (`fired on 3 of 4 traces`, naming up to 10 lines), or why it did not run (turned off, with the setting that runs it, or what its entry needs, in a sentence made from what the check found, with how many more problems the job log names); then, for a rule below `high`, the change in `custom-rules.json` that has it fail the job. Where none of your rules ran, the receipt says the job was judged on Iris's built-in checks alone. A check Iris judged on some traces and not on others is named with the lines that lacked what it reads. The footer names the Iris version, the Iris home and its settings, the traces file, the exit code, and the `--fail-on` value, with a link to what it fails the job on. The receipt holds line numbers, case keys, trace ids for a named home, verdicts in words, rule names and severities, span labels, what an invalid entry needs, and the names of the files and folders the job read; none of the agent's text. To keep history across runs and compare them with `compare_runs` (pass `run` and `case_key` on each trace), cache `iris-home`:
 
 ```yaml
 permissions:
@@ -129,6 +131,32 @@ Without the action, the same gate is one line:
 ```
 
 The database lives under `IRIS_HOME` (`iris.db`); point it at a scratch directory in CI, or at a persistent one to keep history across runs.
+
+### Look at a trace after the job
+
+The receipt names each trace by its line in the traces file. To read those lines after the job, upload the traces file as a job artifact, in a step after the gate that runs whether the gate passed or failed:
+
+```yaml
+  - uses: actions/upload-artifact@v7
+    if: always()
+    with:
+      name: traces
+      path: traces.ndjson
+      retention-days: 7
+```
+
+To open the traces on the dashboard as well, upload the folder `iris-home` names too. A cache is read back by a later job, and is not downloaded:
+
+```yaml
+  - uses: actions/upload-artifact@v7
+    if: always()
+    with:
+      name: iris-home
+      path: ${{ runner.temp }}/iris
+      retention-days: 7
+```
+
+Download the `iris-home` artifact from the run's page and unzip it, then run `IRIS_HOME=<the unzipped folder> npx @iris-eval/mcp-server --dashboard` and open `http://127.0.0.1:6920/traces/<trace id>`, with the id from the receipt. Both artifacts hold the agent's text: the traces file, and `iris.db` with each trace's input and output as Iris stored them. Anyone with read access to the repository can download them until they expire.
 
 ## What it does not do
 

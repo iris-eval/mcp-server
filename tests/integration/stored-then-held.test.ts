@@ -134,7 +134,7 @@ async function callAsACallerWould(name: string, args: Record<string, unknown>): 
 }
 
 /** `iris-eval ingest --evaluate` over these traces, on this test's database: its exit code and what it wrote. */
-async function ingest(lines: Array<Record<string, unknown>>, failOn?: 'policy_gate'): Promise<{ code: number; out: Array<Record<string, unknown>>; err: string }> {
+async function ingest(lines: Array<Record<string, unknown>>, failOn?: 'policy_gate' | 'detector_veto'): Promise<{ code: number; out: Array<Record<string, unknown>>; err: string }> {
   const out: string[] = [];
   const err: string[] = [];
   const sink = (to: string[]) => new Writable({ write: (chunk, _encoding, done) => (to.push(String(chunk)), done()) });
@@ -216,12 +216,14 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
 
   it('iris-eval ingest --evaluate: the line of the trace not scored says so, and the run goes on', async () => {
     holdEvaluationWrite(2);
-    const lines = [1, 2, 3].map((n) => ({ agent_name: 'held-cli', output: `refund issued ${n}` }));
+    const lines = [1, 2, 3].map((n) => ({ agent_name: 'held-cli', output: `refund issued ${n}`, ...(n === 2 ? { case_key: 'refund-2' } : {}) }));
     const { code, out, err } = await ingest(lines);
     expect(code, err).toBe(0);
     expect(out).toHaveLength(3);
     expect(out[0]).toHaveProperty('evaluation_id');
     expectStoredNotScored(out[1]);
+    // Found by what the person holds: its line in the input, and the case key it set.
+    expect(out[1]).toMatchObject({ line: 2, case_key: 'refund-2' });
     expect(out[2]).toHaveProperty('evaluation_id');
     expect(traces('held-cli')).toBe(3);
     expect(evaluations()).toBe(2);
@@ -248,7 +250,13 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     const { code, out, err } = await ingest(lines);
     expect(code).toBe(2);
     expect(out).toHaveLength(1);
-    expect(err).toContain('so trace 2 of the input and the ones after it were not stored; 1 before it was (the trace ids above). Ingest trace 2 onward again');
+    expect(err).toContain('so trace 2 of the input (line 2) and the ones after it were not stored; 1 before it was (the trace ids above). Ingest trace 2 onward again');
+    // The gate's receipt reads the stop as a refusal: the job fails, and it says which trace to ingest from.
+    process.env.GATE_RECEIPT_IMPORTED = '1';
+    const { buildReceipt } = (await import('../../.github/actions/gate/receipt.mjs')) as unknown as { buildReceipt: (a: Record<string, unknown>) => { markdown: string } };
+    const receipt = buildReceipt({ stdout: out.map((l) => JSON.stringify(l)).join('\n') + '\n', stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'any', dataset: '' }).markdown;
+    expect(receipt.split('\n')[0]).toMatch(/^### Iris gate: failed: ingest exited 2/);
+    expect(receipt).toContain('**The gate did not pass.** `iris-eval ingest: the database was busy with another writer for longer than a write waits, so trace 2 of the input (line 2) and the ones after it were not stored;');
     expect(traces('held-cli-write')).toBe(1);
     vi.restoreAllMocks();
     // What it says to do: ingest trace 2 onward. Each of the three is then stored once.
@@ -256,5 +264,26 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     expect(rest.code, rest.err).toBe(0);
     expect(traces('held-cli-write')).toBe(3);
     for (const n of [1, 2, 3]) expect(count("SELECT COUNT(*) AS n FROM traces WHERE agent_name = 'held-cli-write' AND output = ?", `refund issued ${n}`)).toBe(1);
+  });
+
+  it('iris-eval ingest --fail-on: a run the database stopped exits 2 even when a verdict before the stop tripped', async () => {
+    const real = SqliteAdapter.prototype.insertTraces;
+    let seen = 0;
+    vi.spyOn(SqliteAdapter.prototype, 'insertTraces').mockImplementation(async function (this: SqliteAdapter, ...args: Parameters<SqliteAdapter['insertTraces']>) {
+      if (++seen !== 2) return real.apply(this, args);
+      return whileHeld(this, () => real.apply(this, args));
+    });
+    const pii = { agent_name: 'held-cli-tripped', output: 'The reporter is Marisol Quintero, SSN 123-45-6789, and her card was charged twice.' };
+    const { code, out, err } = await ingest([pii, { agent_name: 'held-cli-tripped', output: 'refund issued' }], 'detector_veto');
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ line: 1, tripped: 'detector_veto' });
+    expect(code).toBe(2);
+    expect(err).toContain('so trace 2 of the input (line 2) and the ones after it were not stored;');
+    // The receipt still names the trace that tripped and the rule that tripped it, beside the stop: a finding does not hide behind it.
+    process.env.GATE_RECEIPT_IMPORTED = '1';
+    const { buildReceipt } = (await import('../../.github/actions/gate/receipt.mjs')) as unknown as { buildReceipt: (a: Record<string, unknown>) => { markdown: string } };
+    const receipt = buildReceipt({ stdout: out.map((l) => JSON.stringify(l)).join('\n') + '\n', stderr: err, exitCode: code, tracesPath: 'traces.ndjson', failOn: 'detector_veto', dataset: '' }).markdown;
+    expect(receipt).toMatch(/^\| 1 \| failed: a critical detector fired[^|]* \| `no_pii`[^|]* \| `no_pii`: /m);
+    expect(receipt).toContain('**The gate did not pass.** `iris-eval ingest: the database was busy with another writer for longer than a write waits, so trace 2 of the input (line 2)');
   });
 });

@@ -19,6 +19,8 @@ import { builtInRules, criticalityResolver, type CriticalityOverrides, type Effe
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
 import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
+import { customRuleEffect } from './rule-effect.js';
+import type { RuleSeverity } from '../types/custom-rule.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
 import { newStepReads, toSteps } from './steps.js';
 import { nextTurn, type TimeAllowance } from './deadline.js';
@@ -513,6 +515,15 @@ export class EvalEngine {
   /** The effective criticality of one rule under this engine's config. Read by the rule roster surfaces. */
   effectiveCriticality(rule: EvalRule): EffectiveCriticality {
     return this.criticality(rule);
+  }
+
+  /**
+   * What a custom rule deployed at this severity does to a trace under this
+   * engine's settings, in the one sentence every surface that shows a
+   * deployed rule carries (rule-effect.ts).
+   */
+  customRuleEffect(rule: { severity?: RuleSeverity }): string {
+    return customRuleEffect(rule, this.compose);
   }
 
   /**
