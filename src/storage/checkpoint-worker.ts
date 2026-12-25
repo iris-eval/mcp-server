@@ -13,8 +13,9 @@
  * writes made while it ran. checkpointer.ts says how the adapter's
  * connection does that part.
  *
- * Messages in:  { id, type: 'checkpoint', mode: 'TRUNCATE' } to empty the
- *               log without waiting for a reader; { id, type: 'exec', sql }
+ * Messages in:  { id, type: 'checkpoint', mode: 'TRUNCATE' } to copy the
+ *               log without the write lock (PASSIVE), then empty it
+ *               without waiting for a reader; { id, type: 'exec', sql }
  *               to run one statement; { id, type: 'migrate' } to apply the
  *               pending migrations (runMigrations, the same code the
  *               adapter runs); { type: 'close' } to close the connection
@@ -98,6 +99,19 @@ port.on('message', (m: Request) => {
   }
   try {
     if (m.type === 'checkpoint') {
+      /*
+       * A TRUNCATE holds the write lock while it copies the log into the
+       * file, and another connection's write waits for it. A PASSIVE
+       * checkpoint copies the log ahead of it, without the write lock, so
+       * the TRUNCATE holds it to copy what was written meanwhile and start
+       * the log over. A PASSIVE checkpoint that fails leaves the copy to the
+       * TRUNCATE.
+       */
+      try {
+        checkpoint('PASSIVE', 0);
+      } catch {
+        // The TRUNCATE copies what is left.
+      }
       // A TRUNCATE never waits for a reader: it answers busy, and the adapter tries again while the reader reads.
       port.postMessage({ id: m.id, busy: checkpoint(m.mode, 0).busy });
     } else {

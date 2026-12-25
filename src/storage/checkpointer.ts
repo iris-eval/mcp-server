@@ -40,8 +40,12 @@
  * after delete_trace, a retention sweep or a purge, so the WAL keeps no
  * copy of what was deleted, answering when it is done or that a reader
  * held it off, in which case the adapter tries again while the reader
- * reads. A TRUNCATE holds the write lock while it runs: a request that
- * writes meanwhile waits for it. So does the rewrite of the file after a
+ * reads. Ahead of each TRUNCATE the worker copies the log into the file
+ * with a PASSIVE checkpoint, which takes no write lock: on a loaded disk a
+ * copy can take seconds, and another process's write goes on while it
+ * runs. The TRUNCATE holds the write lock while it copies what was written
+ * meanwhile and starts the log over: a request that writes then waits for
+ * it. So does the rewrite of the file after a
  * retention sweep that deleted rows (VACUUM, sqlite-adapter.ts
  * rewriteFile), which the worker runs too.
  *
@@ -219,7 +223,8 @@ export class Checkpointer {
   /**
    * A TRUNCATE checkpoint on the worker's connection, which gives up at once
    * rather than wait for a reader (a search reading the file, say: a delete
-   * must not wait for it). Resolves true when the log was copied and
+   * must not wait for it), after a PASSIVE checkpoint that copies the log
+   * without the write lock (checkpoint-worker.ts). Resolves true when the log was copied and
    * emptied, false when a reader held it off; throws when the worker failed.
    */
   async truncate(): Promise<boolean> {
