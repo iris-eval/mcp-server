@@ -556,7 +556,7 @@ Both servers enforce rate limits per client IP:
 |--------|--------------|--------|
 | MCP (`POST /mcp`, `DELETE /mcp`) | 20 requests | 60 seconds |
 | Dashboard API (`/api/v1/*`) | 600 requests | 60 seconds |
-| Key check (dashboard: each request that reaches it, never `GET /api/v1/health` or a CORS preflight; MCP server: only a missing or wrong key) | 600 requests (`security.rateLimit.api`) | 60 seconds |
+| Key check (dashboard: each request that reaches it, not `GET /api/v1/health` or a CORS preflight; MCP server: only a missing or wrong key) | 600 requests (`security.rateLimit.api`) | 60 seconds |
 
 Behind a reverse proxy, set `security.trustProxy` (`IRIS_TRUST_PROXY`) so each limit counts the client, not the proxy.
 

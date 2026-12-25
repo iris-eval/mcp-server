@@ -624,7 +624,7 @@ Request
   v
 [Key-check limit]  Per client address, before any key is compared: security.rateLimit.api
   |                (600/min); an IPv6 client by its /56. Dashboard: each request that reaches
-  |                it counts (GET /api/v1/health and CORS preflights never do). MCP port:
+  |                it counts (GET /api/v1/health and CORS preflights do not). MCP port:
   |                each missing or wrong key counts, keyed (Bearer and a key) and keyless
   |                requests apart; a taken key does not.
   |                The address is the connection's, or the forwarded one with security.trustProxy

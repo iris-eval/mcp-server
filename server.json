@@ -24,12 +24,12 @@
     "url": "https://github.com/iris-eval/mcp-server",
     "source": "github"
   },
-  "version": "0.24.0",
+  "version": "0.25.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@iris-eval/mcp-server",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       },
@@ -304,8 +304,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/iris-eval/mcp-server/releases/download/v0.24.0/iris-eval.mcpb",
-      "version": "0.24.0",
+      "identifier": "https://github.com/iris-eval/mcp-server/releases/download/v0.25.0/iris-eval.mcpb",
+      "version": "0.25.0",
       "transport": {
         "type": "stdio"
       }
