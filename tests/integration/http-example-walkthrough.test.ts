@@ -31,7 +31,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
@@ -88,11 +88,14 @@ describe.skipIf(!toolsPresent && !process.env.CI)('the HTTP transport walkthroug
     const { work } = scratch;
     const script = [
       'set -u',
-      // Each answer's HTTP status, on stderr, so a pipe the README sends the body through never sees it.
-      `curl() { command curl -sS -w '%{stderr}@@status %{http_code}\\n' "$@"; }`,
+      'STATUSES="$PWD/statuses.txt"',
+      // Each answer's HTTP status, on curl's stderr into a file of its own: a pipe the README sends the body through never
+      // sees it, and curl, which can write the status in pieces, never writes it into a body that pipe prints.
+      `curl() { command curl -sS -w '%{stderr}@@status %{http_code}\\n' "$@" 2>>"$STATUSES"; }`,
       'exec 2>&1',
-      ...curlBlocks.map((b, i) => `echo "@@block ${i}"\n${onPorts(b.body, mcpPort, dashPort)}`),
-      'echo "@@end"',
+      // A body can end without a line break, so each marker starts a line of its own.
+      ...curlBlocks.map((b, i) => `printf '\\n@@block ${i}\\n'\necho "@@block ${i}" >> "$STATUSES"\n${onPorts(b.body, mcpPort, dashPort)}`),
+      "printf '\\n@@end\\n'",
     ].join('\n');
     writeFileSync(join(work, 'walkthrough.sh'), script);
     const { code, out } = await run('bash', ['walkthrough.sh'], work, scratch.env);
@@ -101,12 +104,14 @@ describe.skipIf(!toolsPresent && !process.env.CI)('the HTTP transport walkthroug
 
     const outputs = out.split(/^@@block \d+\r?$/m).slice(1);
     expect(outputs).toHaveLength(curlBlocks.length);
+    const statusParts = readFileSync(join(work, 'statuses.txt'), 'utf8').split(/^@@block \d+\r?$/m).slice(1);
+    expect(statusParts).toHaveLength(curlBlocks.length);
     let traceId = '';
     curlBlocks.forEach((block, i) => {
       const output = outputs[i];
-      const where = `${block.heading}\n${output}`;
+      const where = `${block.heading}\n${output}\n${statusParts[i]}`;
       const calls = block.body.split('\n').filter((l) => !l.trim().startsWith('#') && /(^|[\s(])curl /.test(l)).length;
-      const statuses = [...output.matchAll(/@@status (\d{3})/g)].map((m) => Number(m[1]));
+      const statuses = [...statusParts[i].matchAll(/^@@status (\d{3})\r?$/gm)].map((m) => Number(m[1]));
       expect(statuses, where).toHaveLength(calls);
       for (const status of statuses) expect([200, 202], where).toContain(status);
       expect(output, where).not.toMatch(/"isError":true|"error":\{"code"|"error":"/);
