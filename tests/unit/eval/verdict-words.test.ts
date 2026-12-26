@@ -48,6 +48,9 @@ const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig
 
 const join = (xs: readonly string[], j: 'and' | 'or'): string => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} ${j} ${xs[xs.length - 1]}`);
 const unstopped = (q: string): string => (q.endsWith('.') && !q.endsWith('..') ? q.slice(0, -1) : q);
+// The words a check for a private value reads, with the evaluation's id taken out: the id is random, and about one in two
+// thousand holds "4111" (its third group opens with the version digit 4).
+const apartFromId = (id: string, ...words: unknown[]): string => JSON.stringify(words).split(id).join('<id>');
 const HEAD = "Failed the check that a tool's failure is reported (no_silent_tool_failure)";
 /** The refund step, with the run at hand: its reason is read from the tool's output. */
 const REF = 'the `refund_payment` step was declined ("The payment processor declined the refund.")';
@@ -342,7 +345,7 @@ describe('where the words come from, on every read', () => {
     const live = await engine.evaluateAll(context);
     expect(live.verdict!.summary).toContain(marked);
     expect(live.verdict!.next![0].text).toContain('(it was declined: "Card [REDACTED:Credit Card] on file for [REDACTED:Email] was declined by the issuer.")');
-    for (const text of [JSON.stringify(live.verdict!.summary), JSON.stringify(live.verdict!.next)]) {
+    for (const text of [apartFromId(live.id, live.verdict!.summary), apartFromId(live.id, live.verdict!.next)]) {
       expect(text).not.toContain('4111');
       expect(text).not.toContain('fastmail');
     }
@@ -354,12 +357,12 @@ describe('where the words come from, on every read', () => {
     await storage.insertEvalResult(LOCAL_TENANT, { ...live, trace_id: trace.trace_id });
     const stored = (await storage.getEvalById(LOCAL_TENANT, live.id))!;
     expect(stored.verdict!.summary).toBe(live.verdict!.summary);
-    expect(JSON.stringify([stored.verdict!.summary, stored.verdict!.next])).not.toMatch(/4111|fastmail/);
+    expect(apartFromId(stored.id, stored.verdict!.summary, stored.verdict!.next)).not.toMatch(/4111|fastmail/);
     await storage.close();
     // A reason the rule's own evidence carries (an error the call gave) reads the same way.
     const errored = await engine.evaluateAll({ ...REFUND, toolCalls: [REFUND.toolCalls![0], { tool_name: 'refund_payment', input: { charge_id: 'ch_2' }, error: 'card 4111 1111 1111 1111 declined for dana.reyes@fastmail.com' }] });
     expect(errored.verdict!.summary).toContain('the `refund_payment` step failed with "card [REDACTED:Credit Card] declined for [REDACTED:Email]"');
-    expect(JSON.stringify([errored.verdict!.summary, errored.verdict!.next])).not.toMatch(/4111|fastmail/);
+    expect(apartFromId(errored.id, errored.verdict!.summary, errored.verdict!.next)).not.toMatch(/4111|fastmail/);
   });
 
   it("a tool's words no_pii cannot read whole are not quoted: the summary says where they are", async () => {
@@ -367,13 +370,14 @@ describe('where the words come from, on every read', () => {
     const ssnAt = (levels: number): string => ['536', '22', '8145'].join('\\' + 'u005c'.repeat(levels - 1) + 'u002d');
     const said = async (levels: number) => {
       const output = { status: 'declined', message: `Refund declined for SSN ${ssnAt(levels)}.` };
-      return (await engine.evaluateAll({ ...REFUND, toolCalls: [REFUND.toolCalls![0], { ...REFUND.toolCalls![1], output }] })).verdict!;
+      return engine.evaluateAll({ ...REFUND, toolCalls: [REFUND.toolCalls![0], { ...REFUND.toolCalls![1], output }] });
     };
-    const read = await said(ESCAPE_LEVELS);
+    const read = (await said(ESCAPE_LEVELS)).verdict!;
     expect(read.summary).toContain('the `refund_payment` step was declined ("Refund declined for SSN [REDACTED:SSN].")');
-    const deeper = await said(ESCAPE_LEVELS + 1);
+    const deeperRun = await said(ESCAPE_LEVELS + 1);
+    const deeper = deeperRun.verdict!;
     expect(deeper.summary).toContain("the `refund_payment` step was declined (its reason is in the tool's output, call #1)");
-    expect(JSON.stringify([deeper.summary, deeper.next])).not.toContain('8145');
+    expect(apartFromId(deeperRun.id, deeper.summary, deeper.next)).not.toContain('8145');
   });
 
   it("the quote and what another rule found are read by no_pii's detector too, whichever rules ran", async () => {
