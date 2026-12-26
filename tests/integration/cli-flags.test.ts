@@ -61,12 +61,16 @@ describe('--version / --help', () => {
     expect(existsSync(join(home, 'iris.db'))).toBe(false);
   }, 30_000);
 
-  it('--help prints the version in its banner and documents --version and --purge', async () => {
+  it('--help prints the version in its banner and documents --version and --purge, each flag in one entry', async () => {
     const { code, stderr } = await runCli(['--help']);
     expect(code).toBe(0);
     expect(stderr).toContain(`Iris — MCP-Native Agent Eval Server v${PKG_VERSION}`);
     expect(stderr).toContain('--version');
-    expect(stderr).toContain('--purge');
+    expect(stderr.match(/^  --purge /gm)).toHaveLength(1);
+    // Each flag's entry begins a line once: a merge that repeats an entry's first lines shows here.
+    const entries = [...stderr.matchAll(/^  (?:-[a-zA-Z], )?(--[a-z][a-z0-9-]*)/gm)].map((m) => m[1]);
+    expect(entries.length).toBeGreaterThanOrEqual(22);
+    expect(entries.filter((flag, i) => entries.indexOf(flag) !== i)).toEqual([]);
   }, 30_000);
 });
 

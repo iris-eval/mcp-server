@@ -104,7 +104,7 @@ import type { TenantId } from '../types/tenant.js';
 import { TenantContextRequiredError } from '../types/tenant.js';
 import { randomBytes } from 'node:crypto';
 import { runMigrations, migrationState, inspectMigrations, assertCompatible, DOWNGRADING_URL, type MigrationState, type MigrationPlan } from './migrations/index.js';
-import { backupDatabase, backupDatabaseWith, type BackupResult } from './backup.js';
+import { backupDatabase, backupDatabaseWith, deleteLeftovers, LEFTOVER_AGE_MS, type BackupResult } from './backup.js';
 import { PKG_VERSION } from '../config/defaults.js';
 import { Checkpointer, AUTOCHECKPOINT_PAGES, TAIL_CHECKPOINT_PAGES, STEP_TRUNCATE_PAGES } from './checkpointer.js';
 import { readPathsMissing, DROP_REPLACED, READ_PATH_INDEX_NAMES } from './read-paths.js';
@@ -313,7 +313,7 @@ const ERASE_WAIT_MS = 250;
  * with no run is never the baseline. `runExpr` names its table: a bare
  * `run_id` inside the subquery would be the runs table's own.
  */
-const NOT_THE_BASELINE_RUN = (runExpr: string): string => `NOT EXISTS (SELECT 1 FROM runs b WHERE b.tenant_id = ? AND b.baseline = 1 AND b.run_id = ${runExpr})`;
+export const NOT_THE_BASELINE_RUN = (runExpr: string): string => `NOT EXISTS (SELECT 1 FROM runs b WHERE b.tenant_id = ? AND b.baseline = 1 AND b.run_id = ${runExpr})`;
 
 /** How many times the merge a sweep owes runs a step that threw before it stops (settleOwedMerge), and the pause before each retry, times the attempt. */
 const MERGE_STEP_ATTEMPTS = 3;
@@ -905,6 +905,8 @@ export class SqliteAdapter implements IStorageAdapter {
      */
     if (this.dbPath !== ':memory:') {
       ensureOwnerOnly(this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`);
+      // What a stopped restore or copy left beside the file an hour ago or more (backup.ts, listLeftovers): a copy of every trace it held, which nothing else lists.
+      deleteLeftovers(this.dbPath, { olderThan: new Date(Date.now() - LEFTOVER_AGE_MS) });
     }
     /*
      * A file that already holds data and has migrations pending is copied
