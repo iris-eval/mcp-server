@@ -76,7 +76,7 @@ jobs:
       last-digest: ${{ steps.last.outputs.digest }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -121,7 +121,7 @@ jobs:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -207,7 +207,7 @@ jobs:
       tarball: ${{ steps.pack.outputs.tarball }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -292,7 +292,7 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -348,7 +348,7 @@ jobs:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       # No checkout and no npm ci: besides the runner audit above, this job
@@ -421,7 +421,7 @@ jobs:
       contents: read         # checkout
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -477,7 +477,7 @@ jobs:
     permissions: {}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       # No checkout and no npm ci: besides the runner audit above, only npm,
@@ -504,7 +504,7 @@ jobs:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -608,7 +608,7 @@ jobs:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -803,7 +803,7 @@ jobs:
       RELEASE_REF_NAME: ${{ needs.identity.outputs.tag }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -912,7 +912,7 @@ jobs:
       RELEASE_REF: ${{ needs.identity.outputs.last-ref }}
     steps:
       - name: Harden the runner (audit outbound network calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
