@@ -856,6 +856,12 @@ describe.each(['native', 'node'] as const)('purgeEveryTenant, %s driver', (drive
       // And with the trace deleted, no copy of its words is left: neither in the new index nor in what was left of the old one.
       expect(await adapter.deleteTrace(ACME, ACME_ID)).toBe(true);
       await adapter.whenIdle();
+      expect((await adapter.queryTraces(ACME, { search: MARK })).total).toBe(0);
+      // The file is read after the rewrite a sweep runs. Building the new index moves rows between pages, and a page a row left
+      // can keep a copy in its unused space, which no delete reaches (README, "one place a delete does not reach"); the rewrite
+      // copies the rows that are left, so a word still held by a row of either index is carried through it and is found here.
+      expect(await adapter.rewriteFile(Number.POSITIVE_INFINITY)).toMatchObject({ rewritten: true });
+      // And the log emptied once nothing reads it: the rewrite leaves it to the next checkpoint while another connection does.
       await adapter.checkpoint();
       for (const needle of [TAIL, CJK, ACME_ID]) for (const file of files()) expect(fileHolds(file, needle), `${needle} in ${file}`).toBe(false);
     } finally {
