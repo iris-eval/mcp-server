@@ -7,7 +7,7 @@
  * real process (tests/fixtures/backup-restore), and each test runs on the
  * driver the CI cell chooses (IRIS_SQLITE_DRIVER), so both drivers run each.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -116,6 +116,22 @@ const ledger = (path: string) => read<{ id: string }>(path, 'SELECT id FROM _iri
 const check = (path: string, pragma = 'integrity_check') => read<Record<string, string>>(path, `PRAGMA ${pragma}`).map((r) => Object.values(r)[0]).join('; ');
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const mode = (path: string) => statSync(path).mode & 0o777;
+
+/**
+ * Who can read a file Iris made, as docs/your-data.md ("Who can read these files") says: on Linux and macOS
+ * its mode; on Windows, where a file has no such mode, no access entry of Iris's own, each one inherited from
+ * the folder it is in (icacls marks an inherited entry with (I)).
+ */
+function expectReadableAsDocumented(path: string, posixMode: number): void {
+  if (POSIX) {
+    expect(mode(path), path).toBe(posixMode);
+    return;
+  }
+  const listed = execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe'), [path], { encoding: 'utf8' });
+  const entries = listed.split(/\r?\n/).map((line) => line.trim()).filter((line) => /:(\([A-Za-z,]+\))+$/.test(line));
+  expect(entries.length, `icacls listed no access entry for ${path}:\n${listed}`).toBeGreaterThan(0);
+  expect(entries.filter((entry) => !entry.slice(entry.lastIndexOf(':')).includes('(I)')), path).toEqual([]);
+}
 /** What a restore or a backup can leave beside a file: staged copies, copies kept, unfinished backups. */
 const leftovers = (dir: string) => readdirSync(dir).filter((n) => n.includes('.restoring-') || n.includes('-before-restore.') || n.includes('.partial-'));
 
@@ -682,18 +698,18 @@ describe('writeBackup', () => {
     expect(existsSync(stopped)).toBe(false);
   }, 60_000);
 
-  it.skipIf(!POSIX)('owner-only: the backups folder 700, a backup, the copy a restore keeps and the restored database 600', async () => {
+  it('who can read what it writes: on Linux and macOS owner-only (the backups folder 700, a backup, the copy a restore keeps and the restored database 600); on Windows no access entry of its own, each inherited from the folder', async () => {
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['a']);
     const mine = await writeBackup(live, undefined);
-    expect(mode(backupsDir())).toBe(0o700);
-    expect(mode(mine.path)).toBe(0o600);
+    expectReadableAsDocumented(backupsDir(), 0o700);
+    expectReadableAsDocumented(mine.path, 0o600);
     const named = await writeBackup(live, join(dir, 'named.db'));
-    expect(mode(named.path)).toBe(0o600);
+    expectReadableAsDocumented(named.path, 0o600);
     chmodSync(live, 0o644);
     const r = await restoreDatabase(live, named.path);
-    expect(mode(r.keptAt!)).toBe(0o600);
-    expect(mode(live)).toBe(0o600);
+    expectReadableAsDocumented(r.keptAt!, 0o600);
+    expectReadableAsDocumented(live, 0o600);
   }, 60_000);
 });
 
@@ -737,15 +753,21 @@ describe('the database named by another path', () => {
     expect(leftovers(dir)).toEqual([]);
   }, 60_000);
 
-  it.skipIf(!POSIX)('on Linux and macOS, a symbolic link to it, or through a link to its folder, is refused', async () => {
+  it('a link to it, or a path through a link to its folder, is refused: on Linux and macOS a symbolic link; on Windows a junction to its folder, which an account without administrator rights can make', async () => {
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['old-1']);
     const before = sha256(live);
-    const link = join(dir, 'link.db');
-    symlinkSync(live, link);
+    const links: string[] = [];
+    if (POSIX) {
+      // A symbolic link to a file needs administrator rights or Developer Mode on Windows.
+      const link = join(dir, 'link.db');
+      symlinkSync(live, link);
+      links.push(link);
+    }
     const folder = join(tempDir(), 'folder');
-    symlinkSync(dir, folder);
-    for (const other of [link, join(folder, 'iris.db')]) {
+    // A symbolic link to the folder on Linux and macOS (the type is read on Windows only), a junction on Windows.
+    symlinkSync(dir, folder, 'junction');
+    for (const other of [...links, join(folder, 'iris.db')]) {
       await expect(restoreDatabase(live, other)).rejects.toThrow('is the database itself');
       await expect(writeBackup(live, other, { force: true })).rejects.toThrow('is the database itself');
     }
@@ -757,7 +779,7 @@ describe('the database named by another path', () => {
       await expect(writeBackup(live, other)).rejects.toThrow(`${other} is the database itself, or a file SQLite keeps beside it. Write the backup to another file.`);
     }
     expect(sha256(live)).toBe(before);
-    expect(readdirSync(dir).sort()).toEqual(['iris.db', 'link.db']);
+    expect(readdirSync(dir).sort()).toEqual(POSIX ? ['iris.db', 'link.db'] : ['iris.db']);
   }, 60_000);
 
   it.skipIf(POSIX)('on Windows, a file SQLite keeps beside it that is not on disk yet is refused as the file to back up to, named with `..`, in another case or through a junction to its folder', async () => {
