@@ -77,6 +77,19 @@ function forkStore(dir: string, path: string) {
   return { child, call, exited };
 }
 
+/**
+ * Whether a store's erasure is done, waited for up to `ms`. checkpoint() tries to empty the log for ERASE_WAIT_MS and,
+ * while another process still holds it (its own checkpoint worker copying what that process just wrote), leaves the rest
+ * to a retry every 20 ms (eraseFromFile). The README says the deleted text leaves the file as soon as that process lets
+ * go: this waits for that before the files are read, where reading them at once found a word still in the log.
+ */
+async function erasureDone(store: SqliteAdapter, ms = 15_000): Promise<boolean> {
+  const pending = () => (store as unknown as { eraseRetry?: unknown }).eraseRetry !== undefined;
+  const until = Date.now() + ms;
+  while (pending() && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  return !pending();
+}
+
 describe('better-sqlite3 and node:sqlite in two processes on one file', () => {
   let dir: string;
   let path: string;
@@ -168,6 +181,7 @@ describe('better-sqlite3 and node:sqlite in two processes on one file', () => {
     expect(childRefunds.index).toBe(NODE_FTS5 ? 'fts5' : 'scan');
     await a.whenIdle();
     await a.checkpoint();
+    expect(await erasureDone(a), 'the erasure still waited on the other process after 15 s').toBe(true);
     if (!NODE_FTS5) expect(indexRows()).toBe(0);
     expect(onDisk(MARK)).toEqual([]);
     expect(onDisk(MARKED)).toEqual([]);
@@ -229,6 +243,7 @@ describe('better-sqlite3 and node:sqlite in two processes on one file', () => {
       await call({ op: 'idle' });
       await a.whenIdle();
       await a.checkpoint();
+      expect(await erasureDone(a), 'the erasure still waited on the other process after 15 s').toBe(true);
       if (!NODE_FTS5) expect(indexRows()).toBe(0);
       expect(onDisk(MARK)).toEqual([]);
       expect(onDisk(MARKED)).toEqual([]);
