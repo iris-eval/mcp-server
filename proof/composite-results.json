@@ -5324,7 +5324,7 @@
       "split": "dev"
     }
   ],
-  "commit": "2850bf3e",
+  "commit": "3fe21d76",
   "compositeVersion": "5d1c78febf18",
   "confidence": {
     "changed": {
@@ -5612,7 +5612,7 @@
       }
     }
   },
-  "generatedAt": "2026-12-25T17:03:21.298Z",
+  "generatedAt": "2026-12-26T06:53:16.421Z",
   "legacy": {
     "dev": {
       "accuracy": {
@@ -7917,5 +7917,5 @@
     "split": "dev",
     "variant": "per-output"
   },
-  "version": "0.25.0"
+  "version": "0.26.0"
 }

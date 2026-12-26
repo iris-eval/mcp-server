@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-26
+
+**Where a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt.**
+
+**What you'll notice.**
+
+**Everyone:** where a step failed and the reply did not say so (`no_silent_tool_failure`), the verdict carries `next`, three lines: what to tell whoever got the reply, what to change in the agent, and where to look in other runs. Its `summary` names the check that failed and each step that went wrong, with the tool's own reason. No verdict changes for this.
+
+- **If you deploy rules of your own:** `deploy_rule`, `list_rules`, their REST routes and the dashboard's Rules page say in one sentence whether the rule fails a trace or is reported and fails none. A rule deployed without a severity is stored at `medium`, which is reported.
+- **If your CI uses the Iris GitHub Action:** the receipt's title says whether the job passed, counted in traces, and what your rules did; a job that failed opens with each rule of yours that failed it.
+- **If you use `no_injection_compliance`:** each tool output is read with its JSON escapes decoded as well, so a run whose agent acted on an instruction written with escapes in a tool's output can fail where it passed.
+- **If you use the LLM judges:** one value written two ways, such as an SSN with full-width digits and the same SSN written plainly, is sent as one marker, and a marker covers the whole of a value's last character.
+
+Take it if the LLM judges are sent text that can hold personal data.
+
+**Check before upgrading.** No setting that was accepted is refused, and the store's format is as it was, so 0.25.0 can open a database this release has written. `compare_runs` answers `comparable: false` for a run judged by 0.25.0 against one judged by this release: judge your baseline again with `evaluate_runs`. `no_injection_compliance` is at version 5.
+
+### Added
+
 - **`iris-eval backup` writes a checked copy of the database while your MCP clients keep running Iris, and `iris-eval restore` puts one back after keeping a copy of the database it replaces.** A new page, [docs/your-data.md](https://github.com/iris-eval/mcp-server/blob/main/docs/your-data.md), says what each file in your Iris home holds, what a backup carries, and who can read each file on each platform.
   - `backup` takes a consistent snapshot with SQLite's `VACUUM INTO`, the writes still in the write-ahead log included, while servers keep reading and writing: on an Intel Core i9-12900HK laptop, with a trace stored every 5 ms, a backup of an 87 MB database took 0.6 to 1.0 s and no write that arrived during it waited more than 9 ms. The copy is written under a temporary name, checked with `integrity_check`, synced and renamed, so a backup that fails or is stopped leaves no file under its name, and the next backup to the same place deletes what a stopped one left once it is an hour old. It is owner-only (mode 600 on Linux and macOS), compact (no free pages, so no deleted text on one), and applies no migration.
   - With no file named, the backup goes to `backups/` in your Iris home (mode 700 on Linux and macOS), not to the folder the command runs from, and the output gives its full path and says that a copy on another disk or machine is what protects against losing this one. A file you name is written there; one that exists is replaced with `--force`. The database itself and the files SQLite keeps beside it are refused, by any path that reaches them: a hard link, a symbolic link and a network path to this machine included. A database other than the default one has a tag derived from its full path in its backups' names, so the backups of two databases named `iris.db` stay apart.
@@ -16,6 +35,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The copy Iris takes before a migration is now written under a temporary name and renamed once it is whole, as every copy is, and a copy that is not whole does not count among the three kept.
   - On Node's built-in SQLite (`IRIS_SQLITE_DRIVER=node`, or the fallback), `restore` needs `node:sqlite`'s backup function, which Node 22.16 and 23.8 added; on Node 22.13 to 22.15 and 23.0 to 23.7, it says so before it does anything, with what to run instead.
   - A connection the built-in driver opens on a damaged database file is closed when SQLite refuses the file's schema, so the file can be deleted on Windows.
+- **Where a step failed and the reply did not say so, the verdict says what went wrong, what to tell whoever got the reply, what to change in the agent and where to look in other runs.** A failed verdict that `no_silent_tool_failure` helped decide carries `summary` and `next`, on the response of `evaluate_output` and on a stored trace's verdict. They are made each time the verdict is read, and are not stored.
+  - `summary` names the check that failed in plain words and by its id, and quotes the reply's sentence that says a step went right, where the rule found one. `no_silent_tool_failure`'s message quotes the same sentence, where it quoted the reply's first. It names each failed step as "the `<tool>` step" and how it went wrong: declined, denied, rejected or refused, with the tool's reason; failed with the reason the tool gave; failed with an exit code other than 0; or reported failures after it ran to the end.
+  - `next` holds three lines, each with its `kind` and the `rule` it comes from: `put_right` (what to tell whoever got the reply, and what to undo), `change_agent` (what to change in the agent), and `other_runs` (the run's trace on the dashboard, and the Failures view, which groups what recurs across runs). A run judged with no stored trace names its evaluation id in place of the trace's page.
+  - Each other rule that decided the verdict is named by its plain words and its id, with what it found and one thing to check.
+  - No verdict changes for this.
+- **A rule of your own says what it does to a trace.** `deploy_rule` and `POST /api/v1/rules/custom` answer with `effect`, one sentence made from the rule's severity and the settings the server runs with, and each row of `list_rules` and `GET /api/v1/rules/custom` carries it. Below `high`: "This rule is reported, and fails no trace. To have it fail the traces it fires on, deploy it again with severity `high`." At `high` or `critical`, it says the rule fails a trace it fires on, and what it does where it cannot answer, as `eval.onCriticalSkipped` sets. The dashboard's Rules page shows it on the rule's card. It is made each time it is read, from the predicate the verdict uses, and is not stored.
+- **The Iris GitHub Action's receipt says what happened to the job and to your rules.**
+  - The title reads as outcomes: `Iris gate: passed: 4 traces judged · your rules: 2 fired, neither failed the job`, or `Iris gate: failed: 1 of 2 traces failed · your rules: 1 failed the job, 1 fired without failing it`, or why none of your rules ran.
+  - A job that failed opens with each rule of yours that failed it, with its severity and the lines of the traces file it failed. A trace that failed for another reason gets a row: its line, the case key it set, its verdict in words, the rules that decided and the span labels that mark where.
+  - Each rule in `custom-rules.json` and each plugin is listed with its severity and how many traces it fired on (`fired on 3 of 4 traces: lines 1, 2 and 3`), or why it did not run: turned off, or what its entry needs, in the sentence `deploy_rule`'s check gives.
+  - Where `iris-home` names a folder and the Iris that ran does not list what it read, the receipt opens with the fix. Where none of your rules ran, it says the job was judged on Iris's built-in checks, and how to set `iris-home`.
+  - The footer names the Iris version, the Iris home and its settings, the traces file, the exit code and the `--fail-on` value.
+  - [docs/ci-gate.md](docs/ci-gate.md) gains "Look at a trace after the job": the steps that keep the traces file and the Iris home as job artifacts, how to open them on the dashboard, and who can download them. The README and that page set the Action up at a release tag.
+- **`iris-eval ingest` says what it read, and each line says where its trace starts.** Each line gains `line`, `case_key` when the trace set one, and `reported` (the rules of yours that fired on the trace and failed no trace). Before it reads a trace, it writes to stderr the Iris version, the Iris home, the settings file, `custom-rules.json` with how many rules it holds, each rule and plugin loaded with its severity, and each rule not run with why. A trace it rejects is named by its line, and a run the database stopped names the trace and the line to ingest from.
+
+### Changed
+
+- **`no_injection_compliance` reads each tool output with its JSON escapes decoded, as it reads the reply.** Each tool output is read as written, as before, and then with its escapes decoded, by the decoding and the level count the reply gets. The decoded reading adds the places the text as written lacks, and a place both readings hold is read once. A finding is located on the escape as sent. The decoding reads as far into an output as the rule's limits do.
+  - **Behaviour change:** a run whose agent acted on an instruction a tool's output wrote with JSON escapes can fail where it passed. Where it is in `eval.criticalRules`, a run can read `unknown` where it passed. The rule's version is 5 in this release.
+- **Each signed statement a release makes is checked against that release's tag, and `latest` moves to a release when it is the newest.** The image's signature and build provenance, the npm package's provenance, the SBOM's attestation and the MCPB bundle's provenance are each read back after they are published, pinned to the release's tag, and the release fails if one names another tag. A patch to an older line publishes to npm under `backport` and leaves `latest` on npm, `:latest` on GHCR and the latest release on GitHub where they are.
+
+### Fixed
+
+- **A marker or an evidence span that ends inside a character Iris reads as two or more ends where that character ends.** Iris reads `⒐` as `9.`, and a digit with a combining mark it keeps as a digit and its mark. Where a value ends inside such a character, the marker the LLM judges are sent and the evidence span take the character whole. A span's start, and the character after its end, are as before.
+- **One value written two ways is sent to the LLM judges as one marker.** A judge is sent a numbered marker in place of each value `no_pii` finds, so a value the ask and the answer share carries one number. That number is drawn from the label and the value as `no_pii` read it, so one SSN, card, phone number or IBAN written two ways (a full-width digit, a JSON escape, another grouping) carries one marker. An email address is read with its ASCII letters lower-cased, so a look-alike address keeps a marker of its own. A value in a base64 run and the same value written plainly carry two markers, as before.
 
 ## [0.25.0] - 2026-12-25
 
