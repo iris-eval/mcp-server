@@ -302,7 +302,7 @@ export function probeDatabaseSchema(dbPath: string): { detail: string; plan: Mig
     db?.close();
   }
   if (plan.blocking.length > 0) {
-    const copy = listBackups(dbPath)[0];
+    const copy = listBackups(dbPath).find((b) => b.kind === 'upgrade');
     throw new Error(
       `${new IncompatibleDatabaseError(plan).message}${copy ? ` The newest copy taken before an upgrade is ${copy.path} (from ${copy.from}, taken ${copy.takenAt.toISOString()}).` : ''} Nothing was changed.`,
     );

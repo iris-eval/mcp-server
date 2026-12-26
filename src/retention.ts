@@ -36,7 +36,7 @@
 import type { IrisConfig } from './types/config.js';
 import type { FileRewrite, IStorageAdapter } from './types/query.js';
 import { LOCAL_TENANT } from './types/tenant.js';
-import { pruneBackups } from './storage/backup.js';
+import { deleteLeftovers, LEFTOVER_AGE_MS, pruneBackups } from './storage/backup.js';
 import { heldTimerMs } from './utils/timer.js';
 
 export interface RetentionLogger {
@@ -124,12 +124,17 @@ export async function runRetentionSweep(storage: IStorageAdapter, config: IrisCo
       logger.info(`Retention cleanup: nothing older than ${config.retention.days} days was deleted, so the database file was not rewritten`);
     }
     /*
-     * A copy taken before a migration holds every trace as it was then, so
-     * one older than the window holds traces the window says are gone: it
-     * goes too, even when it is the only copy (#704).
+     * A copy taken before a migration or a restore holds every trace as it
+     * was then, so one older than the window holds traces the window says
+     * are gone: it goes too, even when it is the only copy (#704). The
+     * backups `iris-eval backup` wrote are the person's own copies, kept
+     * where they chose: the sweep leaves them (storage/backup.ts).
      */
     const deletedBackups = config.storage.path === ':memory:' ? 0 : pruneBackups(config.storage.path, { olderThan: new Date(Date.now() - config.retention.days * 86_400_000) }).length;
-    if (deletedBackups > 0) logger.info(`Retention cleanup: deleted ${deletedBackups} copy(ies) of the database taken before an upgrade, older than ${config.retention.days} days`);
+    if (deletedBackups > 0) logger.info(`Retention cleanup: deleted ${deletedBackups} copy(ies) of the database taken before an upgrade or a restore, older than ${config.retention.days} days`);
+    // What a stopped restore or copy left beside the database: a server running for weeks would otherwise keep it as long.
+    const leftovers = config.storage.path === ':memory:' ? 0 : deleteLeftovers(config.storage.path, { olderThan: new Date(Date.now() - LEFTOVER_AGE_MS) }).length;
+    if (leftovers > 0) logger.info(`Retention cleanup: deleted ${leftovers} file(s) a stopped restore or copy left beside the database`);
     // What was kept is a report on a sweep that already ran: a failure to count it does not undo the sweep or hide what it deleted.
     let kept: SweepOutcome['kept'] = null;
     try {

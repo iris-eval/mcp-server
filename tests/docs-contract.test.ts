@@ -103,6 +103,12 @@ function cliFlags(): Set<string> {
   if (!exportOptions || !exportFilters) throw new Error('docs-contract: the export options or FILTERS block in src/cli/export.ts was not found');
   for (const m of exportOptions[1].matchAll(/^\s*'?([a-z][a-z0-9-]*)'?:\s*\{/gm)) flags.add(m[1]);
   for (const m of exportFilters[1].matchAll(/'([a-z][a-z0-9-]*)'/g)) flags.add(m[1]);
+  // `backup` and `restore` (src/cli/backup.ts, src/cli/restore.ts): their own options blocks, in export's form.
+  for (const file of ['src/cli/backup.ts', 'src/cli/restore.ts']) {
+    const options = read(file).match(/parseArgs\(\{\s*args: argv,\s*options:\s*\{([\s\S]*?)\n\s*\},\s*strict:/);
+    if (!options) throw new Error(`docs-contract: the parseArgs options block in ${file} was not found`);
+    for (const m of options[1].matchAll(/^\s*'?([a-z][a-z0-9-]*)'?:\s*\{/gm)) flags.add(m[1]);
+  }
   return flags;
 }
 

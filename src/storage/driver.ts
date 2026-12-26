@@ -91,7 +91,37 @@ export interface Driver {
    * it can stop at its time budget and keep what it read (sqlite-adapter).
    */
   fn(name: string, impl: (...args: unknown[]) => unknown): void;
+  /**
+   * Write this connection's main database into the file at `dest`, through
+   * SQLite's online backup API: one write transaction on `dest`, through its
+   * own write-ahead log, so `dest` holds the old database or this one and
+   * never a mix of them, and the file keeps its identity (no rename, so no
+   * process is left with a handle on a file that is no longer at the path).
+   * Resolves with the pages written, which are always this database's page
+   * count: a destination another connection kept locked is an error here,
+   * where better-sqlite3 reports it as a backup of no pages and node:sqlite
+   * as "not an error" (both measured). `step` is for tests: the pages per
+   * step, and a call between steps whose throw abandons the write.
+   */
+  backupInto(dest: string, step?: BackupStep): Promise<number>;
+  /** Why backupInto cannot run on this driver, as the sentence it throws; undefined when it can. Read first, so a restore refuses before it does any work. */
+  readonly cannotBackup: string | undefined;
   close(): void;
+}
+
+/** How a backupInto runs in steps (tests only; one step otherwise). */
+export interface BackupStep {
+  pages: number;
+  /** Called after each step but the last; a throw ends the write, and SQLite rolls `dest` back. */
+  between?: (progress: { totalPages: number; remainingPages: number }) => void;
+}
+
+/** Another connection holds a lock on the file: what an exclusive open (OpenOptions.exclusive) refuses with. */
+export class DatabaseHeldError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} is open in another connection`);
+    this.name = 'DatabaseHeldError';
+  }
 }
 
 export interface OpenOptions {
@@ -101,6 +131,28 @@ export interface OpenOptions {
   fileMustExist?: boolean;
   /** Open for reading only (the search worker's connection): no statement on it can write the file. */
   readOnly?: boolean;
+  /**
+   * Take SQLite's EXCLUSIVE lock on the file as the connection's first act,
+   * and hold it until the connection closes; throw DatabaseHeldError at once
+   * when another connection holds a lock on the file (restore,
+   * storage/restore.ts).
+   *
+   * How: `locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE`. In WAL mode a
+   * connection holds a SHARED lock on the file from its first read until it
+   * closes, and a write transaction begun in exclusive locking mode asks for
+   * the EXCLUSIVE lock, so it fails busy while another connection that has
+   * read the file is open: every Iris server, idle or writing, from its
+   * start (36 of 36 holders refused, both drivers, measured). A connection
+   * opened but not yet read, or a plain file handle, holds no lock and is
+   * not refused; it reads the restored file when it does read. The write
+   * transaction is what makes it reliable:
+   * in WAL mode a read in exclusive mode takes the lock only when that read
+   * is what opens the log, and the node driver's schema check (below) reads
+   * the file at open, so a probe that only read found nothing while a
+   * server held the file (measured). It runs here, first, so nothing else
+   * runs on the connection before it holds the lock.
+   */
+  exclusive?: boolean;
   /** Force a driver; unset reads IRIS_SQLITE_DRIVER, then defaults to native with the fallback. */
   driver?: 'native' | 'node';
   /** Whether a native load failure may fall back to the built-in (default true; a test turns it off). */
@@ -207,6 +259,7 @@ type NativeDatabase = {
   transaction<F extends (...args: never[]) => unknown>(fn: F): F & { immediate: F };
   /** Also switches SQLITE_DBCONFIG_DEFENSIVE: off in unsafe mode, on outside it. */
   unsafeMode(on: boolean): unknown;
+  backup(dest: string, options?: { progress?: (p: { totalPages: number; remainingPages: number }) => number | undefined }): Promise<{ totalPages: number; remainingPages: number }>;
   close(): void;
 };
 type NativeModule = new (path: string, options?: { timeout?: number; fileMustExist?: boolean; readonly?: boolean }) => NativeDatabase;
@@ -233,6 +286,35 @@ function defaultLoadNative(): NativeModule {
  */
 const ERASE_ON_FREE = 'secure_delete = ON';
 
+/** The most pages one step of the backup API may carry: all of them, in one transaction. */
+const ALL_PAGES = 0x7fffffff;
+
+/**
+ * OpenOptions.exclusive: the lock taken by a write transaction in exclusive
+ * locking mode, with no busy wait, then the deployment's timeout back. `run`
+ * runs one statement.
+ */
+function takeExclusive(path: string, run: (sql: string) => void, close: () => void, timeout: number | undefined): void {
+  try {
+    run('PRAGMA busy_timeout = 0');
+    run('PRAGMA locking_mode = EXCLUSIVE');
+    run('BEGIN EXCLUSIVE');
+    run('COMMIT');
+    run(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(heldTimerMs(timeout ?? 0)))}`);
+  } catch (err) {
+    close();
+    throw isBusyError(err) ? new DatabaseHeldError(path) : err;
+  }
+}
+
+/** Refuse a backup that wrote other than the whole database (backupInto). */
+function wroteAll(dest: string, wrote: number, expected: number): number {
+  if (wrote !== expected) {
+    throw new Error(`${dest} was not written: another connection held it locked (${wrote} of ${expected} pages written, and SQLite rolled the write back)`);
+  }
+  return wrote;
+}
+
 function nativeDriver(Database: NativeModule, path: string, options: OpenOptions, reason: string): Driver {
   const db = new Database(path, {
     // Held at the longest a timer waits: past it better-sqlite3 refuses to open the file.
@@ -240,6 +322,7 @@ function nativeDriver(Database: NativeModule, path: string, options: OpenOptions
     ...(options.fileMustExist ? { fileMustExist: true } : {}),
     ...(options.readOnly ? { readonly: true } : {}),
   });
+  if (options.exclusive) takeExclusive(path, (sql) => db.exec(sql), () => db.close(), options.timeout);
   if (!options.readOnly) db.pragma(ERASE_ON_FREE);
   const statements = statementCache((sql) => db.prepare(sql));
   return {
@@ -262,6 +345,19 @@ function nativeDriver(Database: NativeModule, path: string, options: OpenOptions
     fn: (name, impl) => {
       db.function(name, { deterministic: false, directOnly: true }, impl);
     },
+    backupInto: async (dest, step) => {
+      const expected = Number((db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count);
+      // better-sqlite3 steps 0 pages first, then calls progress before each further step and takes its answer as that step's pages.
+      let calls = 0;
+      const done = await db.backup(dest, {
+        progress: (p) => {
+          if (step && calls++ > 0) step.between?.(p);
+          return step ? step.pages : ALL_PAGES;
+        },
+      });
+      return wroteAll(dest, done.remainingPages === 0 ? done.totalPages : -1, expected);
+    },
+    cannotBackup: undefined,
     close: () => {
       statements.clear();
       db.close();
@@ -355,7 +451,11 @@ type NodeDatabase = {
   close(): void;
   enableDefensive?(on: boolean): void;
 };
-type NodeSqliteModule = { DatabaseSync: new (path: string, options?: Record<string, unknown>) => NodeDatabase };
+type NodeSqliteModule = {
+  DatabaseSync: new (path: string, options?: Record<string, unknown>) => NodeDatabase;
+  /** Node 22.16 and 23.8 on; absent on Node 22.13 to 22.15 and 23.0 to 23.7 (Node's docs: added in v22.16.0 and v23.8.0). */
+  backup?: (source: NodeDatabase, path: string, options?: { rate?: number; progress?: (p: { totalPages: number; remainingPages: number }) => void }) => Promise<number>;
+};
 
 function defaultLoadNode(): NodeSqliteModule {
   return require('node:sqlite') as NodeSqliteModule;
@@ -374,8 +474,17 @@ function nodeDriver(mod: NodeSqliteModule, path: string, options: OpenOptions, r
     // DatabaseSync has no "must exist" switch and open() creates the file; refuse here, as the native driver does.
     throw new Error(`SQLite database file does not exist: ${path}`);
   }
+  // node:sqlite's backup() came in Node 22.16 and 23.8; NODE_SQLITE_MIN is 22.13, so a supported Node (22.13 to 22.15, 23.0 to 23.7)
+  // can be without it. This reads the function's presence, not the version.
+  const cannotBackup =
+    typeof mod.backup === 'function'
+      ? undefined
+      : `Node's built-in SQLite on Node ${process.versions.node} has no backup function (it came in Node 22.16 and 23.8), and a restore writes through it. ` +
+        `Run it on Node 22.16 or a later 22, Node 23.8 or later, or with the native driver (unset ${DRIVER_VAR}, or install better-sqlite3).`;
   // No extension loading — a plugin-shaped .so is not something a trace store should ever load.
   const db = new mod.DatabaseSync(path, { allowExtension: false, ...(options.readOnly ? { readOnly: true } : {}) });
+  // First, before the schema check below prepares anything (OpenOptions.exclusive says why).
+  if (options.exclusive) takeExclusive(path, (sql) => db.exec(sql), () => db.close(), options.timeout);
   // Held at the longest a timer waits: past it SQLite waits for no lock (it reads the busy timeout as 0, or as 1 from 1e21 on).
   if (options.timeout !== undefined) db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(heldTimerMs(options.timeout)))}`);
   // The hardening the built-in exposes: schema text is never trusted to run functions or virtual tables.
@@ -426,8 +535,16 @@ function nodeDriver(mod: NodeSqliteModule, path: string, options: OpenOptions, r
    * over sqlite_schema makes the connection load the new schema, and the
    * statement is prepared again against it.
    */
-  const schemaVersion = db.prepare('PRAGMA schema_version');
-  const loadSchema = db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1');
+  let schemaVersion: NodeStatement;
+  let loadSchema: NodeStatement;
+  try {
+    schemaVersion = db.prepare('PRAGMA schema_version');
+    loadSchema = db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1');
+  } catch (err) {
+    // These read the schema: on a damaged file they throw, and the connection is closed here, not left holding the file (on Windows, a file no one can delete).
+    db.close();
+    throw err;
+  }
   const version = (): unknown => (schemaVersion.get() as { schema_version: unknown }).schema_version;
   let loaded: unknown;
   const currentSchema = (): unknown => {
@@ -487,6 +604,22 @@ function nodeDriver(mod: NodeSqliteModule, path: string, options: OpenOptions, r
       // Every built-in with FTS5 (22.16+) has it; one without never runs the statements that call it (the search reads the traces instead).
       if (typeof db.function === 'function') db.function(name, { deterministic: false, directOnly: true }, impl);
     },
+    backupInto: async (dest, step) => {
+      const backup = mod.backup;
+      if (cannotBackup !== undefined || backup === undefined) throw new Error(cannotBackup);
+      const expected = Number((db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count);
+      const between = step?.between;
+      let wrote: number;
+      try {
+        wrote = await backup(db, dest, { rate: step ? step.pages : ALL_PAGES, ...(between ? { progress: (p: { totalPages: number; remainingPages: number }) => between(p) } : {}) });
+      } catch (err) {
+        // A destination another connection holds locked: node:sqlite rejects with SQLite's message for SQLITE_OK, "not an error" (measured).
+        if (isBusyError(err) || (err instanceof Error && err.message === 'not an error')) return wroteAll(dest, 0, expected);
+        throw err;
+      }
+      return wroteAll(dest, Number(wrote), expected);
+    },
+    cannotBackup,
     close: () => {
       statements.clear();
       db.close();

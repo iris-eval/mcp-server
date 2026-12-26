@@ -90,7 +90,7 @@ describe('iris-eval install (the CLI entry point)', () => {
   it('an unknown verb names every command', async () => {
     const { code, stderr } = await runCli(['instal']);
     expect(code).toBe(2);
-    expect(stderr).toContain('The commands are "ingest", "export" and "install"');
+    expect(stderr).toContain('The commands are "ingest", "export", "backup", "restore" and "install"');
   }, 30_000);
 
   it('--help lists the install verb', async () => {
