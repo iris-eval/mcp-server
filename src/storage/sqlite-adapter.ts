@@ -92,11 +92,13 @@ import type {
   FileRewrite,
   PurgeEveryTenantResult,
 } from '../types/query.js';
-import type { Trace, Span, TraceCapture } from '../types/trace.js';
+import type { Trace, Span, Step, ToolCallRecord, TraceCapture } from '../types/trace.js';
 import type { EvalResult, QuestionId, Provenance, EvalRuleResult, Evidence, JudgedUnder, Unfinished } from '../types/eval.js';
 import { isLeft, UNFINISHED_AS_STORED, unfinishedOf } from '../eval/unfinished.js';
 import { deriveCoverage, deriveCriticalSkipped, judgedAlike } from '../eval/verdict.js';
 import { compose, interpretations, DEFAULT_COMPOSE, type ComposeConfig } from '../eval/compose.js';
+import { withNextSteps } from '../eval/next-step.js';
+import { toSteps } from '../eval/steps.js';
 import { rememberRiskEstimate, storedRiskEstimate, RISK_KEY_VERSION } from '../eval/risk.js';
 import type { TenantId } from '../types/tenant.js';
 import { TenantContextRequiredError } from '../types/tenant.js';
@@ -4510,6 +4512,46 @@ export class SqliteAdapter implements IStorageAdapter {
   }
 
   /**
+   * The steps of the trace a stored verdict scored, for the verdict's words
+   * to read a tool's reason from where its evidence holds none of the tool's
+   * text (eval/next-step.ts). Read when the words first ask, once per row:
+   * the record's tool calls, or its TOOL spans where it has none, as the
+   * rules read them (toSteps). A row made beside a trace carries
+   * reference_trace_id and no trace_id, and a deleted trace leaves none:
+   * their words say where the reason is instead.
+   */
+  private scoredStepsOf(row: Record<string, unknown>): ((index: number) => Step | undefined) | undefined {
+    const traceId = row.trace_id;
+    const tenantId = row.tenant_id;
+    if (typeof traceId !== 'string' || typeof tenantId !== 'string') return undefined;
+    let steps: readonly Step[] | null | undefined;
+    return (index) => {
+      steps ??= this.readScoredSteps(tenantId, traceId);
+      return steps?.[index];
+    };
+  }
+
+  private readScoredSteps(tenantId: string, traceId: string): readonly Step[] | null {
+    try {
+      const trace = this.db.prepare('SELECT tool_calls FROM traces WHERE tenant_id = ? AND trace_id = ?').get(tenantId, traceId) as { tool_calls?: string | null } | undefined;
+      if (trace === undefined) return null;
+      const toolCalls = trace.tool_calls ? (readStoredJson(trace.tool_calls, traceId) as ToolCallRecord[]) : undefined;
+      if (Array.isArray(toolCalls) && toolCalls.length > 0) return toSteps({ toolCalls });
+      const spans = (this.db.prepare('SELECT * FROM spans WHERE tenant_id = ? AND trace_id = ? ORDER BY start_time').all(tenantId, traceId) as Array<Record<string, unknown>>).map((r) => this.rowToSpan(r));
+      return toSteps({ spans });
+    } catch {
+      // A trace the store cannot read back (StoredValueTooDeepError) gives no reason: the words point at it.
+      return null;
+    }
+  }
+
+  /** Whether storedOutputText cut spans from this row's text under storage.redact, so offsets into the output as sent are moved past each cut to read it. */
+  private cutFrom(result: Pick<EvalResult, 'rule_results'>): boolean {
+    if (this.redact !== 'critical_spans') return false;
+    return result.rule_results.some((r) => r.critical === true && !r.passed && !r.skipped && (r.evidence ?? []).some((e) => e.type === 'span' && e.source === 'output'));
+  }
+
+  /**
    * storage.redact = 'critical_spans': the spans a critical detector fired
    * on are replaced in the STORED text by [REDACTED:<pattern>]. The
    * evidence offsets are left as computed — they index the text the caller
@@ -4740,6 +4782,20 @@ export class SqliteAdapter implements IStorageAdapter {
         const notes = interpretations(result, result.verdict, this.deployRuleTool ? cfg : { ...cfg, deployRuleTool: false });
         if (notes.length > 0) result.interpretations = notes;
       }
+      /*
+       * The verdict's words, as engine.decide gives them (eval/next-step.ts),
+       * quoted from the output as stored: where storage.redact cut spans from
+       * it, the quote is read past each cut and shows its marker. A tool's
+       * reason is read from the trace the row scored while the store holds it,
+       * and the words name the trace it is the verdict of, or the one it was
+       * made beside.
+       */
+      withNextSteps(result, {
+        redacted: this.cutFrom(result),
+        stepAt: this.scoredStepsOf(row),
+        traceId: typeof row.trace_id === 'string' ? row.trace_id : undefined,
+        besideTraceId: typeof row.reference_trace_id === 'string' ? row.reference_trace_id : undefined,
+      });
     }
     return result;
   }

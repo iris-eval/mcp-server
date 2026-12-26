@@ -5,22 +5,45 @@
   "description": "The object the evaluate_output MCP tool returns, and the `evaluation` block POST /api/v1/traces returns when asked to evaluate. Rendered from the schema the server validates against; see https://iris-eval.com/capabilities for what each field means.",
   "type": "object",
   "properties": {
-    "id": {
-      "type": "string",
-      "description": "the evaluation id, readable at iris://evaluations/{id}"
-    },
-    "trace_id": {
-      "description": "the trace this is the verdict of",
-      "type": "string"
-    },
-    "reference_trace_id": {
-      "description": "the trace it was made beside when it is NOT that trace verdict; never with trace_id",
-      "type": "string"
-    },
     "verdict": {
-      "description": "state, passed, basis (which layer decided), by (the rules), risk",
+      "description": "first: on a failed verdict, summary (what went wrong) and next (what to change); then state, passed, basis (which layer decided), by (the rules), risk",
       "type": "object",
       "properties": {
+        "summary": {
+          "description": "on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts where the rule found one, says how each step went wrong or where its reason is, and names the other rules that decided the verdict, each by its plain words and its id, with what it found and one thing to check; a value no_pii's detector would flag reads [REDACTED:<label>] in all it quotes. Templates filled from the evidence; derived on every read, absent on an erased evaluation",
+          "type": "string"
+        },
+        "next": {
+          "description": "on the same verdicts as summary: what to do about it, from the deciding rules only",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "put_right",
+                  "change_agent",
+                  "other_runs"
+                ],
+                "description": "put_right: what the run left wrong that someone has to correct; change_agent: what to change in the agent so the next run does not do it; other_runs: how to start the dashboard, this run's own record (the page of the trace the evaluation is the verdict of, the trace it was made beside, or its evaluation id), and where Iris lists the same failure in other evaluations"
+              },
+              "rule": {
+                "type": "string",
+                "description": "the deciding rule the line comes from"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "rule",
+              "text"
+            ],
+            "additionalProperties": {}
+          }
+        },
         "state": {
           "type": "string",
           "enum": [
@@ -131,6 +154,18 @@
         "risk"
       ],
       "additionalProperties": {}
+    },
+    "id": {
+      "type": "string",
+      "description": "the evaluation id, readable at iris://evaluations/{id}"
+    },
+    "trace_id": {
+      "description": "the trace this is the verdict of",
+      "type": "string"
+    },
+    "reference_trace_id": {
+      "description": "the trace it was made beside when it is NOT that trace verdict; never with trace_id",
+      "type": "string"
     },
     "coverage": {
       "description": "per question: judged, unjudged and why, or not_applicable; plus the inputs carried",
@@ -1026,6 +1061,31 @@
                     },
                     "label": {
                       "type": "string"
+                    },
+                    "refusal": {
+                      "description": "on a call that failed because the tool said no: the word it said it in, from its own status, the first line of its text output, or a text block of its MCP result",
+                      "type": "string",
+                      "enum": [
+                        "declined",
+                        "denied",
+                        "rejected",
+                        "refused"
+                      ]
+                    },
+                    "reasonInOutput": {
+                      "description": "on a call whose output declares failure by a field: where its reason is. given: a field such as message or error says why; none: the output holds no text but its status; other: it holds other text. The tool's text is not copied",
+                      "type": "string",
+                      "enum": [
+                        "given",
+                        "none",
+                        "other"
+                      ]
+                    },
+                    "exitCode": {
+                      "description": "on the same calls: the exit code a field of the output states (exit_code, exitCode or returncode) when it is not 0",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
                     }
                   },
                   "required": [
@@ -1134,6 +1194,36 @@
                 }
               ]
             }
+          },
+          "claim": {
+            "description": "on a fire, the sentence of the output the finding contradicts: start and end are offsets into the output as sent, calls the tool calls (evidence index) it is set against. Offsets, not the text",
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "calls"
+            ],
+            "additionalProperties": {}
           },
           "value": {
             "type": "object",

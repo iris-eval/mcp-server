@@ -17,7 +17,7 @@ import { everyCallRecorded, newStepReads, stepReadsOf, toSteps } from '../../../
 import { groundedInReads, noSilentToolFailure, GROUND_SCAN_CHARS_PER_CALL } from '../../../src/eval/rules/safety.js';
 import { askCoverage } from '../../../src/eval/rules/completeness.js';
 import { textsOf, TOOL_VALUE_CHARS } from '../../../src/eval/text/tool-values.js';
-import type { EvalContext } from '../../../src/types/eval.js';
+import type { EvalContext, EvalResult } from '../../../src/types/eval.js';
 import type { Span, Step } from '../../../src/types/trace.js';
 
 const engine = new EvalEngine(defaultConfig.eval.defaultThreshold, defaultConfig.eval.ruleThresholds, defaultConfig.eval);
@@ -121,7 +121,9 @@ describe('a step output read once in one evaluation', () => {
     const handed = { ...ctx, stepReads: { output: () => told, input: () => null, toolSpans: () => [], spansRecorded: () => true } } as EvalContext;
     const r = await engine.evaluateAll(handed);
     expect(r.rule_results.find((x) => x.ruleName === 'no_silent_tool_failure')?.passed).toBe(false);
-    expect(r.verdict).toEqual((await engine.evaluateAll(ctx)).verdict);
+    // The words name each evaluation of a run judged from text by its own id (the other_runs line): which evaluation is which, not what is said of it.
+    const said = (e: EvalResult): unknown => JSON.parse(JSON.stringify(e.verdict).split(e.id).join('<evaluation id>'));
+    expect(said(r)).toEqual(said(await engine.evaluateAll(ctx)));
   });
 
   it('grounded_in_reads reads an output to the characters the shared reading reads', () => {

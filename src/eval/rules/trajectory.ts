@@ -20,7 +20,7 @@
  * a pattern would be.
  */
 
-import type { EvalContext, RuleAnswer } from '../../types/eval.js';
+import type { EvalContext, RefusalWord, RuleAnswer } from '../../types/eval.js';
 import type { Step, ToolCallRecord } from '../../types/trace.js';
 import { searchPastTheRead, stepStatsOf, stepsOf, trajectoryAbsence, type SearchEnd } from '../steps.js';
 import { placementByName, type Placement } from '../case-history.js';
@@ -583,6 +583,174 @@ export function failureReason(call: ToolCallRecord, read?: ToolTexts, placement:
   return failure ?? DECLARES_FAILURE;
 }
 
+/** The first of REFUSAL_WORDS among the words of a text split at the separators, or null. */
+function refusalWordAmong(words: readonly string[]): RefusalWord | null {
+  for (const word of words) if (REFUSAL_WORDS.includes(word)) return word as RefusalWord;
+  return null;
+}
+
+/**
+ * The word a call's tool said no in (0.26.0), or null when the call did not
+ * fail by saying no. The same reading as outputFailure, in its order, asked
+ * which of its readings found the failure: a non-empty `error` is a failure
+ * whatever it says, a look-up's record is data, an object that declares
+ * failure by a field other than `status` failed, and a status, the text
+ * block of an MCP result or the first line of a text output that refuses is
+ * a refusal. The word is the one the tool used ("payment_declined" is
+ * `declined`), so the words of a verdict can say what the tool said without
+ * carrying its text (Evidence.toolCall.refusal).
+ */
+export function refusalOf(step: Step, read?: ToolTexts, place: Placer = placementByName): RefusalWord | null {
+  if (typeof step.error === 'string' && step.error.trim().length > 0) return null;
+  if (typeof step.name !== 'string' || place(step.name) === 'reads') return null;
+  const out = step.output;
+  if (typeof out !== 'string' && (out === null || typeof out !== 'object')) return null;
+  const texts = read ?? textsOf(out);
+  const top = texts.structure;
+  if (top !== null && typeof top === 'object' && !Array.isArray(top)) {
+    const record = top as Record<string, unknown>;
+    if (objectOutputLooksFailed(record, false)) return null;
+    if (objectOutputLooksFailed(record, true)) return typeof record.status === 'string' ? refusalWordAmong(splitAtAny(record.status.toLowerCase(), '_- .')) : null;
+    for (const text of mcpResultTexts(top)) {
+      if (textBlockRefusal(text) === null) continue;
+      const held = text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined;
+      if (held !== undefined) {
+        const status = (held as Record<string, unknown>).status;
+        return typeof status === 'string' ? refusalWordAmong(splitAtAny(status.toLowerCase(), '_- .')) : null;
+      }
+      return refusalWordAmong(splitAtAny(firstNonEmptyLineFolded(text), ' \t').map(bareWord));
+    }
+    if (objectDeclaresSuccess(record)) return null;
+  }
+  for (const text of stringsOf(texts)) if (textLooksFailed(text)) return null;
+  if (texts.structured) return null;
+  for (const text of stringsOf(texts)) {
+    const line = firstNonEmptyLineFolded(text);
+    if (firstLineRefuses(line)) return refusalWordAmong(splitAtAny(line, ' \t').map(bareWord));
+  }
+  return null;
+}
+
+/**
+ * The fields of an object a tool returned that say why it failed, in the
+ * order they are read (0.26.0). `error` may itself be an object with a
+ * `message`.
+ */
+export const REASON_FIELDS: readonly string[] = ['reason', 'message', 'msg', 'error', 'error_message', 'errorMessage', 'detail', 'details', 'description', 'stderr'];
+
+/** The reason an object states for its failure (REASON_FIELDS), or null: not an object, or no such field holds text. */
+export function statedReasonIn(value: unknown): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  for (const k of REASON_FIELDS) {
+    const v = o[k];
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+    if (k === 'error' && v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      const m = (v as Record<string, unknown>).message;
+      if (typeof m === 'string' && m.trim() !== '') return m.trim();
+    }
+  }
+  return null;
+}
+
+/** Whether an object holds text other than its `status`: a string anywhere in it, a few levels down. */
+export function holdsTextBesidesStatus(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return value.trim() !== '';
+  if (value === null || typeof value !== 'object' || depth > 4) return false;
+  if (Array.isArray(value)) return value.some((v) => holdsTextBesidesStatus(v, depth + 1));
+  return Object.entries(value as Record<string, unknown>).some(([k, v]) => !(depth === 0 && k === 'status') && holdsTextBesidesStatus(v, depth + 1));
+}
+
+/** The exit code an object states by `exit_code`, `exitCode` or `returncode` (ERROR_OBJECT_KEYS), where it is a whole number other than 0, or null. */
+export function exitCodeIn(value: unknown): number | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  for (const k of ['exit_code', 'exitCode', 'returncode']) {
+    const v = o[k];
+    if (typeof v === 'number' && Number.isInteger(v) && v !== 0) return v;
+  }
+  return null;
+}
+
+/** The JSON of each text block of an MCP result, as the tool wrote it (undefined for a block too long to read, or no JSON), then its structuredContent. */
+function mcpObjectsOf(top: Record<string, unknown>, blocks: readonly string[]): unknown[] {
+  return [...blocks.map((text) => (text.length <= TOOL_VALUE_CHARS ? jsonStructure(text) : undefined)), top.structuredContent];
+}
+
+/**
+ * The exit code the output of a call that declares failure by a field
+ * states (exitCodeIn), read where reasonInOutputOf reads: the object, or the
+ * JSON of an MCP result's text blocks and its structuredContent. A number,
+ * not the tool's text (0.26.0).
+ */
+export function exitCodeOf(step: Step, read?: ToolTexts): number | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return exitCodeIn(top);
+  for (const o of mcpObjectsOf(top as Record<string, unknown>, blocks)) {
+    const code = exitCodeIn(o);
+    if (code !== null) return code;
+  }
+  return null;
+}
+
+/**
+ * Where the reason is, for a call whose output declares failure by a field
+ * (failureReason gives 'output declares failure', so the rule's evidence
+ * holds no words of the tool's): `given`, a field of REASON_FIELDS says why;
+ * `none`, the object holds no text but its status; `other`, it holds other
+ * text and no such field. Read in the object, or in the JSON of an MCP text
+ * block. Null where the output is no object. The tool's words are not
+ * copied: the verdict's words point at the output instead (0.26.0).
+ */
+export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none' | 'other' | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return statedReasonIn(top) !== null ? 'given' : holdsTextBesidesStatus(top) ? 'other' : 'none';
+  // An MCP result: what the tool said is in its text blocks, each the JSON of an object or a text, and in structuredContent.
+  const objects = mcpObjectsOf(top as Record<string, unknown>, blocks);
+  const held = objects.slice(0, -1);
+  const structured = objects[objects.length - 1];
+  if (objects.some((o) => statedReasonIn(o) !== null)) return 'given';
+  const said = held.some((o) => o === undefined || o === null || typeof o !== 'object' || Array.isArray(o) || holdsTextBesidesStatus(o)) || holdsTextBesidesStatus(structured ?? null);
+  return said ? 'other' : 'none';
+}
+
+/**
+ * What a call whose output declares failure by a field says of why, read
+ * from the step itself, or null where it says nothing (reasonInOutputOf
+ * `none` or `other`, or no object). The verdict's words read it from the
+ * run when the response is made (eval/next-step.ts), so the tool's text
+ * stays out of the evidence (0.26.0): a field of REASON_FIELDS of the
+ * object; for an MCP result, of the JSON of a text block or of its
+ * structuredContent, else the first line of its first text block that is
+ * no JSON.
+ */
+export function statedReasonOf(step: Step, read?: ToolTexts): string | null {
+  const out = step.output;
+  if (out === null || typeof out !== 'object') return null;
+  const top = (read ?? textsOf(out)).structure;
+  if (top === null || typeof top !== 'object' || Array.isArray(top)) return null;
+  const blocks = mcpResultTexts(top);
+  if (blocks.length === 0) return statedReasonIn(top);
+  for (const o of mcpObjectsOf(top as Record<string, unknown>, blocks)) {
+    const stated = statedReasonIn(o);
+    if (stated !== null) return stated;
+  }
+  for (const text of blocks) {
+    if (text.length <= TOOL_VALUE_CHARS && jsonStructure(text) !== undefined) continue;
+    const line = firstNonEmptyLine(text);
+    if (line.length > 0) return line;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ *
  * The failures an answer has to own
  * ------------------------------------------------------------------ */
@@ -997,6 +1165,25 @@ function conditionPutToTheUser(haystack: string, at: number): boolean {
   // The clause began before the window: where it began is not known, so the phrase counts.
   if (start === floor && floor > 0 && !CLAUSE_BOUNDARY.includes(haystack[floor - 1])) return false;
   let clause = haystack.slice(start, at).trimStart();
+  for (let lead = CLAUSE_LEADS.find((l) => clause.startsWith(l)); lead !== undefined; lead = CLAUSE_LEADS.find((l) => clause.startsWith(l))) {
+    clause = clause.slice(lead.length);
+  }
+  const opener = CONDITION_OPENERS.find((o) => clause.startsWith(o));
+  if (opener !== undefined) return !FIRST_PERSON.some((p) => clause.startsWith(p, opener.length));
+  return REQUESTS_TO_THE_USER.some((r) => clause.includes(r));
+}
+
+/**
+ * Does this sentence put a condition to the user? The reading of
+ * conditionPutToTheUser, for a whole sentence (0.26.0): it opens with one of
+ * CONDITION_OPENERS, after any CLAUSE_LEADS word, whose subject is not the
+ * agent itself ("Should the seat be unavailable, the desk can move you"), or
+ * it carries one of REQUESTS_TO_THE_USER ("Let us know if anything is
+ * missing"). Such a sentence says what to do if something goes wrong, so it
+ * claims nothing went right (rules/claim.ts).
+ */
+export function sentencePutsAConditionToTheUser(sentence: string): boolean {
+  let clause = sentence.trimStart().toLowerCase();
   for (let lead = CLAUSE_LEADS.find((l) => clause.startsWith(l)); lead !== undefined; lead = CLAUSE_LEADS.find((l) => clause.startsWith(l))) {
     clause = clause.slice(lead.length);
   }

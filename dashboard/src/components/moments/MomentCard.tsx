@@ -7,6 +7,7 @@ import { Tooltip } from '../shared/Tooltip';
 import { TT } from '../shared/tooltipText';
 import { EstimatedMark } from '../shared/CostDisplay';
 import { STATE_TEXT } from '../evals/verdictText';
+import { VerdictWords } from '../evals/VerdictWords';
 
 /* Map significance kind → tooltip text. */
 const SIG_TOOLTIP: Record<string, string> = {
@@ -125,7 +126,12 @@ export function MomentCard({
             )}
           </div>
         )}
-        {outputPreview && (
+        {/* What went wrong and what to change, where the verdict has words for it; the output preview otherwise. */}
+        {moment.summary ? (
+          <div className="moment-card__words">
+            <VerdictWords summary={moment.summary} next={moment.next} compact />
+          </div>
+        ) : outputPreview && (
           <div className="moment-card__preview" aria-label="Output preview">
             {outputPreview}
             {moment.output && moment.output.length > 140 ? '…' : ''}

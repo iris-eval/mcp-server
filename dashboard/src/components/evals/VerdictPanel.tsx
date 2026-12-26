@@ -15,6 +15,7 @@ import type { Coverage, EvalRuleResult, Interpretation, Provenance, Verdict } fr
 import { Badge } from '../shared/Badge';
 import { ScoreBadge } from '../shared/ScoreBadge';
 import { Tooltip } from '../shared/Tooltip';
+import { VerdictWords } from './VerdictWords';
 import {
   ADDRESSEE_TEXT,
   ALSO_TEXT,
@@ -182,6 +183,8 @@ export function VerdictPanel({
           {counts.passed}p · {counts.failed}f · {counts.skipped}s
         </span>
       </div>
+
+      {verdict?.summary && <VerdictWords summary={verdict.summary} next={verdict.next} />}
 
       {verdict?.also && verdict.also.length > 0 && (
         <div style={styles.head} data-also={verdict.also.map((l) => l.basis).join(',')}>

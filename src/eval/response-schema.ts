@@ -49,7 +49,21 @@ export const uncertaintySchema = z.discriminatedUnion('basis', [
 export const evidenceSchema = z.discriminatedUnion('type', [
   z.looseObject({ type: z.literal('span'), source: z.string(), start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), label: z.string() }),
   z.looseObject({ type: z.literal('pattern'), name: z.string(), count: z.number().int().nonnegative() }),
-  z.looseObject({ type: z.literal('toolCall'), index: z.number().int().nonnegative(), toolName: z.string(), label: z.string() }),
+  z.looseObject({
+    type: z.literal('toolCall'),
+    index: z.number().int().nonnegative(),
+    toolName: z.string(),
+    label: z.string(),
+    refusal: z
+      .enum(['declined', 'denied', 'rejected', 'refused'])
+      .optional()
+      .describe('on a call that failed because the tool said no: the word it said it in, from its own status, the first line of its text output, or a text block of its MCP result'),
+    reasonInOutput: z
+      .enum(['given', 'none', 'other'])
+      .optional()
+      .describe("on a call whose output declares failure by a field: where its reason is. given: a field such as message or error says why; none: the output holds no text but its status; other: it holds other text. The tool's text is not copied"),
+    exitCode: z.number().int().optional().describe('on the same calls: the exit code a field of the output states (exit_code, exitCode or returncode) when it is not 0'),
+  }),
   z.looseObject({ type: z.literal('citation'), url: z.string(), status: z.enum(['resolved', 'dead', 'unverifiable', 'supported', 'unsupported']) }),
   z.looseObject({ type: z.literal('count'), stat: z.string(), unit: z.string(), value: z.number(), threshold: z.number().optional(), thresholdSource: z.enum(['default', 'config', 'call', 'rule']).optional(), costSource: z.enum(['reported', 'estimated']).optional() }),
   // A judge's sample: what a judge-decided rule (answers_the_ask with a relevance judge) and a stored judge evaluation carry.
@@ -144,6 +158,10 @@ export const evalRuleResultSchema = z.looseObject({
     thresholdSource: z.enum(['default', 'config']).optional().describe('on a result that could not answer though there was something to judge, of a rule that declares the threshold it compares against (tool_choice, answers_the_ask, cost_under_threshold, verbosity_ratio, no_tool_loop and max_steps do): whose number it stood at on this call. default is the one Iris ships; config is one the deployment or the call set (asked says which). An answered result says this on its count evidence'),
     uncertainty: uncertaintySchema.optional(),
     evidence: z.array(evidenceSchema).optional(),
+    claim: z
+      .looseObject({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), calls: z.array(z.number().int().nonnegative()) })
+      .optional()
+      .describe('on a fire, the sentence of the output the finding contradicts: start and end are offsets into the output as sent, calls the tool calls (evidence index) it is set against. Offsets, not the text'),
     value: measuredValueSchema.optional(),
     judge: z
       .looseObject({
@@ -188,7 +206,19 @@ export const coverageSchema = z.looseObject({
   questions: z.array(z.looseObject({ id: questionIdSchema, status: z.enum(['judged', 'unjudged', 'not_applicable']), why: z.string().optional(), evaluated: z.number().int().optional(), of: z.number().int().optional() })),
   dormant: z.array(z.looseObject({ ruleId: z.string(), name: z.string(), reason: z.string() })).optional(),
 });
+export const nextStepSchema = z.looseObject({
+  kind: z
+    .enum(['put_right', 'change_agent', 'other_runs'])
+    .describe('put_right: what the run left wrong that someone has to correct; change_agent: what to change in the agent so the next run does not do it; other_runs: how to start the dashboard, this run\'s own record (the page of the trace the evaluation is the verdict of, the trace it was made beside, or its evaluation id), and where Iris lists the same failure in other evaluations'),
+  rule: z.string().describe('the deciding rule the line comes from'),
+  text: z.string(),
+});
 export const verdictSchema = z.looseObject({
+  summary: z
+    .string()
+    .optional()
+    .describe('on a failed verdict decided by a rule that has words for its finding (no_silent_tool_failure): one plain sentence that names the check, quotes the sentence of the output the failure contradicts where the rule found one, says how each step went wrong or where its reason is, and names the other rules that decided the verdict, each by its plain words and its id, with what it found and one thing to check; a value no_pii\'s detector would flag reads [REDACTED:<label>] in all it quotes. Templates filled from the evidence; derived on every read, absent on an erased evaluation'),
+  next: z.array(nextStepSchema).optional().describe('on the same verdicts as summary: what to do about it, from the deciding rules only'),
   state: z.enum(['pass', 'fail', 'unknown']),
   passed: z.boolean(),
   basis: z.enum(['policy_gate', 'detector_veto', 'critical_unknown', 'required_evidence_missing', 'risk_over_loss', 'clean', 'no_rules']),
@@ -259,10 +289,10 @@ export const interpretationSchema = z.looseObject({
 
 /** The `evaluate_output` response — the same object the engine returns plus the tool's own fields. */
 export const evaluateOutputResponseSchema = z.looseObject({
+    verdict: verdictSchema.optional().describe('first: on a failed verdict, summary (what went wrong) and next (what to change); then state, passed, basis (which layer decided), by (the rules), risk'),
     id: z.string().describe('the evaluation id, readable at iris://evaluations/{id}'),
     trace_id: z.string().optional().describe('the trace this is the verdict of'),
     reference_trace_id: z.string().optional().describe('the trace it was made beside when it is NOT that trace verdict; never with trace_id'),
-    verdict: verdictSchema.optional().describe('state, passed, basis (which layer decided), by (the rules), risk'),
     coverage: coverageSchema.optional().describe('per question: judged, unjudged and why, or not_applicable; plus the inputs carried'),
     provenance: provenanceSchema.optional().describe('Iris version, ruleset and config hashes, thresholds, composer facts, corpus version, time'),
     run_id: z.string().optional().describe('the run this belongs to'),

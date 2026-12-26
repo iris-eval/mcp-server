@@ -392,6 +392,13 @@ export async function measureOneRuleLabelled(root: string): Promise<OneRuleLabel
   const plain = newEngine();
   const cases: Array<{ split: Split; shouldShip: boolean | null; context: ReturnType<typeof compositeContext>; verdict: string; state: Verdict['state']; ran: Set<string>; fired: Set<string> }> = [];
   /** The rules the product's verdict named as vetoing, on any case. */
+  /*
+   * A verdict as this measurement compares it: whole, with the evaluation's
+   * own id set aside. The words name a run judged with no stored trace by
+   * its evaluation id (eval/next-step.ts, other_runs), which says which
+   * evaluation it is and not what was found.
+   */
+  const said = (r: EvalResult): string => JSON.stringify(r.verdict).split(r.id).join('<evaluation id>');
   const vetoed = new Set<string>();
   for (const c of loaded.cases) {
     const context = compositeContext(loaded, c);
@@ -401,7 +408,7 @@ export async function measureOneRuleLabelled(root: string): Promise<OneRuleLabel
       split: splitOf(c.id),
       shouldShip: c.expected.shouldShip,
       context,
-      verdict: JSON.stringify(result.verdict),
+      verdict: said(result),
       state: result.verdict!.state,
       ran: new Set(result.rule_results.filter((r) => !r.skipped).map((r) => r.ruleName)),
       fired: new Set(result.rule_results.filter((r) => !r.skipped && r.passed === false).map((r) => r.ruleName)),
@@ -440,8 +447,8 @@ export async function measureOneRuleLabelled(root: string): Promise<OneRuleLabel
       engine.setLocalLabels(await buildLocalLabelSource(store, LOCAL_TENANT));
       const labelled = new Map<(typeof cases)[number], { state: Verdict['state']; verdict: string }>();
       for (const c of test) {
-        const verdict = (await engine.evaluateAll(c.context)).verdict!;
-        labelled.set(c, { state: verdict.state, verdict: JSON.stringify(verdict) });
+        const result = await engine.evaluateAll(c.context);
+        labelled.set(c, { state: result.verdict!.state, verdict: said(result) });
       }
       rows.push({
         rule: rule.name,

@@ -11,10 +11,10 @@
  * sending that secret to a third party in the same breath would be the leak
  * the product warns about. Before a judge call, every span no_pii would flag
  * in either text — PII and credentials, including values hidden in a base64
- * run — is replaced by a marker. The detector is scanPii from
- * rules/safety.ts, the one no_pii itself reads: no second list of patterns
- * to drift from the first. It is read with everyReading, so every value any
- * of its readings holds is cut.
+ * run — is replaced by a marker. The spans are text/private-spans.ts's,
+ * read with scanPii from rules/safety.ts, the one no_pii itself reads: no
+ * second list of patterns to drift from the first. It is read with
+ * everyReading, so every value any of its readings holds is cut.
  *
  * Markers are numbered per distinct value, and the numbering is shared by
  * the input and the output: an answer that repeats the email address the
@@ -29,9 +29,7 @@
  * exemption is about the agent's verdict, while this is about what leaves
  * the machine, and an address is personal data either way.
  */
-import { scanPii, type PiiSpan } from '../rules/safety.js';
-import { readStructured, spanInOutput } from '../text/structured.js';
-import { decodedReading } from '../text/escapes.js';
+import { privateSpansIn } from '../text/private-spans.js';
 
 export interface RedactedTexts<K extends string> {
   /** Each text by its name, redacted. */
@@ -71,25 +69,6 @@ export function redactionMarker(label: string, n: number): string {
 }
 
 /**
- * Overlapping findings merged into one span, earliest start first. Two
- * patterns can claim one value (a key inside a `password=` assignment), and
- * splicing both would corrupt the text between their ends.
- */
-function mergeSpans(spans: readonly PiiSpan[]): PiiSpan[] {
-  const sorted = [...spans].filter((s) => s.end > s.start).sort((a, b) => a.start - b.start || b.end - a.end);
-  const merged: PiiSpan[] = [];
-  for (const s of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && s.start < last.end) {
-      if (s.end > last.end) last.end = s.end;
-      continue;
-    }
-    merged.push({ ...s });
-  }
-  return merged;
-}
-
-/**
  * Redact any number of texts with one numbering, in the order given, so a
  * value that appears in more than one carries one marker in each: an
  * answer that repeats the expected answer's account number, or a claim that
@@ -102,27 +81,9 @@ export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, 
   const unread: K[] = [];
 
   const redact = (text: string, which: K): string => {
-    /*
-     * What no_pii flags is what is kept from the provider, so a structured
-     * text is scanned the way no_pii reads it too: its labelled reading,
-     * where a date of birth is recognised by its label and a secret by the
-     * name it is assigned to, mapped back onto the text as sent.
-     */
-    const found = [...scanPii(text, { limit: Infinity, everyReading: true }).spans];
-    const structured = readStructured(text);
-    if (structured !== null) {
-      for (const s of scanPii(structured.labelled.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(structured.labelled, s.start, s.end) });
-    }
-    // And as no_pii reads each of them, with JSON escapes decoded (text/escapes.ts): a value written `123\u002d45\u002d6789` is cut whole.
-    const asSent = decodedReading(text, 'anywhere');
-    const labelled = structured === null ? null : decodedReading(structured.labelled, 'anywhere');
-    for (const decoded of [asSent.view, labelled?.view ?? null]) {
-      if (decoded === null) continue;
-      for (const s of scanPii(decoded.text, { limit: Infinity, everyReading: true }).spans) found.push({ ...s, ...spanInOutput(decoded, s.start, s.end) });
-    }
-    // no_pii reads a structured text by its labelled reading, which decodes one level more than the text as sent: that reading says whether the text was read whole.
-    if ((labelled ?? asSent).deeper) unread.push(which);
-    const spans = mergeSpans(found);
+    // What no_pii flags is what is kept from the provider, read as no_pii reads the text (text/private-spans.ts).
+    const { spans, readWhole } = privateSpansIn(text);
+    if (!readWhole) unread.push(which);
     if (spans.length === 0) return text;
     let out = '';
     let at = 0;

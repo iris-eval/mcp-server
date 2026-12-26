@@ -405,6 +405,11 @@
   white-space: nowrap;
 }
 
+.moment-card__words {
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+
 .moment-card__chips {
   display: flex;
   gap: var(--space-1);

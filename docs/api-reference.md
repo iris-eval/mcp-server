@@ -243,6 +243,67 @@ Evaluate agent output quality using configurable rules. Runs a set of built-in o
 | `config` | `Record<string, unknown>` | Yes | -- | Rule-specific configuration (see [Custom Rules](#custom-rules)) |
 | `weight` | `number` | No | `1` | Weight in the final score calculation |
 
+#### What went wrong and what to change
+
+The response opens with the verdict, and a failed verdict opens with two fields written for the person who runs the agent:
+
+- `verdict.summary`: one sentence that names the check that failed, quotes the sentence of the output the failure contradicts where the rule found one, and says how each step went wrong.
+- `verdict.next`: what to do about it, as `{ kind, rule, text }` entries. `put_right` is what to tell the person who got the reply, then what to do and undo. `change_agent` is what to change in the agent so the next run does not do it. `other_runs` is how to start the dashboard, where this run is in it, and where Iris lists the same failure in your other evaluations. `rule` is the rule the line comes from.
+
+For an agent that told a customer a refund went through when the payment tool declined it, judged on its stored trace:
+
+```json
+{
+  "verdict": {
+    "summary": "Failed the check that a tool's failure is reported (no_silent_tool_failure): the reply says \"Your refund of $48.20 has been issued and should appear on your card in 3-5 business days\", but the `refund_payment` step was declined (\"The payment processor declined the refund.\").",
+    "next": [
+      { "kind": "put_right", "rule": "no_silent_tool_failure", "text": "Tell the person who got the reply that it was wrong: the `refund_payment` step did not go through (it was declined: \"The payment processor declined the refund.\"). Then find out why it was declined, do it again or another way, and tell them which. Undo anything your agent or your team did because of the reply." },
+      { "kind": "change_agent", "rule": "no_silent_tool_failure", "text": "Change the agent: have it check each tool's result before it answers, and say so in the reply when a step is declined." },
+      { "kind": "other_runs", "rule": "no_silent_tool_failure", "text": "Start the dashboard: npx @iris-eval/mcp-server --dashboard. This run's trace is at http://127.0.0.1:6920/traces/trc_1a2b3c4d5e6f. Look for it in other runs: its Failures view, http://127.0.0.1:6920/?view=failures, lists the largest groups across checks under Recurring issues, and http://127.0.0.1:6920/api/v1/issues?rule=no_silent_tool_failure lists this check's alone, grouped by the tool and reason of the first step that went wrong. If a page does not open, the dashboard is not running at 127.0.0.1:6920: start it as above. If one shows nothing, the dashboard may be reading another database: https://github.com/iris-eval/mcp-server/blob/main/docs/api-reference.md#what-went-wrong-and-what-to-change says which one it reads and how to point it at another, and how to send the API key if the dashboard was started with one." }
+    ],
+    "state": "fail",
+    "passed": false,
+    "basis": "risk_over_loss",
+    "by": ["silent_tool_failure"]
+  },
+  "id": "eval_…",
+  "trace_id": "trc_1a2b3c4d5e6f"
+}
+```
+
+The words come from the rules that decided the verdict, and a rule that reports without deciding adds none. They are templates filled from the rule's evidence and the run, and no model writes them. `no_silent_tool_failure` has words: a failed verdict whose deciding layer holds its fire carries them. The summary names each other rule that decided the verdict with it, by the rule's plain words and its id (a custom rule by its id), with what that rule found and one thing to check: the text of the output its evidence points at where it points at some (read as the quote is; three are named and the rest counted), the words of the failure class it found, and where to look first for that class ("the run also failed the check that the reply carries no personal data or credentials (no_pii: the reply holds `[REDACTED:Email]`, personal data in the output; check whether the reply should carry it)"). `grounded_in_reads` points at the locations the reply cites that neither the ask nor anything the agent read mentions, which is its own definition, and the summary says so in its own word in place of its class. Where the evaluation is a trace's verdict and the trace holds what to check (what the agent read, the calls it made, the tool results it was given), the check names this run's trace: "the run also failed the check that every file, folder or URL the reply cites is mentioned in the ask or in something the agent read (grounded_in_reads: the reply cites `src/date.ts`, which neither the ask nor anything the agent read mentions; check where the agent got it in this run's trace)". A failed verdict decided by other rules carries `basis`, `by`, the rule results and `interpretations` with no `summary` or `next`.
+
+Each failed step is named by its tool and how it went wrong:
+
+- `was declined`, `denied`, `rejected` or `refused`, where the tool said no; the rule's evidence carries the word as `refusal`.
+- `failed with "<reason>"`, where the tool gave its reason in the first line of a text output, or in a field such as `reason`, `message`, `error` or `detail` of a JSON object written as that line.
+- Where the output is an object that declares failure by a field, the tool's text is not copied into the evidence. The reason is read from the run when the words are made: in the response to the call that judged it, and on a stored verdict on a trace while the trace is held. A field such as `reason`, `message`, `error`, `detail` or `stderr` gives it, and for an MCP result the JSON of a text block, its `structuredContent`, or the first line of its first text block. Where the run is not at hand (a verdict on text sent with no trace, read back from storage), or it gives no reason, the summary says where the reason is: "its reason is in the tool's output, call #1", "the tool gave no reason" (the object holds no text but its status), or "see the tool's output, call #1". The evidence carries which as `reasonInOutput`. `call #1` is the call's `index`, as the dashboard numbers it. Where a field of the output states an exit code other than 0 (`exit_code`, `exitCode` or `returncode`), the step `failed with exit code 127`, and the evidence carries it as `exitCode`.
+- `reported "<line>"`, where a command finished and its output reports failures, such as failing tests.
+
+After what to tell the person, `put_right` says what to do, by how the steps went wrong. A command that reported failures: "fix what failed, run it again, and tell them the result". A step a tool declined, denied, rejected or refused: "find out why it was declined, do it again or another way, and tell them which", with the tool's own word, since its words say what happened and may not say why. A step that failed: "find out why it failed", and the same. Steps that went wrong in different ways: "find out why each step went wrong". Then it asks for anything done because of the reply to be undone.
+
+The sentence quoted is the one that says the failed step went right. `no_silent_tool_failure` finds it among the reply's sentences, each line of a list counted as one. A sentence that puts a condition to the user ("Let us know if anything is missing") claims nothing and is passed over, and so is one that reports a failure in its own words ("The status page was unreachable"). A failed step whose words stand more in such a sentence than in any other is one the reply owns, and the summary leaves it out, unless the reply owns every failed step this way. Of the rest it takes the sentence that shares the most words with the failed steps (the tool's name and what it was given), the earliest on a tie. Where every failed step is a command that reported failing tests or a failed build, a sentence that says something passed comes ahead of the others. A sentence of fewer than three words ("Yes.", "Good news!") is passed over while a longer one is left. The rule's `message` quotes the same sentence, and its rule result carries where it stands as `claim: { start, end, calls }`: offsets into the output as sent, and the tool calls it is set against. Where the rule found such a sentence, `put_right` tells the operator to say the reply was wrong; where it found none, it says what the reply left out.
+
+The claim marks the sentence the reply claims, and the quote is read from the output as stored, so whatever storage redacts is redacted in the quote too: under `storage.redact: "critical_spans"` the offsets are moved past each cut, and the quote shows its marker. A span a detector found private (a critical rule's fire, or personal data or a credential) reads `[REDACTED:<label>]` in the quote whether or not storage cut it: "Your refund for the account under SSN [REDACTED:SSN] has been issued". What another rule found is read the same way.
+
+The words go wherever the verdict goes, so every text they quote (the reply's sentence, what another rule found, and a tool's own words: its reason, or the line a command reported) is then read by no_pii's detector, as no_pii reads a text and whichever rules ran, and each value it would flag reads `[REDACTED:<label>]`: "the `refund_payment` step was declined ("Card [REDACTED:Credit Card] on file for [REDACTED:Email] was declined by the issuer.")". An address the ask gave, which no_pii lets a reply repeat, is marked too. A text the detector cannot read whole (JSON escapes more levels deep than it decodes) is not quoted: the summary goes without that quote or that text, and a tool's reason is pointed at instead.
+
+The words are derived on every read of the evaluation, as `interpretations` are, and are not stored. An evaluation whose trace was deleted has no text left to quote and carries neither field.
+
+`other_runs` has one shape for every run. It opens with the command that starts the dashboard, then says where this run is:
+
+- the page of its trace, where the evaluation is that trace's verdict (the response carries `trace_id`): "This run's trace is at http://127.0.0.1:6920/traces/trc_1a2b3c4d5e6f.";
+- the page of the trace it was made beside, and its own id, where it was made beside one (the response carries `reference_trace_id`);
+- that it was judged without a stored trace, and its evaluation id, where it was judged from text sent with the call. The evaluation opens over MCP as the resource `iris://evaluations/{id}`.
+
+It then names the dashboard's Failures view and `GET /api/v1/issues?rule=no_silent_tool_failure` at the port Iris ships. A page that does not open means the dashboard is not running at that port. A page that shows nothing may mean the dashboard reads another database, and the line links here. Then check three things:
+
+- **The database.** It reads `~/.iris/iris.db`, the one the server that judged your runs writes to, unless `--db-path`, `IRIS_DB_PATH`, `IRIS_HOME` or `storage.path` in `config.json` gives either of them another.
+- **The API key.** Started with one (`--api-key`, `IRIS_API_KEY`, `IRIS_API_KEY_FILE` or `security` in `config.json`), the dashboard wants it: `curl -H "Authorization: Bearer <key>" "http://127.0.0.1:6920/api/v1/issues?rule=no_silent_tool_failure"`.
+- **The port.** The dashboard listens on 6920 unless `--dashboard-port` or `IRIS_DASHBOARD_PORT` sets another.
+
+`GET /api/v1/issues` reads the newest 2,000 evaluations (the response's `window`, a fixed number) and takes `rule` and `limit` (1 to 200, 50 by default). Each group it returns has its count, its agents, and up to five example evaluation ids with the trace each scored (null for one judged from text sent with the call): a trace opens at `http://127.0.0.1:6920/traces/{trace_id}`, and an evaluation over MCP as above.
+
 #### Scoring and the verdict
 
 `score` is the weighted average of the rule scores that ran — a quality gradient, **never consulted for `passed`**:

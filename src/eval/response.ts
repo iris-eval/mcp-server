@@ -12,6 +12,7 @@
 import type { EvalResult } from '../types/eval.js';
 import { ruleStateOf } from './stamp.js';
 import { besideNote, type BesideReason } from './of-record.js';
+import { verdictForResponse } from './next-step.js';
 import type { DormantRule } from './dormant.js';
 import type { RuleChangesSinceStart } from '../custom-rule-store.js';
 
@@ -59,6 +60,14 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
     ...(result.interpretations ?? []),
   ];
   return {
+    /*
+     * The verdict first (0.26.0), and on a failed one its words first in it
+     * (eval/next-step.ts): what went wrong and what to change lead what a
+     * reader of the response meets, a person or an agent. The trace it is
+     * the verdict of, or the one it was made beside, is known here, and its
+     * words name it (eval/next-step.ts, verdictForResponse).
+     */
+    ...(result.verdict ? { verdict: verdictForResponse(result, { traceId, besideTraceId: beside }) } : {}),
     id: result.id,
     ...(traceId ? { trace_id: traceId } : {}),
     ...(beside ? { reference_trace_id: beside } : {}),
@@ -68,7 +77,6 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
     eval_type: result.eval_type,
     score: result.score,
     passed: result.passed,
-    ...(result.verdict ? { verdict: result.verdict } : {}),
     ...(result.critical_failures?.length ? { critical_failures: result.critical_failures } : {}),
     // The other half of the veto contract: every critical rule that SKIPPED
     // is named so a fail-closed gate can treat the evaluation as unknown.

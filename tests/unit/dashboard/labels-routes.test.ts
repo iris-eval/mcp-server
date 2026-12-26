@@ -271,7 +271,9 @@ describe('POST /evaluations/:id/reevaluate', () => {
 
     // A verdict that rests on another rule's fire is what it was, to the last number: the twenty labels say nothing about a fire they were not put on.
     const otherRuleAfter = await h.engine.evaluateAll(SILENT_FAILURE);
-    expect(otherRuleAfter.verdict).toEqual(otherRuleBefore.verdict);
+    // The words name each evaluation of a run judged from text by its own id (the other_runs line): which evaluation is which, not what is said of it.
+    const said = (e: { id: string; verdict?: unknown }): unknown => JSON.parse(JSON.stringify(e.verdict ?? null).split(e.id).join('<evaluation id>'));
+    expect(said(otherRuleAfter)).toEqual(said(otherRuleBefore));
     expect(otherRuleAfter.rule_results).toEqual(otherRuleBefore.rule_results);
     // What changed is named: the two were judged under two configurations, the labels in force being part of one.
     expect(otherRuleAfter.provenance!.configHash).not.toBe(otherRuleBefore.provenance!.configHash);

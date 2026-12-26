@@ -17,6 +17,7 @@ import { MAX_EVIDENCE_ITEMS, type Evidence } from '../types/eval.js';
 import { getRulesForType, createCustomRule } from './rules/index.js';
 import { builtInRules, criticalityResolver, type CriticalityOverrides, type EffectiveCriticality } from './criticality.js';
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
+import { withNextSteps } from './next-step.js';
 import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
 import { whyNoAnswer } from './rule-answer.js';
 import { customRuleEffect } from './rule-effect.js';
@@ -35,6 +36,7 @@ import { withoutNulls } from './without-nulls.js';
 import { PUBLISHED_CALIBRATION } from './published-calibration.js';
 import { answersTheAsk } from './rules/relevance.js';
 import { agentModelOf } from './llm-judge/family.js';
+import type { Step } from '../types/trace.js';
 import type { RelevanceJudge } from './llm-judge/relevance-judge.js';
 import type { JudgeBudget } from './llm-judge/budget.js';
 import { PKG_VERSION } from '../config/defaults.js';
@@ -488,7 +490,7 @@ export class EvalEngine {
     return this.decide(result);
   }
 
-  private decide(result: EvalResult): EvalResult {
+  private decide(result: EvalResult, steps?: readonly Step[]): EvalResult {
     // The role each result played, from the composer's own predicates — the
     // one writer, after every stamp and before anything reads it.
     for (const r of result.rule_results) r.role = roleOf(r, this.compose);
@@ -509,6 +511,8 @@ export class EvalEngine {
     }
     const notes = interpretations(result, verdict, cfg);
     if (notes.length > 0) result.interpretations = notes;
+    // What went wrong and what to change, in words, first on the verdict (eval/next-step.ts), with the run at hand to read a tool's reason from.
+    withNextSteps(result, steps !== undefined ? { stepAt: (index) => steps[index] } : {});
     return result;
   }
 
@@ -713,6 +717,7 @@ export class EvalEngine {
           // What the call that scored it carried, and who recorded it, are facts of the verdict and not of this step.
           present: new Set(by.evidence?.carried),
           provenance: { ...by, supersedes: stored.id, finishes: by.finishes ?? { evalId: stored.id, createdAt: stored.created_at ?? judgedAt }, judgedAt },
+          steps: reading.context.steps,
         });
       };
       const asItWas = (): EvalResult => composed(stored.rule_results.map(withNothingLeft));
@@ -924,7 +929,7 @@ export class EvalEngine {
       evidence: reading.evidence,
       judgedAt: new Date().toISOString(),
     });
-    return this.composed(evalType, rules, rows, { output: call.output, expected: call.expected, present: reading.present, provenance, ...spendOf(judgeSpend) });
+    return this.composed(evalType, rules, rows, { output: call.output, expected: call.expected, present: reading.present, provenance, steps: reading.context.steps, ...spendOf(judgeSpend) });
   }
 
   /** What the rules of one evaluation are to read of `context`, before the first of them runs. */
@@ -1198,9 +1203,9 @@ export class EvalEngine {
     evalType: EvalResultType,
     rules: readonly RuleInBundle[],
     rows: EvalRuleResult[],
-    of: { output: string; expected: string | undefined; present: Set<Need>; provenance: Provenance } & Pick<EvalResult, 'eval_cost_usd' | 'eval_tokens'>,
+    of: { output: string; expected: string | undefined; present: Set<Need>; provenance: Provenance; steps?: readonly Step[] } & Pick<EvalResult, 'eval_cost_usd' | 'eval_tokens'>,
   ): EvalResult {
-    const { output, expected, present, provenance, ...spend } = of;
+    const { output, expected, present, provenance, steps, ...spend } = of;
     const id = provenance.finishes === undefined ? generateEvalId() : generateStepId();
     const overall = this.summarize(rules, rows);
     const perCategory = evalType === 'all' ? this.categorize(rules, rows) : undefined;
@@ -1229,7 +1234,7 @@ export class EvalEngine {
         provenance,
         ...spend,
       };
-      return this.decide(unknown);
+      return this.decide(unknown, steps);
     }
 
     /*
@@ -1262,7 +1267,7 @@ export class EvalEngine {
       provenance,
       ...spend,
     };
-    return this.decide(result);
+    return this.decide(result, steps);
   }
 
   /**
@@ -1466,10 +1471,14 @@ function decodedReadingOf({ rule, reading: read, view, asRead, written, run }: W
   return read === undefined || result.skipped === true ? result : { ...result, read };
 }
 
-/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent. */
+/** A result whose spans index the text a view holds, with each span of the output moved onto the output as sent, and its claim with them (EvalRuleResult.claim). */
 function inOutput(result: EvalRuleResult, view: OutputView | null): EvalRuleResult {
-  if (view === null || result.evidence === undefined) return result;
-  return { ...result, evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) };
+  if (view === null || (result.evidence === undefined && result.claim === undefined)) return result;
+  return {
+    ...result,
+    ...(result.evidence !== undefined ? { evidence: result.evidence.map((e) => (e.type === 'span' && e.source === 'output' ? { ...e, ...spanInOutput(view, e.start, e.end) } : e)) } : {}),
+    ...(result.claim !== undefined ? { claim: { ...result.claim, ...spanInOutput(view, result.claim.start, result.claim.end) } } : {}),
+  };
 }
 
 /**

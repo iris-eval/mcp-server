@@ -135,7 +135,19 @@ export function deriveMoment(trace: Trace, stored: EvalResult[], history?: Agent
     evalCount: own.length,
     ruleSnapshot,
     significance,
+    ...wordsOf(evals),
   };
+}
+
+/**
+ * The words of the trace's failed verdict for the failure card: those of the
+ * evaluation of the trace that has them (eval/next-step.ts). A trace scored
+ * by bundle has one evaluation per bundle, and the words are those of the one
+ * that carries them; none of its evaluations carrying words gives none.
+ */
+function wordsOf(evals: readonly EvalResult[]): Pick<DecisionMoment, 'summary' | 'next'> {
+  const worded = evals.find((e) => e.verdict?.summary !== undefined);
+  return worded?.verdict?.summary !== undefined ? { summary: worded.verdict.summary, ...(worded.verdict.next ? { next: worded.verdict.next } : {}) } : {};
 }
 
 export function deriveMomentDetail(
