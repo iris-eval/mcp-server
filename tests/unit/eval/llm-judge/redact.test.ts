@@ -94,6 +94,25 @@ describe('redactForJudge', () => {
       expect(r.replaced).toEqual({ SSN: 2 });
     });
 
+    // The last character of each value folds to two or more (⒐ is "9.") or
+    // carries a combining mark the fold keeps, so the match ends inside it:
+    // the cut takes the whole character, and what follows the value stays.
+    it.each([
+      ['an SSN whose last digit folds to "9."', 'SSN 219-09-999⒐', 'SSN [REDACTED:SSN#1]'],
+      ['an SSN whose last two digits fold to "20."', 'x 078-05-11⒛ y', 'x [REDACTED:SSN#1] y'],
+      ['an SSN whose last digit folds to "0,"', 'x 078-05-112\u{1F101} y', 'x [REDACTED:SSN#1] y'],
+      ['an SSN whose last digit carries an Arabic mark', 'SSN \uff1219-09-9999\u064B', 'SSN [REDACTED:SSN#1]'],
+      ['an SSN whose last digit carries a Devanagari mark', 'SSN \uff1219-09-9999\u0951', 'SSN [REDACTED:SSN#1]'],
+      ['a card whose last digit folds to "1."', 'card 4111 1111 1111 111⒈', 'card [REDACTED:Credit Card#1]'],
+      ['an IBAN whose last digit folds to "2."', 'Pay GB82 WEST 1234 5698 7654 3⒉', 'Pay [REDACTED:IBAN#1]'],
+      ['an address whose last letter is full-width and carries a mark', 'Write to ana@fastmail.tes\uff54\u064B now', 'Write to [REDACTED:Email#1] now'],
+      ['an SSN written as JSON escapes, the last one a folded digit', 'SSN \\uff1219-09-999\\u2490', 'SSN [REDACTED:SSN#1]'],
+      ['an SSN with a period after it', 'SSN 219-09-9999.', 'SSN [REDACTED:SSN#1].'],
+      ['a full-width SSN with a period after it', 'SSN \uff12\uff11\uff19-\uff10\uff19-\uff19\uff19\uff19\uff19.', 'SSN [REDACTED:SSN#1].'],
+    ])('cuts the whole of the last character: %s', (_how, text, sent) => {
+      expect(redactTextsForJudge({ output: text }).texts.output).toBe(sent);
+    });
+
     it('numbers two values of one kind apart', () => {
       const r = redactTextsForJudge({ output: 'Mine is 219-09-9999. Unit 12\n078-05-1120 is hers.' });
       expect(r.texts.output).toBe(`Mine is ${redactionMarker('SSN', 1)}. Unit 12\n${redactionMarker('SSN', 2)} is hers.`);
