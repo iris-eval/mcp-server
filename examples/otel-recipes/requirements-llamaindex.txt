@@ -1,6 +1,7 @@
-# The LlamaIndex recipe in docs/otel-recipes.md, pinned to the versions it was
-# proven against (tests/fixtures/otlp/llamaindex.pb was recorded with these).
-# The last two lines are the end-to-end test's own needs.
+# The LlamaIndex recipe in docs/otel-recipes.md, pinned to the versions CI's
+# end-to-end run of it installs; tests/fixtures/otlp/README.md names the
+# versions each recorded capture came from. The last two lines are the
+# end-to-end test's own needs.
 llama-index-core==0.14.26
 llama-index-llms-openai==0.9.1
 openai==2.54.0
