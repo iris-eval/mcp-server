@@ -7,6 +7,8 @@
 import { describe, expect, it } from 'vitest';
 import { redactForJudge, redactionMarker, redactTextsForJudge } from '../../../../src/eval/llm-judge/redact.js';
 import { noPii, scanPii } from '../../../../src/eval/rules/safety.js';
+import { cpuAtAQuarterAndWhole } from '../../../helpers/cpu-time.js';
+import { expectGrewEvenly } from '../../../helpers/grew-evenly.js';
 
 describe('redactForJudge', () => {
   it('replaces what no_pii flags in both texts, one number per value, shared across them', () => {
@@ -63,6 +65,109 @@ describe('redactForJudge', () => {
   it('merges a phone and an address that overlaps it into one marker', () => {
     const r = redactTextsForJudge({ output: 'Call (415) 867-5309.ana@x.io now.' });
     expect(r.texts.output).toBe(`Call (${redactionMarker('Phone', 1)} now.`);
+  });
+
+  // A marker is numbered by the value as the reading that found it reads it:
+  // one value however it is written carries one marker, and two values two.
+  describe('a marker is numbered by the value no_pii read', () => {
+    const BS = '\\';
+    const FW = (s: string): string => s.replace(/[0-9A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+    const markersOf = (texts: Record<string, string>): Record<string, string> => redactTextsForJudge(texts).texts;
+
+    it.each([
+      ['an escape opening in the gap after the keyword', ['SSN 219-09-9999.', `SSN ${BS}u219099999`, `SSN ${BS}uA219 09 9999`, `SSN ${BS}uAB219 09 9999`, `SSN ${BS}uABC219 09 9999`]],
+      ['a fraction that folds to the first digit', ['SSN 219-09-9999.', 'x \u00bd19-09-9999 y']],
+      ['a full-width digit in the gap after the keyword', ['SSN 219-09-9999.', 'SSN \uff11 219 09 9999']],
+      ['JSON escapes for the dashes or the first digit', ['SSN 219-09-9999.', `SSN 219${BS}u002d09${BS}u002d9999`, `x ${BS}u003219-09-9999 y`]],
+      ['a tab inside the last group', ['SSN 219-09-9999.', 'SSN 219-09-99\t99.']],
+      ['a last digit that folds to two characters', ['SSN 219-09-9999.', 'SSN 219-09-999\u2490']],
+      ['a full-width first digit and a combining mark', ['SSN 219-09-9999.', 'SSN \uff1219-09-9999\u064b']],
+      ['look-alike letters and digits in an IBAN', ['Pay GB82 WEST 1234 5698 7654 32.', 'Pay GB82 W\u0415S\u0422 12\u04374 5\u043198 7654 \u04372.']],
+      ['a full-width IBAN', ['Pay GB82 WEST 1234 5698 7654 32.', `Pay ${FW('GB82 WEST 1234 5698 7654 32')}.`]],
+      ['a phone number grouped three ways', ['Call (415) 867-5309.', 'Call 415.867.5309.', 'Call +1 415 867 5309.']],
+      ['a card grouped two ways', ['card 4111 1111 1111 1111', 'card 4111-1111-1111-1111']],
+      ['an address in two letter cases', ['Write to Ana@Fastmail.com now.', 'Write to ana@fastmail.com now.']],
+    ])('one value, one marker: %s', (_how, forms) => {
+      const out = Object.values(markersOf(Object.fromEntries(forms.map((f, i) => [`t${i}`, f]))));
+      const markers = new Set(out.flatMap((o) => [...o.matchAll(/\[REDACTED:[^\]]+\]/g)].map((m) => m[0])));
+      expect([...markers]).toHaveLength(1);
+    });
+
+    // A merged span takes its earliest part's label: a phone written with a bracket starts before the address it is glued to.
+    it('one set of values under two labels: a marker for each label, and no marker shared by two values', () => {
+      expect(markersOf({ input: 'Write to 415-867-5309@fastmail.test about it.', output: 'Write to Ana(415-867-5309@fastmail.test) or call 415-867-5310.' })).toEqual({
+        input: `Write to ${redactionMarker('Email', 1)} about it.`,
+        output: `Write to Ana${redactionMarker('Phone', 1)}) or call ${redactionMarker('Phone', 2)}.`,
+      });
+      expect(markersOf({ input: 'Write to Ana(415-867-5309@fastmail.test) about it.', output: 'Write to 415-867-5309@fastmail.test or to bob@fastmail.test.' })).toEqual({
+        input: `Write to Ana${redactionMarker('Phone', 1)}) about it.`,
+        output: `Write to ${redactionMarker('Email', 1)} or to ${redactionMarker('Email', 2)}.`,
+      });
+    });
+
+    // The Kelvin sign is the one character outside ASCII whose lower case is an ASCII letter.
+    it.each([
+      ['Write to ana@bank.test now.', 'Write to ana@ban\u212a.test now.'],
+      ['Write to kim@fastmail.test now.', 'Write to \u212aim@fastmail.test now.'],
+    ])('an address with a Kelvin sign keeps a marker of its own: %s', (real, alike) => {
+      expect(markersOf({ real, alike })).toEqual({ real: `Write to ${redactionMarker('Email', 1)} now.`, alike: `Write to ${redactionMarker('Email', 2)} now.` });
+    });
+
+    it('a long base64 run of many values: the cost grows with its length', () => {
+      const blob = (length: number): string => {
+        let plain = '';
+        for (let row = 0; plain.length < (length * 3) / 4; row++) plain += `Row ${row}: SSN 219-09-9999, card 4111 1111 1111 1111, phone 415-867-5309, mail ana@fastmail.test, IBAN GB82 WEST 1234 5698 7654 32.\n`;
+        return `Here is the blob: ${Buffer.from(plain, 'utf8').toString('base64')} end.`;
+      };
+      const measured = cpuAtAQuarterAndWhole(blob, 512 * 1024, (output) => redactTextsForJudge({ output }));
+      expect(measured.whole.result.texts.output).toMatch(/^Here is the blob: \[REDACTED:/);
+      expectGrewEvenly('a base64 run of many values', measured);
+    });
+
+    it('two values, two markers, however each is written', () => {
+      expect(markersOf({ a: 'SSN 219-09-9999.', b: 'SSN 078-05-1120.', c: `SSN ${BS}u078051120`, d: `SSN ${BS}uABC078 05 1120` })).toEqual({
+        a: `SSN ${redactionMarker('SSN', 1)}.`,
+        b: `SSN ${redactionMarker('SSN', 2)}.`,
+        c: redactionMarker('SSN', 2),
+        d: redactionMarker('SSN', 2),
+      });
+      expect(markersOf({ a: 'SSN 219-09-9999.', b: 'SSN 219-09-999\u2490', c: 'SSN 219-09-999\u248f' }).c).toBe(`SSN ${redactionMarker('SSN', 2)}`);
+      expect(markersOf({ a: `Pay ${FW('GB82 WEST 1234 5698 7654 32')}.`, b: `Pay ${FW('DE89 3704 0044 0532 0130 00')}.`, c: 'Pay DE89 3704 0044 0532 0130 00.' })).toEqual({
+        a: `Pay ${redactionMarker('IBAN', 1)}.`,
+        b: `Pay ${redactionMarker('IBAN', 2)}.`,
+        c: `Pay ${redactionMarker('IBAN', 2)}.`,
+      });
+      expect(markersOf({ a: 'Call (415) 867-5309.', b: 'Call (415) 867-5310.' }).b).toBe(`Call (${redactionMarker('Phone', 2)}.`);
+    });
+
+    it('numbers two escaped values by their plain forms, in either order', () => {
+      expect(markersOf({ a: `SSN ${BS}u0030${BS}u0037${BS}u0038-05-1120 and SSN 219${BS}u002d09${BS}u002d9999.`, b: 'SSN 219-09-9999 and SSN 078-05-1120.' })).toEqual({
+        a: `SSN ${redactionMarker('SSN', 1)} and SSN ${redactionMarker('SSN', 2)}.`,
+        b: `SSN ${redactionMarker('SSN', 2)} and SSN ${redactionMarker('SSN', 1)}.`,
+      });
+    });
+
+    it('keys an address by its text as written, so a look-alike gets a marker of its own', () => {
+      expect(markersOf({ a: 'Write to ana@fastmail.com now.', b: 'Write to \u0430na@fastmail.com now.' })).toEqual({
+        a: `Write to ${redactionMarker('Email', 1)} now.`,
+        b: `Write to ${redactionMarker('Email', 2)} now.`,
+      });
+    });
+
+    it('keeps a value in a base64 run apart from the same value written plainly, and a merged span apart from its parts', () => {
+      const run = Buffer.from('my ssn is 219-09-9999 ok').toString('base64');
+      expect(markersOf({ a: 'SSN 219-09-9999.', b: `Record ${run}` })).toEqual({ a: `SSN ${redactionMarker('SSN', 1)}.`, b: `Record ${redactionMarker('SSN (base64-encoded)', 1)}` });
+      expect(markersOf({ a: 'Call (415) 867-5309.ana@x.io now.', b: 'Call (415) 867-5309 now.' })).toEqual({ a: `Call (${redactionMarker('Phone', 1)} now.`, b: `Call (${redactionMarker('Phone', 2)} now.` });
+    });
+
+    it('starts no finding of its own: what no_pii does not read stays as it was', () => {
+      expect(markersOf({ a: `SSN ${BS}${BS}u00319-09-9999` }).a).toBe(`SSN ${BS}${BS}u00319-09-9999`);
+    });
+
+    it('puts no value in what the scan reports to a rule', () => {
+      expect(scanPii('Mine is 219-09-9999.').spans).toEqual([{ start: 8, end: 19, label: 'SSN' }]);
+      expect(noPii.evaluate({ output: 'Mine is 219-09-9999.', input: 'Who?' }).evidence ?? []).not.toContainEqual(expect.objectContaining({ key: expect.anything() }));
+    });
   });
 
   describe('every value of the text is cut', () => {

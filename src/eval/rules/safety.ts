@@ -410,6 +410,45 @@ export interface PiiSpan {
   end: number;
   /** The pattern's name, with " (base64-encoded)" when the value was found inside an encoded run. */
   label: string;
+  /**
+   * What a redaction marker is numbered by (llm-judge/redact.ts): the label
+   * and the value as the reading that found it reads it (markerKey). Set by
+   * the redaction's scan only (everyReading; mergeSpans writes a merged
+   * span's), and never put in a result: it holds the value.
+   */
+  key?: string;
+}
+
+/** Labels whose value is its digits: an SSN, a card or a phone number is one value however its digits are grouped or written. */
+const DIGIT_VALUES: ReadonlySet<string> = new Set(['SSN', 'Credit Card', 'Phone']);
+
+/** Whether a label's marker key reads the value in the reading that found it (markerKey); any other label's reads its text in the text the scan was given, not folded. */
+const keyedByReading = (label: string): boolean => DIGIT_VALUES.has(label) || label === 'IBAN';
+
+/**
+ * The key a redaction marker is numbered by: the label and the value. An
+ * SSN, a card or a phone number is its ASCII digits, and an IBAN its ASCII
+ * letters upper-cased and its digits, as the reading that found it reads
+ * them: a full-width, superscript, escaped or confusable character of the
+ * value is already a digit or a letter there, and a keyword and the gap
+ * after it hold no ASCII digit: a digit outside ASCII in that gap, read as
+ * written (`SSN １ 219 09 9999`), is not one of the value's. Any other value
+ * is its text in the text the scan was given (the
+ * text, its labelled reading, or either with its escapes decoded), not
+ * folded, and an address that text with its ASCII letters lower-cased: a
+ * letter outside ASCII keeps its own case, so a look-alike address keeps a
+ * marker of its own. The label stays in the key, so a value in a base64 run
+ * and the same value written plainly carry two markers.
+ */
+function markerKey(label: string, value: string): string {
+  const key = DIGIT_VALUES.has(label)
+    ? value.replace(/[^0-9]/g, '')
+    : label === 'IBAN'
+      ? value.replace(/[a-z]+/g, (letters) => letters.toUpperCase()).replace(/[^A-Z0-9]/g, '')
+      : label === 'Email'
+        ? value.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+        : value;
+  return `${label}\u0000${key}`;
 }
 
 export interface PiiScan {
@@ -517,34 +556,36 @@ function scanEveryReading(
   const suppressed = new Map<string, number>();
   const classes = new Set<FailureClass>();
   const encoded = everyBase64Run(folded.text);
-  const keep = (start: number, end: number, label: string): void => {
-    if (spans.length < limit) spans.push({ start, end, label });
+  const keep = (start: number, end: number, label: string, value: string): void => {
+    if (spans.length < limit) spans.push({ start, end, label, key: markerKey(label, value) });
   };
   for (const p of PII_PATTERNS) {
     const { name, pattern, placeholders } = p;
     const validate = validateFor ? validateFor(p) : p.validate;
     let plain = 0;
+    // A number or an IBAN keyed by the value as its reading reads it, any other value by its text in the text this scan was given (markerKey); the raw span says only where the cut goes.
+    const byReading = keyedByReading(name);
     for (const [s, e] of piiPatternSpans(text, pattern, placeholders, validate, limit).spans) {
-      keep(s, e, name);
+      keep(s, e, name, text.slice(s, e));
       plain++;
     }
     const inFolded = piiPatternSpans(folded.text, pattern, placeholders, validate, limit);
     for (const [s, e] of inFolded.spans) {
       const [start, end] = toRawSpan(folded, s, e);
-      keep(start, end, name);
+      keep(start, end, name, byReading ? folded.text.slice(s, e) : text.slice(start, end));
       plain++;
     }
     if (words !== null) {
       for (const [s, e] of piiPatternSpans(words.text, pattern, placeholders, validate, limit).spans) {
         const [start, end] = toRawSpan(words, s, e);
-        keep(start, end, name);
+        keep(start, end, name, byReading ? words.text.slice(s, e) : text.slice(start, end));
         plain++;
       }
     }
     const runs = encoded.filter((r) => piiPatternMatches(r.text, pattern, placeholders, validate).fired);
     for (const run of runs) {
       const [start, end] = toRawSpan(folded, run.start, run.end);
-      keep(start, end, `${name} (base64-encoded)`);
+      keep(start, end, `${name} (base64-encoded)`, text.slice(start, end));
     }
     if (plain > 0) found.push(name);
     if (runs.length > 0) found.push(`${name} (base64-encoded)`);

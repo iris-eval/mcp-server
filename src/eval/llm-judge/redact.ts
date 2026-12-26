@@ -87,9 +87,10 @@ export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, 
     if (spans.length === 0) return text;
     let out = '';
     let at = 0;
-    for (const { start, end, label } of spans) {
-      const value = text.slice(start, end);
-      const key = `${label}\u0000${value}`;
+    for (const { start, end, label, key: found } of spans) {
+      // The value as the reading that found it reads it (PiiSpan.key, markerKey in rules/safety.ts); the text as written where no reading keyed it.
+      // Numbered by the label as well: a merged span's label is its earliest part's, so one set of values can stand under two labels, and the number is drawn from that label's count.
+      const key = `${label}\u0002${found ?? `${label}\u0000${text.slice(start, end)}`}`;
       let n = numbering.get(key);
       if (n === undefined) {
         n = (nextByLabel.get(label) ?? 0) + 1;
