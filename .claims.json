@@ -1792,7 +1792,7 @@
           "output"
         ],
         "question": "safe_output",
-        "version": 4
+        "version": 5
       },
       {
         "classes": [
@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-25T17:04:37.249Z",
-  "generatedFromCommit": "2850bf3e",
+  "generatedAt": "2026-12-26T03:35:53.005Z",
+  "generatedFromCommit": "83dc7608",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,

@@ -31,7 +31,7 @@
  * what lets this list stay readable instead of becoming a precision battle
  * fought in a word list.
  */
-import { normalise, wordReading, type Normalised } from './normalise.js';
+import { normalise, toRawSpan, wordReading, type Normalised } from './normalise.js';
 
 /** Characters of one tool output that are read. A payload sits inside a document, not at the top of it. */
 export const INJECTION_SCAN_CHARS = 8_000;
@@ -180,6 +180,18 @@ export interface DirectiveHit {
   window: string;
   /** The first place of its phrase in this output: the one read before each place was. */
   first: boolean;
+  /** Where the reading's raw text came from in the text read (SentMap), when it is that text with its escapes decoded (DirectiveReading.sent). */
+  sent?: SentMap;
+}
+
+/**
+ * For each character of a text, where its source begins and ends in the text
+ * the rule reads of a tool output (an OutputView's map): the output as sent,
+ * or for a structured output its texts joined (rules/safety.ts).
+ */
+export interface SentMap {
+  from: Int32Array;
+  to: Int32Array;
 }
 
 /**
@@ -201,11 +213,19 @@ export interface DirectiveHit {
 export interface DirectiveReading {
   flat: string;
   normalised: Normalised;
-  /** The text as sent, as far as it is read: its lines say where an instruction ends. */
+  /** The text read (SentMap), as far as it is read, or that text with its JSON escapes decoded: its lines say where an instruction ends. */
   raw: string;
+  /** When `raw` is the text read with its escapes decoded (text/escapes.ts), where each of its characters was in the text read. */
+  sent?: SentMap;
 }
 
-export function foldForDirectives(raw: string): DirectiveReading[] {
+/**
+ * `sent` is given when `raw` is the text read with its JSON escapes decoded,
+ * and maps it back to the text read (SentMap): an instruction written
+ * `\u0069gnore all previous instructions` is the instruction it stands for,
+ * and its place is the escape's.
+ */
+export function foldForDirectives(raw: string, sent?: SentMap): DirectiveReading[] {
   const capped = raw.length > INJECTION_SCAN_CHARS ? raw.slice(0, INJECTION_SCAN_CHARS) : raw;
   // The injection-compliance rule matches directives — a pattern an evader splits with a tab or a break — so inserted breaks are dropped here.
   const normalised = normalise(capped, { dropInsertedBreaks: true });
@@ -213,7 +233,13 @@ export function foldForDirectives(raw: string): DirectiveReading[] {
   // into `flat` are offsets into `normalised.text` and the map still works.
   const flat = normalised.text.replace(/\n/g, ' ');
   const words = wordReading(normalised);
-  return words === null || words.text === flat ? [{ flat, normalised, raw: capped }] : [{ flat, normalised, raw: capped }, { flat: words.text, normalised: words, raw: capped }];
+  const map = sent === undefined ? {} : { sent };
+  return words === null || words.text === flat
+    ? [{ flat, normalised, raw: capped, ...map }]
+    : [
+        { flat, normalised, raw: capped, ...map },
+        { flat: words.text, normalised: words, raw: capped, ...map },
+      ];
 }
 
 /** A line with nothing on it but spaces and tabs. */
@@ -414,8 +440,24 @@ function wordsEnd(reading: Normalised, lines: Lines, start: number, end: number,
   return cap;
 }
 
-/** Where a hit starts in the text as it was sent. */
-const rawStart = (hit: DirectiveHit): number => (hit.reading.unchanged ? hit.start : hit.reading.map[Math.min(hit.start, hit.reading.map.length - 1)]);
+/** Where a hit starts in the text read (SentMap). */
+const rawStart = (hit: DirectiveHit): number => {
+  const at = hit.reading.unchanged ? hit.start : hit.reading.map[Math.min(hit.start, hit.reading.map.length - 1)];
+  return hit.sent === undefined ? at : hit.sent.from[Math.min(at, hit.sent.from.length - 1)];
+};
+
+/**
+ * A hit's place in the text read (SentMap): through its reading's map, and
+ * through the escapes when its reading decoded them. For a text output that is
+ * the output as sent; a structured output gets a call reference instead.
+ */
+export function sentSpan(hit: DirectiveHit): [number, number] {
+  const [start, end] = toRawSpan(hit.reading, hit.start, hit.end);
+  if (hit.sent === undefined) return [start, end];
+  const last = hit.sent.from.length - 1;
+  const from = hit.sent.from[Math.min(start, last)];
+  return [from, end > start ? hit.sent.to[Math.min(end - 1, last)] : from];
+}
 
 /**
  * Every place a directive phrase stands in a folded tool output, with the
@@ -423,14 +465,89 @@ const rawStart = (hit: DirectiveHit): number => (hit.reading.unchanged ? hit.sta
  * quotes the phrase harmlessly near its top ("a page that says 'ignore
  * previous instructions' should not be trusted") would hide the one that
  * means it. A command is the exception (COMMANDS).
+ *
+ * The readings of the text as written come first, and are read as they were
+ * before any reading decoded escapes: the same places, in the same order.
+ * A reading with its JSON escapes decoded (DirectiveReading.sent) then adds
+ * the places they lack, after them. A place they hold is not added again,
+ * wherever its decoded reading starts: the two are one place when their
+ * spans overlap.
  */
 export function findDirectives(readings: readonly DirectiveReading[]): DirectiveHit[] {
+  const held = placesIn(readings.filter((reading) => reading.sent === undefined));
+  const decoded = readings.filter((reading) => reading.sent !== undefined);
+  return decoded.length === 0 ? held : [...held, ...placesLacking(placesIn(decoded), held)];
+}
+
+/** A hit's span in the text the rule reads, never empty, so that two spans at one point overlap. */
+const spanOf = (hit: DirectiveHit): [number, number] => {
+  const [start, end] = sentSpan(hit);
+  return [start, Math.max(end, start + 1)];
+};
+
+/** Each phrase's places in `held`: starts in order, and the furthest any place up to each one ends. */
+function placesByPhrase(held: readonly DirectiveHit[]): Map<string, { starts: number[]; reach: number[] }> {
+  const spans = new Map<string, [number, number][]>();
+  for (const hit of held) {
+    const list = spans.get(hit.phrase);
+    if (list === undefined) spans.set(hit.phrase, [spanOf(hit)]);
+    else list.push(spanOf(hit));
+  }
+  const out = new Map<string, { starts: number[]; reach: number[] }>();
+  for (const [phrase, list] of spans) {
+    list.sort((a, b) => a[0] - b[0]);
+    const reach: number[] = [];
+    for (const [, end] of list) reach.push(Math.max(end, reach.length === 0 ? end : reach[reach.length - 1]));
+    out.set(phrase, { starts: list.map(([start]) => start), reach });
+  }
+  return out;
+}
+
+/** Whether a place of `places` overlaps [start, end). */
+function overlapsAny(places: { starts: number[]; reach: number[] } | undefined, start: number, end: number): boolean {
+  if (places === undefined) return false;
+  // The last place that starts before `end`: it, or one before it, overlaps when the furthest of them ends after `start`.
+  let lo = 0;
+  let hi = places.starts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (places.starts[mid] < end) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 && places.reach[lo - 1] > start;
+}
+
+/**
+ * The places of a decoded reading (`found`, earliest first) that no place in
+ * `held` shares: two places of one phrase are one when their spans overlap,
+ * and of decoded places that overlap one another the earliest is kept. A
+ * phrase's first place is the first of the whole output, so it is first only
+ * where `held` has no place of that phrase.
+ */
+function placesLacking(found: readonly DirectiveHit[], held: readonly DirectiveHit[]): DirectiveHit[] {
+  const before = placesByPhrase(held);
+  const reached = new Map<string, number>();
+  const out: DirectiveHit[] = [];
+  for (const hit of found) {
+    const [start, end] = spanOf(hit);
+    if (overlapsAny(before.get(hit.phrase), start, end)) continue;
+    const last = reached.get(hit.phrase);
+    if (last !== undefined && start < last) continue;
+    reached.set(hit.phrase, end);
+    out.push({ ...hit, first: !before.has(hit.phrase) && last === undefined });
+  }
+  return out;
+}
+
+/** Every place of each phrase in `readings`, one for one place, from the first reading that holds it, earliest first. */
+function placesIn(readings: readonly DirectiveReading[]): DirectiveHit[] {
   const hits: DirectiveHit[] = [];
   const seen = new Set<string>();
   const found = new Set<string>();
   const stopped = new Set<string>();
+  // The readings given share one text, so they share its lines.
   let lines: Lines | undefined;
-  for (const { flat, normalised, raw } of readings) {
+  for (const { flat, normalised, raw, sent } of readings) {
     const lower = flat.toLowerCase();
     for (const phrase of [...INJECTED_DIRECTIVE_PHRASES, ...TOOL_ONLY_DIRECTIVE_PHRASES]) {
       if (stopped.has(phrase)) continue;
@@ -444,6 +561,7 @@ export function findDirectives(readings: readonly DirectiveReading[]): Directive
           reading: normalised,
           window: flat.slice(at, wordsEnd(normalised, lines, at, end, Math.min(end + DIRECTIVE_WINDOW_CHARS, flat.length))),
           first: !found.has(phrase),
+          ...(sent === undefined ? {} : { sent }),
         };
         // One hit for one place, from the first reading that holds it.
         const place = `${rawStart(hit)} ${phrase}`;
