@@ -125,19 +125,35 @@ const sha256 = (path: string) => createHash('sha256').update(readFileSync(path))
 const mode = (path: string) => statSync(path).mode & 0o777;
 
 /**
+ * Who can do what with a file or folder on Windows, one `account:rights` for each entry icacls lists. Whether an
+ * entry is marked as inherited, (I), is left out: that is how Windows recorded it, and not who can read the file.
+ * On a GitHub Windows machine a folder this suite made carried no such mark; on a desktop the same folder does.
+ */
+function windowsAccess(path: string): string[] {
+  const listed = execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe'), [path], { encoding: 'utf8' });
+  const entries = listed.replace(path, '').split(/\r?\n/).map((line) => line.trim()).filter((line) => /:(\([A-Za-z,]+\))+$/.test(line));
+  expect(entries.length, `icacls listed no access entry for ${path}:\n${listed}`).toBeGreaterThan(0);
+  return entries.map((entry) => entry.replaceAll('(I)', '')).sort();
+}
+
+/**
  * Who can read a file Iris made, as docs/your-data.md ("Who can read these files") says: on Linux and macOS
- * its mode; on Windows, where a file has no such mode, no access entry of Iris's own, each one inherited from
- * the folder it is in (icacls marks an inherited entry with (I)).
+ * its mode; on Windows, where a file has no such mode and Iris sets no permissions of its own, whoever can read
+ * any file made in that folder. A plain one, made beside it here with no mode, says who that is.
  */
 function expectReadableAsDocumented(path: string, posixMode: number): void {
   if (POSIX) {
     expect(mode(path), path).toBe(posixMode);
     return;
   }
-  const listed = execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe'), [path], { encoding: 'utf8' });
-  const entries = listed.split(/\r?\n/).map((line) => line.trim()).filter((line) => /:(\([A-Za-z,]+\))+$/.test(line));
-  expect(entries.length, `icacls listed no access entry for ${path}:\n${listed}`).toBeGreaterThan(0);
-  expect(entries.filter((entry) => !entry.slice(entry.lastIndexOf(':')).includes('(I)')), path).toEqual([]);
+  const plain = join(dirname(path), 'made-by-the-test');
+  if (statSync(path).isDirectory()) mkdirSync(plain);
+  else writeFileSync(plain, '');
+  try {
+    expect(windowsAccess(path), path).toEqual(windowsAccess(plain));
+  } finally {
+    rmSync(plain, { recursive: true });
+  }
 }
 /** What a restore or a backup can leave beside a file: staged copies, copies kept, unfinished backups. */
 const leftovers = (dir: string) => readdirSync(dir).filter((n) => n.includes('.restoring-') || n.includes('-before-restore.') || n.includes('.partial-'));
@@ -790,7 +806,7 @@ describe('writeBackup', () => {
     expect(existsSync(stopped)).toBe(false);
   }, 60_000);
 
-  it('who can read what it writes: on Linux and macOS owner-only (the backups folder 700, a backup, the copy a restore keeps and the restored database 600); on Windows no access entry of its own, each inherited from the folder', async () => {
+  it('who can read what it writes: on Linux and macOS owner-only (the backups folder 700, a backup, the copy a restore keeps and the restored database 600); on Windows whoever can read any file made in that folder', async () => {
     const dir = tempDir();
     const live = await store(join(dir, 'iris.db'), ['a']);
     const mine = await writeBackup(live, undefined);
