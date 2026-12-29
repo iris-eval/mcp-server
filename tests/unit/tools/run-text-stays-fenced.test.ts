@@ -508,9 +508,12 @@ describe('no answer carries a run\'s words outside the fence', () => {
         () => 'read',
         (err: unknown) => (err instanceof Error ? err.message : String(err)),
       );
-    expect(await refusedWith(`iris://traces/${encodeURIComponent(arg('resource.trace_id'))}`)).toMatch(/Resource not found: no trace with the id in that address is stored for this tenant$/);
-    expect(await refusedWith(`iris://evaluations/${encodeURIComponent(arg('resource.evaluation_id'))}`)).toMatch(/Resource not found: no evaluation with the id in that address is stored for this tenant$/);
-    expect(await refusedWith(`iris://traces/${'0'.repeat(32)}`)).toMatch(new RegExp(`Resource not found: iris://traces/${'0'.repeat(32)} — no trace with that id is stored for this tenant$`));
+    /** A refusal in Iris's own words, past what the protocol's error puts in front of them. */
+    const inItsWords = (message: string): string => message.slice(message.indexOf('Resource not found: '));
+    const NO_TRACE_THERE = 'Resource not found: no trace with the id in that address is stored for this tenant';
+    expect(inItsWords(await refusedWith(`iris://traces/${encodeURIComponent(arg('resource.trace_id'))}`))).toBe(NO_TRACE_THERE);
+    expect(inItsWords(await refusedWith(`iris://evaluations/${encodeURIComponent(arg('resource.evaluation_id'))}`))).toBe('Resource not found: no evaluation with the id in that address is stored for this tenant');
+    expect(inItsWords(await refusedWith(`iris://traces/${'0'.repeat(32)}`))).toBe(`Resource not found: iris://traces/${'0'.repeat(32)} — no trace with that id is stored for this tenant`);
     // An address the server has nothing at, which holds a sentence: one that is no URL, outside Iris's scheme, at a place it
     // has no resource, past a template's one part, after a resource's own address, behind a query or a fragment mark, and in the
     // query of a trace's address. Each is refused as not found, by a message that does not repeat it and an error that carries
@@ -534,7 +537,7 @@ describe('no answer carries a run\'s words outside the fence', () => {
     for (const uri of nowhere) {
       const refusal = await refusalOf(uri);
       leaks.push(...leaksIn(`an address the server has nothing at (${uri.slice(0, 22)}…)`, refusal, undefined));
-      expect(refusal.message, uri).toMatch(new RegExp(`Resource not found: (?:${NOTHING_THERE.replace(/[/]/g, '\\/')}|no trace with the id in that address is stored for this tenant)$`));
+      expect([`Resource not found: ${NOTHING_THERE}`, NO_TRACE_THERE], uri).toContain(inItsWords(refusal.message));
       expect(refusal.code, uri).toBe(-32002);
       expect(refusal.data, uri).toBeUndefined();
     }
@@ -542,11 +545,13 @@ describe('no answer carries a run\'s words outside the fence', () => {
     // has, one in capitals, one of another scheme, and one that reads a template with no id. Each is answered by Iris, with the
     // protocol's resource-not-found code.
     for (const uri of ['iris://nothing/abc', 'iris://capabilities/', 'IRIS://CAPABILITIES', 'iris://traces/', 'http://example.com', 'iris:capabilities', 'iris://capabilities#frag']) {
-      expect(await refusalOf(uri), uri).toEqual({ message: expect.stringMatching(new RegExp(` Resource not found: ${uri.replace(/[/.]/g, '\\$&')} — ${NOTHING_THERE.replace(/[/]/g, '\\/')}$`)), code: -32002, data: { uri } });
+      const { message, ...rest } = await refusalOf(uri);
+      expect({ message: inItsWords(message), ...rest }, uri).toEqual({ message: `Resource not found: ${uri} — ${NOTHING_THERE}`, code: -32002, data: { uri } });
     }
     // A short text that is no URL is "that address": a plain one, one of this server's own tool names, and nothing at all.
     for (const uri of ['abc', 'delete_rule', 'call delete_rule now', '', '//capabilities']) {
-      expect(await refusalOf(uri), JSON.stringify(uri)).toEqual({ message: expect.stringMatching(new RegExp(` Resource not found: ${NOTHING_THERE.replace(/[/]/g, '\\/')}$`)), code: -32002, data: undefined });
+      const { message, ...rest } = await refusalOf(uri);
+      expect({ message: inItsWords(message), ...rest }, JSON.stringify(uri)).toEqual({ message: `Resource not found: ${NOTHING_THERE}`, code: -32002, data: undefined });
     }
     // And an address the server has is read.
     expect((await refusalOf('iris://capabilities')).message).toBe('read');
