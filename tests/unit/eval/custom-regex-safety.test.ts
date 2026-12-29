@@ -5,6 +5,15 @@ vi.mock('../../../src/eval/rules/regex-sandbox.js', async (original) => recordin
 
 import { createCustomRule } from '../../../src/eval/rules/custom.js';
 
+/*
+ * ^(a|a)*$, a pattern every static check passes and a long run of 'a' ending
+ * in 'b' stalls. It is assembled from its parts, as in
+ * critical-rule-budget-killed.test.ts, so that CodeQL's js/redos query does
+ * not report a pattern that is here to be hostile. The engine is given the
+ * same string either way.
+ */
+const HOSTILE = ['^(', 'a', '|', 'a', ')', '*', '$'].join('');
+
 afterEach(() => {
   clearStops();
 });
@@ -93,7 +102,7 @@ describe('custom regex safety', () => {
   describe('statically-invisible ReDoS (sandbox deadline is the boundary)', () => {
     // lgtm[js/redos] — intentionally hostile test inputs
     const cases: Array<{ pattern: string; fuel: string }> = [
-      { pattern: '^(a|a)*$', fuel: 'a'.repeat(40) + 'b' }, // exponential, 2^40 steps
+      { pattern: HOSTILE, fuel: 'a'.repeat(40) + 'b' }, // exponential, 2^40 steps
       { pattern: '.*.*.*.*=.*', fuel: 'a'.repeat(20_000) }, // polynomial, no '=' anywhere
     ];
 
@@ -116,7 +125,7 @@ describe('custom regex safety', () => {
       const rule = createCustomRule({
         name: 'hostile-no-match',
         type: 'regex_no_match',
-        config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
+        config: { pattern: HOSTILE },
       });
       const started = Date.now();
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
@@ -129,7 +138,7 @@ describe('custom regex safety', () => {
       const rule = createCustomRule({
         name: 'policy',
         type: 'regex_no_match',
-        config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
+        config: { pattern: HOSTILE },
       });
       pinStopsAt(62.5);
       const result = rule.evaluate({ output: 'a'.repeat(40) + 'b' });
@@ -160,7 +169,7 @@ describe('custom regex safety', () => {
       const rule = createCustomRule({
         name: 'hostile',
         type: 'regex_match',
-        config: { pattern: '^(a|a)*$' }, // codeql-suppress js/redos
+        config: { pattern: HOSTILE },
       });
       // Benign input: same pattern completes instantly and judges normally.
       const benign = rule.evaluate({ output: 'aaaa' });

@@ -40,7 +40,9 @@
 // changes none of them made; a pull request is now gated by GitHub's
 // dependency review on the dependencies it adds, with the GHSA ids triaged
 // in SECURITY-EXPOSURE.md allowed. Both remain satisfiable inside the
-// change they block.
+// change they block. The one pull request it does run on is a release's (it
+// sets a new version in package.json): what a release ships is main, and a
+// release told only on main is told after its merge.
 //
 // One part of it does run on every pull request: `--claims-only` compares
 // the installed versions the record names with the lockfile and stops

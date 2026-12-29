@@ -1241,16 +1241,30 @@ jobs:
       - name: The record's installed versions match the lockfile
         if: github.event_name == 'pull_request'
         run: node scripts/security/check-exposure-coverage.mjs --claims-only
+      # A release ships a commit main passed, and main is asked for every open
+      # advisory. A pull request that sets a new version is asked the same, so
+      # a release is told before its merge. 0.26.0 was told after it: its tag
+      # was already on the commit that failed, and a release tag does not move.
+      - name: Does this pull request set a new version?
+        if: github.event_name == 'pull_request'
+        id: release
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          was=$(git show FETCH_HEAD:package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          is=$(node -p 'require("./package.json").version')
+          if [ "$was" != "$is" ]; then echo "version=$is" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || steps.release.outputs.version != ''
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request' || steps.release.outputs.version != ''
         run: npm ci
       - name: Every open advisory has a triage row
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || steps.release.outputs.version != ''
         run: node scripts/security/check-exposure-coverage.mjs
 
   # Smoke-build the Dockerfile on every PR. The host build (`build` job)

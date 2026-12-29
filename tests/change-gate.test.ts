@@ -468,6 +468,23 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     for (const id of ['test', 'lint-and-typecheck', 'security-exposure', 'real-clients-pack', 'changes']) expect(key(job(id), 'needs'), id).toBeNull();
   });
 
+  it('a pull request that sets a new version is asked for every open advisory, as main is: a release is told before its merge', () => {
+    const steps = own(job('security-exposure')).join('\n').split(/\n(?= {6}- )/).slice(1);
+    const step = (has: string): string => {
+      const found = steps.filter((s) => s.includes(has));
+      expect(found, has).toHaveLength(1);
+      return found[0];
+    };
+    const sets = step('name: Does this pull request set a new version?');
+    expect(sets).toContain("if: github.event_name == 'pull_request'");
+    expect(sets).toContain('id: release');
+    expect(sets).toContain('echo "version=$is" >> "$GITHUB_OUTPUT"');
+    const asked = "if: github.event_name != 'pull_request' || steps.release.outputs.version != ''";
+    for (const has of ['uses: actions/setup-node@', 'run: npm ci', 'name: Every open advisory has a triage row']) expect(step(has), has).toContain(asked);
+    expect(steps.indexOf(sets)).toBeLessThan(steps.indexOf(step('run: npm ci')));
+    expect(step('name: Every open advisory has a triage row')).toMatch(/run: node scripts\/security\/check-exposure-coverage\.mjs\s*$/);
+  });
+
   it('the root suite on Windows is two jobs with literal names, run unless the gate answered `false` for Windows, each one half of the same command', () => {
     const halves = ['test-windows-1', 'test-windows-2'];
     const stepsOf = (id: string): string => {
