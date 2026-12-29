@@ -55,7 +55,7 @@
  *
  * Rules with words: no_silent_tool_failure.
  */
-import type { EvalResult, EvalRuleResult, Evidence, FailureClass, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
+import { MAX_EVIDENCE_ITEMS, type EvalResult, type EvalRuleResult, type Evidence, type FailureClass, type NextStep, type RefusalWord, type Verdict, type VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { FAILURE_CLASSES } from './failure-classes.js';
 import type { Step } from '../types/trace.js';
@@ -286,8 +286,11 @@ function stepForThePerson(s: StepWords): Sentence {
   return say`${step} did not go through (it was ${refusedAs(s.refusal)}${s.exitCode !== null ? say`, ${code}` : s.said !== null ? say`: ` : say`; `}${why})`;
 }
 
+/** "at least " where the run had more failed calls than its evidence lists (MAX_EVIDENCE_ITEMS), so a count of the listed ones is a floor. */
+const floor = (more: boolean): Sentence => (more ? say`at least ` : say``);
+
 /** The steps' phrases, the same phrase said once with how many calls it stands for, in the order the run made them. */
-function phrasesOf(steps: readonly StepWords[], phrase: (s: StepWords) => Sentence): Sentence[] {
+function phrasesOf(steps: readonly StepWords[], phrase: (s: StepWords) => Sentence, more: boolean): Sentence[] {
   const counts = new Map<string, { phrase: Sentence; n: number }>();
   for (const s of steps) {
     const p = phrase(s);
@@ -295,24 +298,22 @@ function phrasesOf(steps: readonly StepWords[], phrase: (s: StepWords) => Senten
     if (held === undefined) counts.set(String(p), { phrase: p, n: 1 });
     else held.n += 1;
   }
-  return [...counts.values()].map(({ phrase: p, n }) => (n === 1 ? p : say`${p} on ${n} calls`));
+  return [...counts.values()].map(({ phrase: p, n }) => (n === 1 ? p : say`${p} on ${floor(more)}${n} calls`));
 }
 
-/** "a", "a and b", "a, b and c": each item named. */
-function andList(items: readonly Sentence[]): Sentence {
-  if (items.length <= 1) return items[0] ?? say``;
-  return say`${joined(items.slice(0, -1), ', ')} and ${items[items.length - 1]}`;
-}
-
-/** "a", "a and b", "a, b and c", "a, b, c and 2 other steps went wrong": the joiner is "and" or "or". */
+/** "a", "a and b", "a, b and c", or the same with "or": each item named. */
 function listOf(items: readonly Sentence[], joiner: 'and' | 'or'): Sentence {
-  const first = items.slice(0, NAMED_STEPS);
-  const rest = items.length - first.length;
-  const all = rest > 0 ? [...first, say`${rest} other step${plural(rest)} went wrong`] : first;
-  if (all.length === 1) return all[0];
-  const head = joined(all.slice(0, -1), ', ');
-  const last = all[all.length - 1];
+  if (items.length <= 1) return items[0] ?? say``;
+  const head = joined(items.slice(0, -1), ', ');
+  const last = items[items.length - 1];
   return joiner === 'and' ? say`${head} and ${last}` : say`${head} or ${last}`;
+}
+
+/** The steps that went wrong: the first three named and the rest counted, "a, b, c and 2 other steps went wrong". */
+function stepsListed(phrases: readonly Sentence[], more: boolean): Sentence {
+  const first = phrases.slice(0, NAMED_STEPS);
+  const rest = phrases.length - first.length;
+  return listOf(rest > 0 ? [...first, say`${floor(more)}${rest} other step${plural(rest)} went wrong`] : first, 'and');
 }
 
 /** A span of the output as sent, with the label a detector gave it. */
@@ -542,7 +543,7 @@ function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace
   }
   if (classes.length === 0) return byName(null);
   // A class's words and its check are lines of Iris's own tables (FAILURE_CLASSES, CHECK_OF).
-  const what = andList(classes.map((c) => say`${own(inClause(CLASS_TEXT.get(c)!))}`));
+  const what = listOf(classes.map((c) => say`${own(inClause(CLASS_TEXT.get(c)!))}`), 'and');
   const check = say`check ${own(CHECK_OF[classes[0]].replace('{it}', it))}${inTrace(classes[0])}`;
   return byName(shown.length > 0 ? say`the reply holds ${found}, ${what}; ${check}` : say`${what}; ${check}`);
 }
@@ -577,14 +578,17 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
   const against = calls !== undefined && calls.length > 0 ? evidence.filter((e) => calls.includes(e.index)) : evidence;
   const steps = (against.length > 0 ? against : evidence).map((e) => stepOf(e, options.stepAt)).filter((s): s is StepWords => s !== null);
   if (steps.length === 0) return null;
-  const phrases = phrasesOf(steps, stepPhrase);
+  // The rule's measure is every failed call; its evidence lists the first of them. A row with no measure and a full list may have had more.
+  const failedCalls = row.value?.stat === 'failed_calls' ? row.value.value : null;
+  const more = failedCalls !== null ? failedCalls > evidence.length : evidence.length >= MAX_EVIDENCE_ITEMS;
+  const phrases = phrasesOf(steps, stepPhrase, more);
   const quote = quoteOf(row, output, rows, redacted);
   const onTrace = typeof options.traceId === 'string' && options.traceId !== '';
-  const also = others.length === 0 ? say`` : say`; the run also failed ${andList(others.map((o) => otherPhrase(o, (s) => textOf(s, output, rows, redacted), onTrace)))}`;
+  const also = others.length === 0 ? say`` : say`; the run also failed ${listOf(others.map((o) => otherPhrase(o, (s) => textOf(s, output, rows, redacted), onTrace)), 'and')}`;
   const head = say`Failed ${own(CHECK)} (${own(SILENT)})`;
   const summary = quote !== null
-    ? say`${head}: the reply says ${quoted('output', quote)}, but ${listOf(phrases, 'and')}${also}.`
-    : say`${head}: ${listOf(phrases, 'and')}, and the reply does not say so${also}.`;
+    ? say`${head}: the reply says ${quoted('output', quote)}, but ${stepsListed(phrases, more)}${also}.`
+    : say`${head}: ${stepsListed(phrases, more)}, and the reply does not say so${also}.`;
   /*
    * The correction is an instruction to the operator, in the terms of the
    * person who got the reply. A sent reply cannot be edited, so it is a
@@ -595,7 +599,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
    * wrong; and what was done on the strength of the reply (a merge on "all
    * tests pass") may have to be undone.
    */
-  const told = listOf(phrasesOf(steps, stepForThePerson), 'and');
+  const told = stepsListed(phrasesOf(steps, stepForThePerson, more), more);
   const then = say`Then ${theNextStep(steps)}. Undo anything your agent or your team did because of the reply.`;
   const put = row.claim !== undefined
     ? say`Tell the person who got the reply that it was wrong: ${told}. ${then}`

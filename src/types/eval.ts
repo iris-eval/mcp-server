@@ -677,7 +677,8 @@ export interface NextStep {
 export interface Verdict {
   /**
    * One plain sentence that says what went wrong (0.26.0): the check that
-   * failed, the sentence of the output it contradicts, each failed step, and
+   * failed, the sentence of the output it contradicts, the steps that failed
+   * (the first three named, the rest counted), and
    * the other rules that decided the verdict, each by its plain words and
    * its id, with what each found and one thing to check; a value no_pii's
    * detector would flag reads
