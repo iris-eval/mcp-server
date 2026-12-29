@@ -19,7 +19,7 @@ The release workflow (`.github/workflows/release.yml`) does the publishing and, 
 
 ## Release (tag main)
 
-- [ ] **Main's required checks have passed on the squash commit.** `node scripts/ci/require-checks-passed.mjs <squash commit>` reads them, and waits for the ones still running; give it a `GITHUB_TOKEN`, since without one GitHub answers sixty reads an hour. A pull request is checked for the advisories it adds, and main for every one that is open, so a release can be green on its pull request and red on main. A release tag cannot be moved or deleted: on a commit that fails a check it uses up its version number, as v0.26.0 did.
+- [ ] **Main's required checks have passed on the squash commit.** `node scripts/ci/require-checks-passed.mjs <squash commit>` reads them, and waits for the ones still running; give it a `GITHUB_TOKEN`, since without one GitHub answers sixty reads an hour. Main is checked for every open advisory, and so is a pull request that sets a new version; one published between the two is told on main alone. A release tag cannot be moved or deleted: on a commit that fails a check it uses up its version number, as v0.26.0 did. With the repository's hooks on (`git config core.hooksPath scripts/git-hooks`), git refuses to push the tag until they have passed.
 - [ ] `git tag vX.Y.Z` on that commit · `git push origin vX.Y.Z`
 - [ ] Watch the run (`gh run watch`, or the Actions tab). What each job proves:
 
