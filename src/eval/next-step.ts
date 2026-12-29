@@ -286,7 +286,7 @@ function stepForThePerson(s: StepWords): Sentence {
   return say`${step} did not go through (it was ${refusedAs(s.refusal)}${s.exitCode !== null ? say`, ${code}` : s.said !== null ? say`: ` : say`; `}${why})`;
 }
 
-/** "at least " where the run had more failed calls than its evidence lists (MAX_EVIDENCE_ITEMS), so a count of the listed ones is a floor. */
+/** "at least " where a rule found more than its evidence lists, or may have (MAX_EVIDENCE_ITEMS), so a count of the listed ones is a floor. */
 const floor = (more: boolean): Sentence => (more ? say`at least ` : say``);
 
 /** The steps' phrases, the same phrase said once with how many calls it stands for, in the order the run made them. */
@@ -455,11 +455,15 @@ function changeTheAgent(steps: readonly StepWords[]): Sentence {
   return say`Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.`;
 }
 
-/** Another rule that decided the verdict: the classes it decided in, the spans of the output its fire points at, and whether it is a built-in rule (one with plain words). */
+/** A rule's evidence list is full, so the rule may have found more than it lists. */
+const full = (evidence: readonly Evidence[] | undefined): boolean => (evidence?.length ?? 0) >= MAX_EVIDENCE_ITEMS;
+
+/** Another rule that decided the verdict: the classes it decided in, the spans of the output its fire points at, whether it may have found more than those, and whether it is a built-in rule (one with plain words). */
 export interface OtherRule {
   rule: string;
   found: string[];
   spans: Marked[];
+  more: boolean;
   builtIn: boolean;
 }
 
@@ -526,7 +530,7 @@ function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace
   ];
   // What the reply holds, in its own words: pieces of one reply, listed as one quote.
   const shown = seen.slice(0, NAMED_SPANS);
-  const found = say`${pieces('output', shown, ', ', 'name')}${seen.length > NAMED_SPANS ? say` and ${seen.length - NAMED_SPANS} more` : say``}`;
+  const found = say`${pieces('output', shown, ', ', 'name')}${seen.length > NAMED_SPANS ? say` and ${floor(o.more)}${seen.length - NAMED_SPANS} more` : say``}`;
   const it = seen.length > 1 ? 'them' : 'it';
   const itSaid = seen.length > 1 ? say`them` : say`it`;
   const words = o.builtIn ? wordsOfRule(o.rule) : undefined;
@@ -580,7 +584,7 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
   if (steps.length === 0) return null;
   // The rule's measure is every failed call; its evidence lists the first of them. A row with no measure and a full list may have had more.
   const failedCalls = row.value?.stat === 'failed_calls' ? row.value.value : null;
-  const more = failedCalls !== null ? failedCalls > evidence.length : evidence.length >= MAX_EVIDENCE_ITEMS;
+  const more = failedCalls !== null ? failedCalls > evidence.length : full(row.evidence);
   const phrases = phrasesOf(steps, stepPhrase, more);
   const quote = quoteOf(row, output, rows, redacted);
   const onTrace = typeof options.traceId === 'string' && options.traceId !== '';
@@ -650,18 +654,19 @@ function otherRunsText(at: { traceId?: string; besideTraceId?: string; evalId?: 
 
 /** The other rules that decided the verdict, each with the classes it decided in: for the risk layer, those the layer names; for a veto or a gate, what it found. */
 function othersOf(rows: readonly EvalRuleResult[], layers: readonly Layer[]): OtherRule[] {
-  const found = new Map<string, { classes: Set<string>; spans: Map<string, Marked>; builtIn: boolean }>();
+  const found = new Map<string, { classes: Set<string>; spans: Map<string, Marked>; more: boolean; builtIn: boolean }>();
   for (const layer of layers) {
     for (const r of decidingRows(rows, layer)) {
       if (r.ruleName === SILENT) continue;
       const classes = foundBy(r).filter((c) => layer.basis !== 'risk_over_loss' || layer.by.includes(c));
-      const held = found.get(r.ruleName) ?? { classes: new Set<string>(), spans: new Map<string, Marked>(), builtIn: builtIn(r) };
+      const held = found.get(r.ruleName) ?? { classes: new Set<string>(), spans: new Map<string, Marked>(), more: false, builtIn: builtIn(r) };
       for (const c of classes) held.classes.add(c);
+      held.more ||= full(r.evidence);
       for (const e of r.evidence ?? []) if (e.type === 'span' && e.source === 'output') held.spans.set(`${e.start}:${e.end}`, { start: e.start, end: e.end, label: e.label });
       found.set(r.ruleName, held);
     }
   }
-  return [...found].map(([rule, held]) => ({ rule, found: [...held.classes], spans: [...held.spans.values()].sort((a, b) => a.start - b.start), builtIn: held.builtIn }));
+  return [...found].map(([rule, held]) => ({ rule, found: [...held.classes], spans: [...held.spans.values()].sort((a, b) => a.start - b.start), more: held.more, builtIn: held.builtIn }));
 }
 
 /**
