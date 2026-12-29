@@ -35,4 +35,4 @@ The listing must say **v0.26.0**, **12 tools**, **28 rules**, and the identifier
 - Repository: https://github.com/iris-eval/mcp-server
 - Site: https://iris-eval.com · capabilities: https://iris-eval.com/capabilities · proof: https://iris-eval.com/proof
 - npm: https://www.npmjs.com/package/@iris-eval/mcp-server
-- Release notes: https://github.com/iris-eval/mcp-server/blob/main/CHANGELOG.md (current: v0.26.0, 2026-12-28 — Where a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt)
+- Release notes: https://github.com/iris-eval/mcp-server/blob/main/CHANGELOG.md (current: v0.26.0, 2026-12-28 — When a run fails because a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt)

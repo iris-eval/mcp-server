@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-29T00:00:05.734Z",
-  "generatedFromCommit": "712860c5",
+  "generatedAt": "2026-12-29T00:33:32.596Z",
+  "generatedFromCommit": "b95ebabf",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -10872,7 +10872,7 @@
   },
   "release": {
     "currentReleaseDate": "2026-12-28",
-    "currentReleaseHeadline": "Where a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt",
+    "currentReleaseHeadline": "When a run fails because a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt",
     "currentReleaseVersion": "0.26.0",
     "nextPlannedScope": null,
     "nextPlannedVersion": null
