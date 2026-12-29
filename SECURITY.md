@@ -49,7 +49,7 @@ The current minor receives every fix, security fixes included: releases are made
   it in the release PR, alongside CHANGELOG.md and the version sync.
 -->
 
-Verify what you are running: `npx @iris-eval/mcp-server --version`, or read the first startup log line.
+Verify what you are running: `npx -y @iris-eval/mcp-server@latest install --list` prints the version each MCP client on this machine is set to run, and a server names its own in its first log line. `npx @iris-eval/mcp-server --version` prints the version `npx` picks, which can be newer than the one a client is pinned to.
 
 ## What We Consider a Vulnerability
 

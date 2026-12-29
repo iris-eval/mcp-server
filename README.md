@@ -640,10 +640,10 @@ MCP tools only load at session start. After adding iris-eval, restart the sessio
 ### Version check
 
 ```bash
-npx @iris-eval/mcp-server --version
+npx -y @iris-eval/mcp-server@latest install --list   # the version each MCP client is set to run
 ```
 
-The first startup log line also carries it (`Starting Iris MCP server vX.Y.Z`), and `--self-test` prints it in its summary. For a global install, `npm ls -g @iris-eval/mcp-server` shows the installed version.
+A server names its own version in its first log line (`Starting Iris MCP server vX.Y.Z`). For a global install, `npm ls -g @iris-eval/mcp-server` shows the installed version. `npx @iris-eval/mcp-server --version` and `--self-test` name the version `npx` picks, which can be newer than the one a client is pinned to.
 
 ### Updating
 

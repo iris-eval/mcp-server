@@ -15,8 +15,8 @@
 Most install problems are answered in a minute by the self-test:
 
 ```bash
-npx @iris-eval/mcp-server --self-test   # offline diagnostic; exit 0 = healthy
-npx @iris-eval/mcp-server --version
+npx @iris-eval/mcp-server --self-test             # offline diagnostic; exit 0 = healthy
+npx -y @iris-eval/mcp-server@latest install --list   # the version each MCP client is set to run
 ```
 
 Put both outputs in your question or bug report, with your MCP client and operating system. The [troubleshooting section of the README](https://github.com/iris-eval/mcp-server#first-move-run-the-self-test) covers the common cases: a server that will not start, tools that do not show up, the SQLite binding, updating and downgrading.
