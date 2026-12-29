@@ -287,9 +287,11 @@ describe('background steps share the write lock with another process', () => {
       // The stretches of the build without the lock free for half a rest or more: a waiting process gets in at any such window.
       const stretches: number[] = [];
       let since = stepping;
+      let freeMs = 0;
       for (const w of free.filter((x) => x.to - x.from >= LOCK_REST_MS / 2)) {
         stretches.push(w.from - since);
         since = w.to;
+        freeMs += w.to - w.from;
       }
       stretches.push(builtAt - since);
       const longest = Math.max(...stretches);
@@ -309,6 +311,7 @@ describe('background steps share the write lock with another process', () => {
         traces,
         buildMs: Math.round(builtAt - began),
         stepsMs: Math.round(stepsMs),
+        freeMs: Math.round(freeMs),
         tries: tries.length,
         rests: rests.length,
         storeRests: done.filter((c) => c.rested).length,
@@ -317,8 +320,14 @@ describe('background steps share the write lock with another process', () => {
         longestTryGapMs: Math.round(longestTryGapMs),
         freeWindowsOver100Ms: free.map((w) => Math.round(w.to - w.from)).filter((ms) => ms >= 100),
       });
-      // A rest after each LOCK_SHARE_MS of steps: at least one, and one in each one and a half cycles of the steps seen.
-      expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(1, Math.floor(stepsMs / (1.5 * CYCLE_MS))));
+      /*
+       * A rest after each LOCK_SHARE_MS of steps: at least one, and one in
+       * each one and a half shares of the time the lock was not free. The
+       * time it was free is no step's: on a machine whose disk stalled, the
+       * lock was free for 36 s of a build of 44 s, and a rest was asked for
+       * in every 3.5 s of all 44.
+       */
+      expect(rests.length, seen).toBeGreaterThanOrEqual(Math.max(1, Math.floor((stepsMs - freeMs) / (1.5 * LOCK_SHARE_MS))));
       // No stretch without the lock free runs longer than a share and what this run's steps and tries add to it.
       expect(longest, seen).toBeLessThanOrEqual(LOCK_SHARE_MS + longestStepMs + 2 * longestTryGapMs);
       expect((await store.searchStatus()).state).toBe('ready');
