@@ -9,7 +9,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearStops, heldUp, heldUpReason, NOT_RUN_AFTER_A_HELD_STOP, recordingStops, stops } from '../helpers/stopped-matches.js';
 
-vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => recordingStops(await original()));
+/** The pattern of every match the sandbox was asked for: a probe asks for up to twenty of its own. */
+const matched = vi.hoisted((): string[] => []);
+vi.mock('../../src/eval/rules/regex-sandbox.js', async (original) => {
+  const sandbox = recordingStops(await original());
+  return {
+    ...sandbox,
+    sandboxedRegexTest: (...args: Parameters<typeof sandbox.sandboxedRegexTest>) => {
+      matched.push(args[0]);
+      return sandbox.sandboxedRegexTest(...args);
+    },
+  };
+});
 
 import type { Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -421,6 +432,7 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
     const stored = Array.from({ length: BATCH }, (_, n) => ({ id: `rule-stored-${n}`, name: `stored-${n}`, description: '', evalType: 'custom', severity: 'medium', definition: { name: `stored-${n}`, type: 'regex_match', config: { pattern: `a*a*a*a?b$|^z${n}y$` } }, enabled: true, createdAt: at, updatedAt: at, version: 1 }));
     writeFileSync(rules.pathFor(LOCAL_TENANT), JSON.stringify({ version: 1, rules: stored }));
     const clock = performance.now.bind(performance);
+    matched.length = 0;
     const reading = clock();
     // A read waits five seconds in all for the sandbox to start its matches, and probes the rest at the next read (eval/start-waits.ts): on a busy machine, at the deploy's. The clock stands still while the server reads the file, so the waits count for nothing and this read judges every one.
     const still = vi.spyOn(performance, 'now').mockReturnValue(clock());
@@ -430,15 +442,19 @@ describe('a JSON-RPC batch in one POST /mcp', () => {
       still.mockRestore();
     }
     const firstReadMs = clock() - reading;
+    expect(new Set(matched).size).toBe(BATCH);
     // The server and this client share the thread. A read past five seconds, on a loaded machine, outlasts the time the server keeps an idle connection: the client sees it closed before it sends again.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     const deploy = { name: 'deploy_rule', arguments: { name: 'one-more', eval_type: 'custom', definition: { type: 'regex_match', config: { pattern: '\\bTuesday\\b' } } } };
-    const { result: answers, tookMs, longestWaitMs } = await whileAsking(() => batch([deploy]), health);
+    matched.length = 0;
+    const { result: answers, longestWaitMs } = await whileAsking(() => batch([deploy]), health);
     expect((JSON.parse(text(answers[0]!)) as { rule?: { name: string } }).rule?.name).toBe('one-more');
-    // The deploy reads the file again and probes none of the stored patterns, which the first read judged: a small part of that read.
-    expect(tookMs).toBeLessThan(firstReadMs / 4);
-    expect(longestWaitMs).toBeLessThan(firstReadMs / 4);
+    // The deploy reads the file again and probes none of the stored patterns, which the first read judged: the one pattern matched is its own.
+    // Counted, not timed: on a Windows runner that stood still for a second, the deploy took 1,101 ms of the 1,016 a quarter of the first read allowed.
+    expect([...new Set(matched)]).toEqual(['\\bTuesday\\b']);
+    // So the thread is held for that one probe, and not for as long as the first read held it.
+    expect(longestWaitMs).toBeLessThan(firstReadMs / 4 + SLACK_MS);
     expect(rules.list(LOCAL_TENANT).length + rules.quarantined(LOCAL_TENANT).length).toBe(BATCH + 1);
   }, 30_000);
 });
