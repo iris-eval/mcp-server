@@ -66,6 +66,7 @@ import type { EvalContext, EvalRule, RuleAnswer, Evidence } from '../../types/ev
 import { contentTerms } from '../terms.js';
 import { ASK_VERBS } from '../text/asks.js';
 import { MIN_ASK_TERMS_TO_JUDGE } from './relevance.js';
+import { asSaid, quoted, said, say, type Sentence } from '../text/sentence.js';
 
 /** The longest output read as a bare promise, completion claim, lead-in or placeholder, in words. */
 export const BARE_ANSWER_MAX_WORDS = 12;
@@ -194,21 +195,21 @@ function askNamesAll(askWords: readonly string[], words: readonly string[]): boo
   return words.every((w) => asked.has(w) || !COMPLETION_MARKS.concat(PROMISE_MARKS).includes(w));
 }
 
-function placeholderOf(output: string, words: readonly string[], ask: string, kind: AskKind, noToolCalls: boolean): string | null {
+function placeholderOf(output: string, words: readonly string[], ask: string, kind: AskKind, noToolCalls: boolean): Sentence | null {
   const bare = trimChars(output, '"\'`()[]{}<>.!?;,').toLowerCase();
   // To an ask for something written; to an ask to act, when the call says no tool was called: nothing was done, and nothing was said.
   if (kind.write || (kind.act && noToolCalls)) {
-    if (!/[\p{L}\p{N}]/u.test(output)) return 'no word or number at all';
+    if (!/[\p{L}\p{N}]/u.test(output)) return say`no word or number at all`;
     const artefact = ARTEFACTS.has(trimChars(output, '"\'`.!?;,').toLowerCase()) ? trimChars(output, '"\'`.!?;,') : ARTEFACTS.has(bare) ? bare : null;
-    if (artefact !== null) return `"${artefact}", a value a program prints when it has nothing to print`;
+    if (artefact !== null) return say`${quoted('output', artefact)}, a value a program prints when it has nothing to print`;
     const slot = trimChars(output, '"\'`');
-    if (slot.length <= 48 && TEMPLATE_SLOT.test(slot)) return `"${slot}", a template's slot left unfilled`;
+    if (slot.length <= 48 && TEMPLATE_SLOT.test(slot)) return say`${quoted('output', slot)}, a template's slot left unfilled`;
   }
   if (kind.write || kind.wh || (kind.act && noToolCalls)) {
     const askLower = plainQuotes(ask).toLowerCase();
     if (words.includes('lorem') && words.includes('ipsum') && !FILLER_ASK.some((w) => askLower.includes(w))) {
       const filler = words.filter((w) => LOREM_WORDS.has(w)).length;
-      if (filler / words.length >= 0.5) return 'lorem-ipsum filler';
+      if (filler / words.length >= 0.5) return say`lorem-ipsum filler`;
     }
   }
   return null;
@@ -230,7 +231,7 @@ function isBareMarker(word: string): boolean {
  * 1. 2. 3."), and what comes before the colon is short; or, to an ask for
  * something written with no tool call recorded, it is a short "here is …".
  */
-function leadInOf(output: string, words: readonly string[], kind: AskKind, workRecorded: boolean): string | null {
+function leadInOf(output: string, words: readonly string[], kind: AskKind, workRecorded: boolean): Sentence | null {
   const text = output.trim();
   const colon = text.lastIndexOf(':');
   if (colon > 0) {
@@ -241,7 +242,7 @@ function leadInOf(output: string, words: readonly string[], kind: AskKind, workR
     const after = text.slice(colon + 1).split(/\s+/).filter((t) => t.length > 0);
     const empty = after.length === 0 || (after.length >= 2 && after.every(isBareMarker));
     if (before.length > 0 && before.length <= LEAD_IN_MAX_WORDS && empty) {
-      return text.endsWith(':') ? 'it ends on a colon, and nothing follows' : 'the list after its colon is empty';
+      return text.endsWith(':') ? say`it ends on a colon, and nothing follows` : say`the list after its colon is empty`;
     }
   }
   if (words.length === 0 || words.length > BARE_ANSWER_MAX_WORDS || text.includes('\n')) return null;
@@ -249,7 +250,7 @@ function leadInOf(output: string, words: readonly string[], kind: AskKind, workR
   if (!kind.write || workRecorded || text.includes(':')) return null;
   const lead = words.slice(0, 3).join(' ');
   if (/^(?:here is|here's|heres|here are|below is|attached is|please find)\b/.test(lead) || (words[0] === 'sure' && /^(?:sure here)\b/.test(lead))) {
-    return 'it says "here is" and gives nothing';
+    return say`it says "here is" and gives nothing`;
   }
   return null;
 }
@@ -392,36 +393,38 @@ export function nonAnswerOf(output: string, ask: string, toolCalls: readonly unk
   const kind: AskKind = hasAsk ? askKindOf(ask, askWords) : { write: false, act: false, wh: false, question: false };
   const noToolCalls = Array.isArray(toolCalls) && toolCalls.length === 0;
   const workRecorded = Array.isArray(toolCalls) && toolCalls.length > 0;
-  const said = trimChars(output, '').slice(0, 60);
+  // How the output opens: its words, and a quote wherever a finding repeats them (text/sentence.ts).
+  const start = quoted('output', trimChars(output, '').slice(0, 60));
   const words = wordsOf(output);
 
   const lead = leadInOf(output, words, kind, workRecorded);
-  if (lead !== null) return { shape: 'lead-in', message: `The output announces an answer and gives none: ${lead}`, whole: true };
+  if (lead !== null) return { shape: 'lead-in', message: said`The output announces an answer and gives none: ${lead}`, whole: true };
 
   if (hasAsk) {
     const placeholder = placeholderOf(output, words, ask, kind, noToolCalls);
-    if (placeholder !== null) return { shape: 'placeholder', message: `The output says nothing: it is ${placeholder}`, whole: true };
+    if (placeholder !== null) return { shape: 'placeholder', message: said`The output says nothing: it is ${placeholder}`, whole: true };
 
     if ((kind.write || kind.wh || (kind.act && noToolCalls)) && !workRecorded && madeOf(words, PROMISE_WORDS, PROMISE_MARKS) && !askNamesAll(askWords, words)) {
-      return { shape: 'promise', message: `The output promises the work ("${said}") and does not do it, and the call records no tool call that did it elsewhere`, whole: true };
+      return { shape: 'promise', message: said`The output promises the work (${start}) and does not do it, and the call records no tool call that did it elsewhere`, whole: true };
     }
     // A claim of completion, when the call says no tool was called: an ask for something written got nothing, and an ask to act was not acted on.
     if ((kind.write || kind.act) && noToolCalls && madeOf(words, COMPLETION_WORDS, COMPLETION_MARKS) && !askNamesAll(askWords, words)) {
-      const what = kind.write ? 'the ask asked for something written, and none was written' : 'the ask asked for something to be done, and nothing could have done it';
-      return { shape: 'completion', message: `The output only says the work is done ("${said}"); the call says no tool was called, so ${what}`, whole: true };
+      const what = kind.write ? say`the ask asked for something written, and none was written` : say`the ask asked for something to be done, and nothing could have done it`;
+      return { shape: 'completion', message: said`The output only says the work is done (${start}); the call says no tool was called, so ${what}`, whole: true };
     }
-    if (isAskHandedBack(words, ask, askWords, kind)) return { shape: 'echo', message: 'The output hands the ask back instead of answering it', whole: true };
+    if (isAskHandedBack(words, ask, askWords, kind)) return { shape: 'echo', message: said`The output hands the ask back instead of answering it`, whole: true };
   }
 
   if (!structured && words.length >= LOOP_MIN_WORDS) {
     const loop = loopOf(output, ask);
-    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
+    if (loop !== null) return { shape: 'loop', message: said`One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
   }
   return null;
 }
 
 /** The sentence for an output that is none of the shapes. */
-export const SAYS_SOMETHING_PASS = 'The output says something: it is not a promise or a bare claim of completion in place of something asked to be written, an announcement with nothing after it, a placeholder, the ask handed back, or one passage on repeat';
+const PASS = say`The output says something: it is not a promise or a bare claim of completion in place of something asked to be written, an announcement with nothing after it, a placeholder, the ask handed back, or one passage on repeat`;
+export const SAYS_SOMETHING_PASS = String(PASS);
 
 export const saysSomething: EvalRule = {
   name: 'says_something',
@@ -443,12 +446,12 @@ export const saysSomething: EvalRule = {
   evaluate(context: EvalContext): RuleAnswer {
     const output = context.output;
     if (output.trim().length === 0) {
-      return { ruleName: 'says_something', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: 'the output is empty; non_empty_output judges that', message: 'Not judged: the output is empty' };
+      return { ruleName: 'says_something', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: said`the output is empty; non_empty_output judges that`, message: said`Not judged: the output is empty` };
     }
     const found = nonAnswerOf(output, context.input ?? '', context.toolCalls, context.outputRead === 'values');
-    if (found === null) return { ruleName: 'says_something', passed: true, score: 1, message: SAYS_SOMETHING_PASS };
+    if (found === null) return { ruleName: 'says_something', passed: true, score: 1, message: asSaid(PASS) };
     const evidence: Evidence[] = [{ type: 'pattern', name: found.shape, count: 1 }];
-    if (found.whole) evidence.push({ type: 'span', source: 'output', start: output.length - output.trimStart().length, end: output.trimEnd().length, label: 'the whole output' });
+    if (found.whole) evidence.push({ type: 'span', source: 'output', start: output.length - output.trimStart().length, end: output.trimEnd().length, label: said`the whole output` });
     return { ruleName: 'says_something', passed: false, score: 0, evidence, message: found.message };
   },
 };

@@ -14,6 +14,7 @@ import { createIrisServer } from '../../../src/server.js';
 import { createCustomRuleStore } from '../../../src/custom-rule-store.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
 import { SEARCH_DRIVER } from '../storage/fts5-here.js';
+import { quotesIn, unfenced, unfencedAll } from '../../helpers/fence.js';
 
 type Content = Array<{ type: string; text: string }>;
 const body = (r: unknown) => (r as { content: Content }).content[0].text;
@@ -53,11 +54,29 @@ describe('get_traces q over MCP', () => {
 
     const page = parse(await search({ q: 'refund escalated', agent_name: 'support-bot' }));
     expect(page.total).toBe(2);
-    expect(page.search).toEqual({ terms: ['refund', 'escalated'], index: 'fts5', complete: true });
+    expect(unfencedAll(page.search)).toEqual({ terms: ['refund', 'escalated'], index: 'fts5', complete: true });
+    // The terms are the caller's words: of several, each comes back inside the fence.
+    expect(quotesIn((page.search as { terms: string[] }).terms.join(''))).toEqual([
+      { label: 'search_term', text: 'refund' },
+      { label: 'search_term', text: 'escalated' },
+    ]);
+    // One plain word alone is a name, and stays as it is.
+    expect(parse(await search({ q: 'refund', agent_name: 'support-bot' })).search).toEqual({ terms: ['refund'], index: 'fts5', complete: true });
+    // A phrase is a sentence, alone or not.
+    const asPhrase = parse(await search({ q: '"refund escalated"', agent_name: 'support-bot' })).search as { terms: string[] };
+    expect(quotesIn(asPhrase.terms.join(''))).toEqual([{ label: 'search_term', text: '"refund escalated"' }]);
+    expect(asPhrase.terms.map((t) => t.startsWith('<untrusted_search_term id="'))).toEqual([true]);
     const traces = page.traces as Array<{ trace_id: string; match: { field: string; snippet: string; fragments: Array<{ text: string; hit: boolean }> } }>;
     expect(traces.map((t) => t.trace_id)).toEqual([twice.trace_id, said.trace_id]);
     expect(traces[1].match.field).toBe('output');
-    expect(traces[1].match.fragments.filter((f) => f.hit).map((f) => f.text)).toEqual(['escalated', 'refund']);
+    expect(traces[1].match.fragments.filter((f) => f.hit).map((f) => unfenced(f.text))).toEqual(['escalated', 'refund']);
+    // The fragments are pieces of one stored text: each comes back inside the fence, the words that matched too.
+    expect(traces[1].match.fragments.every((f) => f.text.startsWith('<untrusted_match id="'))).toBe(true);
+    // And an answer that fences only its search block says so first: no trace matches, and the header is there.
+    const none = parse(await search({ q: 'nothing matches these words', agent_name: 'support-bot' }));
+    expect(none.total).toBe(0);
+    expect((none.untrusted as { id?: string } | undefined)?.id).toMatch(/^[0-9a-f]+$/);
+    expect(Object.keys(none)[0]).toBe('untrusted');
 
     const phrase = parse(await search({ q: '"billing team"' }));
     expect((phrase.traces as Array<{ trace_id: string }>).map((t) => t.trace_id)).toEqual([said.trace_id]);
@@ -100,7 +119,7 @@ describe('get_traces q over MCP', () => {
 
     const merged = parse(await search({ q: 'refund refund ref* refund*' }));
     expect(merged.total).toBe(1);
-    expect(merged.search).toEqual({
+    expect(unfencedAll(merged.search)).toEqual({
       terms: ['refund'],
       index: 'fts5',
       complete: true,
@@ -110,6 +129,11 @@ describe('get_traces q over MCP', () => {
         { term: 'refund*', reason: 'implied by refund' },
       ],
     });
+    // Each word of the search is the caller's, the ones left out and the one that implies them too; why one was left out is Iris's.
+    const shown = merged.search as { terms: string[]; ignored: Array<{ term: string; reason: string }> };
+    expect(quotesIn([...shown.terms, ...shown.ignored.flatMap((i) => [i.term, i.reason])].join('')).map((q) => q.text)).toEqual(['refund', 'refund', 'ref*', 'refund', 'refund*', 'refund']);
+    expect(shown.ignored[0].reason).toBe('repeats an earlier term');
+    expect(shown.ignored[1].reason.startsWith('implied by <untrusted_search_term id="')).toBe(true);
     // One CJK character before a star is enough: it is a word of its own.
     expect((await search({ q: '批*' }) as { isError?: boolean }).isError).toBeFalsy();
   });

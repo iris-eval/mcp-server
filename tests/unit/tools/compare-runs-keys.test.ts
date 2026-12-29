@@ -31,6 +31,7 @@ describe('compare_runs — the answer\'s keys', () => {
         'rules_tested',
         'smallest_detectable',
         'summary',
+        'untrusted',
         'worse',
       ].sort(),
     );

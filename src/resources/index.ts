@@ -18,7 +18,7 @@ import { toEvaluationResponse } from '../eval/response.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { readAuditLog } from '../audit-log-reader.js';
 import { StoredValueTooDeepError } from '../storage/stored-depth.js';
-import { fenceEvaluation, fenceRecord, fenceValue, newFence, TRACE_OWN_FIELDS, untrustedHeader } from '../tools/untrusted.js';
+import { fenceEvaluation, fenceRecord, fenceTrace, fenceValue, isPlain, newFence, untrustedHeader } from '../tools/untrusted.js';
 import {
   AUDIT_RESOURCE_URI,
   CAPABILITIES_RESOURCE_URI,
@@ -31,8 +31,30 @@ import {
 /** The MCP resource-not-found code (the spec reserves -32002 for it). */
 export const RESOURCE_NOT_FOUND = -32002;
 
+/**
+ * The address is the caller's text, and a protocol error has no fence to
+ * carry it: the message and the error's data repeat one that is plain
+ * (tools/untrusted.ts), as every address Iris gives is. Of any other the
+ * message says "that address", and the data leaves it out.
+ */
 function notFound(uri: string, what: string): McpError {
-  return new McpError(RESOURCE_NOT_FOUND, `Resource not found: ${uri} — no ${what} with that id is stored for this tenant`, { uri });
+  return isPlain(uri)
+    ? new McpError(RESOURCE_NOT_FOUND, `Resource not found: ${uri} — no ${what} with that id is stored for this tenant`, { uri })
+    : new McpError(RESOURCE_NOT_FOUND, `Resource not found: no ${what} with the id in that address is stored for this tenant`);
+}
+
+const NO_RESOURCE_THERE = 'this server has no resource at that address; resources/list and resources/templates/list give the addresses it has';
+
+/**
+ * The refusal for an address this server has nothing at (server.ts,
+ * answerNamesNotPlain): not found, as an id nothing is stored under is. An
+ * address that is a URL and a plain name is repeated, as notFound repeats
+ * one; any other is "that address", and the error carries no copy of it.
+ */
+export function noResourceAt(uri: string): McpError {
+  return URL.canParse(uri) && isPlain(uri)
+    ? new McpError(RESOURCE_NOT_FOUND, `Resource not found: ${uri} — ${NO_RESOURCE_THERE}`, { uri })
+    : new McpError(RESOURCE_NOT_FOUND, `Resource not found: ${NO_RESOURCE_THERE}`);
 }
 
 /**
@@ -48,7 +70,10 @@ async function readTrace(storage: IStorageAdapter, uri: string, traceId: string)
     const [spans, evals] = await Promise.all([storage.getSpansByTraceId(LOCAL_TENANT, traceId), storage.getEvalsByTraceId(LOCAL_TENANT, traceId)]);
     return [trace, spans, evals];
   } catch (err) {
-    if (err instanceof StoredValueTooDeepError) throw new McpError(ErrorCode.InvalidParams, err.message, { uri, limit: err.limit });
+    // The sentence names the trace by its id, which is the address's: one that is not plain is told as "at that address" (notFound, above).
+    if (err instanceof StoredValueTooDeepError) {
+      throw new McpError(ErrorCode.InvalidParams, isPlain(traceId) ? err.message : new StoredValueTooDeepError('at that address', err.writing).message, { ...(isPlain(uri) ? { uri } : {}), limit: err.limit });
+    }
     throw err;
   }
 }
@@ -105,7 +130,7 @@ export function registerAllResources(
     DASHBOARD_SUMMARY_RESOURCE_URI,
     { title: 'Dashboard summary', description: 'Dashboard summary with key metrics and trends for the last hour', mimeType: 'application/json' },
     async (uri) => {
-      // Agent names and the other labels in it were written by callers: fenced unless they cannot carry a sentence (tools/untrusted.ts).
+      // Agent names and the other labels in it were written by callers: each is fenced unless it is a plain name (tools/untrusted.ts).
       const fence = newFence();
       const summary = fenceValue(fence, 'summary', await storage.getDashboardSummary(LOCAL_TENANT)) as object;
       return json(uri.href, { ...untrustedHeader(fence), ...summary });
@@ -143,10 +168,10 @@ export function registerAllResources(
     async (uri, variables) => {
       const traceId = String(variables.trace_id ?? '');
       const [trace, spans, evals] = await readTrace(storage, uri.href, traceId);
-      // Everything the trace and its spans carry was written outside Iris; of the evaluations, only what a caller or a judge wrote (tools/untrusted.ts).
+      // Everything the trace and its spans carry was written outside Iris. An evaluation read back is a record: what the store holds of it is fenced whole, and the sentences made on this read quote it in place (tools/untrusted.ts).
       const fence = newFence();
       const body = {
-        trace: fenceRecord(fence, trace, TRACE_OWN_FIELDS),
+        trace: fenceTrace(fence, trace),
         spans: spans.map((s) => fenceRecord(fence, s)),
         evals: evals.map((e) => fenceEvaluation(fence, toEvaluationResponse(e, { traceId }))),
       };

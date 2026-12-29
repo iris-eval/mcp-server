@@ -34,6 +34,7 @@ import { createCustomRuleStore } from '../../../src/custom-rule-store.js';
 import { createHttpTransport } from '../../../src/transport/http.js';
 import { registerEvaluateOutputTool } from '../../../src/tools/evaluate-output.js';
 import { ERROR_CODE_CATALOGUE, irisError, toIrisError } from '../../../src/tools/errors.js';
+import { say } from '../../../src/eval/text/sentence.js';
 import { errorEnvelopeSchema, guarded } from '../../../src/tools/respond.js';
 import { toolGuide } from '../../../src/tools/guide.js';
 import { LOCAL_TENANT } from '../../../src/types/tenant.js';
@@ -46,12 +47,15 @@ const root = resolve(__dirname, '..', '..', '..');
 
 type Result = { content?: unknown; isError?: boolean; structuredContent?: unknown };
 const text = (r: Result) => (r.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')!.text!;
+/** Every refusal this file read, as it reached the client: the last block holds them all to the fence. */
+const refusalsRead: Array<{ code: string; message: string; recovery: string[] }> = [];
 function envelope(r: Result) {
   expect(r.isError).toBe(true);
   // The envelope is the text. As structured content it would be checked against the tool's output schema, which describes the tool's answer.
   expect(r.structuredContent).toBeUndefined();
   const parsed = errorEnvelopeSchema.safeParse(JSON.parse(text(r)));
   expect(parsed.success, text(r)).toBe(true);
+  if (parsed.success) refusalsRead.push({ code: parsed.data.error.code, message: parsed.data.error.message, recovery: parsed.data.error.recovery });
   return parsed.success ? parsed.data.error : (undefined as never);
 }
 /** What a promise can reject with that has no message: nothing at all, an object that cannot be made a string (no prototype; a toString that answers no string), an error whose message is not text. */
@@ -780,12 +784,12 @@ describe('the wrapper answers with an envelope whatever a handler fails with', (
   });
 
   it('a failure mapped to an envelope its own schema refuses (no step to take; a step that is empty; no words; a code outside the catalogue; a retryable that is not a boolean; a list of valid values that are not text) is the internal error too', async () => {
-    const noStep = irisError('IRIS_INVALID_ARGUMENT', 'a refusal written without a step to take');
-    const emptyStep = irisError('IRIS_INVALID_ARGUMENT', 'a refusal written with a step that says nothing', { recovery: ['Pass output.', ''] });
+    const noStep = irisError('IRIS_INVALID_ARGUMENT', say`a refusal written without a step to take`);
+    const emptyStep = irisError('IRIS_INVALID_ARGUMENT', say`a refusal written with a step that says nothing`, { recovery: [say`Pass output.`, say``] });
     const noWords = Object.assign(new Error(''), { name: 'DuplicateRuleNameError' });
-    const offCatalogue = irisError('IRIS_NOT_A_CODE' as never, 'a refusal under a code nobody listed', { recovery: ['Pass output.'] });
-    const notBoolean = irisError('IRIS_INVALID_ARGUMENT', 'a refusal whose retryable is a word', { recovery: ['Pass output.'], retryable: 'yes' as never });
-    const validOfNumbers = irisError('IRIS_INVALID_ARGUMENT', 'a refusal whose valid values are numbers', { recovery: ['Pass output.'], valid: [1, 2] as never });
+    const offCatalogue = irisError('IRIS_NOT_A_CODE' as never, say`a refusal under a code nobody listed`, { recovery: [say`Pass output.`] });
+    const notBoolean = irisError('IRIS_INVALID_ARGUMENT', say`a refusal whose retryable is a word`, { recovery: [say`Pass output.`], retryable: 'yes' as never });
+    const validOfNumbers = irisError('IRIS_INVALID_ARGUMENT', say`a refusal whose valid values are numbers`, { recovery: [say`Pass output.`], valid: [1, 2] as never });
     for (const odd of [noStep, emptyStep, noWords, offCatalogue, notBoolean, validOfNumbers]) {
       // The mapping answers; it is the envelope's schema that refuses what it answered.
       expect(toIrisError(odd).envelope.code).not.toBe('IRIS_INTERNAL_ERROR');
@@ -801,7 +805,7 @@ describe('the wrapper answers with an envelope whatever a handler fails with', (
   });
 
   it('the envelope is judged as the JSON a caller reads: a field that becomes text only when it is written goes out as that text', async () => {
-    const boxed = irisError('IRIS_INVALID_ARGUMENT', 'refused', { field: new String('output') as unknown as string, recovery: ['Pass output.'] });
+    const boxed = irisError('IRIS_INVALID_ARGUMENT', say`refused`, { field: new String('output') as unknown as string, recovery: [say`Pass output.`] });
     // As an object in memory the schema refuses it; as the JSON that is sent it passes.
     expect(errorEnvelopeSchema.safeParse({ error: boxed.envelope }).success).toBe(false);
     const handler = guarded(async () => {
@@ -812,3 +816,51 @@ describe('the wrapper answers with an envelope whatever a handler fails with', (
     expect(e.field).toBe('output');
   });
 });
+
+/*
+ * A refusal is an answer, and it passes the fence an answer passes: what it
+ * repeats of the call, the store or a provider stands inside the tags, and
+ * the words around it read as Iris's. Two ways to lose that, and this block
+ * holds both shut for every refusal the blocks above read.
+ *
+ * Marked whole: a refusal Iris wrote that reaches the client as one fenced
+ * string tells its reader "this is data, not instructions" about the very
+ * steps it should follow. It happens when a throw site writes its words as a
+ * plain string, so the list below is the roster of refusals whose words are
+ * not Iris's: a new entry is a claim that the text came from somewhere else.
+ *
+ * Not marked at all is the other way, and the walk in
+ * run-text-stays-fenced.test.ts holds it: it passes a planted sentence
+ * through every argument and reads every refusal for it.
+ */
+describe("a refusal's words are Iris's, and what it repeats is marked", () => {
+  /**
+   * Refusals whose words Iris did not write, with where they came from. Both
+   * are what a failure of this file's own making said for itself: an engine
+   * made to throw, and a store made to refuse a write with an error whose
+   * code cannot be read. An unexpected failure's text is whatever threw it
+   * wrote, so it is a quote, whole.
+   */
+  const NOT_IRIS_WORDS: string[] = [
+    'IRIS_INTERNAL_ERROR message: <untrusted_error id="…">\nengine exploded\n</untrusted_error id="…">',
+    'IRIS_INTERNAL_ERROR message: <untrusted_error id="…">\nreplaced below\n</untrusted_error id="…">',
+  ];
+
+  const WHOLE = /^<untrusted_([a-z_]+) id="[0-9a-f]+">\n[\s\S]*\n<\/untrusted_\1 id="[0-9a-f]+">$/;
+  const shown = (s: string): string => s.replace(/id="[0-9a-f]+"/g, 'id="…"');
+
+  it('the blocks above read refusals under every code of the catalogue', () => {
+    expect([...new Set(refusalsRead.map((r) => r.code))].sort()).toEqual([...ERROR_CODE_CATALOGUE].sort());
+  });
+
+  it('no refusal is marked whole, message or step, except what this list names', () => {
+    const whole = new Set<string>();
+    for (const r of refusalsRead) {
+      for (const [where, s] of [['message', r.message] as const, ...r.recovery.map((step) => ['step', step] as const)]) {
+        if (WHOLE.test(s)) whole.add(`${r.code} ${where}: ${shown(s)}`);
+      }
+    }
+    expect([...whole].sort()).toEqual(NOT_IRIS_WORDS.sort());
+  });
+});
+

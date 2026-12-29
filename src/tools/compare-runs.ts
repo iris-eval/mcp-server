@@ -6,6 +6,8 @@ import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
+import { bare, plural, quoted, said, say, sentenceSaid } from '../eval/text/sentence.js';
+import { fenced, untrustedField } from './untrusted.js';
 import { compareRuns, RULE_ALPHA } from '../eval/compare.js';
 import type { JudgedUnder } from '../types/eval.js';
 import { irisError } from './errors.js';
@@ -101,6 +103,7 @@ const discordantSchema = z.looseObject({
 });
 
 export const compareRunsOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   comparable: z.boolean().describe('false when the runs measure different things, and nothing is compared unless forced; and when the first run is not finished and no word is settled without it, or passes of the second that were left without checks could make it worse: the numbers are then given as the runs stand'),
   incomparable_because: z.array(z.string()).describe('one sentence per reason, with the call to make when a run is not finished; empty when comparable'),
   forced: z.boolean().describe('true when force compared runs that are not comparable'),
@@ -203,7 +206,8 @@ export function registerCompareRunsTool(server: McpServer, storage: IStorageAdap
         openWorldHint: false,
       },
     },
-    guarded(async (args) => respond(compareRunsOutputSchema, await compareStoredRuns(storage, LOCAL_TENANT, args, judgesUnder))),
+    // A run's id, an agent's name and a case's key are a caller's text: the answer carries each inside the fence where it is not a plain name (untrusted.ts).
+    guarded(async (args) => respond(compareRunsOutputSchema, fenced('comparison', await compareStoredRuns(storage, LOCAL_TENANT, args, judgesUnder)))),
   );
 }
 
@@ -232,9 +236,9 @@ export async function compareStoredRuns(
 ): Promise<z.infer<typeof compareRunsOutputSchema>> {
   const beforeId = args.before ?? (await storage.getBaselineRun(tenantId));
   if (beforeId === null || beforeId === undefined) {
-    throw irisError('IRIS_INVALID_ARGUMENT', 'No run is pinned as the baseline and `before` was not given.', {
+    throw irisError('IRIS_INVALID_ARGUMENT', say`No run is pinned as the baseline and \`before\` was not given.`, {
       field: 'before',
-      recovery: ['Pass before (the run id to treat as the baseline), or pin one with PATCH /api/v1/runs/:id { "baseline": true }.'],
+      recovery: [say`Pass before (the run id to treat as the baseline), or pin one with PATCH /api/v1/runs/:id { "baseline": true }.`],
       retryable: false,
     });
   }
@@ -254,9 +258,10 @@ export async function compareStoredRuns(
   if (args.dataset !== undefined) {
     const found = await storage.getDataset(tenantId, args.dataset);
     if (!found) {
-      throw irisError('IRIS_INVALID_ARGUMENT', `No dataset has the id or label "${args.dataset}".`, {
+      // The name is the caller's argument: a quote.
+      throw irisError('IRIS_INVALID_ARGUMENT', say`No dataset has the id or label ${quoted('dataset', args.dataset)}.`, {
         field: 'dataset',
-        recovery: ['List them at GET /api/v1/datasets, or create one with POST /api/v1/datasets from the case keys of a run.'],
+        recovery: [say`List them at GET /api/v1/datasets, or create one with POST /api/v1/datasets from the case keys of a run.`],
         retryable: false,
       });
     }
@@ -356,8 +361,9 @@ export async function compareStoredRuns(
       not_judged_after: d.notJudgedAfter,
     })),
     discordant_total: c.discordantTotal,
+    // The comparison's sentence, after one that names the dataset when the reader chose one: its label and the runs' ids are quotes.
     summary: dataset
-      ? `Restricted to dataset "${dataset.label}" (${dataset.cases} case${dataset.cases === 1 ? '' : 's'}): ${dataset.matched_before} row${dataset.matched_before === 1 ? '' : 's'} of ${args.before} and ${dataset.matched_after} of ${args.after} matched. ${c.summary}`
+      ? said`Restricted to dataset ${quoted('dataset', dataset.label)} (${dataset.cases} case${plural(dataset.cases)}): ${dataset.matched_before} row${plural(dataset.matched_before)} of ${bare('run', beforeId)} and ${dataset.matched_after} of ${bare('run', args.after)} matched. ${sentenceSaid(c.summary) ?? say`${bare('comparison', c.summary)}`}`
       : c.summary,
     dataset,
   };

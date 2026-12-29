@@ -12,7 +12,8 @@
  * and the response is the one serializer every reader sees.
  */
 import type { EvalEngine } from './engine.js';
-import { DEFAULT_EVAL_TYPE, DEFAULT_EVAL_TYPE_NOTE } from './engine.js';
+import { DEFAULT_EVAL_TYPE, DEFAULT_EVAL_TYPE_NOTE_SAID } from './engine.js';
+import { asSaid } from './text/sentence.js';
 import type { DormantRule } from './dormant.js';
 import type { RuleChangesSinceStart } from '../custom-rule-store.js';
 import { toEvaluationResponse } from './response.js';
@@ -173,7 +174,7 @@ export async function evaluateStoredTrace(
       traceId: trace.trace_id,
       dormant: options.dormant,
       rulesChanged: options.rulesChanged,
-      ...(omitted ? { note: DEFAULT_EVAL_TYPE_NOTE } : {}),
+      ...(omitted ? { note: asSaid(DEFAULT_EVAL_TYPE_NOTE_SAID) } : {}),
     }),
   };
 }

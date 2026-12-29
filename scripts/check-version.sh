@@ -133,6 +133,7 @@ check_launcher() {
     ERRORS=$((ERRORS + 1))
   fi
 }
+check_launcher ".mcp.json" "@iris-eval/mcp-server@$PKG_VERSION\""
 check_launcher "claude-plugin/.mcp.json" "@iris-eval/mcp-server@$PKG_VERSION\""
 check_launcher ".cursor-plugin/plugin.json" "@iris-eval/mcp-server@$PKG_VERSION\""
 check_launcher ".github/actions/gate/action.yml" "default: '$PKG_VERSION'"

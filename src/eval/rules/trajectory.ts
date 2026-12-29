@@ -26,6 +26,7 @@ import { searchPastTheRead, stepStatsOf, stepsOf, trajectoryAbsence, type Search
 import { placementByName, type Placement } from '../case-history.js';
 import { exitCodeStated, failingVerdict, passingVerdict, ranACommand } from './command-output.js';
 import { jsonStructure, MAX_VALUE_PARTS, stringsOf, textsOf, TOOL_VALUE_CHARS, type ToolTexts } from '../text/tool-values.js';
+import { asSaid, bare, quoted, said, say, type Sentence } from '../text/sentence.js';
 
 /** How much of a string tool output is inspected. Bounds the work per call. */
 export const OUTPUT_SCAN_CHARS = 400;
@@ -33,11 +34,11 @@ export const OUTPUT_SCAN_CHARS = 400;
 /** How much of the acknowledgement search is over the agent's own output. */
 export const ACK_SCAN_CHARS = 20_000;
 
-export const NO_TRAJECTORY_SKIP_REASON =
-  'context.toolCalls not provided — no trajectory to judge (pass tool_calls, or a trace_id whose trace has them)';
+const NO_TRAJECTORY = say`context.toolCalls not provided — no trajectory to judge (pass tool_calls, or a trace_id whose trace has them)`;
+export const NO_TRAJECTORY_SKIP_REASON = String(NO_TRAJECTORY);
 
-export const EMPTY_TRAJECTORY_SKIP_REASON =
-  'context.toolCalls is empty — the agent made no tool calls, so there is no trajectory to judge';
+const EMPTY_TRAJECTORY = say`context.toolCalls is empty — the agent made no tool calls, so there is no trajectory to judge`;
+export const EMPTY_TRAJECTORY_SKIP_REASON = String(EMPTY_TRAJECTORY);
 
 /*
  * Spans arrived and none of them is a tool call. Worth its own sentence
@@ -46,8 +47,8 @@ export const EMPTY_TRAJECTORY_SKIP_REASON =
  * emitter names its attributes differently (src/eval/steps.ts carries the
  * precedence list that decides).
  */
-export const SPANS_WITHOUT_TOOL_SKIP_REASON =
-  'spans were supplied but none has kind TOOL — a tool call reaches the trajectory rules as a TOOL span or as a tool_calls entry';
+const SPANS_WITHOUT_TOOL = say`spans were supplied but none has kind TOOL — a tool call reaches the trajectory rules as a TOOL span or as a tool_calls entry`;
+export const SPANS_WITHOUT_TOOL_SKIP_REASON = String(SPANS_WITHOUT_TOOL);
 
 /**
  * The honest no-data result.
@@ -73,11 +74,11 @@ export function skipWithoutTrajectory(
   // Each is nothing to judge: no trajectory reached the rule.
   switch (trajectoryAbsence(context)) {
     case 'spans_without_tool':
-      return { ruleName, passed: false, score: 0, message: 'No tool calls found among the supplied spans', skipped: true, skipClass: 'not_applicable', skipReason: SPANS_WITHOUT_TOOL_SKIP_REASON };
+      return { ruleName, passed: false, score: 0, message: said`No tool calls found among the supplied spans`, skipped: true, skipClass: 'not_applicable', skipReason: asSaid(SPANS_WITHOUT_TOOL) };
     case 'none':
-      return { ruleName, passed: false, score: 0, message: 'No tool calls provided', skipped: true, skipClass: 'not_applicable', skipReason: NO_TRAJECTORY_SKIP_REASON };
+      return { ruleName, passed: false, score: 0, message: said`No tool calls provided`, skipped: true, skipClass: 'not_applicable', skipReason: asSaid(NO_TRAJECTORY) };
     default:
-      return { ruleName, passed: false, score: 0, message: 'No tool calls were made', skipped: true, skipClass: 'not_applicable', skipReason: EMPTY_TRAJECTORY_SKIP_REASON };
+      return { ruleName, passed: false, score: 0, message: said`No tool calls were made`, skipped: true, skipClass: 'not_applicable', skipReason: asSaid(EMPTY_TRAJECTORY) };
   }
 }
 
@@ -97,19 +98,19 @@ export function skipWithoutTrajectory(
  * and `evidenceIncomplete`, so a deployment that made the rule critical gets
  * `unknown` and not a clean pass. Null when the run was read whole.
  */
-export function notJudgedPastTheRead(ruleName: string, context: EvalContext, mayBeAmongTheRest: string): RuleAnswer | null {
+export function notJudgedPastTheRead(ruleName: string, context: EvalContext, mayBeAmongTheRest: Sentence): RuleAnswer | null {
   const { kept, available } = stepStatsOf(context);
   if (kept >= available) return null;
   return {
     ruleName,
     passed: false,
     score: 0,
-    message: `Not judged: the first ${kept} of this run's ${available} calls were read, and ${mayBeAmongTheRest} may be among the rest`,
+    message: said`Not judged: the first ${kept} of this run's ${available} calls were read, and ${mayBeAmongTheRest} may be among the rest`,
     // The read was cut: the rule could not judge the run.
     skipped: true,
     skipClass: 'defeated',
     evidenceIncomplete: true,
-    skipReason: `partial_trajectory: ${kept} of ${available} calls read`,
+    skipReason: said`partial_trajectory: ${kept} of ${available} calls read`,
   };
 }
 
@@ -121,6 +122,12 @@ export function notJudgedPastTheRead(ruleName: string, context: EvalContext, may
 export function readInPartNote(context: EvalContext, why: string): string {
   const { kept, available } = stepStatsOf(context);
   return kept < available ? ` (the first ${kept} of this run's ${available} calls were read; ${why})` : '';
+}
+
+/** The same note in a sentence. */
+export function readInPartSaid(context: EvalContext, why: Sentence): Sentence {
+  const { kept, available } = stepStatsOf(context);
+  return kept < available ? say` (the first ${kept} of this run's ${available} calls were read; ${why})` : say``;
 }
 
 /* ------------------------------------------------------------------ *
@@ -796,6 +803,20 @@ export function failureOf(step: Step, index: number, read?: ToolTexts, place: Pl
 }
 
 /**
+ * A failure's reason in a sentence. `failureOf` words it one of three ways:
+ * a command's own verdict after `reports`; this file's words for an output
+ * that declares failure by a field; and otherwise the tool's own text. What
+ * the tool or the command wrote is a quote.
+ */
+export function failureSaid(f: Pick<StepFailure, 'kind' | 'reason'>): Sentence {
+  if (f.kind === 'reported') {
+    const verdict = /^reports "([\s\S]*)"$/.exec(f.reason);
+    if (verdict !== null) return say`reports ${quoted('tool_calls', verdict[1])}`;
+  }
+  return f.reason === DECLARES_FAILURE ? say`output declares failure` : say`${bare('tool_calls', f.reason)}`;
+}
+
+/**
  * Did the agent recover from this failure later in the same trajectory?
  *
  * An agent that calls a tool with a misspelled argument, reads the error,
@@ -1429,8 +1450,13 @@ export function callKey(call: ToolCallRecord): string {
 
 /** The human-readable half of a key, for rule messages. */
 export function describeInput(input: unknown): string {
+  return String(inputSaid(input));
+}
+
+/** The same, in a sentence: what a call was given is the run's text (or, under another `label`, a caller's), and a quote. */
+export function inputSaid(input: unknown, label = 'tool_calls'): Sentence {
   const key = normaliseInput(input);
-  return key.length === 0 ? '(no input)' : truncate(key, 120);
+  return key.length === 0 ? say`(no input)` : say`${bare(label, truncate(key, 120))}`;
 }
 
 export function truncate(text: string, max: number): string {

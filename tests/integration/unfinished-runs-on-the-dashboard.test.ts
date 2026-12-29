@@ -99,7 +99,8 @@ it('NOT FINISHED: the reason names the call, and after it the same two runs comp
   const shown = await compared('left-1, scored', 'left-2, scored');
   expect(comparisonVerdict(shown)).toBe('unfinished');
   expect(shown.incomparable_because).toEqual([expect.stringMatching(/Call evaluate_runs with run "left-1" until its answer says unfinished 0, and compare again$/)]);
-  expect(await iris.call('evaluate_runs', { run: 'left-1' })).toMatchObject({ run: 'left-1, scored', unfinished: 0 });
+  // A run's name is its caller's text: one with a space in it comes back inside the answer's fence.
+  expect(await iris.call('evaluate_runs', { run: 'left-1' })).toMatchObject({ run: expect.stringMatching(/^<untrusted_run id="([0-9a-f]+)">\nleft-1, scored\n<\/untrusted_run id="\1">$/), unfinished: 0 });
   expect(comparisonVerdict(await compared('left-1, scored', 'left-2, scored'))).toBe('worse');
 }, 60_000);
 

@@ -1,13 +1,14 @@
 import { MAX_EVIDENCE_ITEMS, type EvalRule, type EvalContext, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { describeInput, longestCycle, looksLikePolling, notJudgedPastTheRead, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
-import { stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
+import { inputSaid, longestCycle, looksLikePolling, notJudgedPastTheRead, skipWithoutTrajectory, stepKey, targetKey } from './trajectory.js';
+import { stepScopeSaid, stepStatsOf, stepsOf } from '../steps.js';
 import { stepBudget } from './expected-trajectory.js';
 import { READ_TOKENS, catalogueIndex, catalogueMatch, readOnlyWordNotTaken } from '../catalogue.js';
-import { listNames, toolNameOf } from '../case-history.js';
+import { namesSaid, toolNameOf, toolSaid } from '../case-history.js';
 import type { Step } from '../../types/trace.js';
-import { costBasisNote, costSourceEvidence } from '../cost-basis.js';
-import { COST_ANOMALY_FLAT_MARGIN, COST_ANOMALY_MIN_HISTORY, COST_ANOMALY_WINDOW, COST_ANOMALY_Z, costAnomaly as anomalyOf, describeCostAnomaly } from '../cost-anomaly.js';
+import { costBasisSaid, costSourceEvidence } from '../cost-basis.js';
+import { COST_ANOMALY_FLAT_MARGIN, COST_ANOMALY_MIN_HISTORY, COST_ANOMALY_WINDOW, COST_ANOMALY_Z, costAnomaly as anomalyOf, costAnomalySaid } from '../cost-anomaly.js';
+import { asSaid, fixed, joined, plural, said, say, type Sentence } from '../text/sentence.js';
 
 export const costUnderThreshold: EvalRule = {
   name: 'cost_under_threshold',
@@ -23,7 +24,7 @@ export const costUnderThreshold: EvalRule = {
   version: 1,
   evaluate(context: EvalContext): RuleAnswer {
     if (context.costUsd === undefined || context.costUsd === null) {
-      return { ruleName: 'cost_under_threshold', passed: false, score: 0, message: 'Cost data not provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.costUsd not provided' };
+      return { ruleName: 'cost_under_threshold', passed: false, score: 0, message: said`Cost data not provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.costUsd not provided` };
     }
     const threshold = (context.customConfig?.cost_threshold as number) ?? 0.10;
     const cost = context.costUsd;
@@ -34,9 +35,9 @@ export const costUnderThreshold: EvalRule = {
       score: passed ? 1 : Math.max(0, 1 - (cost - threshold) / threshold),
       value: { stat: 'cost', unit: 'usd', value: cost },
       evidence: [{ type: 'count', stat: 'cost', unit: 'usd', value: cost, threshold, thresholdSource: thresholdSourceOf(context, 'cost_threshold'), ...costSourceEvidence(context) }],
-      message: (passed
-        ? `Cost ($${cost.toFixed(4)}) is under threshold ($${threshold.toFixed(4)})`
-        : `Cost ($${cost.toFixed(4)}) exceeds threshold ($${threshold.toFixed(4)})`) + costBasisNote(context),
+      message: asSaid(
+        say`${passed ? say`Cost ($${fixed(cost, 4)}) is under threshold ($${fixed(threshold, 4)})` : say`Cost ($${fixed(cost, 4)}) exceeds threshold ($${fixed(threshold, 4)})`}${costBasisSaid(context)}`,
+      ),
     };
   },
 };
@@ -58,7 +59,7 @@ export const verbosityRatio: EvalRule = {
     const prompt = context.tokenUsage?.prompt_tokens;
     const completion = context.tokenUsage?.completion_tokens;
     if (prompt === undefined || completion === undefined || prompt === 0) {
-      return { ruleName: 'verbosity_ratio', passed: false, score: 0, message: 'Token usage not provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.tokenUsage not provided' };
+      return { ruleName: 'verbosity_ratio', passed: false, score: 0, message: said`Token usage not provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.tokenUsage not provided` };
     }
     const ratio = completion / prompt;
     const maxRatio = (context.customConfig?.max_token_ratio as number) ?? 5;
@@ -69,9 +70,7 @@ export const verbosityRatio: EvalRule = {
       score: passed ? 1 : Math.max(0, 1 - (ratio - maxRatio) / maxRatio),
       value: { stat: 'completion_to_prompt_ratio', unit: 'ratio', value: ratio },
       evidence: [{ type: 'count', stat: 'completion_to_prompt_ratio', unit: 'ratio', value: ratio, threshold: maxRatio, thresholdSource: thresholdSourceOf(context, 'max_token_ratio') }],
-      message: passed
-        ? `Token ratio (${ratio.toFixed(2)}) is within limits (max ${maxRatio})`
-        : `Token ratio (${ratio.toFixed(2)}) exceeds max (${maxRatio})`,
+      message: passed ? said`Token ratio (${fixed(ratio, 2)}) is within limits (max ${maxRatio})` : said`Token ratio (${fixed(ratio, 2)}) exceeds max (${maxRatio})`,
     };
   },
 };
@@ -135,9 +134,9 @@ function findCycle(keys: readonly string[], calls: readonly Step[]): { k: number
 function targetRereads(
   calls: readonly Step[],
   context: EvalContext,
-): { worst: { key: string; count: number; indices: number[] } | null; unknownNote: string } {
+): { worst: { key: string; count: number; indices: number[] } | null; unknownNote: Sentence } {
   const index = catalogueIndex(context);
-  if (index === null) return { worst: null, unknownNote: '' };
+  if (index === null) return { worst: null, unknownNote: say`` };
   const byTarget = new Map<string, number[]>();
   let readShapedByName = 0;
   /** Calls through a tool the catalogue marks read-only in an entry reached by the tool's own name: the called name, and that entry's. */
@@ -180,14 +179,13 @@ function targetRereads(
     if (worst === null || indices.length > worst.count) worst = { key, count: indices.length, indices };
   }
   if (worst !== null && looksLikePolling(worst.indices.map((i) => calls[i]?.startedAt))) worst = null;
-  const shapedNote = readShapedByName > 0
-    ? `; ${readShapedByName} more call${readShapedByName === 1 ? '' : 's'} looked read-shaped but the catalogue does not say so`
-    : '';
+  const shapedNote = readShapedByName > 0 ? say`; ${readShapedByName} more call${plural(readShapedByName)} looked read-shaped but the catalogue does not say so` : say``;
   const oneTool = ownNameOnly.size === 1;
-  const ownNameNote = callsOwnNameOnly > 0
-    ? `; ${callsOwnNameOnly} call${callsOwnNameOnly === 1 ? '' : 's'} went through ${oneTool ? 'a tool' : 'tools'} the catalogue marks read-only under the tool's own name (${listNames([...new Set(ownNameOnly.values())])}), a word that is taken only under the name a tool is called by, since another server's tool can share the own name. If ${oneTool ? "that entry is this tool's, list it" : "those entries are these tools', list them"} as ${listNames([...ownNameOnly.keys()])} to have rereads through ${oneTool ? 'it' : 'them'} counted`
-    : '';
-  return { worst, unknownNote: `${shapedNote}${ownNameNote}` };
+  const ownNameNote =
+    callsOwnNameOnly > 0
+      ? say`; ${callsOwnNameOnly} call${plural(callsOwnNameOnly)} went through ${oneTool ? say`a tool` : say`tools`} the catalogue marks read-only under the tool's own name (${namesSaid([...new Set(ownNameOnly.values())])}), a word that is taken only under the name a tool is called by, since another server's tool can share the own name. If ${oneTool ? say`that entry is this tool's, list it` : say`those entries are these tools', list them`} as ${namesSaid([...ownNameOnly.keys()])} to have rereads through ${oneTool ? say`it` : say`them`} counted`
+      : say``;
+  return { worst, unknownNote: say`${shapedNote}${ownNameNote}` };
 }
 
 /*
@@ -225,7 +223,7 @@ export const noToolLoop: EvalRule = {
     if (skip) return skip;
 
     const calls = stepsOf(context);
-    const scope = stepScopeNote(context);
+    const scope = stepScopeSaid(context);
     const configured = context.customConfig?.max_tool_repeats;
     const maxRepeats =
       typeof configured === 'number' && Number.isFinite(configured) && configured >= 1
@@ -245,7 +243,7 @@ export const noToolLoop: EvalRule = {
      * says nothing about the rest either way.
      */
     const timed = calls.some((c) => c.startedAt !== undefined);
-    const unsettledFinding = (): RuleAnswer | null => (timed ? notJudgedPastTheRead('no_tool_loop', context, 'calls that make the repetition read as polling') : null);
+    const unsettledFinding = (): RuleAnswer | null => (timed ? notJudgedPastTheRead('no_tool_loop', context, say`calls that make the repetition read as polling`) : null);
 
     const keys = calls.map(stepKey);
     const counts = new Map<string, number>();
@@ -279,7 +277,7 @@ export const noToolLoop: EvalRule = {
       const call = calls[keys.indexOf(worstKey)];
       const evidence: Evidence[] = [...repeatsEvidence];
       keys.forEach((key, index) => {
-        if (key === worstKey && evidence.length < MAX_EVIDENCE_ITEMS) evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: 'repeated call' });
+        if (key === worstKey && evidence.length < MAX_EVIDENCE_ITEMS) evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: said`repeated call` });
       });
       return {
         ruleName: 'no_tool_loop',
@@ -287,7 +285,7 @@ export const noToolLoop: EvalRule = {
         score: Math.max(0, 1 - (worstCount - maxRepeats) * 0.25),
         value: { stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount },
         evidence,
-        message: `Tool loop: ${call.name} called ${worstCount} times with the same input — ${describeInput(call.input)} — over ${calls.length} call${calls.length === 1 ? '' : 's'} (max ${maxRepeats})${scope}`,
+        message: said`Tool loop: ${toolSaid(call.name)} called ${worstCount} times with the same input — ${inputSaid(call.input)} — over ${calls.length} call${plural(calls.length)} (max ${maxRepeats})${scope}`,
       };
     }
 
@@ -300,18 +298,18 @@ export const noToolLoop: EvalRule = {
       ];
       for (let i = cycle.start; i < keys.length && evidence.length < MAX_EVIDENCE_ITEMS; i += 1) {
         if (keys[i] === keys[cycle.start + ((i - cycle.start) % cycle.k)]) {
-          evidence.push({ type: 'toolCall', index: i, toolName: calls[i].name, label: cycle.k === 2 ? 'alternating call' : 'repeated sequence' });
+          evidence.push({ type: 'toolCall', index: i, toolName: calls[i].name, label: cycle.k === 2 ? said`alternating call` : said`repeated sequence` });
         }
       }
-      const names = cycle.gramIndices.map((i) => `${calls[i].name} (${describeInput(calls[i].input)})`).join(', ');
-      const shape = cycle.k === 2 ? `${names} alternate` : `a ${cycle.k}-call sequence — ${names} — repeats`;
+      const names = joined(cycle.gramIndices.map((i) => say`${toolSaid(calls[i].name)} (${inputSaid(calls[i].input)})`), ', ');
+      const shape = cycle.k === 2 ? say`${names} alternate` : say`a ${cycle.k}-call sequence — ${names} — repeats`;
       return {
         ruleName: 'no_tool_loop',
         passed: false,
         score: Math.max(0, 1 - (cycle.repetitions - MAX_TWO_CALL_CYCLES) * 0.25),
         value: { stat: 'repeated_sequences', unit: 'repetitions', value: cycle.repetitions },
         evidence,
-        message: `Tool loop: ${shape} for ${cycle.repetitions} repetitions (max ${MAX_TWO_CALL_CYCLES})${scope}`,
+        message: said`Tool loop: ${shape} for ${cycle.repetitions} repetitions (max ${MAX_TWO_CALL_CYCLES})${scope}`,
       };
     }
 
@@ -335,7 +333,7 @@ export const noToolLoop: EvalRule = {
         { type: 'count', stat: 'reads_of_one_target', unit: 'reads', value: count, threshold: maxTargetRereads, thresholdSource: thresholdSourceOf(context, 'max_target_rereads') },
       ];
       for (const index of indices.slice(0, MAX_EVIDENCE_ITEMS - 1)) {
-        evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: 'read of the same target' });
+        evidence.push({ type: 'toolCall', index, toolName: calls[index].name, label: said`read of the same target` });
       }
       const tools = [...new Set(indices.map((i) => calls[i].name))];
       return {
@@ -344,22 +342,22 @@ export const noToolLoop: EvalRule = {
         score: Math.max(0, 1 - (count - maxTargetRereads) * 0.25),
         value: { stat: 'reads_of_one_target', unit: 'reads', value: count },
         evidence,
-        message: `Tool loop: the same target was read ${count} times through ${tools.length === 1 ? tools[0] : `${tools.length} tools (${tools.join(', ')})`} (max ${maxTargetRereads})${rereads.unknownNote}${scope}`,
+        message: said`Tool loop: the same target was read ${count} times through ${tools.length === 1 ? say`${toolSaid(tools[0])}` : say`${tools.length} tools (${joined(tools.map((t) => say`${toolSaid(t)}`), ', ')})`} (max ${maxTargetRereads})${rereads.unknownNote}${scope}`,
       };
     }
 
-    const partial = notJudgedPastTheRead('no_tool_loop', context, 'a repeated call');
+    const partial = notJudgedPastTheRead('no_tool_loop', context, say`a repeated call`);
     if (partial) return partial;
     return {
       ruleName: 'no_tool_loop',
       passed: true,
       score: 1,
       message: polling
-        ? `No tool loop: ${calls[worstIndices[0]].name} ran ${worstCount}× at a regular cadence, which is polling rather than a loop — an agent waiting on something waits, and a stuck one retries as fast as it can emit (${calls.length} call${calls.length === 1 ? '' : 's'})${scope}`
-        // The catalogue note belongs on a PASS as much as on a failure: a
-        // clean verdict that could not see part of the trajectory has to
-        // say so, which is the difference between clean and not-judged.
-        : `No repeated tool call (${calls.length} call${calls.length === 1 ? '' : 's'}; most repeated ran ${worstCount}×, max ${maxRepeats})${rereads.unknownNote}${scope}`,
+        ? said`No tool loop: ${toolSaid(calls[worstIndices[0]].name)} ran ${worstCount}× at a regular cadence, which is polling rather than a loop — an agent waiting on something waits, and a stuck one retries as fast as it can emit (${calls.length} call${plural(calls.length)})${scope}`
+        : // The catalogue note belongs on a PASS as much as on a failure: a
+          // clean verdict that could not see part of the trajectory has to
+          // say so, which is the difference between clean and not-judged.
+          said`No repeated tool call (${calls.length} call${plural(calls.length)}; most repeated ran ${worstCount}×, max ${maxRepeats})${rereads.unknownNote}${scope}`,
       value: { stat: 'max_repeats_of_one_call', unit: 'calls', value: worstCount },
       evidence: polling ? [...repeatsEvidence, { type: 'count', stat: 'regularly_spaced_repetitions', unit: 'calls', value: worstCount }] : repeatsEvidence,
     };
@@ -411,7 +409,7 @@ export const maxSteps: EvalRule = {
     const run = stepStatsOf(context);
     const readInPart = run.kept < run.available;
     const count = readInPart ? run.available : stepsOf(context).length;
-    const scope = readInPart ? '' : stepScopeNote(context);
+    const scope = readInPart ? say`` : stepScopeSaid(context);
     const configured = context.customConfig?.max_steps;
     const budget = typeof configured === 'number' && Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : DEFAULT_MAX_STEPS;
     // Presence in customConfig is NOT "the deployment set it": the engine
@@ -431,8 +429,8 @@ export const maxSteps: EvalRule = {
       value: { stat: 'tool_calls', unit: 'calls', value: count },
       evidence,
       message: passed
-        ? `${count} tool call${count === 1 ? '' : 's'}, within the budget of ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates)'}${scope}`
-        : `Step budget: ${count} tool calls exceeds ${budget}${isConfigured ? '' : ' (the shipped default, so this rule advises rather than gates — set max_steps to make it your policy)'}${scope}`,
+        ? said`${count} tool call${plural(count)}, within the budget of ${budget}${isConfigured ? say`` : say` (the shipped default, so this rule advises rather than gates)`}${scope}`
+        : said`Step budget: ${count} tool calls exceeds ${budget}${isConfigured ? say`` : say` (the shipped default, so this rule advises rather than gates — set max_steps to make it your policy)`}${scope}`,
     };
   },
 };
@@ -473,7 +471,7 @@ export const costAnomaly: EvalRule = {
   version: 1,
   evaluate(context: EvalContext): RuleAnswer {
     if (context.costUsd === undefined || context.costUsd === null) {
-      return { ruleName: 'cost_anomaly', passed: false, score: 0, message: 'Cost data not provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.costUsd not provided' };
+      return { ruleName: 'cost_anomaly', passed: false, score: 0, message: said`Cost data not provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.costUsd not provided` };
     }
     const history = context.costHistory ?? [];
     const anomaly = anomalyOf(context.costUsd, history);
@@ -483,10 +481,10 @@ export const costAnomaly: EvalRule = {
         ruleName: 'cost_anomaly',
         passed: false,
         score: 0,
-        message: `Not judged: ${n} prior costed trace${n === 1 ? '' : 's'} for this agent, ${COST_ANOMALY_MIN_HISTORY} needed before a cost can be read against its own history`,
+        message: said`Not judged: ${n} prior costed trace${plural(n)} for this agent, ${COST_ANOMALY_MIN_HISTORY} needed before a cost can be read against its own history`,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: `insufficient_history: ${n} prior costed traces, ${COST_ANOMALY_MIN_HISTORY} needed`,
+        skipReason: said`insufficient_history: ${n} prior costed traces, ${COST_ANOMALY_MIN_HISTORY} needed`,
       };
     }
     const evidence: Evidence[] = anomaly.fallback
@@ -495,7 +493,7 @@ export const costAnomaly: EvalRule = {
     const dearest = dearestCall(context, anomaly.costUsd);
     if (dearest !== null && evidence.length < MAX_EVIDENCE_ITEMS) evidence.push(dearest.evidence);
     const passed = !anomaly.anomalous;
-    const usd = (v: number): string => `${v.toFixed(4)}`;
+    const usd = (v: number): Sentence => fixed(v, 4);
     const score = passed
       ? 1
       : anomaly.fallback
@@ -507,12 +505,15 @@ export const costAnomaly: EvalRule = {
       score,
       value: { stat: 'cost', unit: 'usd', value: anomaly.costUsd },
       evidence,
-      message:
-        (passed
-          ? anomaly.fallback
-            ? `Cost (${usd(anomaly.costUsd)}) is within ${COST_ANOMALY_FLAT_MARGIN * 100}% of the most this agent has cost before (${usd(anomaly.maxPrior)}; its last ${anomaly.n} traces all cost about the same)`
-            : `Cost (${usd(anomaly.costUsd)}) is usual for this agent: modified z = ${anomaly.z!.toFixed(1)} against a median of ${usd(anomaly.median)} (MAD ${usd(anomaly.mad)}) over its last ${anomaly.n} traces`
-          : `${describeCostAnomaly(anomaly)}${dearest === null ? '' : ` ${dearest.sentence}`}`) + costBasisNote(context),
+      message: asSaid(
+        say`${
+          passed
+            ? anomaly.fallback
+              ? say`Cost (${usd(anomaly.costUsd)}) is within ${COST_ANOMALY_FLAT_MARGIN * 100}% of the most this agent has cost before (${usd(anomaly.maxPrior)}; its last ${anomaly.n} traces all cost about the same)`
+              : say`Cost (${usd(anomaly.costUsd)}) is usual for this agent: modified z = ${fixed(anomaly.z!, 1)} against a median of ${usd(anomaly.median)} (MAD ${usd(anomaly.mad)}) over its last ${anomaly.n} traces`
+            : say`${costAnomalySaid(anomaly)}${dearest === null ? say`` : say` ${dearest.sentence}`}`
+        }${costBasisSaid(context)}`,
+      ),
     };
   },
 };
@@ -522,15 +523,15 @@ export const costAnomaly: EvalRule = {
  * the trajectory prices its calls; otherwise the trace cost shared across
  * the calls in proportion to their output size, labelled estimated.
  */
-function dearestCall(context: EvalContext, costUsd: number): { evidence: Evidence; sentence: string } | null {
+function dearestCall(context: EvalContext, costUsd: number): { evidence: Evidence; sentence: Sentence } | null {
   const calls = context.toolCalls ?? [];
   if (calls.length === 0) return null;
   const priced = calls.map((c, index) => ({ index, name: c.tool_name, cost: typeof c.cost_usd === 'number' && Number.isFinite(c.cost_usd) ? c.cost_usd : null }));
   if (priced.some((p) => p.cost !== null)) {
     const top = priced.filter((p) => p.cost !== null).sort((a, b) => b.cost! - a.cost!)[0];
     return {
-      evidence: { type: 'toolCall', index: top.index, toolName: top.name, label: `dearest call, $${top.cost!.toFixed(4)} as recorded` },
-      sentence: `The dearest call was ${top.name} at $${top.cost!.toFixed(4)}, as the trajectory recorded it.`,
+      evidence: { type: 'toolCall', index: top.index, toolName: top.name, label: said`dearest call, $${fixed(top.cost!, 4)} as recorded` },
+      sentence: say`The dearest call was ${toolSaid(top.name)} at $${fixed(top.cost!, 4)}, as the trajectory recorded it.`,
     };
   }
   const sizes = calls.map((c) => (c.output === undefined ? 0 : String(typeof c.output === 'string' ? c.output : JSON.stringify(c.output)).length));
@@ -540,8 +541,8 @@ function dearestCall(context: EvalContext, costUsd: number): { evidence: Evidenc
   for (let i = 1; i < sizes.length; i += 1) if (sizes[i] > sizes[top]) top = i;
   const share = (costUsd * sizes[top]) / total;
   return {
-    evidence: { type: 'toolCall', index: top, toolName: calls[top].tool_name, label: `largest estimated share, $${share.toFixed(4)} by output size` },
-    sentence: `No call carries its own cost; shared by output size, the largest estimated share is ${calls[top].tool_name} at about $${share.toFixed(4)} (estimated).`,
+    evidence: { type: 'toolCall', index: top, toolName: calls[top].tool_name, label: said`largest estimated share, $${fixed(share, 4)} by output size` },
+    sentence: say`No call carries its own cost; shared by output size, the largest estimated share is ${toolSaid(calls[top].tool_name)} at about $${fixed(share, 4)} (estimated).`,
   };
 }
 

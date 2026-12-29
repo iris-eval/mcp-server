@@ -10,6 +10,8 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput, NESTED_SHAPES_NOTE } from './advertise.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
+import { fenceCostJustMade, fenceEvaluation, isPlain, newFence, untrustedField, untrustedHeader } from './untrusted.js';
+import { say } from '../eval/text/sentence.js';
 import { traceUri } from '../resources/uris.js';
 import type { EvalEngine } from '../eval/engine.js';
 import type { DormantRule } from '../eval/dormant.js';
@@ -160,7 +162,9 @@ export const toolsCatalogueSchema = z
     const seen = new Set<string>();
     for (const tool of tools) {
       if (seen.has(tool.name)) {
-        ctx.addIssue({ code: 'custom', message: `the tools catalogue names "${tool.name}" twice; a duplicate decides silently which schema a call is checked against` });
+        // The name is the caller's and this text goes out with no fence: a name that is plain is repeated, any other is told by its length.
+        const named = isPlain(tool.name) ? `"${tool.name}"` : `one tool (a name of ${tool.name.length} characters)`;
+        ctx.addIssue({ code: 'custom', message: `the tools catalogue names ${named} twice; a duplicate decides silently which schema a call is checked against` });
         break;
       }
       seen.add(tool.name);
@@ -217,6 +221,7 @@ export const logTraceInputShape = {
 };
 
 export const logTraceOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   trace_id: z.string().describe('the stored trace id, 32 hex — pass it to evaluate_output, get_traces or delete_trace'),
   status: z.literal('stored').describe('always "stored" on success'),
   cost_usd: z.number().nullable().describe('the stored cost: the one sent, else estimated from token counts × list price, else null'),
@@ -284,15 +289,15 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
       // evaluated, error returned — is the shape a caller cannot recover
       // from without reading the database.
       if (args.evaluate && args.output === undefined) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'evaluate: true needs an output to score, and none was supplied. Nothing was stored.', {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`evaluate: true needs an output to score, and none was supplied. Nothing was stored.`, {
           field: 'output',
-          recovery: ['Pass the agent\'s output alongside evaluate: true.', 'Or omit evaluate and call evaluate_output later with the trace_id.'],
+          recovery: [say`Pass the agent's output alongside evaluate: true.`, say`Or omit evaluate and call evaluate_output later with the trace_id.`],
         });
       }
       if (args.evaluate && !evalEngine) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'Evaluation is not available on this server (no eval engine is wired), so evaluate: true cannot be honoured. Nothing was stored.', {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`Evaluation is not available on this server (no eval engine is wired), so evaluate: true cannot be honoured. Nothing was stored.`, {
           field: 'evaluate',
-          recovery: ['Retry without evaluate to store the trace.', 'Start Iris through its own entry point (iris-eval) so the eval engine is wired.'],
+          recovery: [say`Retry without evaluate to store the trace.`, say`Start Iris through its own entry point (iris-eval) so the eval engine is wired.`],
         });
       }
       const traceId = generateTraceId();
@@ -336,6 +341,10 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
         })),
       });
 
+      // The cost fields the answer carries, fenced now: what the estimate says was said a moment ago, and a model it names is the run's text (untrusted.ts, fenceCostJustMade).
+      const fence = newFence();
+      const cost = fenceCostJustMade(fence, costFieldsOf(trace));
+
       await storage.insertTrace(LOCAL_TENANT, trace);
 
       // Best-effort async OTel export (fire-and-forget). No-op when
@@ -349,7 +358,7 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
 
       const traceLink = { uri: traceUri(traceId), name: `trace ${traceId}`, description: 'The stored trace with its spans and, later, its evaluations' };
       if (!args.evaluate || !evalEngine) {
-        return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace) }, [traceLink]);
+        return respond(logTraceOutputSchema, { ...untrustedHeader(fence), trace_id: traceId, status: 'stored', ...cost }, [traceLink]);
       }
 
       // The same primitive POST /api/v1/traces uses (src/eval/ingest.ts):
@@ -364,10 +373,12 @@ export function registerLogTraceTool(server: McpServer, storage: IStorageAdapter
       });
       // Stored and not scored, the database held by another writer: answered as stored, not as a call to send again (src/eval/ingest.ts).
       if (evaluated === undefined) {
-        return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: null, evaluation_error: EVALUATION_HELD }, [traceLink]);
+        return respond(logTraceOutputSchema, { ...untrustedHeader(fence), trace_id: traceId, status: 'stored', ...cost, evaluation: null, evaluation_error: EVALUATION_HELD }, [traceLink]);
       }
       const { result, response } = evaluated;
-      return respond(logTraceOutputSchema, { trace_id: traceId, status: 'stored', ...costFieldsOf(trace), evaluation: response }, [
+      // The verdict quotes the run it judged: each quote inside the fence, as on every later read (untrusted.ts).
+      const evaluation = fenceEvaluation(fence, response);
+      return respond(logTraceOutputSchema, { ...untrustedHeader(fence), trace_id: traceId, status: 'stored', ...cost, evaluation }, [
         ...evaluationLinks(result.id, traceId).filter((l) => l.uri !== traceLink.uri),
         traceLink,
       ]);

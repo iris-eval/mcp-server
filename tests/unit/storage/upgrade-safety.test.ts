@@ -9,14 +9,14 @@
  * real file in tests/upgrade/.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteAdapter, upgradeLine } from '../../../src/storage/sqlite-adapter.js';
-import { BACKUPS_KEPT, backupDatabase, backupPath, listBackups, pruneBackups } from '../../../src/storage/backup.js';
+import { BACKUPS_KEPT, backupDatabase, backupPath, copyTime, lastWriteOf, listBackups, pruneBackups } from '../../../src/storage/backup.js';
 import { COMPAT_FLOORS, DOWNGRADING_URL, IncompatibleDatabaseError, KNOWN_MIGRATION_IDS, inspectMigrations } from '../../../src/storage/migrations/index.js';
 import { openDriver } from '../../../src/storage/driver.js';
 import { runRetentionSweep } from '../../../src/retention.js';
@@ -129,7 +129,7 @@ describe('the copy taken before a migration', () => {
     expect(listBackups(path)).toEqual([]);
   });
 
-  it(`keeps the newest ${BACKUPS_KEPT}, and two copies in one second get two names`, () => {
+  it(`keeps the newest ${BACKUPS_KEPT}, each copy numbered one past the last, so two copies in one second get two names`, () => {
     const path = tempDb();
     const db = openDriver(path);
     db.exec("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('a')");
@@ -137,11 +137,52 @@ describe('the copy taken before a migration', () => {
     for (const day of [1, 2, 3, 4, 5]) expect(backupDatabase(db, path, { from: '0.19.0', to: '0.20.0', now: at(day) }).taken).toBe(true);
     const same = backupDatabase(db, path, { from: '0.19.0', to: '0.20.0', now: at(5) });
     db.close();
-    expect((same as { path: string }).path).toBe(backupPath(path, '0.19.0', '0.20.0', at(5), 1));
+    // The sixth copy taken: numbered 5, one past the copy of the same second before it.
+    expect((same as { path: string }).path).toBe(backupPath(path, '0.19.0', '0.20.0', at(5), 5));
     const kept = listBackups(path);
     expect(kept).toHaveLength(BACKUPS_KEPT);
     expect(kept.map((b) => b.takenAt.getUTCDate())).toEqual([5, 5, 4]);
     expect(existsSync(backupPath(path, '0.19.0', '0.20.0', at(1)))).toBe(false);
+  });
+
+  it('is named for the last write of the file where the clock reads earlier than that, as a clock does before its time is set: no copy is named for a time before the rows it holds were written', async () => {
+    const path = await fileFrom019();
+    // The file's own record of its last write: an hour later than the clock reads.
+    const written = new Date(Math.floor(Date.now() / 1000) * 1000 + 3_600_000);
+    utimesSync(path, written, written);
+    const s = new SqliteAdapter(path);
+    await s.initialize();
+    const report = s.upgradeReport();
+    await s.close();
+    expect(report!.backup).toMatchObject({ taken: true, path: backupPath(path, '0.19.0', PKG_VERSION, written) });
+    expect(listBackups(path).map((b) => b.takenAt)).toEqual([written]);
+    // What a later start deletes with retention.days at 30: not this copy.
+    expect(pruneBackups(path, { olderThan: new Date(Date.now() - 30 * 86_400_000) })).toEqual([]);
+
+    // The later of the clock and the last write, whichever it is; the clock's where no write is recorded.
+    const clock = new Date(Date.UTC(2026, 0, 1, 0, 0, 10));
+    const last = new Date(Date.UTC(2026, 11, 27, 9, 30, 0));
+    expect(copyTime(clock, last)).toEqual(last);
+    expect(copyTime(last, clock)).toEqual(last);
+    expect(copyTime(clock, undefined)).toEqual(clock);
+    const other = tempDb();
+    const db = openDriver(other);
+    db.exec("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('a')");
+    expect(backupDatabase(db, other, { from: '0.25.0', to: '0.26.0', now: clock, lastWrite: last })).toMatchObject({ path: backupPath(other, '0.25.0', '0.26.0', last) });
+    expect(backupDatabase(db, other, { from: '0.25.0', to: '0.26.0', now: clock })).toMatchObject({ path: backupPath(other, '0.25.0', '0.26.0', clock, 1) });
+    db.close();
+
+    // A file's last write is the later of its own and its log's, and there is none where there is no file.
+    const file = tempDb();
+    expect(lastWriteOf(file)).toBeUndefined();
+    writeFileSync(`${file}-wal`, '');
+    utimesSync(`${file}-wal`, last, last);
+    expect(lastWriteOf(file)).toEqual(last);
+    writeFileSync(file, '');
+    utimesSync(file, clock, clock);
+    expect(lastWriteOf(file)).toEqual(last);
+    utimesSync(file, written, written);
+    expect(lastWriteOf(file)).toEqual(written);
   });
 
   it('is taken the same way on Node’s built-in SQLite, and read back read-only', () => {

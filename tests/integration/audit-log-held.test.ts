@@ -29,6 +29,7 @@ import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import type { IrisConfig } from '../../src/types/config.js';
 import { filesNow, holdFromAnotherProcess, holdHere } from '../helpers/held-rules-file.js';
 import { textOf, type ToolResult } from '../helpers/mcp-results.js';
+import { unfenced } from '../helpers/fence.js';
 
 const TRACE_ID = 'd'.repeat(32);
 
@@ -82,7 +83,8 @@ describe('a change over MCP while another process holds the audit log', () => {
     const error = parsed.success ? parsed.data.error : (undefined as never);
     expect(error.code).toBe('IRIS_STORAGE_ERROR');
     expect(error.retryable).toBe(true);
-    expect(error.message).toMatch(/^The audit log .* is being written by another Iris process and stayed locked for 5 seconds .*Nothing was changed/);
+    // The paths are the machine's, so they are quotes: read here with the fence's tags taken out.
+    expect(unfenced(error.message)).toMatch(/^The audit log .* is being written by another Iris process and stayed locked for 5 seconds .*Nothing was changed/);
     expect(error.recovery.join(' ')).toMatch(/send the same call again in a few seconds/);
     expect(error.recovery.join(' ')).toMatch(/taken over once it is 30 seconds old/);
   }

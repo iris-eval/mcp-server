@@ -227,6 +227,13 @@ describe('over MCP', () => {
     expect(page.returned).toEqual(RETURNED);
     expect(page.held).toEqual(HELD);
     for (const reason of page.reasons) expect(reason).toContain(TOO_DEEP);
+    // The reason is a sentence Iris says as the list is read, and the id it names is a plain name: it reads as it was said, with no tag around it.
+    expect(page.reasons).toEqual(
+      HELD.map(
+        (id) =>
+          `Trace ${id} holds a value nested more than ${LIMIT} levels deep, deeper than the store reads a trace back, so it was not read. Every other trace reads as before. It can be deleted, and logged again with the nested value flatter, or as text.`,
+      ),
+    );
     expect(body.total).toBe(5);
     expect(nestingDepth(page.atLimit, Infinity)).toBe(LIMIT);
     expect(listed(result.structuredContent!).held).toEqual(HELD);
@@ -243,8 +250,9 @@ describe('over MCP', () => {
     for (const t of body.traces as Array<{ trace_id: string; match?: { snippet?: string } }>) expect(t.match?.snippet, t.trace_id).toContain('refund');
   });
 
-  it('iris://traces/{trace_id} answers a trace held back with why, and the one at the limit whole', async () => {
-    const client = await mcp(await store());
+  it('iris://traces/{trace_id} answers a trace held back with why, without the address where it is longer than a name, and the one at the limit whole', async () => {
+    const storage = await store();
+    const client = await mcp(storage);
     for (const id of [...HELD, ID.farSpan]) {
       const refused = await client.readResource({ uri: `iris://traces/${id}` }).then(
         () => undefined,
@@ -255,6 +263,19 @@ describe('over MCP', () => {
       expect((refused as McpError).message, id).toContain(`Trace ${id} holds a value ${TOO_DEEP}`);
       expect((refused as McpError).data, id).toEqual({ uri: `iris://traces/${id}`, limit: LIMIT });
     }
+    // A trace whose id is longer than a plain name: the refusal tells it as "at that address", and carries no copy of the address.
+    const long = 'd'.repeat(70);
+    await storage.insertTrace(LOCAL_TENANT, trace(long, 0));
+    rawOf(storage).prepare('UPDATE traces SET metadata = ? WHERE trace_id = ?').run(nestedText(LIMIT + 1), long);
+    const unnamed = await client.readResource({ uri: `iris://traces/${long}` }).then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(unnamed).toBeInstanceOf(McpError);
+    expect((unnamed as McpError).code).toBe(ErrorCode.InvalidParams);
+    expect((unnamed as McpError).message).toContain(`Trace at that address holds a value ${TOO_DEEP}`);
+    expect((unnamed as McpError).message).not.toContain(long);
+    expect((unnamed as McpError).data).toEqual({ limit: LIMIT });
     const whole = await client.readResource({ uri: `iris://traces/${ID.atLimit}` });
     const read = JSON.parse((whole.contents[0] as { text: string }).text) as { trace: { metadata: unknown } };
     expect(nestingDepth(read.trace.metadata, Infinity)).toBe(LIMIT);

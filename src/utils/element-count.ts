@@ -12,6 +12,7 @@
  * counting an oversized or deeply nested input costs little and cannot
  * overflow the stack.
  */
+import { said } from '../eval/text/sentence.js';
 
 /** Array elements plus own object keys in `value`; stops once the count passes `max`. Bytes (a Buffer or any typed array) are not elements and count 0. */
 export function countElements(value: unknown, max: number): number {
@@ -190,8 +191,7 @@ export class InputTooDeepError extends Error {
   readonly status = 422;
   constructor(readonly limit: number) {
     super(
-      `The input to this evaluation nests more than ${limit} levels deep, the deepest an evaluation reads, so no rule read it. ` +
-        'A rule that writes an input out gives no answer on one nested much deeper than this. No setting raises this limit.',
+      said`The input to this evaluation nests more than ${limit} levels deep, the deepest an evaluation reads, so no rule read it. A rule that writes an input out gives no answer on one nested much deeper than this. No setting raises this limit.`,
     );
     this.name = 'InputTooDeepError';
   }

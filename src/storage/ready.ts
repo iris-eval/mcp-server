@@ -25,6 +25,7 @@
 import type { IStorageAdapter } from '../types/query.js';
 import type { StoreReadiness } from './sqlite-adapter.js';
 import { heldTimerMs } from '../utils/timer.js';
+import { bare, own, said } from '../eval/text/sentence.js';
 
 /**
  * How long a request waits for an upgrade before it is refused. From
@@ -156,7 +157,8 @@ export function storeGate(raw: IStorageAdapter, options: { waitMs?: number } = {
     try {
       if ((await Promise.race([ready.then(() => 'ready' as const), late])) === 'late') {
         throw new StoreNotReadyError(
-          `Iris is still ${describeReadiness(raw.readiness?.())} after an upgrade, and this request waited ${Math.round(waitMs / 1000)} s for it. Try again shortly: requests are answered as soon as it is done.`,
+          // What the store is doing is one of the three phrases describeReadiness writes.
+          said`Iris is still ${own(describeReadiness(raw.readiness?.()))} after an upgrade, and this request waited ${Math.round(waitMs / 1000)} s for it. Try again shortly: requests are answered as soon as it is done.`,
           true,
         );
       }
@@ -185,5 +187,5 @@ export function storeGate(raw: IStorageAdapter, options: { waitMs?: number } = {
 }
 
 function refusedAfterFailure(err: Error): StoreNotReadyError {
-  return new StoreNotReadyError(`Iris could not get its database ready, so it cannot read or store anything: ${err.message}`, false);
+  return new StoreNotReadyError(said`Iris could not get its database ready, so it cannot read or store anything: ${bare('reason', err.message)}`, false);
 }

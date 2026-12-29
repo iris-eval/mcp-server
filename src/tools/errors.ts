@@ -32,6 +32,7 @@ import { ESCAPE_LEVELS } from '../eval/text/escapes.js';
 import { issuesText, MAX_LISTED_ISSUES } from '../utils/validation-errors.js';
 import { hasBusyCode } from '../storage/driver.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
+import { fixed, own, saidOr, say, type Sentence } from '../eval/text/sentence.js';
 
 export const ERROR_CODE_CATALOGUE = [
   'IRIS_INVALID_ARGUMENT',
@@ -90,23 +91,51 @@ export interface IrisErrorEnvelope {
 
 export class IrisError extends Error {
   readonly envelope: IrisErrorEnvelope;
+  /**
+   * The envelope's sentence and its steps as they were written
+   * (text/sentence.ts). The door that sends the envelope says them, so each
+   * thing they quote stands inside the answer's fence where it is
+   * (respond.ts, errorResult).
+   */
+  readonly written: readonly Sentence[];
 
-  constructor(envelope: Omit<IrisErrorEnvelope, 'recovery' | 'retryable'> & Partial<Pick<IrisErrorEnvelope, 'recovery' | 'retryable'>>) {
+  constructor(envelope: Omit<IrisErrorEnvelope, 'recovery' | 'retryable'> & Partial<Pick<IrisErrorEnvelope, 'recovery' | 'retryable'>>, written: readonly Sentence[] = []) {
     super(envelope.message);
     this.name = 'IrisError';
     this.envelope = { retryable: false, recovery: [], ...envelope };
+    this.written = written;
   }
 }
 
-export function irisError(
-  code: IrisErrorCode,
-  message: string,
-  extra: Partial<Omit<IrisErrorEnvelope, 'code' | 'message'>> = {},
-): IrisError {
-  return new IrisError({ code, message, ...extra });
+/** What a refusal carries beside its code and its sentence. The steps are sentences too. */
+export type IrisErrorExtra = Partial<Omit<IrisErrorEnvelope, 'code' | 'message' | 'recovery'>> & { recovery?: readonly Sentence[] };
+
+/**
+ * A refusal. Its sentence and its steps are Iris's words to whoever called,
+ * and they are written as sentences: an argument they repeat, a stored name,
+ * what a provider or the store said, is a Quote in them. A string is not
+ * taken, so a refusal cannot be written any other way.
+ */
+export function irisError(code: IrisErrorCode, message: Sentence, extra: IrisErrorExtra = {}): IrisError {
+  const { recovery = [], ...rest } = extra;
+  return new IrisError({ code, message: String(message), ...rest, recovery: recovery.map(String) }, [message, ...recovery]);
 }
 
+/**
+ * What a thrown value said, in a sentence: the sentence it was said as in
+ * the making of this answer (`said`, where it was thrown), and otherwise a
+ * quote. The store, a provider and the runtime write these, and some repeat
+ * what a caller sent.
+ */
+const theirWords = (message: string): Sentence => saidOr('error', message);
+
 const CAPABILITIES = CAPABILITIES_RESOURCE_URI;
+
+/** A cost in US dollars to four decimals, or a question mark where the failure carried none. */
+const usd = (n: unknown): Sentence => (typeof n === 'number' ? fixed(n, 4) : say`?`);
+
+/** The step every failure of the store ends on. */
+const SELF_TEST_STEP = say`Run \`npx @iris-eval/mcp-server --self-test\` to probe the configured home and database.`;
 
 /**
  * IRIS_DUPLICATE_RULE, with the ways out this server has. Where delete_rule
@@ -117,20 +146,20 @@ const CAPABILITIES = CAPABILITIES_RESOURCE_URI;
  */
 export function duplicateRuleError(message: string, taken?: string, on: ToolIsOn = ALL_TOOLS_ON): IrisError {
   if (on('delete_rule') || taken === undefined) {
-    return irisError('IRIS_DUPLICATE_RULE', message, {
+    return irisError('IRIS_DUPLICATE_RULE', theirWords(message), {
       field: 'name',
       recovery: [
-        'Pass replace: true to retire the rule(s) with this name and deploy this one in their place.',
-        'Or call delete_rule with the existing rule id first.',
-        'Or choose a different name.',
+        say`Pass replace: true to retire the rule(s) with this name and deploy this one in their place.`,
+        say`Or call delete_rule with the existing rule id first.`,
+        say`Or choose a different name.`,
       ],
     });
   }
-  return irisError('IRIS_DUPLICATE_RULE', `${taken} Choose a different name. Nothing was deployed.`, {
+  return irisError('IRIS_DUPLICATE_RULE', say`${theirWords(taken)} Choose a different name. Nothing was deployed.`, {
     field: 'name',
     recovery: [
-      'Choose a different name.',
-      'Or ask the person who runs this server to replace it through the dashboard API, which retires every rule of this name, those in quarantine too, once the new one has passed its checks.',
+      say`Choose a different name.`,
+      say`Or ask the person who runs this server to replace it through the dashboard API, which retires every rule of this name, those in quarantine too, once the new one has passed its checks.`,
     ],
   });
 }
@@ -202,14 +231,15 @@ export function toIrisError(err: unknown): IrisError {
   if (err instanceof IrisError) return err;
 
   const name = (err as { name?: unknown })?.name;
-  const message = messageOf(err);
+  const text = messageOf(err);
+  const message = theirWords(text);
 
-  if (name === 'DuplicateRuleNameError') return duplicateRuleError(message);
+  if (name === 'DuplicateRuleNameError') return duplicateRuleError(text);
 
   // The engine refused an input nested deeper than it reads (a stored trace from before the limit: a call's own arguments are refused at the door). Its limit is a constant, so the recovery names no setting.
   if (name === 'InputTooDeepError') {
     return irisError('IRIS_INVALID_ARGUMENT', message, {
-      recovery: ['Send the nested value flatter, or as text; a trace stored with a value this deep can be logged again without it.'],
+      recovery: [say`Send the nested value flatter, or as text; a trace stored with a value this deep can be logged again without it.`],
     });
   }
 
@@ -217,7 +247,7 @@ export function toIrisError(err: unknown): IrisError {
   if (name === 'StoredValueTooDeepError') {
     return irisError('IRIS_INVALID_ARGUMENT', message, {
       field: 'trace_id',
-      recovery: ['This trace cannot be read back. Delete it with delete_trace, and log it again with the nested value flatter, or as text.'],
+      recovery: [say`This trace cannot be read back. Delete it with delete_trace, and log it again with the nested value flatter, or as text.`],
     });
   }
 
@@ -228,9 +258,9 @@ export function toIrisError(err: unknown): IrisError {
       recovery: [
         // The host alone held it up: over stdio a deploy shares no request's time, and one sent over HTTP had time left.
         (err as { hostTooBusy?: unknown }).hostTooBusy === true
-          ? 'The host was too busy to start the pattern matcher. Deploy it again.'
-          : "Send this deploy again in a request of its own. The time one request may spend on schemas and patterns was spent before this rule's checks could be made: by the checks of the calls sent with it in one POST, or waiting on a host too busy to start checking a pattern.",
-        'Nothing in the rule was found at fault, and nothing was deployed.',
+          ? say`The host was too busy to start the pattern matcher. Deploy it again.`
+          : say`Send this deploy again in a request of its own. The time one request may spend on schemas and patterns was spent before this rule's checks could be made: by the checks of the calls sent with it in one POST, or waiting on a host too busy to start checking a pattern.`,
+        say`Nothing in the rule was found at fault, and nothing was deployed.`,
       ],
     });
   }
@@ -240,8 +270,8 @@ export function toIrisError(err: unknown): IrisError {
       field: DAILY_BUDGET_VAR,
       retryable: true,
       recovery: [
-        `Every judge call Iris makes on this key draws on one daily budget, the operator's ${DAILY_BUDGET_VAR}. Retry after it resets (the time is in the message), or the operator raises it.`,
-        'Nothing was spent.',
+        say`Every judge call Iris makes on this key draws on one daily budget, the operator's ${own(DAILY_BUDGET_VAR)}. Retry after it resets (the time is in the message), or the operator raises it.`,
+        say`Nothing was spent.`,
       ],
       see: CAPABILITIES,
     });
@@ -252,9 +282,9 @@ export function toIrisError(err: unknown): IrisError {
     return irisError('IRIS_BUDGET_EXCEEDED', message, {
       field: 'max_cost_usd',
       recovery: [
-        `The worst case was ${e.estimatedUsd?.toFixed(4) ?? '?'} USD against a cap of ${e.capUsd?.toFixed(4) ?? '?'} USD. Raise max_cost_usd on the call, up to the operator's ${JUDGE_COST_CAP_VAR}; above that, only the operator can raise ${JUDGE_COST_CAP_VAR}.`,
-        'Or trim the output, the input or max_output_tokens so the worst case fits.',
-        'Nothing was spent.',
+        say`The worst case was ${usd(e.estimatedUsd)} USD against a cap of ${usd(e.capUsd)} USD. Raise max_cost_usd on the call, up to the operator's ${own(JUDGE_COST_CAP_VAR)}; above that, only the operator can raise ${own(JUDGE_COST_CAP_VAR)}.`,
+        say`Or trim the output, the input or max_output_tokens so the worst case fits.`,
+        say`Nothing was spent.`,
       ],
       see: CAPABILITIES,
     });
@@ -266,28 +296,28 @@ export function toIrisError(err: unknown): IrisError {
       ...(texts.length > 0 ? { field: texts[0] } : {}),
       retryable: false,
       recovery: [
-        `What no_pii flags in a text is replaced before the text leaves the machine, and the redaction reads JSON escapes ${ESCAPE_LEVELS} levels deep. Pass the text with its escapes decoded until they are no more than ${ESCAPE_LEVELS} levels deep, so the redaction reads the characters they stand for.`,
-        'Nothing was spent.',
+        say`What no_pii flags in a text is replaced before the text leaves the machine, and the redaction reads JSON escapes ${ESCAPE_LEVELS} levels deep. Pass the text with its escapes decoded until they are no more than ${ESCAPE_LEVELS} levels deep, so the redaction reads the characters they stand for.`,
+        say`Nothing was spent.`,
       ],
     });
   }
 
   if (err instanceof LLMJudgeError) {
     const retryable = err.kind === 'rate_limit' || err.kind === 'timeout' || err.kind === 'server_error' || err.kind === 'unreachable';
-    const recovery: Record<ProviderErrorKind, string[]> = {
-      auth: ['The key was refused: by the provider, or before any request where it holds an ASCII control character other than a tab inside it, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space. Check that the key in the env block of your MCP config is valid, live and copied whole, then restart the session.'],
-      rate_limit: ["The provider rate-limited the call. Wait (retryAfterMs, where the provider named a wait) and retry. Iris asks once more itself only where the provider's wait ends before the call's deadline."],
-      bad_request: ['The provider rejected the request. Check the model name and the template inputs.'],
-      server_error: ['The provider failed on its side. Retry later.'],
-      timeout: ['The provider did not answer within timeout_ms, which every request, its reply and the wait after a rate limit share. Retry, or raise timeout_ms within your client\'s own request timeout.'],
-      unreachable: ['Iris could not reach the provider, or its reply was cut off before its end. Check that this server can reach it (its network, a proxy), then retry.'],
+    const recovery: Record<ProviderErrorKind, Sentence[]> = {
+      auth: [say`The key was refused: by the provider, or before any request where it holds an ASCII control character other than a tab inside it, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space. Check that the key in the env block of your MCP config is valid, live and copied whole, then restart the session.`],
+      rate_limit: [say`The provider rate-limited the call. Wait (retryAfterMs, where the provider named a wait) and retry. Iris asks once more itself only where the provider's wait ends before the call's deadline.`],
+      bad_request: [say`The provider rejected the request. Check the model name and the template inputs.`],
+      server_error: [say`The provider failed on its side. Retry later.`],
+      timeout: [say`The provider did not answer within timeout_ms, which every request, its reply and the wait after a rate limit share. Retry, or raise timeout_ms within your client's own request timeout.`],
+      unreachable: [say`Iris could not reach the provider, or its reply was cut off before its end. Check that this server can reach it (its network, a proxy), then retry.`],
       malformed_response: [
-        "The provider answered, and its reply could not be read as a judgment: the message says why, and where the judge's text held no verdict, it shows what stood where the verdict belongs, or the start of it.",
-        'Where the message says the reply could not be decoded, or the response was not JSON or not a JSON object, retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply).',
-        'Where it says the reply ended at its output limit, raise max_output_tokens; where it says the model declined to answer, retry with another input or another model.',
-        'Otherwise, retry; if it recurs, pick another model.',
+        say`The provider answered, and its reply could not be read as a judgment: the message says why, and where the judge's text held no verdict, it shows what stood where the verdict belongs, or the start of it.`,
+        say`Where the message says the reply could not be decoded, or the response was not JSON or not a JSON object, retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply).`,
+        say`Where it says the reply ended at its output limit, raise max_output_tokens; where it says the model declined to answer, retry with another input or another model.`,
+        say`Otherwise, retry; if it recurs, pick another model.`,
       ],
-      unknown: ['Retry once; if it recurs, report the message with the provider and model.'],
+      unknown: [say`Retry once; if it recurs, report the message with the provider and model.`],
     };
     /*
      * How long the provider asked the caller to wait, when that is a number
@@ -310,9 +340,10 @@ export function toIrisError(err: unknown): IrisError {
     const first = err.issues[0];
     const field = first?.path?.length ? first.path.map(String).join('.') : undefined;
     // At most 20 issues, then how many more (utils/validation-errors.ts).
-    return irisError('IRIS_INVALID_RULE_CONFIG', `The rule definition was rejected: ${issuesText(err.issues, { max: MAX_LISTED_ISSUES, root: 'definition' })}`, {
+    // What the issues say holds the paths and values the caller sent: a quote.
+    return irisError('IRIS_INVALID_RULE_CONFIG', say`The rule definition was rejected: ${theirWords(issuesText(err.issues, { max: MAX_LISTED_ISSUES, root: 'definition' }))}`, {
       ...(field ? { field } : {}),
-      recovery: ['Fix the named field and deploy again. Nothing was deployed.'],
+      recovery: [say`Fix the named field and deploy again. Nothing was deployed.`],
     });
   }
 
@@ -322,8 +353,8 @@ export function toIrisError(err: unknown): IrisError {
     return irisError('IRIS_STORAGE_ERROR', message, {
       retryable,
       recovery: retryable
-        ? ['Retry the same call in a few seconds; nothing was read or stored.']
-        : ['Nothing was read or stored. Restart the server to try the upgrade again, and see its log for the reason.', 'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.'],
+        ? [say`Retry the same call in a few seconds; nothing was read or stored.`]
+        : [say`Nothing was read or stored. Restart the server to try the upgrade again, and see its log for the reason.`, SELF_TEST_STEP],
     });
   }
 
@@ -340,8 +371,8 @@ export function toIrisError(err: unknown): IrisError {
     return irisError('IRIS_STORAGE_ERROR', message, {
       retryable: true,
       recovery: [
-        'Nothing was changed. Another Iris process was changing the rules file: send the same call again in a few seconds.',
-        `If no other Iris process is running, one that stopped during a change left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+        say`Nothing was changed. Another Iris process was changing the rules file: send the same call again in a few seconds.`,
+        say`If no other Iris process is running, one that stopped during a change left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
       ],
     });
   }
@@ -358,8 +389,8 @@ export function toIrisError(err: unknown): IrisError {
     return irisError('IRIS_STORAGE_ERROR', message, {
       retryable: true,
       recovery: [
-        'Nothing was changed. Another Iris process was writing the audit log: send the same call again in a few seconds.',
-        `If no other Iris process is running, one that stopped while writing it left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
+        say`Nothing was changed. Another Iris process was writing the audit log: send the same call again in a few seconds.`,
+        say`If no other Iris process is running, one that stopped while writing it left the lock file the message names. It is taken over once it is ${takenOverS} seconds old, or delete it.`,
       ],
     });
   }
@@ -370,40 +401,40 @@ export function toIrisError(err: unknown): IrisError {
     return irisError('IRIS_STORAGE_ERROR', message, {
       recovery: [
         lockNotMade
-          ? 'Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.'
-          : 'Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.',
+          ? say`Nothing was changed. Each write to the audit log makes a lock file beside it: let Iris create files in the Iris home (it exists, is yours, and has free space), then retry.`
+          : say`Nothing was changed. Make the audit log writable (the Iris home exists, is yours, and has free space), then retry.`,
       ],
     });
   }
 
   if (name === 'ChangeNotMadeError') {
     // Recorded, then not made: the rules file or the trace store could not be written (custom-rule-store.ts). Its sentence says whether the log records that; a store that was busy can be tried again as it is.
-    const said = (err as { outcomeRecorded?: unknown }).outcomeRecorded === true ? 'Nothing was changed, and the audit log says so.' : "Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made.";
+    const outcome = (err as { outcomeRecorded?: unknown }).outcomeRecorded === true ? say`Nothing was changed, and the audit log says so.` : say`Nothing was changed, but the audit log holds the change's entry with no entry saying it was not made.`;
     const busy = isSqliteBusy((err as { cause?: unknown }).cause);
     return irisError('IRIS_STORAGE_ERROR', message, {
       retryable: busy,
       recovery: busy
-        ? [`${said} Retry the same call in a few seconds.`]
-        : [`${said} Make the Iris home writable (it exists, is yours, and has free space), then retry.`, 'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.'],
+        ? [say`${outcome} Retry the same call in a few seconds.`]
+        : [say`${outcome} Make the Iris home writable (it exists, is yours, and has free space), then retry.`, SELF_TEST_STEP],
     });
   }
 
   if (isSqliteError(err)) {
     const busy = isSqliteBusy(err);
-    return irisError('IRIS_STORAGE_ERROR', message === '' ? 'Iris storage failed.' : `Iris storage failed: ${message}`, {
+    return irisError('IRIS_STORAGE_ERROR', text === '' ? say`Iris storage failed.` : say`Iris storage failed: ${message}`, {
       retryable: busy,
       recovery: [
         // Held, not broken: another connection kept the write lock past the wait, and the write it refused was not made (log_trace answers a trace it stored as stored).
         busy
-          ? 'The database was busy with another writer (another Iris process on the same file, say) for longer than a call waits, and the write was not made. Send the same call again in a few seconds.'
-          : 'Retry once. If it recurs, check that the database path is writable and the disk is not full.',
-        'Run `npx @iris-eval/mcp-server --self-test` to probe the configured home and database.',
+          ? say`The database was busy with another writer (another Iris process on the same file, say) for longer than a call waits, and the write was not made. Send the same call again in a few seconds.`
+          : say`Retry once. If it recurs, check that the database path is writable and the disk is not full.`,
+        SELF_TEST_STEP,
       ],
     });
   }
 
-  return irisError('IRIS_INTERNAL_ERROR', message || 'Iris hit an unexpected error.', {
-    recovery: ['Retry once. If it recurs, report the message with the Iris version from iris://capabilities.'],
+  return irisError('IRIS_INTERNAL_ERROR', text === '' ? say`Iris hit an unexpected error.` : message, {
+    recovery: [say`Retry once. If it recurs, report the message with the Iris version from iris://capabilities.`],
     see: CAPABILITIES,
   });
 }

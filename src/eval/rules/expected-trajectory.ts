@@ -25,9 +25,10 @@ import { createHash } from 'node:crypto';
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence, type ExpectedArgsMode, type ExpectedToolCall, type ExpectedTrajectoryMode } from '../../types/eval.js';
 import type { Step } from '../../types/trace.js';
 import { ownToolName } from '../catalogue.js';
-import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
-import { stepScopeNote, stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
-import { describeInput, normalisedText, notJudgedPastTheRead, skipWithoutTrajectory, stableStringify } from './trajectory.js';
+import { MAX_TOOL_NAME_CHARS, toolSaid } from '../case-history.js';
+import { stepScopeSaid, stepStatsOf, stepsOf, trajectoryAbsence } from '../steps.js';
+import { inputSaid, normalisedText, notJudgedPastTheRead, skipWithoutTrajectory, stableStringify } from './trajectory.js';
+import { asSaid, bare, plural, said, saidOr, say, type Sentence } from '../text/sentence.js';
 
 export const DEFAULT_SEQUENCE_MODE: ExpectedTrajectoryMode = 'ordered_subset';
 export const DEFAULT_ARGS_MODE: ExpectedArgsMode = 'subset';
@@ -423,7 +424,9 @@ function satisfies(expected: readonly ExpectedToolCall[], steps: readonly Step[]
   };
 }
 
-const describeExpected = (e: ExpectedToolCall): string => (e.input === undefined ? e.tool_name : `${e.tool_name}(${describeInput(e.input)})`);
+/** An expected call in a sentence. The caller wrote it, so its name and its input are quotes. */
+const describeExpected = (e: ExpectedToolCall): Sentence =>
+  e.input === undefined ? say`${bare('expected_trajectory', e.tool_name)}` : say`${bare('expected_trajectory', e.tool_name)}(${inputSaid(e.input, 'expected_trajectory')})`;
 
 /**
  * A one-to-one matching of expected calls onto actual steps. Expectations
@@ -497,11 +500,11 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
     if (misplaced === -1 && extra.length === 0) return outcome({ passed: true, matched, why: '', unexpected: [], missing: [] });
     const why =
       misplaced === -1
-        ? `${extra.length} call${extra.length === 1 ? '' : 's'} beyond the ${expected.length} expected (first: #${extra[0]} ${steps[extra[0]]?.name ?? ''})`
+        ? say`${extra.length} call${plural(extra.length)} beyond the ${expected.length} expected (first: #${extra[0]} ${toolSaid(steps[extra[0]]?.name ?? '')})`
         : misplaced >= steps.length
-          ? `expected call ${misplaced + 1} of ${expected.length}, ${describeExpected(expected[misplaced])}, never came (${steps.length} calls made)`
-          : `call ${misplaced + 1} was ${steps[misplaced].name}, expected ${describeExpected(expected[misplaced])}`;
-    return outcome({ passed: false, matched, why, unexpected: extra, missing: misplaced === -1 ? [] : [expected[misplaced]] });
+          ? say`expected call ${misplaced + 1} of ${expected.length}, ${describeExpected(expected[misplaced])}, never came (${steps.length} calls made)`
+          : say`call ${misplaced + 1} was ${toolSaid(steps[misplaced].name)}, expected ${describeExpected(expected[misplaced])}`;
+    return outcome({ passed: false, matched, why: asSaid(why), unexpected: extra, missing: misplaced === -1 ? [] : [expected[misplaced]] });
   }
   if (mode === 'ordered_subset') {
     // Two pointers: O(n + m). An expected call is satisfied by the first later actual call that matches it.
@@ -518,8 +521,8 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
       passed: false,
       matched: i,
       why: present
-        ? `expected call ${i + 1} of ${expected.length}, ${describeExpected(expected[i])}, came out of order (${i} of ${expected.length} in order)`
-        : `expected call ${i + 1} of ${expected.length}, ${describeExpected(expected[i])}, never came (${i} of ${expected.length} in order)`,
+        ? said`expected call ${i + 1} of ${expected.length}, ${describeExpected(expected[i])}, came out of order (${i} of ${expected.length} in order)`
+        : said`expected call ${i + 1} of ${expected.length}, ${describeExpected(expected[i])}, never came (${i} of ${expected.length} in order)`,
       unexpected: [],
       missing: expected.slice(i),
     });
@@ -536,7 +539,7 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
     });
     return absent.length === 0
       ? outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] })
-      : outcome({ passed: false, matched: expected.length - absent.length, why: `${absent.length} of ${expected.length} expected calls never came (first: ${describeExpected(absent[0])})`, unexpected: [], missing: absent });
+      : outcome({ passed: false, matched: expected.length - absent.length, why: said`${absent.length} of ${expected.length} expected calls never came (first: ${describeExpected(absent[0])})`, unexpected: [], missing: absent });
   }
   if (mode === 'superset') {
     // Set semantics: every actual call matches SOME expected call: by the name it was made by, and else by its own.
@@ -548,7 +551,7 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
     });
     return outside.length === 0
       ? outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] })
-      : outcome({ passed: false, matched: expected.length, why: `${outside.length} call${outside.length === 1 ? '' : 's'} outside the expected set (first: #${outside[0].index} ${outside[0].name})`, unexpected: outside.map((s) => s.index), missing: [] });
+      : outcome({ passed: false, matched: expected.length, why: said`${outside.length} call${plural(outside.length)} outside the expected set (first: #${outside[0].index} ${toolSaid(outside[0].name)})`, unexpected: outside.map((s) => s.index), missing: [] });
   }
   // unordered: equal as multisets — every expected call consumed by a distinct actual, and no actual left over.
   const missing = expected.filter((_, i) => !matchedExpected.has(i));
@@ -556,9 +559,9 @@ export function compareSequence(expected: readonly ExpectedToolCall[], steps: re
   if (missing.length === 0 && unexpectedSteps.length === 0) return outcome({ passed: true, matched: expected.length, why: '', unexpected: [], missing: [] });
   const why =
     missing.length > 0
-      ? `${missing.length} of ${expected.length} expected calls never came (first: ${describeExpected(missing[0])})`
-      : `${unexpectedSteps.length} call${unexpectedSteps.length === 1 ? '' : 's'} beyond the expected set (first: #${unexpectedSteps[0].index} ${unexpectedSteps[0].name})`;
-  return outcome({ passed: false, matched: expected.length - missing.length, why, unexpected: unexpectedSteps.map((s) => s.index), missing });
+      ? say`${missing.length} of ${expected.length} expected calls never came (first: ${describeExpected(missing[0])})`
+      : say`${unexpectedSteps.length} call${plural(unexpectedSteps.length)} beyond the expected set (first: #${unexpectedSteps[0].index} ${toolSaid(unexpectedSteps[0].name)})`;
+  return outcome({ passed: false, matched: expected.length - missing.length, why: asSaid(why), unexpected: unexpectedSteps.map((s) => s.index), missing });
 }
 
 /**
@@ -590,21 +593,21 @@ export function settledOnWhatWasRead(outcome: SequenceOutcome, mode: ExpectedTra
 const modeOf = (raw: unknown): ExpectedTrajectoryMode => (typeof raw === 'string' && (SEQUENCE_MODES as readonly string[]).includes(raw) ? (raw as ExpectedTrajectoryMode) : DEFAULT_SEQUENCE_MODE);
 const argsOf = (raw: unknown): ExpectedArgsMode => (raw === 'exact' ? 'exact' : DEFAULT_ARGS_MODE);
 
-function skipWithoutExpectation(ruleName: string, what: string): RuleAnswer {
+function skipWithoutExpectation(ruleName: string, what: Sentence): RuleAnswer {
   return {
     ruleName,
     passed: false,
     score: 0,
     skipped: true,
     skipClass: 'not_applicable',
-    skipReason: `context.expectedTrajectory.${what} not provided — pass expected_trajectory on evaluate_output to say what the agent was expected to do`,
-    message: 'No expected trajectory provided',
+    skipReason: said`context.expectedTrajectory.${what} not provided — pass expected_trajectory on evaluate_output to say what the agent was expected to do`,
+    message: said`No expected trajectory provided`,
   };
 }
 
 /** A tool's name as a message shows it: held to MAX_TOOL_NAME_CHARS, and marked where it was cut. */
-function shownToolName(name: string): string {
-  return name.length > MAX_TOOL_NAME_CHARS ? `${name.slice(0, MAX_TOOL_NAME_CHARS)}…` : name;
+function shownToolName(name: string): Sentence {
+  return name.length > MAX_TOOL_NAME_CHARS ? say`${toolSaid(name.slice(0, MAX_TOOL_NAME_CHARS))}…` : say`${toolSaid(name)}`;
 }
 
 /**
@@ -615,16 +618,19 @@ function shownToolName(name: string): string {
  * how the expectation wrote a name. Empty on a run whose calls' names have
  * one form each.
  */
-export function nameReadingNote(outcome: SequenceOutcome, steps: readonly Step[]): string {
+export function nameReadingSaid(outcome: SequenceOutcome, steps: readonly Step[]): Sentence {
   const reads = outcome.readByOwnName ?? [];
   if (reads.length > 0) {
     const earliest = steps.find((s) => s.index === reads[0]);
-    const which = earliest === undefined ? '' : ` (first: #${reads[0]} ${shownToolName(earliest.name)}, read as ${shownToolName(ownToolName(earliest.name))})`;
-    return `; ${reads.length} call${reads.length === 1 ? '' : 's'} met an expected tool_name by the tool's own name, the part after mcp__<server>__${which}`;
+    const which = earliest === undefined ? say`` : say` (first: #${reads[0]} ${shownToolName(earliest.name)}, read as ${shownToolName(ownToolName(earliest.name))})`;
+    return say`; ${reads.length} call${plural(reads.length)} met an expected tool_name by the tool's own name, the part after mcp__<server>__${which}`;
   }
-  if (outcome.passed || !steps.some((s) => ownToolName(s.name) !== s.name)) return '';
-  return '; each call made as mcp__<server>__<tool> was compared by that whole name and by the tool\'s own name';
+  if (outcome.passed || !steps.some((s) => ownToolName(s.name) !== s.name)) return say``;
+  return say`; each call made as mcp__<server>__<tool> was compared by that whole name and by the tool's own name`;
 }
+
+/** The same note as a string. */
+export const nameReadingNote = (outcome: SequenceOutcome, steps: readonly Step[]): string => String(nameReadingSaid(outcome, steps));
 
 export const toolSequence: EvalRule = {
   name: 'tool_sequence',
@@ -644,7 +650,7 @@ export const toolSequence: EvalRule = {
   version: 4,
   evaluate(context: EvalContext): RuleAnswer {
     const expected = context.expectedTrajectory?.tool_calls;
-    if (expected === undefined || expected.length === 0) return skipWithoutExpectation('tool_sequence', 'tool_calls');
+    if (expected === undefined || expected.length === 0) return skipWithoutExpectation('tool_sequence', say`tool_calls`);
     /*
      * `tool_calls: []` is a trajectory: the caller says no calls were made,
      * and against an expectation of calls that is the finding. Until 0.20.0
@@ -660,14 +666,16 @@ export const toolSequence: EvalRule = {
     const run = stepStatsOf(context);
     const readInPart = run.kept < run.available;
     if (readInPart && !settledOnWhatWasRead(outcome, mode, expected.length, steps.length)) {
-      const amongTheRest = outcome.passed ? (mode === 'superset' ? 'a call outside the expected set' : 'a call past the expected ones') : 'the expected calls not found among them';
+      const amongTheRest = outcome.passed ? (mode === 'superset' ? say`a call outside the expected set` : say`a call past the expected ones`) : say`the expected calls not found among them`;
       return notJudgedPastTheRead('tool_sequence', context, amongTheRest)!;
     }
-    const scope = stepScopeNote(context);
-    const names = nameReadingNote(outcome, steps);
+    const scope = stepScopeSaid(context);
+    const names = nameReadingSaid(outcome, steps);
+    // The mode and the way arguments are compared are each one of a list this file holds (modeOf, argsOf); as quotes they need no claim.
+    const how = say`(${bare('expected_trajectory', mode)}, args ${bare('expected_trajectory', args)})`;
     const evidence: Evidence[] = [
       { type: 'count', stat: 'expected_calls_matched', unit: 'calls', value: outcome.matched, threshold: expected.length, thresholdSource: 'call' },
-      ...outcome.unexpected.slice(0, MAX_EVIDENCE_ITEMS - 1).map((index): Evidence => ({ type: 'toolCall', index, toolName: steps.find((s) => s.index === index)?.name ?? '', label: 'outside the expected set' })),
+      ...outcome.unexpected.slice(0, MAX_EVIDENCE_ITEMS - 1).map((index): Evidence => ({ type: 'toolCall', index, toolName: steps.find((s) => s.index === index)?.name ?? '', label: said`outside the expected set` })),
     ];
     return {
       ruleName: 'tool_sequence',
@@ -677,9 +685,9 @@ export const toolSequence: EvalRule = {
       evidence: evidence.slice(0, MAX_EVIDENCE_ITEMS),
       message: outcome.passed
         ? readInPart
-          ? `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied among the first ${run.kept} of the ${run.available} made (${mode}, args ${args}); a call among the rest cannot take a match away${names}`
-          : `${expected.length} expected call${expected.length === 1 ? '' : 's'} satisfied by the ${steps.length} made (${mode}, args ${args})${names}${scope}`
-        : `Trajectory differs from the expected (${mode}, args ${args}): ${outcome.why}${names}${scope}`,
+          ? said`${expected.length} expected call${plural(expected.length)} satisfied among the first ${run.kept} of the ${run.available} made ${how}; a call among the rest cannot take a match away${names}`
+          : said`${expected.length} expected call${plural(expected.length)} satisfied by the ${steps.length} made ${how}${names}${scope}`
+        : said`Trajectory differs from the expected ${how}: ${saidOr('expected_trajectory', outcome.why)}${names}${scope}`,
     };
   },
 };
@@ -705,7 +713,7 @@ export const stepBudget: EvalRule = {
     const et = context.expectedTrajectory;
     const declared = typeof et?.step_budget === 'number' && Number.isFinite(et.step_budget) && et.step_budget >= 1 ? Math.floor(et.step_budget) : undefined;
     const budget = declared ?? (et?.tool_calls !== undefined && et.tool_calls.length > 0 ? et.tool_calls.length : undefined);
-    if (budget === undefined) return skipWithoutExpectation('step_budget', 'step_budget (or tool_calls)');
+    if (budget === undefined) return skipWithoutExpectation('step_budget', say`step_budget (or tool_calls)`);
     // An explicit empty list is zero calls, which is within any budget; calls that were not sent at all still skip.
     const skip = skipWithoutTrajectory('step_budget', context);
     if (skip && trajectoryAbsence(context) !== 'empty_calls') return skip;
@@ -716,7 +724,7 @@ export const stepBudget: EvalRule = {
     const readInPart = run.kept < run.available;
     const calls = readInPart ? run.available : stepsOf(context).length;
     const passed = calls <= ceiling;
-    const scope = readInPart ? '' : stepScopeNote(context);
+    const scope = readInPart ? say`` : stepScopeSaid(context);
     return {
       ruleName: 'step_budget',
       passed,
@@ -724,8 +732,8 @@ export const stepBudget: EvalRule = {
       value: { stat: 'tool_calls', unit: 'calls', value: calls },
       evidence: [{ type: 'count', stat: 'tool_calls', unit: 'calls', value: calls, threshold: ceiling, thresholdSource: 'call' }],
       message: passed
-        ? `${calls} tool call${calls === 1 ? '' : 's'} against a budget of ${budget} × ${tolerance} = ${ceiling}${scope}`
-        : `Step budget: ${calls} tool calls exceeds ${budget} × ${tolerance} = ${ceiling} (${calls - Math.floor(ceiling)} over)${scope}`,
+        ? said`${calls} tool call${plural(calls)} against a budget of ${budget} × ${tolerance} = ${ceiling}${scope}`
+        : said`Step budget: ${calls} tool calls exceeds ${budget} × ${tolerance} = ${ceiling} (${calls - Math.floor(ceiling)} over)${scope}`,
     };
   },
 };

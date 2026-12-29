@@ -1,6 +1,7 @@
 import type { RunResultRow } from '../storage/sqlite-adapter.js';
 import type { JudgedUnder } from '../types/eval.js';
 import { judgedAlike, minorOf } from './verdict.js';
+import { asSaid, bare, fixed, joined, plural, quoted, say, type Quote, type Sentence } from './text/sentence.js';
 import {
   benjaminiHochberg,
   clopperPearson,
@@ -359,27 +360,34 @@ function summarise(runId: string, rows: RunResultRow[], under: JudgedUnder | und
  * A run containing more than one ruleset is itself incomparable, and that
  * is worth saying out loud rather than silently picking the first.
  */
-function incomparabilityReasons(a: RunSummary, b: RunSummary): string[] {
-  const why: string[] = [];
-  const mixed = (s: RunSummary, field: 'engineVersions' | 'rulesetHashes' | 'configHashes', label: string): void => {
-    if (s[field].length > 1) why.push(`run "${s.runId}" contains more than one ${label} (${s[field].join(', ')}), so it is not one measurement`);
+/** A run's id as a sentence quotes it: a caller chose it (text/sentence.ts). */
+const runSaid = (id: string): Quote => quoted('run', id);
+
+function incomparabilityReasons(a: RunSummary, b: RunSummary): Sentence[] {
+  const why: Sentence[] = [];
+  const mixed = (s: RunSummary, field: 'rulesetHashes' | 'configHashes', label: Sentence, tag: 'ruleset_hash' | 'config_hash'): void => {
+    if (s[field].length > 1) why.push(say`run ${runSaid(s.runId)} contains more than one ${label} (${joined(s[field].map((h) => say`${bare(tag, h)}`), ', ')}), so it is not one measurement`);
   };
-  mixed(a, 'rulesetHashes', 'ruleset');
-  mixed(b, 'rulesetHashes', 'ruleset');
-  mixed(a, 'configHashes', 'configuration');
-  mixed(b, 'configHashes', 'configuration');
+  mixed(a, 'rulesetHashes', say`ruleset`, 'ruleset_hash');
+  mixed(b, 'rulesetHashes', say`ruleset`, 'ruleset_hash');
+  mixed(a, 'configHashes', say`configuration`, 'config_hash');
+  mixed(b, 'configHashes', say`configuration`, 'config_hash');
 
   const va = a.engineVersions[0];
   const vb = b.engineVersions[0];
-  if (va && vb && minorOf(va) !== minorOf(vb)) why.push(`the engine version differs (${va} against ${vb}); a rule change between minors moves a pass rate for reasons the agent had nothing to do with`);
+  if (va && vb && minorOf(va) !== minorOf(vb)) {
+    why.push(say`the engine version differs (${bare('engine_version', va)} against ${bare('engine_version', vb)}); a rule change between minors moves a pass rate for reasons the agent had nothing to do with`);
+  }
   const ra = a.rulesetHashes[0];
   const rb = b.rulesetHashes[0];
-  if (ra && rb && ra !== rb) why.push(`the ruleset differs (${ra} against ${rb}); different rules were asked, so a difference in the answers is not a difference in the agent`);
+  if (ra && rb && ra !== rb) why.push(say`the ruleset differs (${bare('ruleset_hash', ra)} against ${bare('ruleset_hash', rb)}); different rules were asked, so a difference in the answers is not a difference in the agent`);
   const ca = a.configHashes[0];
   const cb = b.configHashes[0];
-  if (ca && cb && ca !== cb) why.push(`the configuration differs (${ca} against ${cb}); thresholds, criticality and the labels in force decide verdicts, so the same outputs could score differently`);
+  if (ca && cb && ca !== cb) {
+    why.push(say`the configuration differs (${bare('config_hash', ca)} against ${bare('config_hash', cb)}); thresholds, criticality and the labels in force decide verdicts, so the same outputs could score differently`);
+  }
   if (a.agentNames.length === 1 && b.agentNames.length === 1 && a.agentNames[0] !== b.agentNames[0]) {
-    why.push(`these are different agents ("${a.agentNames[0]}" and "${b.agentNames[0]}"); two agents differ in ways a pass rate cannot express`);
+    why.push(say`these are different agents (${quoted('agent_name', a.agentNames[0])} and ${quoted('agent_name', b.agentNames[0])}); two agents differ in ways a pass rate cannot express`);
   }
   return why;
 }
@@ -764,12 +772,20 @@ export function compareRuns(
   // Said whatever the comparison calls: a check that ran out of time is not a finding about the answers.
   const calls = callsToMake({ run: before, rows: beforeRows }, { run: after, rows: afterRows }, options.under);
   const toFinish = finishing(before, after, calls);
-  const incomparableBecause = incomparabilityReasons(before, after);
-  const unlike = incomparableBecause.length > 0;
+  const reasons = incomparabilityReasons(before, after);
+  const unlike = reasons.length > 0;
+  /*
+   * The comparison as it is given: each reason and the summary as a person
+   * reads them, and the sentences kept (text/sentence.ts) for an answer that
+   * fences what they quote: a run's id, a rule's name, a case's key.
+   */
+  const given = (comparison: Comparison, summary: Sentence): Comparison => {
+    return { ...comparison, incomparableBecause: reasons.map(asSaid), summary: asSaid(summary) };
+  };
 
   const blank: Comparison = {
     comparable: !unlike,
-    incomparableBecause,
+    incomparableBecause: [],
     forced: unlike && options.force === true,
     method: 'none',
     before,
@@ -795,15 +811,16 @@ export function compareRuns(
   };
 
   if (unlike && !blank.forced) {
-    return { ...blank, summary: [`Not compared: ${incomparableBecause[0]}. Pass force to compare anyway; the response will still say what changed.`, ...toFinish].join(' ') };
+    return given(blank, joined([say`Not compared: ${reasons[0]}. Pass force to compare anyway; the response will still say what changed.`, ...toFinish], ' '));
   }
   if (before.n === 0 || after.n === 0) {
     const empty = before.n === 0 ? beforeId : afterId;
     // Not comparable, and said so in the field a caller branches on: this
     // used to answer comparable: true beside a summary saying there was
     // nothing to compare (2026-09-23 review).
-    const why = `run "${empty}" has no evaluations`;
-    return { ...blank, comparable: false, incomparableBecause: [...incomparableBecause, why], summary: [`Nothing to compare: ${why}.`, ...toFinish].join(' ') };
+    const why = say`run ${runSaid(empty)} has no evaluations`;
+    reasons.push(why);
+    return given({ ...blank, comparable: false }, joined([say`Nothing to compare: ${why}.`, ...toFinish], ' '));
   }
 
   /*
@@ -926,33 +943,35 @@ export function compareRuns(
   // Equivalent is a claim that nothing a reader cares about moved: not while a critical rule fires on new cases, not while coverage was lost, and not while finishing a run could bring either.
   const alike = equivalentWithin?.holds === true && rises.length === 0 && coverage.lost.length === 0 && certain.alike;
   const waitsFor = (worse && certain.worse) || better || alike ? null : certain.waitsFor;
-  if (waitsFor !== null) incomparableBecause.push(notFinished(waitsFor, waitsFor.run === before, calls));
-  const comparable = incomparableBecause.length === 0;
+  if (waitsFor !== null) reasons.push(notFinished(waitsFor, waitsFor.run === before, calls));
+  const comparable = reasons.length === 0;
   const forced = !comparable && options.force === true;
   const waits = waitsFor === null || forced ? null : waitsFor.run === before ? 'first' : 'second';
   const call: ComparisonCall = worse ? 'worse' : better ? 'better' : alike ? 'equivalent' : 'undetermined';
 
-  return {
-    ...blank,
-    comparable,
-    forced,
-    method,
-    difference,
-    paired,
-    worse,
-    better,
-    improvementWithheld,
-    call,
-    smallestDetectable,
-    equivalentWithin,
-    coverage,
-    criticalRises: rises,
-    rulesTested: tested,
-    regressions,
-    improvements,
-    discordant: discordants.slice(0, MAX_DISCORDANT),
-    discordantTotal: discordants.length,
-    summary: renderSummary({
+  return given(
+    {
+      ...blank,
+      comparable,
+      forced,
+      method,
+      difference,
+      paired,
+      worse,
+      better,
+      improvementWithheld,
+      call,
+      smallestDetectable,
+      equivalentWithin,
+      coverage,
+      criticalRises: rises,
+      rulesTested: tested,
+      regressions,
+      improvements,
+      discordant: discordants.slice(0, MAX_DISCORDANT),
+      discordantTotal: discordants.length,
+    },
+    renderSummary({
       before,
       after,
       paired,
@@ -974,23 +993,23 @@ export function compareRuns(
       regressions,
       rulesTested: tested,
       forced,
-      incomparableBecause,
+      incomparableBecause: reasons,
     }),
-  };
+  );
 }
 
 /** Why every case that fell was not checked: the time for it ran out, the evidence stopped arriving, or both. */
-function whyNotChecked(fell: number, forTime: number): string {
-  if (forTime === 0) return 'That is evidence that stopped arriving, not a finding about the answers. Send it and compare again.';
-  if (forTime === fell) return 'That is time that ran out, not a finding about the answers.';
-  return `For ${forTime} of them the time ran out, and for ${fell - forTime} evidence stopped arriving: neither is a finding about the answers. Send that evidence, and compare again.`;
+function whyNotChecked(fell: number, forTime: number): Sentence {
+  if (forTime === 0) return say`That is evidence that stopped arriving, not a finding about the answers. Send it and compare again.`;
+  if (forTime === fell) return say`That is time that ran out, not a finding about the answers.`;
+  return say`For ${forTime} of them the time ran out, and for ${fell - forTime} evidence stopped arriving: neither is a finding about the answers. Send that evidence, and compare again.`;
 }
 
 /** evaluate_runs over each of these runs. */
-const over = (runs: string[]): string => `evaluate_runs with run ${runs.map((id) => `"${id}"`).join(', and again with run ')}`;
+const over = (runs: string[]): Sentence => say`evaluate_runs with run ${joined(runs.map((id) => say`${runSaid(id)}`), say`, and again with run `)}`;
 
 /** How two runs come to be finished: each where it stands, or both scored under what is in force now, with the calls that do it and the runs to compare then. */
-type Calls = { inPlace: true; over: string[] } | { inPlace: false; sayWhich: string };
+type Calls = { inPlace: true; over: string[] } | { inPlace: false; sayWhich: Sentence };
 
 /**
  * A verdict is finished where it stands only while it is current. Once the
@@ -1008,50 +1027,62 @@ function callsToMake(first: { run: RunSummary; rows: RunResultRow[] }, second: {
   if (sides.every((s) => s.current) || traces.size === 0 || second.rows.length === 0 || second.rows.some((r) => r.traceId !== null && traces.has(r.traceId))) {
     return { inPlace: true, over: [...new Set([first, second].flatMap(({ run, rows }) => loggedInto(run.runId, rows.filter((r) => r.unfinished === 'left'))))] };
   }
+  const runs = (ids: readonly string[]): Sentence => joined(ids.map((id) => say`${runSaid(id)}`), say` and run `);
   const made = sides.flatMap(({ run, current, from }) => {
-    if (!current) return [`run ${from.map((id) => `"${id}"`).join(' and run ')}${from.length > 1 ? ', into one new run' : ''}`];
-    return run.unfinished.left > 0 ? [`run ${run.unfinished.from.map((id) => `"${id}"`).join(' and run ')}`] : [];
+    if (!current) return [say`run ${runs(from)}${from.length > 1 ? say`, into one new run` : say``}`];
+    return run.unfinished.left > 0 ? [say`run ${runs(run.unfinished.from)}`] : [];
   });
-  const then = sides.map(({ run, current, from }) => (current ? `"${run.runId}"` : from.length > 1 ? `that new run` : `the run it names for "${from[0]}"`));
-  return { inPlace: false, sayWhich: `call evaluate_runs with ${made.join(', and with ')}, ${made.length > 1 ? 'each ' : ''}until its answer says unfinished 0, to score again, whole, what was judged otherwise than it would be today. Then compare ${then[0]} with ${then[1]}` };
+  const then = sides.map(({ run, current, from }) => (current ? say`${runSaid(run.runId)}` : from.length > 1 ? say`that new run` : say`the run it names for ${runSaid(from[0])}`));
+  return {
+    inPlace: false,
+    sayWhich: say`call evaluate_runs with ${joined(made, say`, and with `)}, ${made.length > 1 ? say`each ` : say``}until its answer says unfinished 0, to score again, whole, what was judged otherwise than it would be today. Then compare ${then[0]} with ${then[1]}`,
+  };
 }
 
 /** Why two runs are not comparable until one of them is finished. */
-function notFinished({ run, cases }: NonNullable<Settled['waitsFor']>, isFirst: boolean, calls: Calls): string {
-  const [n, were] = cases.length === 1 ? ['1 case', 'was'] : [`${cases.length} cases`, 'were'];
+function notFinished({ run, cases }: NonNullable<Settled['waitsFor']>, isFirst: boolean, calls: Calls): Sentence {
+  const [n, were] = cases.length === 1 ? [say`1 case`, say`was`] : [say`${cases.length} cases`, say`were`];
   const what = isFirst
-    ? `${n} of it ${were} left with checks undone for want of time, and which run reads better can turn on what those answer`
-    : `${n} of it passed with checks left undone for want of time, and can still fail on those`;
+    ? say`${n} of it ${were} left with checks undone for want of time, and which run reads better can turn on what those answer`
+    : say`${n} of it passed with checks left undone for want of time, and can still fail on those`;
   const standing = run.unfinished.standing > 0;
   const how = !calls.inPlace
-    ? `${standing ? 'The rules, their settings or the version of Iris have changed since: ' : ''}${calls.sayWhich}`
-    : `${standing ? 'Once the rules and settings they were reached under are in force again, call' : 'Call'} ${over(calls.over)} until its answer says unfinished 0, and compare again`;
-  return `the ${isFirst ? 'first' : 'second'} run, "${run.runId}", is not finished: ${what}. ${how[0]!.toUpperCase()}${how.slice(1)}`;
+    ? standing
+      ? say`The rules, their settings or the version of Iris have changed since: ${calls.sayWhich}`
+      : calls.sayWhich
+    : say`${standing ? say`Once the rules and settings they were reached under are in force again, call` : say`Call`} ${over(calls.over)} until its answer says unfinished 0, and compare again`;
+  return say`the ${isFirst ? say`first` : say`second`} run, ${runSaid(run.runId)}, is not finished: ${what}. ${how.capitalised()}`;
 }
 
 /**
  * What the unfinished verdicts of two runs are, and the calls that finish
  * them, one sentence for each kind; none for runs whose every check was made.
  */
-function finishing(before: RunSummary, after: RunSummary, calls: Calls): string[] {
+function finishing(before: RunSummary, after: RunSummary, calls: Calls): Sentence[] {
+  const it = (n: number): Sentence => (n === 1 ? say`it` : say`them`);
   const said = [before, after].flatMap((run) => {
     const { left, from, standing, standingFrom, final } = run.unfinished;
-    const were = (n: number): string => `${n} case${n === 1 ? '' : 's'} in "${run.runId}" ${n === 1 ? 'was' : 'were'} left with checks undone for want of time`;
-    const since = 'under rules, settings or a version of Iris that have changed since';
+    const were = (n: number): Sentence => say`${n} case${plural(n)} in ${runSaid(run.runId)} ${n === 1 ? say`was` : say`were`} left with checks undone for want of time`;
+    const since = say`under rules, settings or a version of Iris that have changed since`;
     return [
-      left === 0 ? '' : calls.inPlace ? `${were(left)}: call ${over(from)} to finish ${left === 1 ? 'it' : 'them'}, until its answer says unfinished 0, and compare again.` : `${were(left)}.`,
+      left === 0 ? say`` : calls.inPlace ? say`${were(left)}: call ${over(from)} to finish ${it(left)}, until its answer says unfinished 0, and compare again.` : say`${were(left)}.`,
       standing === 0
-        ? ''
+        ? say``
         : calls.inPlace
-          ? `${were(standing)}, ${since}, and ${standing === 1 ? 'stands' : 'stand'} so: ${over(standingFrom)} scores ${standing === 1 ? 'it' : 'them'} again under today's, into another run, and finishes ${standing === 1 ? 'it' : 'them'} here only under what ${standing === 1 ? 'it was' : 'they were'} reached under.`
-          : `${were(standing)}, ${since}, and ${standing === 1 ? 'stands' : 'stand'} so.`,
-      final === 0 ? '' : `${final} case${final === 1 ? '' : 's'} in "${run.runId}" ${final === 1 ? 'has' : 'have'} checks undone that evaluate_runs does not make, which each verdict names: calling it again would not finish ${final === 1 ? 'it' : 'them'}.`,
+          ? say`${were(standing)}, ${since}, and ${standing === 1 ? say`stands` : say`stand`} so: ${over(standingFrom)} scores ${it(standing)} again under today's, into another run, and finishes ${it(standing)} here only under what ${standing === 1 ? say`it was` : say`they were`} reached under.`
+          : say`${were(standing)}, ${since}, and ${standing === 1 ? say`stands` : say`stand`} so.`,
+      final === 0 ? say`` : say`${final} case${plural(final)} in ${runSaid(run.runId)} ${final === 1 ? say`has` : say`have`} checks undone that evaluate_runs does not make, which each verdict names: calling it again would not finish ${it(final)}.`,
     ];
   });
   const some = [before, after].some((run) => run.unfinished.left + run.unfinished.standing > 0);
-  return [...said, !calls.inPlace && some ? `To compare the two with every check made, ${calls.sayWhich}.` : ''].filter(Boolean);
+  return [...said, !calls.inPlace && some ? say`To compare the two with every check made, ${calls.sayWhich}.` : say``].filter((sentence) => !sentence.empty);
 }
 
+/**
+ * The finding in prose. A sentence Iris writes (text/sentence.ts): the runs'
+ * ids, the rules' names and the cases' keys are quotes in it, so an answer to
+ * an agent fences each where it stands.
+ */
 function renderSummary(x: {
   before: RunSummary;
   after: RunSummary;
@@ -1063,7 +1094,7 @@ function renderSummary(x: {
   lostToEvidence: boolean;
   /** The run that has to be finished before the two are comparable, where that was not forced. */
   waits: 'first' | 'second' | null;
-  toFinish: string[];
+  toFinish: Sentence[];
   call: ComparisonCall;
   /** The one-sided p in each direction. The summary prints the one for the way the changed cases went. */
   pWorse: number | null;
@@ -1076,121 +1107,151 @@ function renderSummary(x: {
   regressions: RuleDelta[];
   rulesTested: number;
   forced: boolean;
-  incomparableBecause: string[];
-}): string {
-  const pct = (v: number | null): string => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
-  const pts = (v: number): string => `${(v * 100).toFixed(1)} points`;
-  const signed = (v: number): string => `${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}`;
-  const cases = (n: number): string => `${n} case${n === 1 ? '' : 's'}`;
-  const level = `${Math.round(INTERVAL_LEVEL * 100)}%`;
-  const parts: string[] = [];
-  const unchecked = (s: RunSummary): string => (s.notChecked > 0 ? `, ${s.notChecked} not checked` : '');
-  parts.push(`"${x.before.runId}" passed ${x.before.passed} of ${x.before.n} (${pct(x.before.rate)}${unchecked(x.before)}); "${x.after.runId}" passed ${x.after.passed} of ${x.after.n} (${pct(x.after.rate)}${unchecked(x.after)}).`);
+  incomparableBecause: Sentence[];
+}): Sentence {
+  const pct = (v: number | null): Sentence => (v === null ? say`—` : say`${fixed(v * 100, 1)}%`);
+  const pts = (v: number): Sentence => say`${fixed(v * 100, 1)} points`;
+  const signed = (v: number): Sentence => say`${v > 0 ? say`+` : say``}${fixed(v * 100, 1)}`;
+  const cases = (n: number): Sentence => say`${n} case${plural(n)}`;
+  const rule = (name: string): Quote => bare('rule_name', name);
+  const level = say`${Math.round(INTERVAL_LEVEL * 100)}%`;
+  const parts: Sentence[] = [];
+  const unchecked = (s: RunSummary): Sentence => (s.notChecked > 0 ? say`, ${s.notChecked} not checked` : say``);
+  const first = runSaid(x.before.runId);
+  const second = runSaid(x.after.runId);
+  parts.push(say`${first} passed ${x.before.passed} of ${x.before.n} (${pct(x.before.rate)}${unchecked(x.before)}); ${second} passed ${x.after.passed} of ${x.after.n} (${pct(x.after.rate)}${unchecked(x.after)}).`);
   parts.push(...x.toFinish);
-  if (x.waits !== null) parts.push(`The runs are not comparable until the ${x.waits} one is finished: what follows counts the cases as they stand.`);
+  if (x.waits !== null) parts.push(say`The runs are not comparable until the ${x.waits === 'first' ? say`first` : say`second`} one is finished: what follows counts the cases as they stand.`);
 
   /*
    * What the runs were judged on comes before what they scored: a reader
    * who sees "12 of 12" first has already read an improvement.
    */
   if (x.coverage.lost.length > 0) {
-    const top = x.coverage.lost
-      .slice(0, 3)
-      .map((l) => `${l.rule} (ran on ${l.judgedBefore} of ${l.ofBefore} before, ${l.judgedAfter} of ${l.ofAfter} after)`)
-      .join(', ');
-    const more = x.coverage.lost.length > 3 ? `, and ${x.coverage.lost.length - 3} more` : '';
-    parts.push(`The second run was judged on less: ${x.coverage.lost.length} rule${x.coverage.lost.length === 1 ? '' : 's'} ran on fewer cases than before: ${top}${more}. A rule that did not run cannot fail, and is counted as neither a pass nor a failure.`);
+    const top = joined(
+      x.coverage.lost.slice(0, 3).map((l) => say`${rule(l.rule)} (ran on ${l.judgedBefore} of ${l.ofBefore} before, ${l.judgedAfter} of ${l.ofAfter} after)`),
+      ', ',
+    );
+    const more = x.coverage.lost.length > 3 ? say`, and ${x.coverage.lost.length - 3} more` : say``;
+    parts.push(say`The second run was judged on less: ${x.coverage.lost.length} rule${plural(x.coverage.lost.length)} ran on fewer cases than before: ${top}${more}. A rule that did not run cannot fail, and is counted as neither a pass nor a failure.`);
   }
 
   if (x.paired) {
-    const side = x.paired.c > x.paired.b ? 'better' : 'worse';
-    const pSide = side === 'better' ? x.pBetter : x.pWorse;
-    const p = pSide === null ? '' : `, one-sided p (${side}) = ${pSide.toFixed(4)}`;
+    const better = x.paired.c > x.paired.b;
+    const pSide = better ? x.pBetter : x.pWorse;
+    const p = pSide === null ? say`` : say`, one-sided p (${better ? say`better` : say`worse`}) = ${fixed(pSide, 4)}`;
     // A case that was not checked the second time did not pass, and it did not fail either.
     const u = x.paired.fellNotChecked;
-    const fell = u === 0 ? 'passed before and failed after' : `passed before and did not pass after (${u} not checked, ${x.paired.b - u} failed)`;
-    parts.push(`Compared as ${x.shared} matched pairs by case key, McNemar exact: ${cases(x.paired.b)} ${fell}, ${x.paired.c} the other way, ${x.paired.concordant} unchanged${p}.`);
-    const [first, second] = [x.paired.noCounterpartBefore, x.paired.noCounterpartAfter];
-    if (first > 0 || second > 0) {
-      const of = first > 0 && second > 0 ? `${cases(first)} of "${x.before.runId}" and ${second} of "${x.after.runId}" have no counterpart in the other run` : first > 0 ? `${cases(first)} of "${x.before.runId}" ${first === 1 ? 'has' : 'have'} no counterpart in "${x.after.runId}"` : `${cases(second)} of "${x.after.runId}" ${second === 1 ? 'has' : 'have'} no counterpart in "${x.before.runId}"`;
-      parts.push(`${of}, and ${first + second === 1 ? 'is' : 'are'} in no pair, so the test above does not read ${first + second === 1 ? 'it' : 'them'}.`);
+    const fell = u === 0 ? say`passed before and failed after` : say`passed before and did not pass after (${u} not checked, ${x.paired.b - u} failed)`;
+    parts.push(say`Compared as ${x.shared} matched pairs by case key, McNemar exact: ${cases(x.paired.b)} ${fell}, ${x.paired.c} the other way, ${x.paired.concordant} unchanged${p}.`);
+    const [alone, aloneAfter] = [x.paired.noCounterpartBefore, x.paired.noCounterpartAfter];
+    if (alone > 0 || aloneAfter > 0) {
+      const of =
+        alone > 0 && aloneAfter > 0
+          ? say`${cases(alone)} of ${first} and ${aloneAfter} of ${second} have no counterpart in the other run`
+          : alone > 0
+            ? say`${cases(alone)} of ${first} ${alone === 1 ? say`has` : say`have`} no counterpart in ${second}`
+            : say`${cases(aloneAfter)} of ${second} ${aloneAfter === 1 ? say`has` : say`have`} no counterpart in ${first}`;
+      parts.push(say`${of}, and ${alone + aloneAfter === 1 ? say`is` : say`are`} in no pair, so the test above does not read ${alone + aloneAfter === 1 ? say`it` : say`them`}.`);
     }
   } else {
-    parts.push('No case keys are shared, so the runs are compared as two independent samples. Supplying a case key on ingest pairs them, and a paired comparison sees a change an unpaired one cannot.');
+    parts.push(say`No case keys are shared, so the runs are compared as two independent samples. Supplying a case key on ingest pairs them, and a paired comparison sees a change an unpaired one cannot.`);
   }
 
   if (x.worse && x.paired !== null && x.paired.b > 0 && x.paired.fellNotChecked === x.paired.b) {
-    parts.push(`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. None of the cases that fell was judged a failure: every one was not checked in the second run. ${whyNotChecked(x.paired.b, x.paired.fellForTime)}`);
-  } else if (x.worse && x.waits !== null) parts.push(`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. It would not if the cases that passed in the first run with checks left undone fail on those.`);
-  else if (x.worse) parts.push(`This is a regression: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
-  else if (x.better) parts.push(`This is an improvement: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
+    parts.push(say`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. None of the cases that fell was judged a failure: every one was not checked in the second run. ${whyNotChecked(x.paired.b, x.paired.fellForTime)}`);
+  } else if (x.worse && x.waits !== null) parts.push(say`Fewer cases passed, and a one-sided test at α = ${RULE_ALPHA} excludes no change. It would not if the cases that passed in the first run with checks left undone fail on those.`);
+  else if (x.worse) parts.push(say`This is a regression: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
+  else if (x.better) parts.push(say`This is an improvement: a one-sided test at α = ${RULE_ALPHA} excludes no change.`);
   else if (x.improvementWithheld && x.coverage.lost.length === 0) {
-    parts.push('More cases passed than chance explains, and this is not called an improvement: it rests on checks that were left undone for want of time.');
+    parts.push(say`More cases passed than chance explains, and this is not called an improvement: it rests on checks that were left undone for want of time.`);
   } else if (x.improvementWithheld) {
-    parts.push('More cases passed than chance explains, and this is not called an improvement: the second run was judged on less, and passing more under fewer checks cannot be told from failing less. ' + (x.lostToEvidence ? 'Send the same evidence in both runs to compare them.' : 'It was judged on less for want of time alone, as said above.'));
+    parts.push(
+      say`More cases passed than chance explains, and this is not called an improvement: the second run was judged on less, and passing more under fewer checks cannot be told from failing less. ${x.lostToEvidence ? say`Send the same evidence in both runs to compare them.` : say`It was judged on less for want of time alone, as said above.`}`,
+    );
   } else if (x.waits !== null) {
-    parts.push('It is not called either way until then.');
+    parts.push(say`It is not called either way until then.`);
   } else if (x.paired) {
     // The smallest detectable difference is worked out for two independent samples. What a paired test needs is cases that changed.
     const changed = x.paired.b + x.paired.c;
     parts.push(
-      `Not enough evidence to call it either way. That is a statement about the data, not about the agent: a paired test reads only the cases that changed, ${cases(changed)} here, and ${fewestDiscordantPairs(RULE_ALPHA)} changing, all in one direction, is the fewest that can settle it. Run more cases.`,
+      say`Not enough evidence to call it either way. That is a statement about the data, not about the agent: a paired test reads only the cases that changed, ${cases(changed)} here, and ${fewestDiscordantPairs(RULE_ALPHA)} changing, all in one direction, is the fewest that can settle it. Run more cases.`,
     );
   } else {
-    const floor = x.smallestDetectable === null ? null : `${(x.smallestDetectable * 100).toFixed(0)} points`;
+    const floor = x.smallestDetectable === null ? say`any size` : say`${fixed(x.smallestDetectable * 100, 0)} points`;
     parts.push(
-      `Not enough evidence to call it either way. That is a statement about the data, not about the agent: ${x.before.n} against ${x.after.n} cases would have missed, more often than one time in five, a change smaller than about ${floor ?? 'any size'}. Run more cases, or pair them with case keys.`,
+      say`Not enough evidence to call it either way. That is a statement about the data, not about the agent: ${x.before.n} against ${x.after.n} cases would have missed, more often than one time in five, a change smaller than about ${floor}. Run more cases, or pair them with case keys.`,
     );
   }
 
   if (x.difference && x.paired) {
     const f = x.paired.fell;
     parts.push(
-      `Difference in pass rate on the matched cases: ${signed(x.difference.delta)} points.` +
-        (f ? ` Of the ${cases(x.paired.b + x.paired.c)} that changed, ${pct(f.share)} fell, ${level} exact interval [${pct(f.lo)}, ${pct(f.hi)}]: a share above one half is a regression, below it an improvement, and the interval excludes one half exactly when the test does.` : ' No case changed.'),
+      say`Difference in pass rate on the matched cases: ${signed(x.difference.delta)} points.${
+        f
+          ? say` Of the ${cases(x.paired.b + x.paired.c)} that changed, ${pct(f.share)} fell, ${level} exact interval [${pct(f.lo)}, ${pct(f.hi)}]: a share above one half is a regression, below it an improvement, and the interval excludes one half exactly when the test does.`
+          : say` No case changed.`
+      }`,
     );
   } else if (x.difference) {
-    parts.push(`Difference in pass rate: ${signed(x.difference.delta)} points, ${level} interval [${signed(x.difference.lo)}, ${signed(x.difference.hi)}] on two independent samples. It is the interval that matches the one-sided test: it excludes zero exactly when the test does.`);
+    parts.push(say`Difference in pass rate: ${signed(x.difference.delta)} points, ${level} interval [${signed(x.difference.lo)}, ${signed(x.difference.hi)}] on two independent samples. It is the interval that matches the one-sided test: it excludes zero exactly when the test does.`);
   }
 
   for (const r of x.rises.slice(0, 3)) {
-    const where = r.newOn.length > 0 ? `, newly on ${cases(r.newOn.length)}: ${r.newOn.slice(0, 5).join(', ')}${r.newOn.length > 5 ? ', …' : ''}` : '';
-    parts.push(`Critical: ${r.rule} fires on ${cases(r.after)} in the second run and ${r.before} in the first${where}. A critical failure is counted, not tested: each one is an output that must not ship.`);
+    const where =
+      r.newOn.length > 0
+        ? say`, newly on ${cases(r.newOn.length)}: ${joined(r.newOn.slice(0, 5).map((key) => say`${bare('case_key', key)}`), ', ')}${r.newOn.length > 5 ? say`, …` : say``}`
+        : say``;
+    parts.push(say`Critical: ${rule(r.rule)} fires on ${cases(r.after)} in the second run and ${r.before} in the first${where}. A critical failure is counted, not tested: each one is an output that must not ship.`);
   }
 
   // Equivalence is a question only when neither direction was found.
   if (x.equivalentWithin && !x.worse && !x.better && !x.improvementWithheld) {
     const e = x.equivalentWithin;
-    const span = `[${signed(e.interval.lo)}, ${signed(e.interval.hi)}]`;
-    const over = x.paired ? `over all ${x.shared} pairs ` : '';
+    const span = say`[${signed(e.interval.lo)}, ${signed(e.interval.hi)}]`;
+    const over = x.paired ? say`over all ${x.shared} pairs ` : say``;
     const inside = (d: { lo: number; hi: number }): boolean => d.lo > -e.margin && d.hi < e.margin;
     // The cases with no counterpart, counted as pairs at both ends (Equivalence.withNoCounterpart).
     const alone = x.paired ? x.paired.noCounterpartBefore + x.paired.noCounterpartAfter : 0;
     const reach = e.withNoCounterpart;
-    const counted = reach ? `with the ${cases(alone)} that ${alone === 1 ? 'has' : 'have'} no counterpart counted as pairs, at either end ${alone === 1 ? 'it' : 'they'} can come to, it reaches [${signed(reach.lo)}, ${signed(reach.hi)}]` : '';
-    if (x.call === 'equivalent') parts.push(`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}${reach ? `, and so it does ${counted}` : ''}.`);
-    else if (e.holds) {
-      const why = x.rises.length > 0 ? 'a critical rule fires on cases it did not before' : x.coverage.lost.length > 0 ? 'the second run was judged on less' : 'checks that were left undone for want of time can still change that';
-      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${why}.`);
+    const counted = reach
+      ? say`with the ${cases(alone)} that ${alone === 1 ? say`has` : say`have`} no counterpart counted as pairs, at either end ${alone === 1 ? say`it` : say`they`} can come to, it reaches [${signed(reach.lo)}, ${signed(reach.hi)}]`
+      : say``;
+    if (x.call === 'equivalent') {
+      parts.push(say`Equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} lies inside ±${pts(e.margin)}${reach ? say`, and so it does ${counted}` : say``}.`);
+    } else if (e.holds) {
+      const why = x.rises.length > 0 ? say`a critical rule fires on cases it did not before` : x.coverage.lost.length > 0 ? say`the second run was judged on less` : say`checks that were left undone for want of time can still change that`;
+      parts.push(say`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${why}.`);
     } else if (inside(e.interval) && reach && !inside(reach)) {
-      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${counted}, outside it. The pairs alone cannot say the runs are the same.`);
+      parts.push(say`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: ${counted}, outside it. The pairs alone cannot say the runs are the same.`);
     } else if (inside(e.interval)) {
-      parts.push(`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: with the cases left without checks for want of time counted the other way${reach ? ', and the cases with no counterpart counted as pairs' : ''}, it reaches outside.`);
-    } else parts.push(`Not equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} reaches outside ±${pts(e.margin)}. That is a different statement from "not distinguishable".`);
+      parts.push(
+        say`The ${level} interval on the difference ${over}${span} lies inside the ±${pts(e.margin)} you supplied, and the runs are not called equivalent: with the cases left without checks for want of time counted the other way${reach ? say`, and the cases with no counterpart counted as pairs` : say``}, it reaches outside.`,
+      );
+    } else {
+      parts.push(say`Not equivalent within ${pts(e.margin)}, the margin you supplied: the ${level} interval on the difference ${over}${span} reaches outside ±${pts(e.margin)}. That is a different statement from "not distinguishable".`);
+    }
   }
 
   if (x.regressions.length > 0) {
-    const top = x.regressions.slice(0, 3).map((r) => `${r.rule} (${r.failedBefore} of ${r.judgedBefore} → ${r.failedAfter} of ${r.judgedAfter})`).join(', ');
-    parts.push(`Rules failing more often, worst first, as failures of the cases each ran on: ${top}.`);
+    const top = joined(
+      x.regressions.slice(0, 3).map((r) => say`${rule(r.rule)} (${r.failedBefore} of ${r.judgedBefore} → ${r.failedAfter} of ${r.judgedAfter})`),
+      ', ',
+    );
+    parts.push(say`Rules failing more often, worst first, as failures of the cases each ran on: ${top}.`);
   }
   if (x.rulesTested > 0) {
     const survived = x.regressions.filter((r) => r.worse);
-    const list = survived.map((r) => `${r.rule} (q = ${r.q!.toFixed(3)})`).join(', ');
+    const list = joined(
+      survived.map((r) => say`${rule(r.rule)} (q = ${fixed(r.q!, 3)})`),
+      ', ',
+    );
     parts.push(
-      `Per rule: ${x.rulesTested} rule${x.rulesTested === 1 ? '' : 's'} tested one-sided for a fall in pass rate, each over the cases it ran on in both runs, and corrected together (Benjamini–Hochberg); ` +
-        (survived.length > 0 ? `worse at q ≤ ${RULE_ALPHA}: ${list}.` : `none reads worse at q ≤ ${RULE_ALPHA} after the correction.`),
+      say`Per rule: ${x.rulesTested} rule${plural(x.rulesTested)} tested one-sided for a fall in pass rate, each over the cases it ran on in both runs, and corrected together (Benjamini–Hochberg); ${
+        survived.length > 0 ? say`worse at q ≤ ${RULE_ALPHA}: ${list}.` : say`none reads worse at q ≤ ${RULE_ALPHA} after the correction.`
+      }`,
     );
   }
-  if (x.forced) parts.push(`Compared under force, and these runs are not strictly comparable: ${x.incomparableBecause.join('; ')}.`);
-  return parts.join(' ');
+  if (x.forced) parts.push(say`Compared under force, and these runs are not strictly comparable: ${joined(x.incomparableBecause, '; ')}.`);
+  return joined(parts, ' ');
 }

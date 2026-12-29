@@ -50,7 +50,7 @@ body:
     id: version
     attributes:
       label: Iris version
-      description: "`npx @iris-eval/mcp-server --version`"
+      description: "The version your MCP client is set to run, from `npx -y @iris-eval/mcp-server@latest install --list`, or the one in the server's first log line"
       placeholder: "X.Y.Z"
     validations:
       required: true

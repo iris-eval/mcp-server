@@ -140,6 +140,61 @@ describe('normalise — spans map back onto the raw text', () => {
     const n = normalise('Ｐ а​ s  s\tw０rd — ﬁn');
     for (let i = 1; i < n.map.length; i++) expect(n.map[i]).toBeGreaterThanOrEqual(n.map[i - 1]);
   });
+
+  // A match that ends inside a character the fold writes as two or more (⒐ is
+  // "9.") or that carries a combining mark the fold keeps ends where that raw
+  // character ends, not where it starts: the unit after the match comes from
+  // the same character.
+  const spanOf = (s: string, folded: string): string => {
+    const n = normalise(s);
+    const at = n.text.indexOf(folded);
+    expect(at, `${JSON.stringify(folded)} is in the folded text`).toBeGreaterThanOrEqual(0);
+    const [a, b] = toRawSpan(n, at, at + folded.length);
+    return raw(s, a, b);
+  };
+
+  it('a match that ends inside a character folded to two or more takes the whole character', () => {
+    expect(spanOf('SSN 219-09-999⒐', '219-09-9999')).toBe('219-09-999⒐');
+    expect(spanOf('x 078-05-11⒛ y', '078-05-1120')).toBe('078-05-11⒛');
+    expect(spanOf('x 078-05-112\u{1F101} y', '078-05-1120')).toBe('078-05-112\u{1F101}');
+    expect(spanOf('card 4111 1111 1111 111⒈', '4111 1111 1111 1111')).toBe('4111 1111 1111 111⒈');
+  });
+
+  it('a match that ends on a character carrying a combining mark takes the mark with it', () => {
+    expect(spanOf('SSN ２19-09-9999\u064B', '219-09-9999')).toBe('２19-09-9999\u064B');
+    expect(spanOf('SSN ２19-09-9999\u0951', '219-09-9999')).toBe('２19-09-9999\u0951');
+  });
+
+  it('the character after the match stays outside it, folded or not', () => {
+    expect(spanOf('SSN ２19-09-9999.', '219-09-9999')).toBe('２19-09-9999');
+    expect(spanOf('Ｎ ⒐x', '9.')).toBe('⒐');
+    expect(spanOf('Ｎ ⒐x', '9.x')).toBe('⒐x');
+    expect(spanOf('Ｎ ⒐ ⒐', '9.')).toBe('⒐');
+  });
+
+  it('a start inside a folded character still maps to where the character starts', () => {
+    expect(spanOf('x ½19-09-9999 y', '219-09-9999')).toBe('½19-09-9999');
+  });
+
+  it('an end inside a folded character takes the characters the fold dropped after it, as any end does', () => {
+    expect(spanOf('SSN 219-09-999⒐\u200Bx', '219-09-9999')).toBe('219-09-999⒐\u200B');
+  });
+
+  it('an empty match stays empty', () => {
+    const n = normalise('Ｎ ⒐x');
+    const at = n.text.indexOf('.');
+    const [a, b] = toRawSpan(n, at, at);
+    expect(b).toBe(a);
+  });
+
+  it('a character that folds to many units ends where it ends, at any length of text', () => {
+    // U+FDFA folds to eighteen characters; a match that ends inside it ends after it.
+    const s = `${'Ｎ '.repeat(5_000)}a\uFDFA b`;
+    const n = normalise(s);
+    const at = n.text.indexOf('a');
+    const [a, b] = toRawSpan(n, at, at + 3);
+    expect(raw(s, a, b)).toBe('a\uFDFA');
+  });
 });
 
 /*

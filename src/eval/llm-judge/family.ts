@@ -13,6 +13,7 @@
  */
 
 import type { IrisWarningCode } from '../../tools/errors.js';
+import { bare, own, say, asSaid, type Sentence } from '../text/sentence.js';
 
 const FAMILIES: ReadonlyArray<{ family: string; matches: RegExp }> = [
   { family: 'claude', matches: /^claude([-_.]|$)/i },
@@ -39,11 +40,11 @@ export function modelFamily(model: string | null | undefined): string | null {
   const trimmed = model.trim();
   if (trimmed === '') return null;
   // Strip a provider prefix: "anthropic/claude-x", "openai:gpt-x", "us.anthropic.claude-x", "models/gemini-x".
-  const bare = trimmed
+  const unprefixed = trimmed
     .replace(/^[a-z0-9-]+[/:]/i, '')
     .replace(/^(?:[a-z]{2}\.)?(?:anthropic|openai|google|meta|mistralai|deepseek-ai)\./i, '')
     .replace(/^models\//i, '');
-  for (const f of FAMILIES) if (f.matches.test(bare)) return f.family;
+  for (const f of FAMILIES) if (f.matches.test(unprefixed)) return f.family;
   return null;
 }
 
@@ -84,11 +85,10 @@ export const JUDGE_SAME_FAMILY_CODE: IrisWarningCode = 'IRIS_JUDGE_SAME_FAMILY';
 
 /** The sentence the warning carries. */
 export function sameFamilyWarning(judgeModel: string, agentModel: string): { code: typeof JUDGE_SAME_FAMILY_CODE; message: string } {
-  return {
-    code: JUDGE_SAME_FAMILY_CODE,
-    message:
-      `The judge (${judgeModel}) shares a model family (${modelFamily(judgeModel)}) with the agent it judged (${agentModel}). ` +
-      'A judge from the same lineage tends to forgive the errors it would make itself, so this score is less independent than one from another family. ' +
-      'The evaluation stands; read it as a same-family opinion, or judge again with a model from a different family.',
-  };
+  return { code: JUDGE_SAME_FAMILY_CODE, message: asSaid(sameFamilySentence(judgeModel, agentModel)) };
+}
+
+/** The warning's sentence. The two models' names are read from the call and from the trace: quotes, each. The family is a name from the table above. */
+export function sameFamilySentence(judgeModel: string, agentModel: string): Sentence {
+  return say`The judge (${bare('judge_model', judgeModel)}) shares a model family (${own(String(modelFamily(judgeModel)))}) with the agent it judged (${bare('agent_model', agentModel)}). A judge from the same lineage tends to forgive the errors it would make itself, so this score is less independent than one from another family. The evaluation stands; read it as a same-family opinion, or judge again with a model from a different family.`;
 }

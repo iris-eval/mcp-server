@@ -11,6 +11,7 @@
  * not turned back on (delete_rule with enabled, and the rules API's toggle).
  */
 import { builtInRules } from './criticality.js';
+import { bare, joined, quoted, say, type Sentence } from './text/sentence.js';
 
 let names: ReadonlySet<string> | undefined;
 
@@ -20,13 +21,19 @@ export function isBuiltInRuleName(name: string): boolean {
   return names.has(name);
 }
 
-/** What a door answers when custom rules come in under the names of rules Iris ships. */
-export function builtInNameRefusal(taken: readonly string[]): string {
-  const quoted = taken.map((n) => `"${n}"`).join(', ');
+/** What a door answers when custom rules come in under the names of rules Iris ships. The names are the caller's: quotes. */
+export function builtInNameRefusalSaid(taken: readonly string[]): Sentence {
+  const names = joined(
+    taken.map((n) => say`${quoted('rule_name', n)}`),
+    ', ',
+  );
   return taken.length === 1
-    ? `${quoted} is the name of a rule Iris ships, and a custom rule may not take it: the two would carry one name in every result. Choose another name.`
-    : `${quoted} are the names of rules Iris ships, and a custom rule may not take one: two rules would carry one name in every result. Choose other names.`;
+    ? say`${names} is the name of a rule Iris ships, and a custom rule may not take it: the two would carry one name in every result. Choose another name.`
+    : say`${names} are the names of rules Iris ships, and a custom rule may not take one: two rules would carry one name in every result. Choose other names.`;
 }
+
+/** The same, as a string. */
+export const builtInNameRefusal = (taken: readonly string[]): string => String(builtInNameRefusalSaid(taken));
 
 /**
  * What the server says at start of a stored rule that carries such a name.
@@ -42,10 +49,10 @@ export function builtInNameKept(rule: { id: string; name: string }, on: (tool: s
   );
 }
 
-/** What a door answers when asked to turn back on a paused stored rule that carries such a name. */
-export function builtInNameNotEnabled(rule: { id: string; name: string }): string {
-  return (
-    `The custom rule "${rule.name}" (${rule.id}) carries the name of a rule Iris ships, and a custom rule may not take it, so it stays paused: the two would carry one name in every result. ` +
-    'Deploy it again under a name of its own, then delete this one.'
-  );
+/** What a door answers when asked to turn back on a paused stored rule that carries such a name. The rule is a stored row: its name and id are quotes. */
+export function builtInNameNotEnabledSaid(rule: { id: string; name: string }): Sentence {
+  return say`The custom rule ${quoted('rule_name', rule.name)} (${bare('rule_id', rule.id)}) carries the name of a rule Iris ships, and a custom rule may not take it, so it stays paused: the two would carry one name in every result. Deploy it again under a name of its own, then delete this one.`;
 }
+
+/** The same, as a string. */
+export const builtInNameNotEnabled = (rule: { id: string; name: string }): string => String(builtInNameNotEnabledSaid(rule));

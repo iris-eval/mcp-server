@@ -59,6 +59,7 @@ import {
 } from './budget.js';
 import { redactForJudge, type RedactedPair } from './redact.js';
 import { ESCAPE_LEVELS } from '../text/escapes.js';
+import { asSaid, bare, own, plural, quoted, said, say } from '../text/sentence.js';
 
 export const RELEVANCE_JUDGE_MODEL_VAR = 'IRIS_RELEVANCE_JUDGE_MODEL';
 export const RELEVANCE_JUDGE_REDACT_VAR = 'IRIS_RELEVANCE_JUDGE_REDACT';
@@ -137,12 +138,19 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
   const model = options.model.trim();
   const priced = findPricing(model);
   const provider: LLMProvider | null = options.provider ?? priced?.provider ?? null;
-  const problem =
+  /*
+   * Why the judge cannot run, as a sentence of Iris's with the model the
+   * deployment named as a quote in it (text/sentence.ts). It is written once,
+   * here, and said in each answer that carries it: a string kept from
+   * start-up would read to an answer as text nobody vouched for.
+   */
+  const problemSaid =
     priced === null
-      ? `${RELEVANCE_JUDGE_MODEL_VAR} names "${model}", which is not in the pricing table, so the cost cap cannot be enforced; the judge was not called`
+      ? say`${own(RELEVANCE_JUDGE_MODEL_VAR)} names ${quoted('judge_model', model)}, which is not in the pricing table, so the cost cap cannot be enforced; the judge was not called`
       : provider !== null && !options.apiKey
-        ? `${RELEVANCE_JUDGE_MODEL_VAR} names ${model}, but no ${JUDGE_KEY_VARS[provider]} reached this process; the judge was not called`
+        ? say`${own(RELEVANCE_JUDGE_MODEL_VAR)} names ${bare('judge_model', model)}, but no ${own(JUDGE_KEY_VARS[provider])} reached this process; the judge was not called`
         : null;
+  const problem = problemSaid === null ? null : String(problemSaid);
   const evaluate = options.evaluate ?? evaluateWithLLMJudge;
   const maxCost = options.maxCostUsdPerEval ?? judgeCostCapUsd();
   const notes = [...(options.notes ?? [])];
@@ -164,7 +172,7 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
     async judge(q: RelevanceQuestion, scope: JudgeScope = {}): Promise<JudgeRecord> {
       const agent = q.agentModel ? { agentModel: q.agentModel, ...(sameFamily(model, q.agentModel) ? { sameFamily: true } : {}) } : {};
       if (problem !== null || provider === null || !options.apiKey) {
-        return { ...base(), ...nothingSpent, ...agent, error: problem ?? 'the judge has no provider or key' };
+        return { ...base(), ...nothingSpent, ...agent, error: asSaid(problemSaid ?? say`the judge has no provider or key`) };
       }
       const requests = judgeRequestsOf(scope.request ?? newJudgeRequest());
       const full = requests.find((r) => r.calls >= maxCalls);
@@ -175,20 +183,20 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
           ...nothingSpent,
           ...agent,
           withheld: 'request_cap',
-          error: `this request already made ${full.calls} relevance judge call${full.calls === 1 ? '' : 's'}, the most one request may make (${MAX_CALLS_PER_REQUEST_VAR}=${maxCalls}), so this evaluation was not sent to the judge`,
+          error: said`this request already made ${full.calls} relevance judge call${plural(full.calls)}, the most one request may make (${own(MAX_CALLS_PER_REQUEST_VAR)}=${maxCalls}), so this evaluation was not sent to the judge`,
         };
       }
       // What leaves the machine: the ask and the answer, with what no_pii flags replaced unless the deployment opted out.
       const sent: RedactedPair = redact ? redactForJudge(q.input, q.output) : { input: q.input, output: q.output, replaced: {}, unread: [] };
       if (sent.unread.length > 0) {
         // A value no_pii could not read may be one it would have cut: the text is kept from the provider whole.
-        const texts = sent.unread.length === 2 ? 'the ask and the answer write' : sent.unread[0] === 'input' ? 'the ask writes' : 'the answer writes';
+        const texts = sent.unread.length === 2 ? say`the ask and the answer write` : sent.unread[0] === 'input' ? say`the ask writes` : say`the answer writes`;
         return {
           ...base(),
           ...nothingSpent,
           ...agent,
           withheld: 'escape_levels',
-          error: `${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge`,
+          error: said`${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge`,
         };
       }
       const egress = redact ? (Object.keys(sent.replaced).length > 0 ? { redacted: sent.replaced } : {}) : { sentUnredacted: true as const };
@@ -249,7 +257,8 @@ export function createRelevanceJudge(options: RelevanceJudgeOptions): RelevanceJ
           ...(refused ? nothingSpent : { costUsd: null, inputTokens: 0, outputTokens: 0, latencyMs: 0 }),
           ...agent,
           ...(refused ? {} : egress),
-          error: `the relevance judge did not answer: ${reason.slice(0, 300)}`,
+          // What the provider or the network said is theirs, and a quote.
+          error: said`the relevance judge did not answer: ${bare('error', reason.slice(0, 300))}`,
         };
       }
     },

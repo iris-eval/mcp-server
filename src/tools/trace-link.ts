@@ -5,6 +5,7 @@ import type { WrittenAfter } from '../storage/sqlite-adapter.js';
 import type { TenantId } from '../types/tenant.js';
 import { irisError } from './errors.js';
 import { StoredValueTooDeepError } from '../storage/stored-depth.js';
+import { quoted, say, type Sentence } from '../eval/text/sentence.js';
 
 /*
  * Linking an evaluation to a trace that does not exist.
@@ -21,13 +22,13 @@ import { StoredValueTooDeepError } from '../storage/stored-depth.js';
  * insert wrapper translates the constraint error for the race where the
  * trace is deleted between the check and the write.
  */
-export function unknownTraceMessage(traceId: string): string {
-  return (
-    `trace_id "${traceId}" does not match any stored trace, so the evaluation cannot be linked to it. ` +
-    'Nothing was evaluated or written. Pass the trace_id returned by log_trace (or listed by get_traces), ' +
-    'or omit trace_id to store an unlinked evaluation.'
-  );
+export function unknownTraceSaid(traceId: string): Sentence {
+  // The id is the caller's argument, and an agent passes on what it read: a quote.
+  return say`trace_id ${quoted('trace_id', traceId)} does not match any stored trace, so the evaluation cannot be linked to it. Nothing was evaluated or written. Pass the trace_id returned by log_trace (or listed by get_traces), or omit trace_id to store an unlinked evaluation.`;
 }
+
+/** The same, as a string. */
+export const unknownTraceMessage = (traceId: string): string => String(unknownTraceSaid(traceId));
 
 /**
  * The same refuse-before-any-work check, returning the row it already read.
@@ -39,11 +40,11 @@ export function unknownTraceMessage(traceId: string): string {
  */
 /** The IRIS_UNKNOWN_TRACE error, built once for both the pre-check and the insert race. */
 export function unknownTraceError(traceId: string) {
-  return irisError('IRIS_UNKNOWN_TRACE', unknownTraceMessage(traceId), {
+  return irisError('IRIS_UNKNOWN_TRACE', unknownTraceSaid(traceId), {
     field: 'trace_id',
     recovery: [
-      'Pass the trace_id that log_trace returned, or one listed by get_traces.',
-      'Or omit trace_id to store an unlinked evaluation.',
+      say`Pass the trace_id that log_trace returned, or one listed by get_traces.`,
+      say`Or omit trace_id to store an unlinked evaluation.`,
     ],
   });
 }

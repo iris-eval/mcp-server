@@ -644,13 +644,44 @@ export function wordReading(n: Normalised): Normalised | null {
  * widens rather than narrows: when characters were dropped between the last
  * matched character and the next kept one, the raw span covers them, which
  * is what a reader wants — the evasion is part of the evidence.
+ *
+ * Both ends fall on the bounds of raw characters. A start inside a folded
+ * character maps to where that character starts, because every unit of a
+ * cluster does. An end needs one more step: the unit after the match is
+ * where the raw span ends, and when that unit comes from the same raw
+ * character as the match's last one (`⒐` folds to `9.`, a digit carries a
+ * combining mark the fold keeps), its raw offset is that character's start,
+ * which would leave the character out. The end is then where the next raw
+ * character the fold kept starts (the raw length when there is none), so the
+ * whole character is in the span, and what the fold dropped after it, as at
+ * any end.
  */
 export function toRawSpan(n: Normalised, start: number, end: number): [number, number] {
   // The identity case never touches the map, so no array is built for the
   // ordinary text that makes up almost every evaluation.
   if (n.unchanged) return [Math.max(0, start), Math.max(start, end)];
-  const s = Math.max(0, Math.min(start, n.map.length - 1));
-  const e = Math.max(s, Math.min(end, n.map.length - 1));
-  return [n.map[s], n.map[e]];
+  const map = n.map;
+  const s = Math.max(0, Math.min(start, map.length - 1));
+  const e = Math.max(s, Math.min(end, map.length - 1));
+  return [map[s], e > s && map[e] === map[e - 1] ? nextRawStart(map, e - 1) : map[e]];
+}
+
+/**
+ * Where the first raw character after the one unit `at` comes from that the
+ * fold kept starts, or the raw text's length. A map never runs backwards, and its last entry is the raw text's length,
+ * past every unit's offset, so a binary search finds the first unit with a
+ * later offset: however many units one raw character folds to, the cost is
+ * a logarithm of the text's length.
+ */
+function nextRawStart(map: Int32Array, at: number): number {
+  const from = map[at];
+  let low = at + 1;
+  let high = map.length - 1;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (map[mid] > from) high = mid;
+    else low = mid + 1;
+  }
+  return map[low];
 }
 

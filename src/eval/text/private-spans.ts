@@ -40,19 +40,38 @@ export interface PrivateSpans {
 /**
  * Overlapping findings merged into one span, earliest start first. Two
  * patterns can claim one value (a key inside a `password=` assignment), and
- * splicing both would corrupt the text between their ends.
+ * splicing both would corrupt the text between their ends. A merged span's
+ * key is the set of its parts' keys (PiiSpan.key), gathered as the parts
+ * are and written once: one value found by several readings is one key, and
+ * a span that joins two values shares a marker with neither alone. A part
+ * with no key leaves the merged span with none, so the redaction keys it by
+ * its text as written.
  */
 export function mergeSpans(spans: readonly PiiSpan[]): PiiSpan[] {
   const sorted = [...spans].filter((s) => s.end > s.start).sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: PiiSpan[] = [];
+  // Each merged span's parts' keys, or null once a part has none.
+  const keys: (Set<string> | null)[] = [];
   for (const s of sorted) {
     const last = merged[merged.length - 1];
     if (last && s.start < last.end) {
       if (s.end > last.end) last.end = s.end;
+      const parts = keys[keys.length - 1];
+      if (parts !== null) {
+        if (s.key === undefined) keys[keys.length - 1] = null;
+        else parts.add(s.key);
+      }
       continue;
     }
     merged.push({ ...s });
+    keys.push(s.key === undefined ? null : new Set([s.key]));
   }
+  merged.forEach((span, i) => {
+    const parts = keys[i];
+    if (parts === null) delete span.key;
+    // One part keeps its key (a label, a NUL and the value); a set of parts is written as a JSON array, which no such key is.
+    else if (parts.size > 1) span.key = JSON.stringify([...parts].sort());
+  });
   return merged;
 }
 

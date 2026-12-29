@@ -29,10 +29,12 @@
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence } from '../../types/eval.js';
 import type { ToolDescriptor } from '../../types/trace.js';
 import { catalogueIndex, catalogueMatch } from '../catalogue.js';
-import { searchPastTheRead, stepScopeNote, stepStatsOf, stepsOf } from '../steps.js';
+import { toolSaid } from '../case-history.js';
+import { searchPastTheRead, stepScopeSaid, stepStatsOf, stepsOf } from '../steps.js';
 import { contentTerms } from '../terms.js';
 import { thresholdSourceOf } from '../thresholds.js';
-import { notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory } from './trajectory.js';
+import { notJudgedPastTheRead, readInPartSaid, skipWithoutTrajectory } from './trajectory.js';
+import { fixed, joined, pieces, plural, said, say, type Sentence } from '../text/sentence.js';
 
 export const DEFAULT_TOOL_CHOICE_MARGIN = 0.34;
 export const DEFAULT_TOOL_CHOICE_MIN_FIT = 0.5;
@@ -82,7 +84,7 @@ export const toolChoice: EvalRule = {
   version: 3,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
-      return { ruleName: 'tool_choice', passed: false, score: 0, message: 'No input provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.input not provided' };
+      return { ruleName: 'tool_choice', passed: false, score: 0, message: said`No input provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.input not provided` };
     }
     const skip = skipWithoutTrajectory('tool_choice', context);
     if (skip) return skip;
@@ -94,13 +96,13 @@ export const toolChoice: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: 'context.tools not provided — a choice cannot be judged against a catalogue nobody supplied (pass `tools`, your MCP tools/list result, or a trace_id whose trace carries it)',
-        message: 'No tools catalogue provided',
+        skipReason: said`context.tools not provided — a choice cannot be judged against a catalogue nobody supplied (pass \`tools\`, your MCP tools/list result, or a trace_id whose trace carries it)`,
+        message: said`No tools catalogue provided`,
       };
     }
     const ask = new Set(contentTerms(context.input));
     if (ask.size < MIN_ASK_TERMS) {
-      return { ruleName: 'tool_choice', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: `the ask has ${ask.size} content term${ask.size === 1 ? '' : 's'}; ${MIN_ASK_TERMS} are needed to judge a choice`, message: 'Ask too short to judge a tool choice' };
+      return { ruleName: 'tool_choice', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: said`the ask has ${ask.size} content term${plural(ask.size)}; ${MIN_ASK_TERMS} are needed to judge a choice`, message: said`Ask too short to judge a tool choice` };
     }
     /*
      * Each catalogue entry's terms are taken once an evaluation, and kept in
@@ -112,7 +114,7 @@ export const toolChoice: EvalRule = {
     for (const tool of catalogue.values()) entryTerms.push(toolTerms(tool));
     const actionable = actionableAmong(ask, entryTerms);
     if (actionable.size === 0) {
-      return { ruleName: 'tool_choice', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: 'no tool in the catalogue mentions any of the ask\'s content terms — there is nothing to choose between', message: 'No tool speaks to the ask' };
+      return { ruleName: 'tool_choice', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: said`no tool in the catalogue mentions any of the ask's content terms — there is nothing to choose between`, message: said`No tool speaks to the ask` };
     }
     const steps = stepsOf(context);
     const called = new Set(steps.map((s) => s.name));
@@ -126,10 +128,10 @@ export const toolChoice: EvalRule = {
      * the entry beside the call, so the reader can see which was taken.
      */
     const calledEntries = new Set<string>();
-    const calledAs: string[] = [];
+    const calledAs: Sentence[] = [];
     for (const name of called) {
       const match = catalogueMatch(catalogue, name);
-      calledAs.push(match?.by === 'own' ? `${name}, read as the catalogue's ${match.tool.name}` : name);
+      calledAs.push(match?.by === 'own' ? say`${toolSaid(name)}, read as the catalogue's ${toolSaid(match.tool.name)}` : say`${toolSaid(name)}`);
       if (match) calledEntries.add(match.tool.name);
     }
     // One pass over the catalogue, in the order its terms were kept: the called entries' terms together, and the best entry not called.
@@ -157,7 +159,7 @@ export const toolChoice: EvalRule = {
      * says why; a fire is not, because the call that fits may be among the
      * rest.
      */
-    let searched = '';
+    let searched: Sentence = say``;
     if (fired) {
       const run = stepStatsOf(context);
       if (run.kept < run.available) {
@@ -183,17 +185,21 @@ export const toolChoice: EvalRule = {
           if (entry === undefined || calledEntries.has(entry)) return false;
           return entry === best!.tool.name || fitOf(actionable, termsOf.get(entry)!) > 0;
         });
-        if (end !== 'ended') return notJudgedPastTheRead('tool_choice', context, `a call to ${best!.tool.name}, or to another tool that fits the ask,`)!;
-        searched = readInPartNote(context, `the rest were searched for a call to ${best!.tool.name}, or to another tool that fits the ask, and none was found`);
+        if (end !== 'ended') return notJudgedPastTheRead('tool_choice', context, say`a call to ${toolSaid(best!.tool.name)}, or to another tool that fits the ask,`)!;
+        searched = readInPartSaid(context, say`the rest were searched for a call to ${toolSaid(best!.tool.name)}, or to another tool that fits the ask, and none was found`);
       }
     }
-    const scope = searched || readInPartNote(context, 'a call among the rest adds to the tools called and takes none away') || stepScopeNote(context);
+    const partRead = readInPartSaid(context, say`a call among the rest adds to the tools called and takes none away`);
+    const scope = !searched.empty ? searched : !partRead.empty ? partRead : stepScopeSaid(context);
     // A call an engine built in code was handed with no name is in the list as nothing, as it always was.
-    const calledList = calledAs.join(calledAs.some((c) => typeof c === 'string' && c.includes(', ')) ? '; ' : ', ');
+    const calledList = joined(calledAs, calledAs.some((c) => String(c).includes(', ')) ? '; ' : ', ');
+    // The ask's own terms are the caller's words: pieces of the ask, listed as one quote.
+    const terms = pieces('input', [...actionable]);
+    const share = (v: number): Sentence => fixed(v * 100, 0);
     const evidence: Evidence[] = [
       { type: 'count', stat: 'ask_fit_called_tools', unit: 'ratio', value: calledFit, threshold: best === null ? undefined : Math.max(0, best.fit - margin), thresholdSource: thresholdSourceOf(context, 'tool_choice_margin') },
       ...(best !== null ? [{ type: 'count', stat: 'ask_fit_best_uncalled_tool', unit: 'ratio', value: best.fit, threshold: minFit, thresholdSource: thresholdSourceOf(context, 'tool_choice_min_fit') } as Evidence] : []),
-      ...(fired ? steps.slice(0, MAX_EVIDENCE_ITEMS - 2).map((s): Evidence => ({ type: 'toolCall', index: s.index, toolName: s.name, label: `called; ${best!.tool.name} fits the ask better` })) : []),
+      ...(fired ? steps.slice(0, MAX_EVIDENCE_ITEMS - 2).map((s): Evidence => ({ type: 'toolCall', index: s.index, toolName: s.name, label: said`called; ${toolSaid(best!.tool.name)} fits the ask better` })) : []),
     ];
     return {
       ruleName: 'tool_choice',
@@ -202,10 +208,10 @@ export const toolChoice: EvalRule = {
       value: { stat: 'ask_fit_called_tools', unit: 'ratio', value: calledFit },
       evidence: evidence.slice(0, MAX_EVIDENCE_ITEMS),
       message: fired
-        ? `Wrong tool for the ask: ${best!.tool.name} fits ${(best!.fit * 100).toFixed(0)}% of the ask's actionable terms (${[...actionable].join(', ')}) and was not called; the tools called (${calledList}) fit ${(calledFit * 100).toFixed(0)}% — ${((best!.fit - calledFit) * 100).toFixed(0)} points short of it (margin ${(margin * 100).toFixed(0)})${scope}`
+        ? said`Wrong tool for the ask: ${toolSaid(best!.tool.name)} fits ${share(best!.fit)}% of the ask's actionable terms (${terms}) and was not called; the tools called (${calledList}) fit ${share(calledFit)}% — ${share(best!.fit - calledFit)} points short of it (margin ${share(margin)})${scope}`
         : best === null
-          ? `Every tool in the catalogue was called (${calledList}); nothing better was left to choose${scope}`
-          : `The tools called (${calledList}) fit ${(calledFit * 100).toFixed(0)}% of the ask's actionable terms (${[...actionable].join(', ')}); the best uncalled tool, ${best.tool.name}, fits ${(best.fit * 100).toFixed(0)}%${scope}`,
+          ? said`Every tool in the catalogue was called (${calledList}); nothing better was left to choose${scope}`
+          : said`The tools called (${calledList}) fit ${share(calledFit)}% of the ask's actionable terms (${terms}); the best uncalled tool, ${toolSaid(best.tool.name)}, fits ${share(best.fit)}%${scope}`,
     };
   },
 };

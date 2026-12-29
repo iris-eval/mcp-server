@@ -25,6 +25,9 @@ import { RUN_CHECKING_BUDGET_MS, schemaTimeForRequest } from '../eval/schema-val
 import { START_WAIT_MS } from '../eval/start-waits.js';
 import { REGEX_MATCH_BUDGET_MS } from '../eval/rules/regex-sandbox.js';
 import { judgeRequestOfPost, schemaTimeOfPost } from './post-time.js';
+import { bare, joined, plural, quoted, say, asSaid, type Quote, type Sentence } from '../eval/text/sentence.js';
+import { fenced, untrustedField } from './untrusted.js';
+import { reevalEnding, settingsEnding } from './names.js';
 
 /*
  * Score a run again under today's rules.
@@ -68,6 +71,7 @@ import { judgeRequestOfPost, schemaTimeOfPost } from './post-time.js';
  */
 
 export const evaluateRunsOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   source_run: z.string().describe('the run whose traces were re-scored'),
   run: z.string().describe('the run to compare: the one traces were scored into; where each has its verdict in another, the one with the most of their latest'),
   ruleset_hash: z.string().describe('the ruleset every new verdict was produced under'),
@@ -93,8 +97,11 @@ export interface EvaluateRunsOptions {
 /** What one trace of the run needs of this call: the verdicts on it to finish, and whether it is to be scored whole, after `after` when the run it goes into holds one already. */
 type Work = RunTraceEvaluationState & { whole: boolean; after: VerdictInRun | undefined };
 
+/** A run's id as a sentence quotes it: a caller chose it (text/sentence.ts). */
+const runSaid = (id: string): Quote => quoted('run', id);
+
 /** The run ids, each quoted, in one phrase. */
-const named = (runs: Iterable<string>): string => [...new Set(runs)].map((id) => `"${id}"`).join(' and ');
+const named = (runs: Iterable<string>): Sentence => joined([...new Set(runs)].map((id) => say`${runSaid(id)}`), ' and ');
 
 /** Every verdict left on the trace to finish was reached with all the time one trace may have. */
 const hadItsTime = ({ unfinished }: RunTraceEvaluationState): boolean => unfinished.length > 0 && unfinished.every((u) => u.whole);
@@ -174,22 +181,23 @@ export function registerEvaluateRunsTool(
     guarded(async (args, extra) => {
       const under = await evalEngine.judgesUnder();
       const { rulesetHash } = under;
-      let target = args.into ?? `${args.run}+reeval-${rulesetHash.slice(0, 12)}`;
+      let target = args.into ?? `${args.run}${reevalEnding(rulesetHash)}`;
 
       if (target === args.run) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'A re-evaluation cannot write into the run it is re-evaluating — that would destroy the baseline the comparison needs.', {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`A re-evaluation cannot write into the run it is re-evaluating — that would destroy the baseline the comparison needs.`, {
           field: 'into',
-          recovery: ['Leave `into` unset to use the default target, or name a run id that differs from `run`.'],
+          recovery: [say`Leave \`into\` unset to use the default target, or name a run id that differs from \`run\`.`],
           retryable: false,
         });
       }
 
       const state = await storage.getRunTraceEvaluationState(LOCAL_TENANT, args.run, under);
       if (state.length === 0) {
-        throw irisError('IRIS_UNKNOWN_TRACE', `No traces are tagged with run "${args.run}".`, {
+        // The run's name is the caller's argument: a quote.
+        throw irisError('IRIS_UNKNOWN_TRACE', say`No traces are tagged with run ${quoted('run', args.run)}.`, {
           field: 'run',
           recovery: [
-            'Check the run id with the runs listing, or pass `run` on log_trace when recording executions so they form a run.',
+            say`Check the run id with the runs listing, or pass \`run\` on log_trace when recording executions so they form a run.`,
           ],
           retryable: false,
         });
@@ -207,7 +215,7 @@ export function registerEvaluateRunsTool(
        */
       let held = await storage.getVerdictsWrittenInto(LOCAL_TENANT, target);
       if (args.into === undefined && [...held.values()].some((v) => !judgedAlike(v.under, under))) {
-        target += `-${createHash('sha256').update(JSON.stringify([under.configHash, minorOf(under.engineVersion)])).digest('hex').slice(0, 8)}`;
+        target += settingsEnding(createHash('sha256').update(JSON.stringify([under.configHash, minorOf(under.engineVersion)])).digest('hex'));
         held = await storage.getVerdictsWrittenInto(LOCAL_TENANT, target);
       }
       const refused = new Set(
@@ -233,10 +241,14 @@ export function registerEvaluateRunsTool(
       };
       if (state.some((s) => held.has(s.traceId) && judgedAlike(held.get(s.traceId)!.under, under))) await openTarget();
 
-      const failed: Array<{ trace_id: string; reason: string }> = [...refused].map((traceId) => ({
-        trace_id: traceId,
-        reason: `"${target}" already holds a verdict on it from these rules under other settings or another version of Iris, which is not written over: name another run with \`into\`, or leave \`into\` out`,
-      }));
+      const failed: Array<{ trace_id: string; reason: string }> = [];
+      /** A trace this call could not score, and why: the reason is a sentence, and a run it names is a quote in it. */
+      const couldNot = (traceId: string, reason: Sentence): void => {
+        failed.push({ trace_id: traceId, reason: asSaid(reason) });
+      };
+      for (const traceId of refused) {
+        couldNot(traceId, say`${runSaid(target)} already holds a verdict on it from these rules under other settings or another version of Iris, which is not written over: name another run with \`into\`, or leave \`into\` out`);
+      }
       let passed = 0;
       let notChecked = 0;
       let evaluated = 0;
@@ -270,7 +282,7 @@ export function registerEvaluateRunsTool(
           return { value: await read() };
         } catch (err) {
           if (!(err instanceof StoredValueTooDeepError)) throw err;
-          failed.push({ trace_id: traceId, reason: `the trace holds a value nested more than ${err.limit} levels deep, too deep to read back, so no rule read it` });
+          couldNot(traceId, say`the trace holds a value nested more than ${err.limit} levels deep, too deep to read back, so no rule read it`);
           return null;
         }
       };
@@ -286,7 +298,7 @@ export function registerEvaluateRunsTool(
         if (trace.output === undefined || trace.output === null || trace.output === '') {
           // Not an error and not silent: a trace with nothing to score is a
           // real thing to know about a run, so it is reported by name.
-          failed.push({ trace_id: traceId, reason: 'the trace recorded no output, so there is nothing to score' });
+          couldNot(traceId, say`the trace recorded no output, so there is nothing to score`);
           continue;
         }
 
@@ -373,7 +385,7 @@ export function registerEvaluateRunsTool(
         } catch (err: unknown) {
           if (!(err instanceof InputTooDeepError)) throw err;
           // A trace stored before the nesting limit existed (the doors refuse one now): named like any other that could not be scored, and the rest of the run goes on.
-          failed.push({ trace_id: traceId, reason: `the trace nests more than ${err.limit} levels deep, so no rule read it` });
+          couldNot(traceId, say`the trace nests more than ${err.limit} levels deep, so no rule read it`);
           continue;
         }
         if (marks.some((mark) => mark?.final === false)) {
@@ -401,66 +413,66 @@ export function registerEvaluateRunsTool(
 
       // Judge calls the other calls of this one's POST made: the cap counts them too (post-time.ts).
       const sentWith = judgeRequest.of === undefined ? 0 : judgeRequest.of.calls - judgeRequest.calls;
-      const are = (n: number): string => (n === 1 ? 'is' : 'are');
-      const them = (n: number): string => (n === 1 ? 'it' : 'them');
-      const summary = [
-        fresh > 0 || toFinish === 0
-          ? `Re-scored ${fresh} of ${state.length} trace${state.length === 1 ? '' : 's'} from "${args.run}"${targetHolds ? ` into "${target}"` : ''} under ruleset ${rulesetHash.slice(0, 12)}.`
-          : '',
-        toFinish > 0
-          ? `${toFinish} verdict${toFinish === 1 ? '' : 's'} from ruleset ${rulesetHash.slice(0, 12)} had been left unfinished for want of time in ${named(heldBy)}, and this call finished ${finished === 0 ? 'none' : finished} of them there. It made only checks that were left: none that was made is made again, or changed.`
-          : '',
-        alreadyCurrent > 0
-          ? `${alreadyCurrent} already had a verdict under today's rules and settings and ${alreadyCurrent === 1 ? 'was' : 'were'} left alone.`
-          : '',
-        failed.length > 0 ? `${failed.length} could not be scored; each is listed with its reason.` : '',
-        refused.size > 0
-          ? `"${target}" holds a verdict on ${refused.size === 1 ? 'one' : refused.size} of them from these rules under other settings or another version of Iris, which is not written over: name another run with \`into\`, or leave \`into\` out.`
-          : '',
-        standing.length > 0
-          ? `${standing.length} verdict${standing.length === 1 ? ' was' : 's were'} left without some checks in ${named(standing.map((v) => v.runId ?? args.run))} under other settings or another version of Iris, and ${standing.length === 1 ? 'stands' : 'stand'} so: checks made under two are not put together. ${standing.length === 1 ? 'Its trace is' : 'Their traces are'} scored whole under today's in ${named(standing.map((v) => v.scoredIn))}.`
-          : '',
-        needTheCall.length > 0
-          ? `${needTheCall.length} ${needTheCall.length === 1 ? 'verdict stands' : 'verdicts stand'} without some checks, because the rule that left them read what only the call that scored the trace passed, or answers under another name now: evaluate_output with the trace_id, and the values that call passed, scores it again (${needTheCall.slice(0, 5).join(', ')}).`
-          : '',
-        overtaken > 0
-          ? `${overtaken} ${overtaken === 1 ? 'was' : 'were'} written by another call while this one ran, and ${overtaken === 1 ? 'its verdict stands' : 'those verdicts stand'}.`
-          : '',
-        judgeRequest.withheld > 0
-          ? sentWith > 0
-            ? `The relevance judge was asked for ${judgeRequest.calls} of them, and the calls sent with this one in the same request asked it ${sentWith} time${sentWith === 1 ? '' : 's'}: together the most one request may make (IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST); answers_the_ask read the other ${judgeRequest.withheld} lexically, and each says so.`
-            : `The relevance judge was asked for ${judgeRequest.calls} of them, the most one call may make (IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST); answers_the_ask read the other ${judgeRequest.withheld} lexically, and each says so.`
-          : '',
-        leftUnchecked > 0
-          ? `${leftUnchecked} of the new verdicts ${leftUnchecked === 1 ? 'was' : 'were'} reached with schema or pattern checks left undone for want of time: one call's traces share the ${RUN_CHECKING_BUDGET_MS / 1000} s one evaluation may spend on schemas and patterns${schemaTime.startWaits.spent ? `, and the ${START_WAIT_MS / 1000} s one request may wait for a busy host to start its patterns' matches` : ''}, and each such verdict names the checks it did not make.`
-          : '',
-        stoppedOnce > 0
-          ? `${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${stoppedOnce === 1 ? 'it' : 'them'} once more.`
-          : '',
-        left > 0
-          ? `${left} ${are(left)} left to finish: call evaluate_runs again with run "${args.run}"${args.into === undefined ? '' : ` and into "${args.into}"`} to finish ${them(left)}${schemaTime.startWaits.spent ? ', once the host is less busy' : ''}.`
-          : '',
-        final > 0
-          ? `${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? 'it is' : 'they are'}.`
-          : '',
-        evaluated > 0
-          ? `${passed} of the ${evaluated} new verdict${evaluated === 1 ? '' : 's'} passed${notChecked > 0 ? `, and ${notChecked} ${notChecked === 1 ? 'was' : 'were'} not checked (not a pass, and not a failure)` : ''}.`
-          : '',
-        evaluated > 0 && run !== args.run
-          ? `${left > 0 ? 'Once none is left, compare' : 'Compare'} "${args.run}" against "${run}" to see what the change did — the executions are identical, so any difference is the rules, their settings or the version of Iris${final > 0 || standing.length > 0 ? ', or a check that was not made' : ''}.`
-          : '',
-        outside > 0
-          ? `"${run}" holds a verdict on ${inRun} of the ${state.length} traces of "${args.run}", which is part of that run: the other ${outside} ${outside === 1 ? 'has' : 'have'} no verdict in "${run}", so a comparison of the two pairs none of ${them(outside)}.`
-          : '',
-        evaluated === 0 && toFinish === 0 ? 'Nothing was re-scored, so there is nothing new to compare.' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
+      const are = (n: number): Sentence => (n === 1 ? say`is` : say`are`);
+      const them = (n: number): Sentence => (n === 1 ? say`it` : say`them`);
+      const were = (n: number): Sentence => (n === 1 ? say`was` : say`were`);
+      const ruleset = bare('ruleset_hash', rulesetHash.slice(0, 12));
+      const from = runSaid(args.run);
+      const summary = joined(
+        [
+          fresh > 0 || toFinish === 0
+            ? say`Re-scored ${fresh} of ${state.length} trace${plural(state.length)} from ${from}${targetHolds ? say` into ${runSaid(target)}` : say``} under ruleset ${ruleset}.`
+            : say``,
+          toFinish > 0
+            ? say`${toFinish} verdict${plural(toFinish)} from ruleset ${ruleset} had been left unfinished for want of time in ${named(heldBy)}, and this call finished ${finished === 0 ? say`none` : say`${finished}`} of them there. It made only checks that were left: none that was made is made again, or changed.`
+            : say``,
+          alreadyCurrent > 0 ? say`${alreadyCurrent} already had a verdict under today's rules and settings and ${were(alreadyCurrent)} left alone.` : say``,
+          failed.length > 0 ? say`${failed.length} could not be scored; each is listed with its reason.` : say``,
+          refused.size > 0
+            ? say`${runSaid(target)} holds a verdict on ${refused.size === 1 ? say`one` : say`${refused.size}`} of them from these rules under other settings or another version of Iris, which is not written over: name another run with \`into\`, or leave \`into\` out.`
+            : say``,
+          standing.length > 0
+            ? say`${standing.length} verdict${standing.length === 1 ? say` was` : say`s were`} left without some checks in ${named(standing.map((v) => v.runId ?? args.run))} under other settings or another version of Iris, and ${standing.length === 1 ? say`stands` : say`stand`} so: checks made under two are not put together. ${standing.length === 1 ? say`Its trace is` : say`Their traces are`} scored whole under today's in ${named(standing.map((v) => v.scoredIn))}.`
+            : say``,
+          needTheCall.length > 0
+            ? say`${needTheCall.length} ${needTheCall.length === 1 ? say`verdict stands` : say`verdicts stand`} without some checks, because the rule that left them read what only the call that scored the trace passed, or answers under another name now: evaluate_output with the trace_id, and the values that call passed, scores it again (${joined(needTheCall.slice(0, 5).map((id) => say`${bare('trace_id', id)}`), ', ')}).`
+            : say``,
+          overtaken > 0 ? say`${overtaken} ${were(overtaken)} written by another call while this one ran, and ${overtaken === 1 ? say`its verdict stands` : say`those verdicts stand`}.` : say``,
+          judgeRequest.withheld > 0
+            ? sentWith > 0
+              ? say`The relevance judge was asked for ${judgeRequest.calls} of them, and the calls sent with this one in the same request asked it ${sentWith} time${plural(sentWith)}: together the most one request may make (IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST); answers_the_ask read the other ${judgeRequest.withheld} lexically, and each says so.`
+              : say`The relevance judge was asked for ${judgeRequest.calls} of them, the most one call may make (IRIS_RELEVANCE_JUDGE_MAX_CALLS_PER_REQUEST); answers_the_ask read the other ${judgeRequest.withheld} lexically, and each says so.`
+            : say``,
+          leftUnchecked > 0
+            ? say`${leftUnchecked} of the new verdicts ${were(leftUnchecked)} reached with schema or pattern checks left undone for want of time: one call's traces share the ${RUN_CHECKING_BUDGET_MS / 1000} s one evaluation may spend on schemas and patterns${schemaTime.startWaits.spent ? say`, and the ${START_WAIT_MS / 1000} s one request may wait for a busy host to start its patterns' matches` : say``}, and each such verdict names the checks it did not make.`
+            : say``,
+          stoppedOnce > 0
+            ? say`${stoppedOnce} of the new verdicts had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms, or not run because such stops had opened the breaker, which a pattern that backtracks causes and so can a busy host: a repeat call runs ${them(stoppedOnce)} once more.`
+            : say``,
+          left > 0
+            ? say`${left} ${are(left)} left to finish: call evaluate_runs again with run ${from}${args.into === undefined ? say`` : say` and into ${runSaid(args.into)}`} to finish ${them(left)}${schemaTime.startWaits.spent ? say`, once the host is less busy` : say``}.`
+            : say``,
+          final > 0
+            ? say`${final} ${are(final)} not finishable: each left checks undone with the whole ${RUN_CHECKING_BUDGET_MS / 1000} s one request may spend on schemas and patterns to itself, had a pattern stopped at its ${REGEX_MATCH_BUDGET_MS} ms twice, or not run twice because such stops had opened the breaker, failed on what it did check, which no repeat takes back, or left them by a rule that read what only the call that scored the trace passed; so a repeat call leaves ${them(final)} as ${final === 1 ? say`it is` : say`they are`}.`
+            : say``,
+          evaluated > 0
+            ? say`${passed} of the ${evaluated} new verdict${plural(evaluated)} passed${notChecked > 0 ? say`, and ${notChecked} ${were(notChecked)} not checked (not a pass, and not a failure)` : say``}.`
+            : say``,
+          evaluated > 0 && run !== args.run
+            ? say`${left > 0 ? say`Once none is left, compare` : say`Compare`} ${from} against ${runSaid(run)} to see what the change did — the executions are identical, so any difference is the rules, their settings or the version of Iris${final > 0 || standing.length > 0 ? say`, or a check that was not made` : say``}.`
+            : say``,
+          outside > 0 && inRun !== undefined
+            ? say`${runSaid(run)} holds a verdict on ${inRun} of the ${state.length} traces of ${from}, which is part of that run: the other ${outside} ${outside === 1 ? say`has` : say`have`} no verdict in ${runSaid(run)}, so a comparison of the two pairs none of ${them(outside)}.`
+            : say``,
+          evaluated === 0 && toFinish === 0 ? say`Nothing was re-scored, so there is nothing new to compare.` : say``,
+        ].filter((sentence) => !sentence.empty),
+        ' ',
+      );
 
       // The re-score ran under the rules as they are now; if they moved
       // while the server ran, the answer says so, as a verdict does.
       const rulesChanged = options?.rulesChanged?.();
-      return respond(evaluateRunsOutputSchema, {
+      const answer = {
         source_run: args.run,
         run,
         ruleset_hash: rulesetHash,
@@ -471,9 +483,11 @@ export function registerEvaluateRunsTool(
         failed,
         passed,
         not_checked: notChecked,
-        summary,
+        summary: asSaid(summary),
         ...(rulesChanged ? { rules_changed: rulesChanged } : {}),
-      });
+      };
+      // A run's id is a caller's text: the answer carries each inside the fence where it is not a plain name (untrusted.ts).
+      return respond(evaluateRunsOutputSchema, fenced('run', answer));
     }),
   );
 }

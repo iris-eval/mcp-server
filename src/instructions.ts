@@ -124,7 +124,7 @@ export function buildInstructions(i: InstructionsInput): string {
   return text;
 }
 
-export const EVALUATE_MY_AGENT_PROMPT = 'evaluate-my-agent';
+export { EVALUATE_MY_AGENT_PROMPT } from './tools/names.js';
 
 /**
  * The prompt a client shows as a slash command: a walk of log → evaluate →

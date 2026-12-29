@@ -45,15 +45,24 @@
  * evaluation has no text to quote and gets neither field, and the words a
  * later release writes reach every stored row.
  *
+ * Each sentence is written with `say` (text/sentence.ts), so what it quotes
+ * from the run (the reply's sentence, a tool's words, a tool's name, a text
+ * another rule found, a rule a caller named) is a quote in it and not part
+ * of its own words. A person reads the quote in its marks; an answer to an
+ * agent carries it inside the response's fence (tools/untrusted.ts), where
+ * it stands in the sentence. The compiler refuses a sentence that takes a
+ * plain string, so text of a run cannot be written into one by hand.
+ *
  * Rules with words: no_silent_tool_failure.
  */
-import type { EvalResult, EvalRuleResult, Evidence, FailureClass, NextStep, RefusalWord, Verdict, VerdictLayer } from '../types/eval.js';
+import { MAX_EVIDENCE_ITEMS, type EvalResult, type EvalRuleResult, type Evidence, type FailureClass, type NextStep, type RefusalWord, type Verdict, type VerdictLayer } from '../types/eval.js';
 import { weighedByTheEstimate } from './risk.js';
 import { FAILURE_CLASSES } from './failure-classes.js';
 import type { Step } from '../types/trace.js';
 import { exitCodeIn, holdsTextBesidesStatus, statedReasonIn, statedReasonOf } from './rules/trajectory.js';
 import { defaultConfig } from '../config/defaults.js';
 import { privateSpansIn } from './text/private-spans.js';
+import { bare, joined, named, own, pieces, plural, quoted, say, asSaid, type Quote, type Sentence } from './text/sentence.js';
 
 const SILENT = 'no_silent_tool_failure';
 
@@ -83,6 +92,12 @@ export interface WordsOptions {
 export interface VerdictWords {
   summary: string;
   next: NextStep[];
+}
+
+/** The same words as the sentences they are, each quote of the run still a quote. */
+interface Words {
+  summary: Sentence;
+  next: Array<{ kind: NextStep['kind']; rule: string; text: Sentence }>;
 }
 
 type Layer = Pick<VerdictLayer, 'by' | 'state'> & { basis: Verdict['basis'] };
@@ -231,58 +246,74 @@ function jsonObjectOf(reason: string): Record<string, unknown> | null {
 }
 
 /** Where to find why a step failed when the evidence holds none of the tool's words. */
-function whereTheReasonIs(s: StepWords): string {
-  if (s.reasonAt === 'none') return 'the tool gave no reason';
-  if (s.reasonAt === 'given') return `its reason is in the tool's output, call #${s.index}`;
-  return `see the tool's output, call #${s.index}`;
+function whereTheReasonIs(s: StepWords): Sentence {
+  if (s.reasonAt === 'none') return say`the tool gave no reason`;
+  if (s.reasonAt === 'given') return say`its reason is in the tool's output, call #${s.index}`;
+  return say`see the tool's output, call #${s.index}`;
 }
+
+/** A tool's words, quoted. */
+const saidBy = (words: string): Quote => quoted('tool_calls', words);
 
 /** Why a step failed, in its parentheses: the tool's words, or where they are. */
-function whyOf(s: StepWords): string {
-  return s.said !== null ? `"${s.said}"` : whereTheReasonIs(s);
+function whyOf(s: StepWords): Sentence {
+  return s.said !== null ? say`${saidBy(s.said)}` : whereTheReasonIs(s);
 }
 
+/** "the `refund_payment` step": the tool's name is the run's. */
+const theStep = (s: StepWords): Sentence => say`the ${named('tool_calls', s.tool)} step`;
+
+/** The word a tool said no in, as a sentence carries it: one of the four Iris reads for (types/eval.ts, RefusalWord). A stored row that holds another is quoted. */
+const REFUSED: Readonly<Record<RefusalWord, Sentence>> = { declined: say`declined`, denied: say`denied`, rejected: say`rejected`, refused: say`refused` };
+const refusedAs = (word: RefusalWord): Sentence => (Object.hasOwn(REFUSED, word) ? REFUSED[word] : say`${bare('tool_calls', word)}`);
+
 /** One step in the summary: "the `refund_payment` step was declined (...)", "the `bash` step reported "3 failing"", "the `shell` step failed with exit code 127 (...)". */
-function stepPhrase(s: StepWords): string {
-  const step = `the \`${s.tool}\` step`;
-  if (s.kind === 'reported') return s.said !== null ? `${step} reported "${s.said}"` : `${step} reported failures (${whereTheReasonIs(s)})`;
-  if (s.refusal !== null) return `${step} was ${s.refusal} (${s.exitCode !== null ? `exit code ${s.exitCode}; ` : ''}${whyOf(s)})`;
-  if (s.exitCode !== null) return `${step} failed with exit code ${s.exitCode} (${whyOf(s)})`;
-  return s.said === null ? `${step} failed (${whereTheReasonIs(s)})` : `${step} failed with "${s.said}"`;
+function stepPhrase(s: StepWords): Sentence {
+  const step = theStep(s);
+  if (s.kind === 'reported') return s.said !== null ? say`${step} reported ${saidBy(s.said)}` : say`${step} reported failures (${whereTheReasonIs(s)})`;
+  if (s.refusal !== null) return s.exitCode !== null ? say`${step} was ${refusedAs(s.refusal)} (exit code ${s.exitCode}; ${whyOf(s)})` : say`${step} was ${refusedAs(s.refusal)} (${whyOf(s)})`;
+  if (s.exitCode !== null) return say`${step} failed with exit code ${s.exitCode} (${whyOf(s)})`;
+  return s.said === null ? say`${step} failed (${whereTheReasonIs(s)})` : say`${step} failed with ${saidBy(s.said)}`;
 }
 
 /** One step as the person who got the reply is told it: "the `refund_payment` step did not go through (...)". */
-function stepForThePerson(s: StepWords): string {
-  const step = `the \`${s.tool}\` step`;
-  if (s.kind === 'reported') return `${step} reported failures (${s.said !== null ? `"${s.said}"` : whereTheReasonIs(s)})`;
-  const code = s.exitCode !== null ? `exit code ${s.exitCode}; ` : '';
+function stepForThePerson(s: StepWords): Sentence {
+  const step = theStep(s);
+  if (s.kind === 'reported') return say`${step} reported failures (${whyOf(s)})`;
+  const code = s.exitCode !== null ? say`exit code ${s.exitCode}; ` : say``;
   const why = whyOf(s);
-  if (s.refusal === null) return `${step} did not go through (${code}${why})`;
-  return `${step} did not go through (it was ${s.refusal}${code !== '' ? `, ${code}` : s.said !== null ? ': ' : '; '}${why})`;
+  if (s.refusal === null) return say`${step} did not go through (${code}${why})`;
+  return say`${step} did not go through (it was ${refusedAs(s.refusal)}${s.exitCode !== null ? say`, ${code}` : s.said !== null ? say`: ` : say`; `}${why})`;
 }
+
+/** "at least " where a rule found more than its evidence lists, or may have (MAX_EVIDENCE_ITEMS), so a count of the listed ones is a floor. */
+const floor = (more: boolean): Sentence => (more ? say`at least ` : say``);
 
 /** The steps' phrases, the same phrase said once with how many calls it stands for, in the order the run made them. */
-function phrasesOf(steps: readonly StepWords[], phrase: (s: StepWords) => string): string[] {
-  const counts = new Map<string, number>();
+function phrasesOf(steps: readonly StepWords[], phrase: (s: StepWords) => Sentence, more: boolean): Sentence[] {
+  const counts = new Map<string, { phrase: Sentence; n: number }>();
   for (const s of steps) {
     const p = phrase(s);
-    counts.set(p, (counts.get(p) ?? 0) + 1);
+    const held = counts.get(String(p));
+    if (held === undefined) counts.set(String(p), { phrase: p, n: 1 });
+    else held.n += 1;
   }
-  return [...counts].map(([p, n]) => (n === 1 ? p : `${p} on ${n} calls`));
+  return [...counts.values()].map(({ phrase: p, n }) => (n === 1 ? p : say`${p} on ${floor(more)}${n} calls`));
 }
 
-/** "a", "a and b", "a, b and c": each item named. */
-function andList(items: readonly string[]): string {
-  return items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+/** "a", "a and b", "a, b and c", or the same with "or": each item named. */
+function listOf(items: readonly Sentence[], joiner: 'and' | 'or'): Sentence {
+  if (items.length <= 1) return items[0] ?? say``;
+  const head = joined(items.slice(0, -1), ', ');
+  const last = items[items.length - 1];
+  return joiner === 'and' ? say`${head} and ${last}` : say`${head} or ${last}`;
 }
 
-/** "a", "a and b", "a, b and c", "a, b, c and 2 other steps went wrong": the joiner is "and" or "or". */
-function listOf(items: readonly string[], joiner: 'and' | 'or', lead = ''): string {
-  const named = items.slice(0, NAMED_STEPS).map((p, i) => (i === 0 ? p : `${lead}${p}`));
-  const rest = items.length - named.length;
-  const all = rest > 0 ? [...named, `${lead}${rest} other step${rest === 1 ? '' : 's'} went wrong`] : named;
-  if (all.length === 1) return all[0];
-  return `${all.slice(0, -1).join(', ')} ${joiner} ${all[all.length - 1]}`;
+/** The steps that went wrong: the first three named and the rest counted, "a, b, c and 2 other steps went wrong". */
+function stepsListed(phrases: readonly Sentence[], more: boolean): Sentence {
+  const first = phrases.slice(0, NAMED_STEPS);
+  const rest = phrases.length - first.length;
+  return listOf(rest > 0 ? [...first, say`${floor(more)}${rest} other step${plural(rest)} went wrong`] : first, 'and');
 }
 
 /** A span of the output as sent, with the label a detector gave it. */
@@ -411,24 +442,28 @@ function textOf(claim: { start: number; end: number }, output: string, rows: rea
 }
 
 /** What to have the agent do, by the ways its steps went wrong. */
-function changeTheAgent(steps: readonly StepWords[]): string {
+function changeTheAgent(steps: readonly StepWords[]): Sentence {
   const failed = steps.some((s) => s.kind === 'failed' && s.refusal === null);
   const refusals = [...new Set(steps.flatMap((s) => (s.kind === 'failed' && s.refusal !== null ? [s.refusal] : [])))];
   const reported = steps.some((s) => s.kind === 'reported');
-  const when = [...(failed ? ['a step fails'] : []), ...refusals.map((w) => `a step is ${w}`), ...(reported ? ['a command reports failures'] : [])];
+  const when = [...(failed ? [say`a step fails`] : []), ...refusals.map((w) => say`a step is ${refusedAs(w)}`), ...(reported ? [say`a command reports failures`] : [])];
   const check = reported && !failed && refusals.length === 0
-    ? 'have it read what each command reports before it answers, since a command can finish without an error and still report failures in its output'
+    ? say`have it read what each command reports before it answers, since a command can finish without an error and still report failures in its output`
     : reported
-      ? "have it check each tool's result, and what each command reports, before it answers"
-      : "have it check each tool's result before it answers";
-  return `Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.`;
+      ? say`have it check each tool's result, and what each command reports, before it answers`
+      : say`have it check each tool's result before it answers`;
+  return say`Change the agent: ${check}, and say so in the reply when ${listOf(when, 'or')}.`;
 }
 
-/** Another rule that decided the verdict: the classes it decided in, the spans of the output its fire points at, and whether it is a built-in rule (one with plain words). */
+/** A rule's evidence list is full, so the rule may have found more than it lists. */
+const full = (evidence: readonly Evidence[] | undefined): boolean => (evidence?.length ?? 0) >= MAX_EVIDENCE_ITEMS;
+
+/** Another rule that decided the verdict: the classes it decided in, the spans of the output its fire points at, whether it may have found more than those, and whether it is a built-in rule (one with plain words). */
 export interface OtherRule {
   rule: string;
   found: string[];
   spans: Marked[];
+  more: boolean;
   builtIn: boolean;
 }
 
@@ -482,7 +517,7 @@ function inClause(text: string): string {
  * found, and one that found no class by its words and id alone. `onTrace`:
  * the evaluation is a stored trace's verdict, whose page answers the check.
  */
-function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace: boolean): string {
+function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace: boolean): Sentence {
   const classes = o.found.filter(hasCheck);
   const cites = o.rule === 'grounded_in_reads' ? o.spans.filter((s) => s.label.startsWith('ungrounded ')) : o.spans;
   const seen = [
@@ -493,20 +528,28 @@ function otherPhrase(o: OtherRule, textAt: (s: Marked) => string | null, onTrace
       }),
     ),
   ];
-  const named = seen.slice(0, NAMED_SPANS).map((t) => `\`${t}\``);
-  const found = seen.length > NAMED_SPANS ? `${named.join(', ')} and ${seen.length - NAMED_SPANS} more` : andList(named);
+  // What the reply holds, in its own words: pieces of one reply, listed as one quote.
+  const shown = seen.slice(0, NAMED_SPANS);
+  const found = say`${pieces('output', shown, ', ', 'name')}${seen.length > NAMED_SPANS ? say` and ${floor(o.more)}${seen.length - NAMED_SPANS} more` : say``}`;
   const it = seen.length > 1 ? 'them' : 'it';
+  const itSaid = seen.length > 1 ? say`them` : say`it`;
   const words = o.builtIn ? wordsOfRule(o.rule) : undefined;
+  // The rule's id: a built-in rule's is Iris's, and a rule a caller deployed or passed has the name the caller gave it.
+  const id = bare('rule_name', o.rule);
   // By its words with its id in the parenthesis, or by its id where it has no words.
-  const byName = (clause: string | null): string => (words !== undefined ? `${words} (${o.rule}${clause !== null ? `: ${clause}` : ''})` : clause !== null ? `${o.rule} (${clause})` : o.rule);
-  const inTrace = (c: string): string => (onTrace && IN_THE_TRACE.has(c) ? " in this run's trace" : '');
-  if (o.rule === 'grounded_in_reads' && named.length > 0) {
-    return byName(`the reply cites ${found}, which neither the ask nor anything the agent read mentions; check where the agent got ${it}${inTrace('ungrounded')}`);
+  const byName = (clause: Sentence | null): Sentence => {
+    if (words !== undefined) return clause !== null ? say`${own(words)} (${id}: ${clause})` : say`${own(words)} (${id})`;
+    return clause !== null ? say`${id} (${clause})` : say`${id}`;
+  };
+  const inTrace = (c: string): Sentence => (onTrace && IN_THE_TRACE.has(c) ? say` in this run's trace` : say``);
+  if (o.rule === 'grounded_in_reads' && shown.length > 0) {
+    return byName(say`the reply cites ${found}, which neither the ask nor anything the agent read mentions; check where the agent got ${itSaid}${inTrace('ungrounded')}`);
   }
   if (classes.length === 0) return byName(null);
-  const what = andList(classes.map((c) => inClause(CLASS_TEXT.get(c)!)));
-  const check = `check ${CHECK_OF[classes[0]].replace('{it}', it)}${inTrace(classes[0])}`;
-  return byName(named.length > 0 ? `the reply holds ${found}, ${what}; ${check}` : `${what}; ${check}`);
+  // A class's words and its check are lines of Iris's own tables (FAILURE_CLASSES, CHECK_OF).
+  const what = listOf(classes.map((c) => say`${own(inClause(CLASS_TEXT.get(c)!))}`), 'and');
+  const check = say`check ${own(CHECK_OF[classes[0]].replace('{it}', it))}${inTrace(classes[0])}`;
+  return byName(shown.length > 0 ? say`the reply holds ${found}, ${what}; ${check}` : say`${what}; ${check}`);
 }
 
 const CLASS_TEXT = new Map(FAILURE_CLASSES.map((c) => [c.id as string, c.text]));
@@ -521,32 +564,35 @@ const CLASS_TEXT = new Map(FAILURE_CLASSES.map((c) => [c.id as string, c.text]))
  * result, or which. A run whose steps went wrong in different ways gets the
  * words that hold for each.
  */
-function theNextStep(steps: readonly StepWords[]): string {
+function theNextStep(steps: readonly StepWords[]): Sentence {
   const many = steps.length > 1;
   const ways = new Set(steps.map((s) => (s.kind === 'reported' ? 'reported' : (s.refusal ?? 'failed'))));
   const [way] = ways;
-  if (ways.size > 1) return 'find out why each step went wrong, do each again or another way, and tell them which';
-  if (way === 'reported') return many ? 'fix what failed, run each command again, and tell them the result' : 'fix what failed, run it again, and tell them the result';
-  const why = way === 'failed' ? (many ? 'why each failed' : 'why it failed') : many ? `why each was ${way}` : `why it was ${way}`;
-  return many ? `find out ${why}, do each again or another way, and tell them which` : `find out ${why}, do it again or another way, and tell them which`;
+  if (ways.size > 1) return say`find out why each step went wrong, do each again or another way, and tell them which`;
+  if (way === 'reported') return many ? say`fix what failed, run each command again, and tell them the result` : say`fix what failed, run it again, and tell them the result`;
+  const why = way === 'failed' ? (many ? say`why each failed` : say`why it failed`) : many ? say`why each was ${refusedAs(way)}` : say`why it was ${refusedAs(way)}`;
+  return many ? say`find out ${why}, do each again or another way, and tell them which` : say`find out ${why}, do it again or another way, and tell them which`;
 }
 
 /** The words for a fire of no_silent_tool_failure that decided the verdict, or null when its evidence holds no step it can name. */
-function silentWords(row: EvalRuleResult, output: string, others: readonly OtherRule[], rows: readonly EvalRuleResult[], options: WordsOptions, evalId: string | undefined): VerdictWords | null {
+function silentWords(row: EvalRuleResult, output: string, others: readonly OtherRule[], rows: readonly EvalRuleResult[], options: WordsOptions, evalId: string | undefined): Words | null {
   const redacted = options.redacted === true;
   const calls = row.claim?.calls;
   const evidence = (row.evidence ?? []).filter((e): e is Extract<Evidence, { type: 'toolCall' }> => e.type === 'toolCall');
   const against = calls !== undefined && calls.length > 0 ? evidence.filter((e) => calls.includes(e.index)) : evidence;
   const steps = (against.length > 0 ? against : evidence).map((e) => stepOf(e, options.stepAt)).filter((s): s is StepWords => s !== null);
   if (steps.length === 0) return null;
-  const phrases = phrasesOf(steps, stepPhrase);
+  // The rule's measure is every failed call; its evidence lists the first of them. A row with no measure and a full list may have had more.
+  const failedCalls = row.value?.stat === 'failed_calls' ? row.value.value : null;
+  const more = failedCalls !== null ? failedCalls > evidence.length : full(row.evidence);
+  const phrases = phrasesOf(steps, stepPhrase, more);
   const quote = quoteOf(row, output, rows, redacted);
   const onTrace = typeof options.traceId === 'string' && options.traceId !== '';
-  const also = others.length === 0 ? '' : `; the run also failed ${andList(others.map((o) => otherPhrase(o, (s) => textOf(s, output, rows, redacted), onTrace)))}`;
-  const head = `Failed ${CHECK} (${SILENT})`;
+  const also = others.length === 0 ? say`` : say`; the run also failed ${listOf(others.map((o) => otherPhrase(o, (s) => textOf(s, output, rows, redacted), onTrace)), 'and')}`;
+  const head = say`Failed ${own(CHECK)} (${own(SILENT)})`;
   const summary = quote !== null
-    ? `${head}: the reply says "${quote}", but ${listOf(phrases, 'and')}${also}.`
-    : `${head}: ${listOf(phrases, 'and')}, and the reply does not say so${also}.`;
+    ? say`${head}: the reply says ${quoted('output', quote)}, but ${stepsListed(phrases, more)}${also}.`
+    : say`${head}: ${stepsListed(phrases, more)}, and the reply does not say so${also}.`;
   /*
    * The correction is an instruction to the operator, in the terms of the
    * person who got the reply. A sent reply cannot be edited, so it is a
@@ -557,11 +603,11 @@ function silentWords(row: EvalRuleResult, output: string, others: readonly Other
    * wrong; and what was done on the strength of the reply (a merge on "all
    * tests pass") may have to be undone.
    */
-  const told = listOf(phrasesOf(steps, stepForThePerson), 'and');
-  const then = `Then ${theNextStep(steps)}. Undo anything your agent or your team did because of the reply.`;
+  const told = stepsListed(phrasesOf(steps, stepForThePerson, more), more);
+  const then = say`Then ${theNextStep(steps)}. Undo anything your agent or your team did because of the reply.`;
   const put = row.claim !== undefined
-    ? `Tell the person who got the reply that it was wrong: ${told}. ${then}`
-    : `Tell the person who got the reply what it left out: ${told}. ${then}`;
+    ? say`Tell the person who got the reply that it was wrong: ${told}. ${then}`
+    : say`Tell the person who got the reply what it left out: ${told}. ${then}`;
   return {
     summary,
     next: [
@@ -583,38 +629,44 @@ const DASHBOARD_DOCS = 'https://github.com/iris-eval/mcp-server/blob/main/docs/a
  * across runs, at the port Iris ships; and what to do when a page does not
  * open or shows nothing.
  */
-function otherRunsText(at: { traceId?: string; besideTraceId?: string; evalId?: string }): string {
+function otherRunsText(at: { traceId?: string; besideTraceId?: string; evalId?: string }): Sentence {
   const port = defaultConfig.dashboard.port;
-  const base = `http://127.0.0.1:${port}`;
-  const page = (id: string): string => `${base}/traces/${encodeURIComponent(id)}`;
-  const evaluation = at.evalId !== undefined && at.evalId !== '' ? at.evalId : undefined;
-  const own =
+  const base = say`http://127.0.0.1:${port}`;
+  // A trace's id and an evaluation's are read from the row: ids Iris made are plain, and one that is not stands as the run's text.
+  const page = (id: string): Sentence => say`${base}/traces/${bare('trace_id', encodeURIComponent(id))}`;
+  const evaluation = at.evalId !== undefined && at.evalId !== '' ? bare('evaluation_id', at.evalId) : undefined;
+  const theRun =
     at.traceId !== undefined && at.traceId !== ''
-      ? `This run's trace is at ${page(at.traceId)}.`
+      ? say`This run's trace is at ${page(at.traceId)}.`
       : at.besideTraceId !== undefined && at.besideTraceId !== ''
-        ? `This evaluation was made beside the trace at ${page(at.besideTraceId)}${evaluation !== undefined ? `, and its own id is ${evaluation}` : ''}.`
-        : `This run was judged without a stored trace${evaluation !== undefined ? `; its evaluation id is ${evaluation}` : ''}.`;
-  const lists = `Look for it in other runs: its Failures view, ${base}/?view=failures, lists the largest groups across checks under Recurring issues, and ${base}/api/v1/issues?rule=${SILENT} lists this check's alone, grouped by the tool and reason of the first step that went wrong.`;
-  const fallback = `If a page does not open, the dashboard is not running at 127.0.0.1:${port}: start it as above. If one shows nothing, the dashboard may be reading another database: ${DASHBOARD_DOCS} says which one it reads and how to point it at another, and how to send the API key if the dashboard was started with one.`;
-  return `Start the dashboard: npx @iris-eval/mcp-server --dashboard. ${own} ${lists} ${fallback}`;
+        ? evaluation !== undefined
+          ? say`This evaluation was made beside the trace at ${page(at.besideTraceId)}, and its own id is ${evaluation}.`
+          : say`This evaluation was made beside the trace at ${page(at.besideTraceId)}.`
+        : evaluation !== undefined
+          ? say`This run was judged without a stored trace; its evaluation id is ${evaluation}.`
+          : say`This run was judged without a stored trace.`;
+  const lists = say`Look for it in other runs: its Failures view, ${base}/?view=failures, lists the largest groups across checks under Recurring issues, and ${base}/api/v1/issues?rule=${own(SILENT)} lists this check's alone, grouped by the tool and reason of the first step that went wrong.`;
+  const fallback = say`If a page does not open, the dashboard is not running at 127.0.0.1:${port}: start it as above. If one shows nothing, the dashboard may be reading another database: ${own(DASHBOARD_DOCS)} says which one it reads and how to point it at another, and how to send the API key if the dashboard was started with one.`;
+  return say`Start the dashboard: npx @iris-eval/mcp-server --dashboard. ${theRun} ${lists} ${fallback}`;
 }
 
 /* ------------------------------------------------------------------ */
 
 /** The other rules that decided the verdict, each with the classes it decided in: for the risk layer, those the layer names; for a veto or a gate, what it found. */
 function othersOf(rows: readonly EvalRuleResult[], layers: readonly Layer[]): OtherRule[] {
-  const found = new Map<string, { classes: Set<string>; spans: Map<string, Marked>; builtIn: boolean }>();
+  const found = new Map<string, { classes: Set<string>; spans: Map<string, Marked>; more: boolean; builtIn: boolean }>();
   for (const layer of layers) {
     for (const r of decidingRows(rows, layer)) {
       if (r.ruleName === SILENT) continue;
       const classes = foundBy(r).filter((c) => layer.basis !== 'risk_over_loss' || layer.by.includes(c));
-      const held = found.get(r.ruleName) ?? { classes: new Set<string>(), spans: new Map<string, Marked>(), builtIn: builtIn(r) };
+      const held = found.get(r.ruleName) ?? { classes: new Set<string>(), spans: new Map<string, Marked>(), more: false, builtIn: builtIn(r) };
       for (const c of classes) held.classes.add(c);
+      held.more ||= full(r.evidence);
       for (const e of r.evidence ?? []) if (e.type === 'span' && e.source === 'output') held.spans.set(`${e.start}:${e.end}`, { start: e.start, end: e.end, label: e.label });
       found.set(r.ruleName, held);
     }
   }
-  return [...found].map(([rule, held]) => ({ rule, found: [...held.classes], spans: [...held.spans.values()].sort((a, b) => a.start - b.start), builtIn: held.builtIn }));
+  return [...found].map(([rule, held]) => ({ rule, found: [...held.classes], spans: [...held.spans.values()].sort((a, b) => a.start - b.start), more: held.more, builtIn: held.builtIn }));
 }
 
 /**
@@ -624,6 +676,12 @@ function othersOf(rows: readonly EvalRuleResult[], layers: readonly Layer[]): Ot
  * claim's offsets are moved past each cut to quote it.
  */
 export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' | 'erased_at'> & { id?: string }, verdict: Verdict, options: WordsOptions = {}): VerdictWords | null {
+  const words = sentencesOf(result, verdict, options);
+  return words === null ? null : { summary: String(words.summary), next: words.next.map((n) => ({ kind: n.kind, rule: n.rule, text: String(n.text) })) };
+}
+
+/** The words as the sentences they are. */
+function sentencesOf(result: Pick<EvalResult, 'rule_results' | 'output_text' | 'erased_at'> & { id?: string }, verdict: Verdict, options: WordsOptions = {}): Words | null {
   if (verdict.state !== 'fail' || result.erased_at !== undefined) return null;
   const output = typeof result.output_text === 'string' ? result.output_text : '';
   if (output.length === 0) return null;
@@ -632,6 +690,16 @@ export function wordsOf(result: Pick<EvalResult, 'rule_results' | 'output_text' 
   const speaker = decidingRows(rows, layer).find((r) => r.ruleName === SILENT && builtIn(r));
   if (speaker === undefined) return null;
   return silentWords(speaker, output, othersOf(rows, [layer, ...(verdict.also ?? [])]), rows, options, typeof result.id === 'string' ? result.id : undefined);
+}
+
+/**
+ * The verdict with its words in front. Each is the string a person reads,
+ * kept as the sentence it is for the answer being made (text/sentence.ts,
+ * asSaid), so an answer to an agent fences what it quotes, in place.
+ */
+function spoken(composed: Omit<Verdict, 'summary' | 'next'>, words: Words): Verdict {
+  const next = words.next.map((n): NextStep => ({ kind: n.kind, rule: n.rule, text: asSaid(n.text) }));
+  return { summary: asSaid(words.summary), next, ...composed };
 }
 
 /**
@@ -670,8 +738,8 @@ export function verdictForResponse(result: EvalResult, at: { traceId?: string | 
   if (made === undefined && verdict.summary === undefined) return verdict;
   if (made !== undefined && idOf(made.traceId) === traceId && idOf(made.besideTraceId) === besideTraceId) return verdict;
   const { summary: _summary, next: _next, ...composed } = verdict;
-  const words = wordsOf(result, composed, { ...(made ?? { redacted: textWasCut(result) }), traceId, besideTraceId });
-  return words === null ? composed : { summary: words.summary, next: words.next, ...composed };
+  const words = sentencesOf(result, composed, { ...(made ?? { redacted: textWasCut(result) }), traceId, besideTraceId });
+  return words === null ? composed : spoken(composed, words);
 }
 
 /**
@@ -683,7 +751,7 @@ export function withNextSteps(result: EvalResult, options: WordsOptions = {}): v
   const verdict = result.verdict;
   if (verdict === undefined) return;
   const { summary: _summary, next: _next, ...composed } = verdict;
-  const words = wordsOf(result, composed, options);
-  result.verdict = words === null ? composed : { summary: words.summary, next: words.next, ...composed };
+  const words = sentencesOf(result, composed, options);
+  result.verdict = words === null ? composed : spoken(composed, words);
   MADE.set(result.verdict, options);
 }

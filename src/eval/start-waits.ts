@@ -11,6 +11,7 @@
  * match of that work is started, and what was not checked says the host was
  * too busy, or, at a read of the rules, is checked at the next one.
  */
+import { say } from './text/sentence.js';
 
 /** The longest one match may wait to be started, and the longest one read, one deploy or one request waits in all. */
 export const START_WAIT_MS = 5_000;
@@ -25,9 +26,11 @@ export const START_WAIT_MS = 5_000;
 const COUNTED_FROM_MS = 1;
 
 /** Why a pattern was not run where the waits were spent. */
-export const HOST_TOO_BUSY_TO_MATCH = 'the host was too busy to start a match';
+export const HOST_TOO_BUSY_SAID = say`the host was too busy to start a match`;
+export const HOST_TOO_BUSY_TO_MATCH = String(HOST_TOO_BUSY_SAID);
 /** Why a pattern was not run where a match before it, in the same request, was stopped having been held up (rules/custom.ts). */
-export const AFTER_A_HELD_UP_MATCH = 'a match before it in this request was stopped at its deadline, held up by a busy host';
+export const AFTER_A_HELD_UP_SAID = say`a match before it in this request was stopped at its deadline, held up by a busy host`;
+export const AFTER_A_HELD_UP_MATCH = String(AFTER_A_HELD_UP_SAID);
 
 /** The waits of one read, one deploy or one request, and what is left of the most they may come to. */
 export class StartWaits {

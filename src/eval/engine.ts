@@ -19,7 +19,7 @@ import { builtInRules, criticalityResolver, type CriticalityOverrides, type Effe
 import { bundleState, compose, interpretations, roleOf, COMPOSER_RULES, DEFAULT_COMPOSE, type ComposeConfig } from './compose.js';
 import { withNextSteps } from './next-step.js';
 import { inputsPresent, ruleStateOf, skipClassOf, stampRuleResult, type PriorInForce } from './stamp.js';
-import { whyNoAnswer } from './rule-answer.js';
+import { whyNoAnswerSaid } from './rule-answer.js';
 import { customRuleEffect } from './rule-effect.js';
 import type { RuleSeverity } from '../types/custom-rule.js';
 import { isWeighedKind, type LocalLabelSource } from './local-labels.js';
@@ -43,6 +43,7 @@ import { PKG_VERSION } from '../config/defaults.js';
 import { warnIfUnguarded } from '../runtime-guard.js';
 import { generateEvalId, generateStepId } from '../utils/ids.js';
 import { InputTooDeepError, MAX_EVALUATED_DEPTH, nestsDeeperThanEvaluated } from '../utils/element-count.js';
+import { bare, said, saidOr, say } from './text/sentence.js';
 
 /**
  * Every bundle eval_type="all" walks, in the order their categories are
@@ -68,8 +69,9 @@ export const DEFAULT_EVAL_TYPE: EvalResultType = 'all';
  * The one-line note both surfaces attach when the default ran, so a reader
  * of the response knows the bundle was chosen for them and how to narrow it.
  */
-export const DEFAULT_EVAL_TYPE_NOTE =
-  'eval_type was omitted, so the default ran every bundle — completeness, relevance, safety, cost and any custom rules — the same as eval_type="all"; pass a single bundle name to narrow the run.';
+export const DEFAULT_EVAL_TYPE_NOTE_SAID = say`eval_type was omitted, so the default ran every bundle — completeness, relevance, safety, cost and any custom rules — the same as eval_type="all"; pass a single bundle name to narrow the run.`;
+/** The note as a string, for a reader that compares it. An answer says the sentence (asSaid), so it reads as Iris's. */
+export const DEFAULT_EVAL_TYPE_NOTE = String(DEFAULT_EVAL_TYPE_NOTE_SAID);
 
 /**
  * The verdict arithmetic, shared by a single bundle, the overall
@@ -1068,10 +1070,10 @@ export class EvalEngine {
               ruleName: rule.name,
               passed: false,
               score: 0,
-              message: 'Judgment rules are not run on this path: it may not call a paid provider.',
+              message: said`Judgment rules are not run on this path: it may not call a paid provider.`,
               skipped: true,
               skipClass: 'defeated' as const,
-              skipReason: 'this evaluation may not spend (context.allowPaid is not set)',
+              skipReason: said`this evaluation may not spend (context.allowPaid is not set)`,
             }
           : writtenReading(rule, context, structured);
       return { rule, category, written, spent: spentSince(had) };
@@ -1404,7 +1406,7 @@ function wholeOrNotAtAll(result: EvalRuleResult): EvalRuleResult {
     skipClass: 'defeated',
     skipReason: reason,
     ...(stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy }),
-    message: `${result.message}. This deployment made the rule critical, so a part it could not judge leaves it unanswered`,
+    message: said`${saidOr('message', result.message)}. This deployment made the rule critical, so a part it could not judge leaves it unanswered`,
   };
 }
 
@@ -1499,11 +1501,11 @@ function withEscapesDecoded(rule: EvalRule, asRead: EvalContext, view: OutputVie
     ruleName: rule.name,
     passed: false,
     score: 0,
-    message: `Not judged: the output writes JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, and this rule reads them ${ESCAPE_LEVELS} levels deep`,
+    message: said`Not judged: the output writes JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, and this rule reads them ${ESCAPE_LEVELS} levels deep`,
     skipped: true,
     skipClass: 'defeated',
     evidenceIncomplete: true,
-    skipReason: `escapes nested more than ${ESCAPE_LEVELS} levels deep: the characters they stand for were not read`,
+    skipReason: said`escapes nested more than ${ESCAPE_LEVELS} levels deep: the characters they stand for were not read`,
   };
 }
 
@@ -1598,23 +1600,24 @@ function evaluateGuarded(rule: EvalRule, context: EvalContext): EvalRuleResult {
       ruleName: rule.name,
       passed: false,
       score: 0,
-      message: `This rule failed while evaluating the output and gave no answer: ${reason.slice(0, 200)}`,
+      // What a rule threw can carry the text it was reading: a quote.
+      message: said`This rule failed while evaluating the output and gave no answer: ${bare('error', reason.slice(0, 200))}`,
       skipped: true,
       skipClass: 'defeated',
-      skipReason: 'the rule threw on this input',
+      skipReason: said`the rule threw on this input`,
       threw: true,
     };
   }
-  const why = whyNoAnswer(returned);
+  const why = whyNoAnswerSaid(returned);
   if (why === undefined) return returned;
   return {
     ruleName: rule.name,
     passed: false,
     score: 0,
-    message: `This rule gave no answer: it ${why}`,
+    message: said`This rule gave no answer: it ${why}`,
     skipped: true,
     skipClass: 'config_invalid',
-    skipReason: `the rule ${why}`,
+    skipReason: said`the rule ${why}`,
     configInvalid: true,
   };
 }

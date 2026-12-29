@@ -90,6 +90,8 @@ let skipped = 0;
 // ============================================================
 const GATE_USES_PATTERN = /iris-eval\/mcp-server\/\.github\/actions\/gate@v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?/g;
 const LAUNCHERS = [
+  // The repository's own .mcp.json, which a client reads from a clone (#1285).
+  { path: ".mcp.json", pattern: /@iris-eval\/mcp-server(?:@[0-9A-Za-z.+-]+)?"/g, replace: `@iris-eval/mcp-server@${VERSION}"` },
   { path: "claude-plugin/.mcp.json", pattern: /@iris-eval\/mcp-server(?:@[0-9A-Za-z.+-]+)?"/g, replace: `@iris-eval/mcp-server@${VERSION}"` },
   { path: ".cursor-plugin/plugin.json", pattern: /@iris-eval\/mcp-server(?:@[0-9A-Za-z.+-]+)?"/g, replace: `@iris-eval/mcp-server@${VERSION}"` },
   { path: ".github/actions/gate/action.yml", pattern: /(\r?\n  version:\r?\n[\s\S]*?\r?\n    default: )'[^']*'/, replace: `$1'${VERSION}'` },

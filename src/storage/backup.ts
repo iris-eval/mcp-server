@@ -21,6 +21,15 @@
  * `iris-eval restore` puts either back. The newest BACKUPS_KEPT of each kind
  * are kept and older ones deleted, so the copies cannot grow without bound,
  * and three restores cannot push out the only way back across a migration.
+ * Which copy is newer is read from the number in its name and not from its
+ * time: a copy taken while another is kept carries a number one past the
+ * largest in use (nextCopyPath), so the copies are counted and listed in the
+ * order they were taken, whatever the clock read at each. The copy a restore
+ * or an upgrade has just taken carries the largest number, so it is one of
+ * the kept, and the sentence that names it names a file that is there. A
+ * name's time is the clock's when the copy was taken, or the last write of
+ * the database it copies where the clock read earlier (copyTime): a copy's
+ * age is read from it, and nothing else is.
  * A copy holds every trace as it was, so it is created owner-only like the
  * database, `--purge` deletes it with everything else, and the retention
  * sweep deletes one taken longer ago than `retention.days`.
@@ -67,6 +76,7 @@ import { OWNER_ONLY_FILE_MODE } from '../utils/write-atomic.js';
 import { irisHome } from '../utils/iris-home.js';
 import { assertIrisDatabase, describeDatabase, hasSqliteHeader, integrityProblem, isTheDatabase, realPathOf, type DatabaseSummary } from './database-file.js';
 import { IRIS_HOME_DIR_MODE } from '../config/index.js';
+import { said } from '../utils/shown.js';
 
 /** How many copies of each kind are kept per database. */
 export const BACKUPS_KEPT = 3;
@@ -96,6 +106,8 @@ export type BackupFile = (
 ) & {
   /** SQLite's header, and no rollback journal beside it: false for a copy a release before 0.26.0 was still writing under its final name when it stopped. */
   complete: boolean;
+  /** The number its name carries, which gives the order the copies were taken in: 0 for one taken when no other was kept, which carries none. */
+  n: number;
 };
 
 export type BackupResult = { taken: true; path: string; bytes: number } | { taken: false; reason: string };
@@ -108,12 +120,15 @@ function fromStamp(s: string): Date {
   return new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(9, 11)}:${s.slice(11, 13)}:${s.slice(13, 15)}Z`);
 }
 
+/** The most characters of a version a file name carries: a pre-release part may be any length, and a path may not. */
+const VERSION_IN_NAME_MOST = 32;
+
 /** A version as it may appear in a file name. */
 function safe(version: string): string {
-  return version.replace(/[^0-9A-Za-z.+-]/g, '_');
+  return version.replace(/[^0-9A-Za-z.+-]/g, '_').slice(0, VERSION_IN_NAME_MOST);
 }
 
-/** The name of a copy taken at `at`; `n` tells apart two taken in the same second. */
+/** The name of a copy taken at `at`; `n` is its number among the copies kept (nextCopyPath), and 0 is not written. */
 export function backupPath(dbPath: string, from: string, to: string, at: Date, n = 0): string {
   return `${dbPath}.${safe(from)}-to-${safe(to)}.${stamp(at)}${n > 0 ? `-${n}` : ''}.bak`;
 }
@@ -123,8 +138,8 @@ export function restoreCopyPath(dbPath: string, from: string, at: Date, n = 0): 
   return `${dbPath}.${safe(from)}-before-restore.${stamp(at)}${n > 0 ? `-${n}` : ''}.bak`;
 }
 
-const NAME = /^(.+?)-to-(.+)\.(\d{8}T\d{6}Z)(?:-\d+)?\.bak$/;
-const RESTORE_NAME = /^(.+?)-before-restore\.(\d{8}T\d{6}Z)(?:-\d+)?\.bak$/;
+const NAME = /^(.+?)-to-(.+)\.(\d{8}T\d{6}Z)(?:-(\d{1,9}))?\.bak$/;
+const RESTORE_NAME = /^(.+?)-before-restore\.(\d{8}T\d{6}Z)(?:-(\d{1,9}))?\.bak$/;
 
 /** Windows and macOS name files without regard to case by default. */
 const FOLDS_CASE = process.platform === 'win32' || process.platform === 'darwin';
@@ -159,23 +174,83 @@ export function listBackups(dbPath: string): BackupFile[] {
     const r = RESTORE_NAME.exec(rest);
     if (r) {
       const takenAt = fromStamp(r[2]);
-      if (!Number.isNaN(takenAt.getTime())) out.push({ kind: 'restore', path, from: r[1], takenAt, complete: isWhole(path) });
+      if (!Number.isNaN(takenAt.getTime())) out.push({ kind: 'restore', path, from: r[1], takenAt, complete: isWhole(path), n: Number(r[3] ?? 0) });
       continue;
     }
     const m = NAME.exec(rest);
     if (!m) continue;
     const takenAt = fromStamp(m[3]);
     if (Number.isNaN(takenAt.getTime())) continue;
-    out.push({ kind: 'upgrade', path, from: m[1], to: m[2], takenAt, complete: isWhole(path) });
+    out.push({ kind: 'upgrade', path, from: m[1], to: m[2], takenAt, complete: isWhole(path), n: Number(m[4] ?? 0) });
   }
-  return out.sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.path.localeCompare(a.path));
+  // By the number, which is the order the copies were taken in (10 is after 9). Copies with one number, as releases before 0.26.0 left
+  // them, by the time in the name, then by the name itself as its characters are numbered: the same order on every system.
+  return out.sort((a, b) => b.n - a.n || b.takenAt.getTime() - a.takenAt.getTime() || (a.path < b.path ? 1 : a.path > b.path ? -1 : 0));
+}
+
+/**
+ * When `dbPath` was last written, as its files record it: the later of the
+ * file's own time and its write-ahead log's. undefined where there is no
+ * file. It is read before the database is opened, since opening one can
+ * write to it, and a copy is named for it where the clock reads earlier
+ * (copyTime).
+ */
+export function lastWriteOf(dbPath: string): Date | undefined {
+  let latest: number | undefined;
+  for (const path of [dbPath, `${dbPath}-wal`]) {
+    try {
+      const at = statSync(path).mtimeMs;
+      if (latest === undefined || at > latest) latest = at;
+    } catch {
+      // No such file.
+    }
+  }
+  return latest === undefined ? undefined : new Date(latest);
+}
+
+/**
+ * The time a copy is named for, taken when the clock reads `at` of a
+ * database last written at `lastWrite`: the later of the two. A copy's age
+ * is read from this time, and the retention sweep deletes one older than
+ * retention.days. So it is never before the last write of what the copy
+ * holds, to the second: a copy named for a clock that read months behind,
+ * as a machine's does before its time is set, would be deleted as months
+ * old by the first sweep after the clock was put right, with rows in it
+ * written the day before. The last write is what the files record
+ * (lastWriteOf), and whatever changes them is one: a trace stored, the start
+ * of an Iris server (it writes to a store it adds no row to), a backup that
+ * folds into the file the log a stopped server left. Where one of those ran
+ * while the clock read so, the files carry the clock's time and the name
+ * does too. Listing the copies, a restore that is refused and a backup of a
+ * closed database leave the files' time as it was.
+ */
+export function copyTime(at: Date, lastWrite: Date | undefined): Date {
+  return new Date(Math.max(at.getTime(), lastWrite?.getTime() ?? 0));
+}
+
+/**
+ * The name `name(n)` gives the next copy of `dbPath`: with no number when no
+ * copy is kept, else numbered one past the largest number in use. The number
+ * is the order the copies were taken in. The time in a name cannot be: it is
+ * the clock's, and a clock that read ahead or behind for a while leaves
+ * copies whose times are out of the order they were taken in, where the
+ * newest three by their times are not the last three taken. A number a prune
+ * has freed is not used again while a larger one is in use.
+ */
+export function nextCopyPath(dbPath: string, name: (n: number) => string): string {
+  let n = 0;
+  for (const b of listBackups(dbPath)) n = Math.max(n, b.n + 1);
+  // A file under that name that the list did not show (a folder that cannot be listed, a copy another process has just taken) is not written over.
+  while (existsSync(name(n))) n += 1;
+  return name(n);
 }
 
 /**
  * Delete copies of `dbPath`: all but the newest `keep` whole copies of each
- * kind, and, when `olderThan` is given, every one taken before it. A copy
- * that is not whole is never one of the copies kept, so copies stopped
- * part-way cannot push out good ones. Returns the paths removed.
+ * kind, in the order they were taken (listBackups), and, when `olderThan` is
+ * given, every one whose name carries a time before it. A copy that is not
+ * whole is never one of the copies kept, so copies stopped part-way cannot
+ * push out good ones. Returns the paths removed.
  */
 export function pruneBackups(dbPath: string, options: { keep?: number; olderThan?: Date } = {}): string[] {
   const keep = options.keep ?? BACKUPS_KEPT;
@@ -395,7 +470,8 @@ export async function copyDatabase(db: Driver, dest: string, options: CopyOption
     await (options.exec ?? ((sql: string) => db.exec(sql)))(vacuumInto(dest));
   } catch (err) {
     removeQuietly(dest);
-    throw new Error(`writing ${dest} failed (${err instanceof Error ? err.message : String(err)})`);
+    // What SQLite says of a database it cannot copy can hold a name read from it (said).
+    throw new Error(`writing ${dest} failed (${said(err)})`);
   }
   return needed;
 }
@@ -445,7 +521,10 @@ export async function copyDatabaseAs(db: Driver, dest: string, options: CopyOpti
   return needed;
 }
 
-/** The first free name `name(n)` gives, created empty: a second copy in the same second gets `-1`. */
+/**
+ * The first free name `name(n)` gives: a second backup of one second gets `-1`. For the backups a person asks for, which Iris
+ * lists by name and never counts; the copies it keeps are numbered in the order they were taken (nextCopyPath).
+ */
 function claimName(name: (n: number) => string): string {
   for (let n = 0; ; n++) {
     const path = name(n);
@@ -460,6 +539,8 @@ export interface BackupOptions {
   /** The release about to migrate it. */
   to: string;
   now?: Date;
+  /** When the file was last written, read before it was opened (lastWriteOf): the copy is named for it where the clock reads earlier (copyTime). */
+  lastWrite?: Date | undefined;
   /** Injectable for tests: free bytes on the disk. */
   freeBytes?: (dir: string) => number | undefined;
 }
@@ -506,8 +587,8 @@ function planMigrationCopy(db: Driver, dbPath: string, options: BackupOptions): 
   const needed = usedBytes(db);
   const full = noRoom(dirname(dbPath), needed, 0, options.freeBytes);
   if (full !== undefined) return { taken: false, reason: full.replace('this needs', 'the copy needs') };
-  const at = options.now ?? new Date();
-  const path = claimName((n) => backupPath(dbPath, options.from ?? 'unknown', options.to, at, n));
+  const at = copyTime(options.now ?? new Date(), options.lastWrite);
+  const path = nextCopyPath(dbPath, (n) => backupPath(dbPath, options.from ?? 'unknown', options.to, at, n));
   const partial = partialName(path);
   try {
     createEmpty(partial);
@@ -519,7 +600,7 @@ function planMigrationCopy(db: Driver, dbPath: string, options: BackupOptions): 
 
 function copyFailed(path: string, err: unknown): BackupResult {
   removeQuietly(path);
-  return { taken: false, reason: `writing ${path} failed (${err instanceof Error ? err.message : String(err)})` };
+  return { taken: false, reason: `writing ${path} failed (${said(err)})` };
 }
 
 /* ---- iris-eval backup ---- */

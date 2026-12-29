@@ -18,7 +18,8 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
-import { appendAuditEntry, appendNotMade, causeCode, ChangeNotMadeError } from '../custom-rule-store.js';
+import { appendAuditEntry, appendNotMade, causeCodeSaid, ChangeNotMadeError } from '../custom-rule-store.js';
+import { said } from '../eval/text/sentence.js';
 import { traceIsStored } from './trace-link.js';
 
 const inputSchema = {
@@ -98,11 +99,11 @@ export function registerDeleteTraceTool(
         deleted = await storage.deleteTrace(LOCAL_TENANT, args.trace_id);
       } catch (err) {
         if ((await traceIsStored(storage, LOCAL_TENANT, args.trace_id).catch(() => undefined)) !== true) throw err;
-        const reason = `the trace could not be deleted from the store (${causeCode(err)})`;
+        const reason = said`the trace could not be deleted from the store (${causeCodeSaid(err)})`;
         throw new ChangeNotMadeError(reason, 'the trace store', err, appendNotMade([entry], reason, auditPath));
       }
       if (!deleted) {
-        const reason = 'no trace had this id when it was deleted: another call deleted it first';
+        const reason = said`no trace had this id when it was deleted: another call deleted it first`;
         const outcomeError = appendNotMade([entry], reason, auditPath);
         if (outcomeError !== undefined) throw new ChangeNotMadeError(reason, 'the trace store', new Error(reason), outcomeError);
       }
