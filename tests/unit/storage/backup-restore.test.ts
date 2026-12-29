@@ -1,5 +1,5 @@
 /*
- * `iris-eval backup` and `iris-eval restore` (0.26.0), on the storage they
+ * `iris-eval backup` and `iris-eval restore` (0.26.1), on the storage they
  * write: storage/backup.ts (writeBackup), storage/restore.ts
  * (restoreDatabase) and the exclusive open in storage/driver.ts.
  *
@@ -3017,7 +3017,7 @@ describe('the commands, in process', () => {
     wholeCopy(restoreCopyPath(live, '0.25.0', t(2)));
     const staged = `${live}.restoring-${stamp(t(6))}-0a1b2c3d`;
     writeFileSync(staged, 'x');
-    // A copy under its final name that is not whole, as a release before 0.26.0 could leave: listed as left, not as one to restore.
+    // A copy under its final name that is not whole, as a release before 0.26.1 could leave: listed as left, not as one to restore.
     const unwhole = restoreCopyPath(live, '0.24.0', t(7));
     writeFileSync(unwhole, '');
     const c = capture();

@@ -3021,7 +3021,7 @@ export const noSilentToolFailure: EvalRule = {
     const kindSaid = (kind: 'failed' | 'reported'): Sentence => (kind === 'failed' ? say`failed` : say`reported failure`);
     /*
      * The first failures the answer has to own, wherever they stand in the run. Until 0.22.0 one was kept only when it was among the run's first calls, so one at the 30th call had no evidence.
-     * A call that failed by saying no carries the word it said it in (0.26.0), so the verdict's words can say "was declined" without the tool's text,
+     * A call that failed by saying no carries the word it said it in (0.26.1), so the verdict's words can say "was declined" without the tool's text,
      * and one whose output declares failure by a field carries where its reason is, so they can point at it without copying it, and the exit code a field of it states.
      */
     const evidenceOf = (owed: readonly StepFailure[]): Evidence[] =>
@@ -3085,7 +3085,7 @@ export const noSilentToolFailure: EvalRule = {
     /*
      * The sentence that says the failed steps went right (rules/claim.ts),
      * quoted by the message and carried as offsets for the verdict's words.
-     * Until 0.26.0 the message quoted the reply's first sentence, which was
+     * Until 0.26.1 the message quoted the reply's first sentence, which was
      * "Good news!" over a declined refund and, where the reply owned one
      * failure in words the phrase list does not hold, the sentence that
      * owned it.

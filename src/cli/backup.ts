@@ -1,5 +1,5 @@
 /*
- * `iris-eval backup [<file>]` (0.26.0): a copy of the database, safe to take
+ * `iris-eval backup [<file>]` (0.26.1): a copy of the database, safe to take
  * while servers use it, checked with SQLite's integrity_check before it is
  * given its name (storage/backup.ts, writeBackup).
  *

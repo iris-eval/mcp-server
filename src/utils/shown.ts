@@ -1,5 +1,5 @@
 /*
- * Text read from a file, as it is safe to print (0.26.0).
+ * Text read from a file, as it is safe to print (0.26.1).
  *
  * A name in a database file is whatever its writer chose: a table can be
  * named with an escape sequence that clears the line a terminal is writing

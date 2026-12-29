@@ -1,6 +1,6 @@
 /*
  * What a database file holds, read the same way by `iris-eval backup` and
- * `iris-eval restore` (0.26.0): whether it is an Iris database at all, what
+ * `iris-eval restore` (0.26.1): whether it is an Iris database at all, what
  * it holds (for the sentence each command prints), and whether SQLite finds
  * it whole.
  */
