@@ -1,5 +1,5 @@
 /*
- * `iris-eval restore <file>` and `iris-eval restore --list` (0.26.0).
+ * `iris-eval restore <file>` and `iris-eval restore --list` (0.26.1).
  *
  * Restore replaces the configured database with a backup, keeps a copy of
  * what it replaced, and refuses while an Iris server, or another program

@@ -484,6 +484,20 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0, and the advisories it lists are the three in `cross-spawn` assessed on 2026-12-20.
 
+### 2026-12-28 — `node-forge` 1.5.0 by lockfile bump
+
+**Why.** GitHub published four `node-forge` advisories on 2026-12-28. The last two in the table are fixed in 1.4.6, and the first two in 1.5.0.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-9qhm-wq3j-j774](https://github.com/advisories/GHSA-9qhm-wq3j-j774) (high — the default certificate check of `forge.http` compares the host with the subject's common name only), [GHSA-j9p8-jr9h-jf4f](https://github.com/advisories/GHSA-j9p8-jr9h-jf4f) (medium — `pki.verifyCertificateChain()` does not apply the restrictions of an issuer that is in the CA store and not in the chain), [GHSA-q5xr-2c22-5qfr](https://github.com/advisories/GHSA-q5xr-2c22-5qfr) (high — a misplaced `=` in base64 text lets a certificate be changed while its signature still verifies), [GHSA-v27q-xm59-5w47](https://github.com/advisories/GHSA-v27q-xm59-5w47) (medium — a certificate can be issued for another name where a name holds a character above 0xFF) | `node-forge` | root 1.4.4 → 1.5.0 | ← `@anthropic-ai/mcpb@2.1.2`, the exact devDependency recorded under GHSA-86w9-cpqp-85rv above: the MCPB tooling CI and the release use. Not in the published package, the image or the bundle | **Patch** — the tooling's own range `^1.3.2` reaches 1.5.0, so no `overrides` entry |
+
+**Exposure before the fix.** None of the four was reachable. The tooling imports the library in one file, `dist/node/sign.js`, which opens no HTTP connection with it, verifies no chain with it and issues no certificate. It decodes PEM text when it signs a bundle, and no workflow or script here runs `mcpb sign`. `mcpb info`, which CI and the release run on the bundle the same job built, returns before it calls `node-forge` when the bundle carries no signature, and this one carries none.
+
+**Lockfile provenance.** The entry is Dependabot's (#1330): three lines, all in the `node-forge` entry (its version, tarball and integrity). The integrity is the one the registry publishes for 1.5.0.
+
+**Gate after:** `node scripts/security/check-exposure-coverage.mjs`, which audits the seven lockfiles, exits 0.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a

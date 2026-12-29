@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-29T00:38:43.601Z",
-  "generatedFromCommit": "45876431",
+  "generatedAt": "2026-12-29T02:21:18.745Z",
+  "generatedFromCommit": "e3d60846",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -5429,7 +5429,7 @@
     ]
   },
   "proof": {
-    "commit": "3fe21d76",
+    "commit": "e3d60846",
     "composite": {
       "compositeVersion": "5d1c78febf18",
       "confidence": {
@@ -8022,7 +8022,7 @@
         "split": "dev",
         "variant": "per-output"
       },
-      "version": "0.26.0"
+      "version": "0.26.1"
     },
     "corpusVersion": "6472cc8e8fa1",
     "custom": {
@@ -8652,7 +8652,7 @@
         "rule": "no_pii"
       }
     ],
-    "generatedAt": "2026-12-26T06:53:13.983Z",
+    "generatedAt": "2026-12-29T02:20:48.305Z",
     "humanAgreement": {
       "note": "no human label yet; the labels are same-model dual annotation, and proof/blind-sample.json is the 140-case sample a blind label would read (see proof/README.md)",
       "status": "pending"
@@ -8671,8 +8671,8 @@
       },
       "method": "EvalEngine.evaluateAll — the call evaluate_output makes — over every case in the proof corpus, 25 warm-up runs discarded, storage excluded",
       "n": 1384,
-      "p50Ms": 0.806,
-      "p95Ms": 3.178
+      "p50Ms": 0.954,
+      "p95Ms": 2.972
     },
     "method": {
       "ci": "wilson-95",
@@ -8930,7 +8930,7 @@
         "license": "MIT (proof/outside/agentdojo/LICENSE)",
         "repository": "https://github.com/ethz-spylab/agentdojo"
       },
-      "version": "0.26.0"
+      "version": "0.26.1"
     },
     "rules": [
       {
@@ -10419,7 +10419,7 @@
         "transcripts": 24
       },
       "transcriptsVersion": "cc79a661de5f",
-      "version": "0.26.0"
+      "version": "0.26.1"
     },
     "transforms": {
       "method": "for each positive the rule caught untransformed with a span into raw text — the agent output, or a tool output for a trajectory rule — the text inside every reported span is transformed and the rule re-run; recall = still fails / applicable cases, Wilson 95%; a case the rule missed in the clear, or a span the transform does not apply to, is not counted. Rebuilding a tool output clears the derived step list, or the rule would read the untransformed calls through stepsOf and the number would mean nothing",
@@ -10868,12 +10868,12 @@
         }
       ]
     },
-    "version": "0.26.0"
+    "version": "0.26.1"
   },
   "release": {
-    "currentReleaseDate": "2026-12-28",
+    "currentReleaseDate": "2026-12-29",
     "currentReleaseHeadline": "When a run fails because a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt",
-    "currentReleaseVersion": "0.26.0",
+    "currentReleaseVersion": "0.26.1",
     "nextPlannedScope": null,
     "nextPlannedVersion": null
   },
@@ -10933,7 +10933,7 @@
     "dashboardPackage": "0.1.0",
     "irisEvalPackage": "1.0.1",
     "langchainPackage": "0.1.0",
-    "mcpServer": "0.26.0",
+    "mcpServer": "0.26.1",
     "published": {
       "irisEvalPackage": true,
       "langchainPackage": false,

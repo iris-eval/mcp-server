@@ -82,7 +82,7 @@ const SERVER_TRAJECTORY_FILE = 'src/eval/rules/trajectory.ts';
  */
 const SERVER_TEXT_FILES: Array<[string, string[]]> = [
   /*
-   * A sentence and the words of a run it quotes (0.26.0): every finding is
+   * A sentence and the words of a run it quotes (0.26.1): every finding is
    * written with it, so a block carried from the server reads the same in
    * both files. Pinned from its first line of code to `joined`. What is NOT
    * shared is the record of what one answer said (asSaid, said, sentenceSaid,

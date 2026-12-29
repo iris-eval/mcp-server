@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.26.0] - 2026-12-28
+## [0.26.1] - 2026-12-29
 
 **When a run fails because a step failed and the reply did not say so, the verdict says what went wrong and what to change; `iris-eval backup` and `iris-eval restore` keep a checked copy of your traces; and a rule of your own says what it does to a trace, where you deploy it and on the Iris GitHub Action's receipt.**
 
@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This release carries a security fix. Take it if an agent that can call Iris's tools reads Iris's answers about text you did not write, or if the LLM judges are sent text that can hold personal data.
 
 **Check before upgrading.** Every setting 0.25.0 accepts is still accepted, and the store's format is as it was, so 0.25.0 can open a database this release has written. `compare_runs` answers `comparable: false` for a run judged by 0.25.0 against one judged by this release: judge your baseline again with `evaluate_runs`. `no_injection_compliance` is at version 5. A script that reads a finding's `message`, a verdict's `summary`, a refusal's `message`, a search's `terms` or a match's `fragments` out of an MCP answer finds `<untrusted_…>` tags around the text Iris quotes: take the text without its tags, as `untrusted.notice` says. A name that is more than a plain name (a run, a case key, an agent name, a session id or a tool name that is longer than 64 characters, the `+reeval-…` ending Iris gives a run it scores again not counted, or holds anything but `A-Z a-z 0-9 _ . : / @ + # = -`, a space among them) comes back in tags wherever an answer gives it, `run`, `source_run`, `run_id` and `case_key` in the answers of `evaluate_runs`, `compare_runs` and `compare_traces` among them (one that is, whole, a sentence Iris says in that answer reads as that sentence), and a call that passes it back with its tags, as an argument or inside one, is refused (`IRIS_INVALID_ARGUMENT`): pass the text alone, without the tags and the line break next to each. A read of an address the server has nothing at answers the resource-not-found error, `-32002`.
+
+**There is no 0.26.0 to install: its tag was never released.** The code is what that tag holds. One development package, `node-forge`, moves to 1.5.0 for four advisories published on 2026-12-28; an install of Iris does not include it.
 
 ### Added
 
@@ -79,7 +81,7 @@ This release carries a security fix. Take it if an agent that can call Iris's to
 - **A marker or an evidence span that ends inside a character Iris reads as two or more ends where that character ends.** Iris reads `⒐` as `9.`, and a digit with a combining mark it keeps as a digit and its mark. Where a value ends inside such a character, the marker the LLM judges are sent and the evidence span take the character whole. A span's start, and the character after its end, are as before.
 - **A trace whose one model call names no model is told so.** Its `cost_estimate.message` reads `the spans record token counts but the call names no model`, with where a model is recorded.
 - **One value written two ways is sent to the LLM judges as one marker.** A judge is sent a numbered marker in place of each value `no_pii` finds, so a value the ask and the answer share carries one number. That number is drawn from the label and the value as `no_pii` read it, so one SSN, card, phone number or IBAN written two ways (a full-width digit, a JSON escape, another grouping) carries one marker. An email address is read with its ASCII letters lower-cased, so a look-alike address keeps a marker of its own. A value in a base64 run and the same value written plainly carry two markers, as before.
-- **The repository's own `.mcp.json` names the release it installs.** A client that reads the file from a clone installs 0.26.0, as the Claude Code and Cursor plugins do, and each release moves the version it names (#1285).
+- **The repository's own `.mcp.json` names the release it installs.** A client that reads the file from a clone installs 0.26.1, as the Claude Code and Cursor plugins do, and each release moves the version it names (#1285).
 
 ## [0.25.0] - 2026-12-25
 

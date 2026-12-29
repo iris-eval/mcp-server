@@ -1,5 +1,5 @@
 /*
- * What went wrong and what to change, in words (0.26.0).
+ * What went wrong and what to change, in words (0.26.1).
  *
  * A failed verdict names a layer, a list of failure classes and a row per
  * rule. All of it is true, and none of it tells the person who runs the

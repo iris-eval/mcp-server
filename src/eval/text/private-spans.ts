@@ -15,7 +15,7 @@
  * (llm-judge/redact.ts: the relevance judge, evaluate_with_llm_judge and
  * verify_citations), and the words of a failed verdict, which
  * go wherever the verdict goes and mark them in what they quote
- * (eval/next-step.ts, 0.26.0).
+ * (eval/next-step.ts, 0.26.1).
  *
  * No exemption is applied: no_pii lets an output repeat an email address the
  * input supplied, a judgement about the agent's verdict, while a reader of

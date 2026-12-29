@@ -1,5 +1,5 @@
 /*
- * `iris-eval backup` and `iris-eval restore` (0.26.0) through the REAL CLI
+ * `iris-eval backup` and `iris-eval restore` (0.26.1) through the REAL CLI
  * entry point, each process in its own scratch IRIS_HOME: the verbs
  * dispatch before the server's flags, a backup in the default place comes
  * back with restore, restore refuses while a server has the database open,

@@ -1,7 +1,7 @@
 /*
  * The copies of the database: the one taken before a migration (0.20.0,
  * #704), the one taken before a restore, and the backups `iris-eval backup`
- * writes (0.26.0).
+ * writes (0.26.1).
  *
  * A migration cannot be undone, and the release before it refuses the file
  * once it has run, so without a copy there is no way back. Before the first
@@ -104,7 +104,7 @@ export type BackupFile = (
       takenAt: Date;
     }
 ) & {
-  /** SQLite's header, and no rollback journal beside it: false for a copy a release before 0.26.0 was still writing under its final name when it stopped. */
+  /** SQLite's header, and no rollback journal beside it: false for a copy a release before 0.26.1 was still writing under its final name when it stopped. */
   complete: boolean;
   /** The number its name carries, which gives the order the copies were taken in: 0 for one taken when no other was kept, which carries none. */
   n: number;
@@ -183,7 +183,7 @@ export function listBackups(dbPath: string): BackupFile[] {
     if (Number.isNaN(takenAt.getTime())) continue;
     out.push({ kind: 'upgrade', path, from: m[1], to: m[2], takenAt, complete: isWhole(path), n: Number(m[4] ?? 0) });
   }
-  // By the number, which is the order the copies were taken in (10 is after 9). Copies with one number, as releases before 0.26.0 left
+  // By the number, which is the order the copies were taken in (10 is after 9). Copies with one number, as releases before 0.26.1 left
   // them, by the time in the name, then by the name itself as its characters are numbered: the same order on every system.
   return out.sort((a, b) => b.n - a.n || b.takenAt.getTime() - a.takenAt.getTime() || (a.path < b.path ? 1 : a.path > b.path ? -1 : 0));
 }

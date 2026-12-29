@@ -1325,12 +1325,15 @@ jobs:
           deadline=$(( $(date +%s) + 900 ))
           got=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            got=$(curl -fsSL --max-time 20 "https://iris-eval.com/.well-known/mcp.json?rel=${WANT}" 2>/dev/null | jq -r '.version // empty')
+            answer=$(curl -sSL --max-time 20 -w '\n%{http_code}' "https://iris-eval.com/.well-known/mcp.json?rel=${WANT}" 2>/dev/null) || true
+            got=$(jq -r '.version // empty' <<< "${answer%$'\n'*}" 2>/dev/null) || true
+            echo "HTTP ${answer##*$'\n'}, version ${got:-none}" >> "$RUNNER_TEMP/site-answers"
             [ "$got" = "$WANT" ] && break
             sleep 20
           done
           if [ "$got" != "$WANT" ]; then
-            echo "✗ iris-eval.com/.well-known/mcp.json = '${got:-unreachable}', expected $WANT after 15 minutes"
+            echo "✗ iris-eval.com/.well-known/mcp.json did not carry $WANT in 15 minutes. How often it gave each answer (HTTP 000 is none):"
+            sort "$RUNNER_TEMP/site-answers" | uniq -c
             echo ""
             echo "  The package, the image, the signatures and the registry are already verified above;"
             echo "  this is the website alone. The site deploys from main and that deploy did not land."

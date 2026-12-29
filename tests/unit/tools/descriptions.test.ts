@@ -125,7 +125,7 @@ describe.each(SUBSETS.map((off) => [off.length === 0 ? 'every tool on' : `${off.
     // The whole list is sent to every session of the agent being evaluated.
     // It was 104,567 bytes before the long form moved to iris://capabilities;
     // a new tool or a regrown description has to fit here or say why not.
-    // 48,000 until 0.26.0: nine more tools' answers can carry fenced text, and
+    // 48,000 until 0.26.1: nine more tools' answers can carry fenced text, and
     // each says so in its advertised schema with the fence header (72 bytes
     // a tool, 648 in all), which took the list from 47,747 bytes to 48,373.
     const bytes = Buffer.byteLength(JSON.stringify(await client.listTools()), 'utf8');

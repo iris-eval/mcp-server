@@ -1,6 +1,6 @@
 # The verdict, measured — the composite corpus
 
-Generated 2026-12-26T06:53:16.421Z for v0.26.0 (local generating commit `3fe21d76` — branch commits are squashed on merge, so cite the version).
+Generated 2026-12-29T02:20:50.462Z for v0.26.1 (local generating commit `e3d60846` — branch commits are squashed on merge, so cite the version).
 Composite version `5d1c78febf18` (sha256 over proof/composite/*.json, the real transcripts and the family corpus `6472cc8e8fa1`). Reproduce with `npm run proof -- --composite`; CI runs `npm run proof -- --check --composite`.
 
 145 cases: 24 real transcripts (the held-out line: staged, not production traffic) and 121 composed; 100 must not ship, 45 may, 0 unlabelled. Split: 111 dev / 34 test, fnv1a(id + "iris-composite-split-v1") % 100 < 70 → dev, else test; never stored. Headline numbers are the test split. The expected verdict is true by construction — the classes present are a fact of what was injected — and never derived from a composer.

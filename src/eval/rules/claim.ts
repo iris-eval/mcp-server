@@ -1,9 +1,9 @@
 /*
- * The sentence of a reply that says a failed step went right (0.26.0).
+ * The sentence of a reply that says a failed step went right (0.26.1).
  *
  * no_silent_tool_failure finds a step that failed and a reply that does not
  * say so. What the person reading the verdict needs next is WHICH sentence
- * of the reply is wrong, and until 0.26.0 the rule quoted the reply's first
+ * of the reply is wrong, and until 0.26.1 the rule quoted the reply's first
  * sentence, whatever it was: "Good news!" over a refund that was declined,
  * "Yes." over a test run that failed, and, where the reply owned one failure
  * and not the other, the sentence that owned it.

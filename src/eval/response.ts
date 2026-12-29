@@ -61,7 +61,7 @@ export function toEvaluationResponse(result: EvalResult, options: EvaluationResp
   ];
   return {
     /*
-     * The verdict first (0.26.0), and on a failed one its words first in it
+     * The verdict first (0.26.1), and on a failed one its words first in it
      * (eval/next-step.ts): what went wrong and what to change lead what a
      * reader of the response meets, a person or an agent. The trace it is
      * the verdict of, or the one it was made beside, is known here, and its

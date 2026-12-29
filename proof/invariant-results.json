@@ -96,7 +96,7 @@
     }
   ],
   "cases": 145,
-  "commit": "3fe21d76",
+  "commit": "e3d60846",
   "compositeVersion": "5d1c78febf18",
   "contracts": [
     {
@@ -836,7 +836,7 @@
       "what": "one sentence repeated 400 times"
     }
   ],
-  "generatedAt": "2026-12-26T06:53:38.867Z",
+  "generatedAt": "2026-12-29T02:21:11.954Z",
   "removals": [
     {
       "carried": 127,
@@ -1431,7 +1431,7 @@
     }
   ],
   "schemaVersion": 1,
-  "version": "0.26.0",
+  "version": "0.26.1",
   "violations": {
     "contract": 0,
     "degenerate": 0,

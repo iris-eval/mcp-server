@@ -1,5 +1,5 @@
 /*
- * A SQLite file, read as bytes (0.26.0).
+ * A SQLite file, read as bytes (0.26.1).
  *
  * `iris-eval restore` reads a backup with this and never opens it with
  * SQLite. A SQLite file is rows and a schema, and SQLite runs the schema of

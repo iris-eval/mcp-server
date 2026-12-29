@@ -1,5 +1,5 @@
 /*
- * The copy a restore writes into the database (0.26.0): a store this build
+ * The copy a restore writes into the database (0.26.1): a store this build
  * makes, holding the backup's rows.
  *
  * A SQLite file is rows and a schema, and the schema is text SQLite runs:

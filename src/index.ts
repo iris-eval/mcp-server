@@ -102,7 +102,7 @@ if (process.argv[2] === 'export') {
 }
 
 /*
- * `backup` and `restore` likewise (0.26.0): their own flags, and neither may
+ * `backup` and `restore` likewise (0.26.1): their own flags, and neither may
  * start a server or migrate the file first. A backup is of the file as it
  * is; a restore refuses while any server has the file open.
  */

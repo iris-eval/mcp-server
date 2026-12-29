@@ -1,5 +1,5 @@
 /*
- * `iris-eval restore` (0.26.0): replace the database with a backup, and keep
+ * `iris-eval restore` (0.26.1): replace the database with a backup, and keep
  * what it replaced.
  *
  * The order is chosen so nothing touches the database until every check on

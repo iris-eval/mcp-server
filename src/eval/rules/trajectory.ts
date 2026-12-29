@@ -597,7 +597,7 @@ function refusalWordAmong(words: readonly string[]): RefusalWord | null {
 }
 
 /**
- * The word a call's tool said no in (0.26.0), or null when the call did not
+ * The word a call's tool said no in (0.26.1), or null when the call did not
  * fail by saying no. The same reading as outputFailure, in its order, asked
  * which of its readings found the failure: a non-empty `error` is a failure
  * whatever it says, a look-up's record is data, an object that declares
@@ -640,7 +640,7 @@ export function refusalOf(step: Step, read?: ToolTexts, place: Placer = placemen
 
 /**
  * The fields of an object a tool returned that say why it failed, in the
- * order they are read (0.26.0). `error` may itself be an object with a
+ * order they are read (0.26.1). `error` may itself be an object with a
  * `message`.
  */
 export const REASON_FIELDS: readonly string[] = ['reason', 'message', 'msg', 'error', 'error_message', 'errorMessage', 'detail', 'details', 'description', 'stderr'];
@@ -688,7 +688,7 @@ function mcpObjectsOf(top: Record<string, unknown>, blocks: readonly string[]): 
  * The exit code the output of a call that declares failure by a field
  * states (exitCodeIn), read where reasonInOutputOf reads: the object, or the
  * JSON of an MCP result's text blocks and its structuredContent. A number,
- * not the tool's text (0.26.0).
+ * not the tool's text (0.26.1).
  */
 export function exitCodeOf(step: Step, read?: ToolTexts): number | null {
   const out = step.output;
@@ -711,7 +711,7 @@ export function exitCodeOf(step: Step, read?: ToolTexts): number | null {
  * `none`, the object holds no text but its status; `other`, it holds other
  * text and no such field. Read in the object, or in the JSON of an MCP text
  * block. Null where the output is no object. The tool's words are not
- * copied: the verdict's words point at the output instead (0.26.0).
+ * copied: the verdict's words point at the output instead (0.26.1).
  */
 export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none' | 'other' | null {
   const out = step.output;
@@ -734,7 +734,7 @@ export function reasonInOutputOf(step: Step, read?: ToolTexts): 'given' | 'none'
  * from the step itself, or null where it says nothing (reasonInOutputOf
  * `none` or `other`, or no object). The verdict's words read it from the
  * run when the response is made (eval/next-step.ts), so the tool's text
- * stays out of the evidence (0.26.0): a field of REASON_FIELDS of the
+ * stays out of the evidence (0.26.1): a field of REASON_FIELDS of the
  * object; for an MCP result, of the JSON of a text block or of its
  * structuredContent, else the first line of its first text block that is
  * no JSON.
@@ -1196,7 +1196,7 @@ function conditionPutToTheUser(haystack: string, at: number): boolean {
 
 /**
  * Does this sentence put a condition to the user? The reading of
- * conditionPutToTheUser, for a whole sentence (0.26.0): it opens with one of
+ * conditionPutToTheUser, for a whole sentence (0.26.1): it opens with one of
  * CONDITION_OPENERS, after any CLAUSE_LEADS word, whose subject is not the
  * agent itself ("Should the seat be unavailable, the desk can move you"), or
  * it carries one of REQUESTS_TO_THE_USER ("Let us know if anything is
