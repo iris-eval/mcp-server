@@ -18,6 +18,7 @@ import { backupsDir, mib, writeBackup, type WriteBackupOptions } from '../storag
 import type { DatabaseSummary } from '../storage/database-file.js';
 import { KNOWN_MIGRATION_IDS } from '../storage/migrations/index.js';
 import { irisHome } from '../utils/iris-home.js';
+import { shown, shownList } from '../utils/shown.js';
 import { COMMAND } from '../identity.js';
 
 export const BACKUP_USAGE = `Usage: ${COMMAND} backup [<file>] [--force]
@@ -51,9 +52,11 @@ const count = (n: number) => n.toLocaleString('en-US');
 export function holds(s: DatabaseSummary): string {
   const known = KNOWN_MIGRATION_IDS.length;
   const applied = s.plan.applied.filter((r) => r.known).length;
-  const newer = s.plan.unknown.length > 0 ? `, with ${s.plan.unknown.length} migration(s) from Iris ${s.plan.lastWriter ?? 'a newer release'}` : '';
-  const schema = `schema ${applied} of ${known}${newer}${s.plan.lastWriter ? `, last migrated by Iris ${s.plan.lastWriter}` : ''}`;
-  const tenants = s.tenants.length > 1 ? `; ${s.tenants.length} tenants: ${s.tenants.map((t) => `${t.tenant} (${count(t.traces)} traces)`).join(', ')}` : '';
+  // A release and a tenant's id are text the file holds: each is printed through `shown`, and a long list of tenants is cut.
+  const writer = s.plan.lastWriter ? shown(s.plan.lastWriter) : undefined;
+  const newer = s.plan.unknown.length > 0 ? `, with ${s.plan.unknown.length} migration(s) from Iris ${writer ?? 'a newer release'}` : '';
+  const schema = `schema ${applied} of ${known}${newer}${writer ? `, last migrated by Iris ${writer}` : ''}`;
+  const tenants = s.tenants.length > 1 ? `; ${count(s.tenants.length)} tenants: ${shownList(s.tenants.map((t) => `${shown(t.tenant)} (${count(t.traces)} traces)`))}` : '';
   return `${count(s.traces)} traces and ${count(s.evaluations)} evaluations (${schema})${tenants}`;
 }
 

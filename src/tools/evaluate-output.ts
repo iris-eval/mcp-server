@@ -8,15 +8,16 @@ import type { IStorageAdapter } from '../types/query.js';
 import type { EvalType, CustomRuleDefinition, ExpectedTrajectory } from '../types/eval.js';
 import type { EvalEngine } from '../eval/engine.js';
 import { caseHistoryFor, costHistoryFor } from '../eval/ingest.js';
-import { DEFAULT_EVAL_TYPE, DEFAULT_EVAL_TYPE_NOTE } from '../eval/engine.js';
+import { DEFAULT_EVAL_TYPE, DEFAULT_EVAL_TYPE_NOTE_SAID } from '../eval/engine.js';
+import { asSaid, quoted, say } from '../eval/text/sentence.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { strictInput, strictNested } from './strict-input.js';
 import { toolCallSchema, toolsCatalogueSchema } from './log-trace.js';
 import { getTraceOrThrow, insertLinkedEvalResult } from './trace-link.js';
 import { differsFromRecord } from '../eval/of-record.js';
 import { irisError } from './errors.js';
-import { builtInNameRefusal, isBuiltInRuleName } from '../eval/built-in-names.js';
-import { carriesFence, FENCE_RECOVERY } from './untrusted.js';
+import { builtInNameRefusalSaid, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { carriesFence, FENCE_RECOVERY, fenceEvaluation, newFence, untrustedHeader } from './untrusted.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput, NESTED_SHAPES_NOTE } from './advertise.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
@@ -175,9 +176,9 @@ export function registerEvaluateOutputTool(
         throw irisError(
           'IRIS_INVALID_ARGUMENT',
           trace
-            ? `trace_id "${args.trace_id}" recorded no output, so there is nothing stored to score. Nothing was evaluated or written.`
-            : 'evaluate_output needs output, or a trace_id whose trace recorded one. Nothing was evaluated or written.',
-          { field: 'output', recovery: ['Pass output.', 'Or pass the trace_id of a trace logged with its output.'] },
+            ? say`trace_id ${quoted('trace_id', String(args.trace_id))} recorded no output, so there is nothing stored to score. Nothing was evaluated or written.`
+            : say`evaluate_output needs output, or a trace_id whose trace recorded one. Nothing was evaluated or written.`,
+          { field: 'output', recovery: [say`Pass output.`, say`Or pass the trace_id of a trace logged with its output.`] },
         );
       }
       /*
@@ -254,7 +255,7 @@ export function registerEvaluateOutputTool(
       };
       const customRules = args.custom_rules as CustomRuleDefinition[] | undefined;
       if (carriesFence(customRules)) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'A custom_rules entry carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was evaluated.', {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`A custom_rules entry carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was evaluated.`, {
           field: 'custom_rules',
           recovery: [FENCE_RECOVERY],
           retryable: false,
@@ -263,9 +264,9 @@ export function registerEvaluateOutputTool(
       // A custom rule may not take the name of a rule Iris ships (eval/built-in-names.ts): the two would carry one name in every result.
       const taken = [...new Set((customRules ?? []).map((r) => r.name).filter(isBuiltInRuleName))];
       if (taken.length > 0) {
-        throw irisError('IRIS_INVALID_ARGUMENT', `${builtInNameRefusal(taken)} Nothing was evaluated.`, {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`${builtInNameRefusalSaid(taken)} Nothing was evaluated.`, {
           field: 'custom_rules',
-          recovery: ['Send each custom_rules entry under a name of its own: list_rules lists the rules Iris ships under built_in.'],
+          recovery: [say`Send each custom_rules entry under a name of its own: list_rules lists the rules Iris ships under built_in.`],
           retryable: false,
         });
       }
@@ -292,11 +293,13 @@ export function registerEvaluateOutputTool(
       // the tool, the HTTP ingest route, the resources and the drift-lock
       // all read the same object, so a field added there reaches every
       // reader at once.
-      return respond(
-        evaluateOutputResponseSchema,
-        toEvaluationResponse(result, { traceId: ofRecord ? args.trace_id : undefined, dormant: options?.dormant?.(), rulesChanged: options?.rulesChanged?.(), ...(evalTypeOmitted ? { note: DEFAULT_EVAL_TYPE_NOTE } : {}) }),
-        evaluationLinks(result.id, args.trace_id),
+      // The verdict quotes the run it judged: each quote inside the fence, as on every later read (untrusted.ts).
+      const fence = newFence();
+      const evaluation = fenceEvaluation(
+        fence,
+        toEvaluationResponse(result, { traceId: ofRecord ? args.trace_id : undefined, dormant: options?.dormant?.(), rulesChanged: options?.rulesChanged?.(), ...(evalTypeOmitted ? { note: asSaid(DEFAULT_EVAL_TYPE_NOTE_SAID) } : {}) }),
       );
+      return respond(evaluateOutputResponseSchema, { ...untrustedHeader(fence), ...evaluation }, evaluationLinks(result.id, args.trace_id));
     }),
   );
 }

@@ -18,6 +18,8 @@
  * `true` converts to 1, and `[0.9]` converts to 0.9. Each became a verdict
  * from a reply that gave none.
  */
+import { bare, say, type Sentence } from '../text/sentence.js';
+
 
 /**
  * The JSON object a reply holds, or null when it holds none: the text from
@@ -78,5 +80,14 @@ export function shownValue(value: unknown): string {
 
 /** The start of a reply as an error message shows it. */
 export function shownReply(raw: unknown): string {
-  return typeof raw === 'string' ? raw.slice(0, 200) : `a reply of type ${typeof raw}`;
+  return String(shownReplySaid(raw));
+}
+
+/** The same two, in a sentence: what the reply held is the judge's, a quote; the words for a value that is not there, and for a reply that is not text, are these. */
+export function shownValueSaid(value: unknown): Sentence {
+  return value === undefined ? say`no value` : say`${bare('judge_reply', shownValue(value))}`;
+}
+
+export function shownReplySaid(raw: unknown): Sentence {
+  return typeof raw === 'string' ? say`${bare('judge_reply', raw.slice(0, 200))}` : say`a reply of type ${bare('type', typeof raw)}`;
 }

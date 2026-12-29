@@ -133,15 +133,17 @@ const H_MEMO = new Map<string, number>();
 
 /**
  * The alarm line h for a baseline p₀: the h at which ARL₀ ≈ CUSUM_TARGET_ARL0,
- * found by bisection over a seeded simulation. Memoised by p₀ to three
- * decimals; deterministic on every machine because the seed is a function
- * of p₀ and δ, never the clock.
+ * found by bisection over a seeded simulation. Kept under the baseline it
+ * was simulated at, in full, so the line for a baseline is the same
+ * whichever baseline was asked for before it; deterministic on every
+ * machine because the seed is a function of p₀ (to three decimals) and δ,
+ * never the clock.
  */
 export function cusumThreshold(p0: number, delta: number = CUSUM_DELTA, targetArl0: number = CUSUM_TARGET_ARL0): number {
-  const key = `${p0.toFixed(3)}:${delta}:${targetArl0}`;
+  const key = `${p0}:${delta}:${targetArl0}`;
   const hit = H_MEMO.get(key);
   if (hit !== undefined) return hit;
-  const seed = fnv1a(`cusum:${key}`);
+  const seed = fnv1a(`cusum:${p0.toFixed(3)}:${delta}:${targetArl0}`);
   let lo = 0.25;
   let hi = 12;
   for (let i = 0; i < 16; i += 1) {

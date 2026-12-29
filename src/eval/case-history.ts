@@ -92,6 +92,7 @@ import type { CaseRun, EvalContext } from '../types/eval.js';
 import type { Span, Step, ToolCallRecord, ToolDescriptor } from '../types/trace.js';
 import { READ_TOKENS, catalogueMatch, declaredEffect, ownToolName, readOnlyWordNotTaken } from './catalogue.js';
 import { MAX_STEPS_DERIVED, toSteps } from './steps.js';
+import { bare, joined, say, type Quote, type Sentence } from './text/sentence.js';
 
 export type { CaseRun };
 
@@ -140,6 +141,44 @@ export function toolsOfSteps(steps: readonly Step[]): string[] | null {
     if (seen.size > MAX_RUN_TOOLS) return null;
   }
   return [...seen];
+}
+
+/**
+ * The longest text the store keeps for one run's tools, to the character:
+ * the JSON of a list toolsOfSteps returns, MAX_RUN_TOOLS names of
+ * MAX_TOOL_NAME_CHARS characters, each written with at most six characters
+ * for each of its own (a control character is written `\u0001`), in two
+ * quotes, with a comma between two names and a bracket at each end.
+ */
+export const STORED_RUN_TOOLS_MOST_CHARS = MAX_RUN_TOOLS * (6 * MAX_TOOL_NAME_CHARS + 3) + 1;
+
+/**
+ * A stored run's tools, read back from the text the store keeps for it: the
+ * JSON of what toolsOfSteps returned, or nothing for a run whose calls were
+ * not recorded.
+ *
+ * The rules read up to CASE_HISTORY_WINDOW of these for every run of a case
+ * they judge, and a database holds whatever was written to it: a restore
+ * brings in another store's rows as they are, and a disk can change a byte.
+ * So the value is held to what Iris writes there, a list of at most
+ * MAX_RUN_TOOLS names of 1 to MAX_TOOL_NAME_CHARS characters, and anything
+ * else is a run whose calls are not known: null, which the rules leave out
+ * of the runs they count (recordedRuns), as they do a run whose calls were
+ * not recorded. One value Iris did not write cannot stop the judge, give it
+ * more to read than a run can, or put a name in a result that is longer than
+ * the names Iris keeps.
+ */
+export function storedRunTools(stored: unknown): string[] | null {
+  if (typeof stored !== 'string' || stored.length > STORED_RUN_TOOLS_MOST_CHARS) return null;
+  let list: unknown;
+  try {
+    list = JSON.parse(stored);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list) || list.length > MAX_RUN_TOOLS) return null;
+  for (const name of list) if (typeof name !== 'string' || name.length === 0 || name.length > MAX_TOOL_NAME_CHARS) return null;
+  return list as string[];
 }
 
 /**
@@ -449,6 +488,15 @@ export function droppedSteps(called: ReadonlySet<string>, history: readonly Case
 /** The case history a context carries, never more than the window; undefined when the call carried none. */
 export function caseHistoryOf(context: Pick<EvalContext, 'caseHistory'>): readonly CaseRun[] | undefined {
   return context.caseHistory?.slice(0, CASE_HISTORY_WINDOW);
+}
+
+/** A tool's name in a sentence: a run chose it, so it is a quote (text/sentence.ts). */
+export const toolSaid = (name: string): Quote => bare('tool_calls', name);
+
+/** Names for a finding, each a quote: the first MAX_NAMES_IN_MESSAGE, and how many more. */
+export function namesSaid(names: readonly string[]): Sentence {
+  const shown = joined(names.slice(0, MAX_NAMES_IN_MESSAGE).map((n) => say`${toolSaid(n)}`), ', ');
+  return names.length > MAX_NAMES_IN_MESSAGE ? say`${shown} and ${names.length - MAX_NAMES_IN_MESSAGE} more` : shown;
 }
 
 /** Names for a message: the first MAX_NAMES_IN_MESSAGE, and how many more. */

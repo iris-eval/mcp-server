@@ -1,5 +1,22 @@
 import { z } from 'zod';
 import { listKeys } from '../utils/validation-errors.js';
+import { isPlain } from './untrusted.js';
+
+/*
+ * The keys a refusal names. A refusal for an argument the schema does not
+ * take is written by the SDK before any handler runs, as one line of text
+ * with no fence around it, and a key is whatever its sender wrote: an agent
+ * passing on what it read can send a sentence as one. So a key is named when
+ * it is a name (tools/untrusted.ts, isPlain: a misspelled argument is), and
+ * any other is counted.
+ */
+function namedKeys(keys: readonly string[]): string {
+  const names = keys.filter(isPlain);
+  const others = keys.length - names.length;
+  if (others === 0) return listKeys(names);
+  const counted = `${others.toLocaleString('en-US')} whose name${others === 1 ? ' is' : 's are'} not written here (a name has letters, digits and _ . : / @ + # = - only, and at most 64 of them)`;
+  return names.length === 0 ? counted : `${listKeys(names)}, and ${counted}`;
+}
 
 /*
  * Wraps a tool's input shape in a STRICT object schema so unknown argument
@@ -28,7 +45,7 @@ export function strictInput<T extends z.ZodRawShape>(shape: T) {
   return z.strictObject(shape, {
     error: (issue) =>
       issue.code === 'unrecognized_keys'
-        ? `Unknown argument(s): ${listKeys(issue.keys)}. ` +
+        ? `Unknown argument(s): ${namedKeys(issue.keys)}. ` +
           `Valid arguments: ${validKeys}. ` +
           'Unknown arguments are rejected rather than silently ignored, so a misspelled ' +
           'argument name cannot change what gets evaluated — check the spelling against ' +
@@ -56,7 +73,7 @@ export function strictNested<T extends z.ZodRawShape>(shape: T, container: strin
   return z.strictObject(shape, {
     error: (issue) =>
       issue.code === 'unrecognized_keys'
-        ? `Unknown key(s) in ${container}: ${listKeys(issue.keys)}. ` +
+        ? `Unknown key(s) in ${container}: ${namedKeys(issue.keys)}. ` +
           `Valid keys: ${validKeys}. ` +
           'Unknown keys are rejected rather than silently dropped, so a misspelled key ' +
           'cannot change how the rule scores — check the spelling and retry.'

@@ -61,12 +61,20 @@
  * existed, and the notes say so. Batch discounts, negotiated rates and a
  * cloud provider's own price are not known to Iris; pricing.models in
  * config.json sets them.
+ *
+ * The estimate's words (why there is no cost, a note on what was priced
+ * another way) are sentences (eval/text/sentence.ts), and a model's id in
+ * one is a quote: the id is the trace's text, or a pricing table's, never a
+ * word of Iris's. A person reads each sentence as it always read. An answer
+ * to an agent fences an id that is not a plain name where it stands
+ * (tools/untrusted.ts).
  */
 import type { CostEstimate, CostEstimateCall, Span, TokenUsage, Trace } from '../types/trace.js';
 import { AGGREGATED_INPUT_KEYS, AGGREGATED_OUTPUT_KEYS, CACHE_READ_KEYS, CACHE_WRITE_1H_KEYS, CACHE_WRITE_KEYS, INPUT_TOKEN_KEYS, OUTPUT_TOKEN_KEYS } from '../otel/usage-keys.js';
 import { AGENT_MODEL_KEYS } from '../eval/llm-judge/family.js';
 import { PRICING_SOURCED_ON } from '../eval/llm-judge/pricing.js';
 import { priceModel, pricingSettings, type PriceMatch, type PricingSettings } from './model-lookup.js';
+import { asSaid, bare, grouped, own, pieces, said, say, type Quote, type Sentence } from '../eval/text/sentence.js';
 
 /** The keys a span names its model under, in the order they are priced: the model that answered, then the one asked for. */
 export const SPAN_MODEL_KEYS = ['gen_ai.response.model', 'gen_ai.request.model', 'llm.model_name', 'llm.request.model', 'ai.model.id'] as const;
@@ -187,7 +195,8 @@ function usd(n: number): number {
   return Math.round(n * 1e10) / 1e10;
 }
 
-const fmt = (n: number): string => n.toLocaleString('en-US');
+/** A model's id in a sentence: the one the trace recorded, or the one a pricing table lists. A quote either way. */
+const modelNamed = (id: string): Quote => bare('model', id);
 
 /**
  * One call at its model's prices. `scope` says what the counts are: `one`, a
@@ -202,7 +211,7 @@ function priced(match: PriceMatch, t: Tokens, notes: string[], scope: 'one' | 'w
   // A part is never larger than its whole: more cached tokens than input tokens were counted beside the input (Anthropic's API shape).
   const beside = cached > t.prompt;
   if (beside) {
-    notes.push(`${match.model}: the cached counts (${fmt(cached)}) are more than the input count (${fmt(t.prompt)}), so they were counted beside it, as Anthropic's API reports them, and added to it.`);
+    notes.push(said`${modelNamed(match.model)}: the cached counts (${grouped(cached)}) are more than the input count (${grouped(t.prompt)}), so they were counted beside it, as Anthropic's API reports them, and added to it.`);
   }
   const prompt = sizeOf(t);
   const uncached = prompt - cached;
@@ -215,9 +224,9 @@ function priced(match: PriceMatch, t: Tokens, notes: string[], scope: 'one' | 'w
   const long = match.longContext;
   const over = long !== null && prompt > long.aboveInputTokens;
   if (over && scope === 'one') {
-    notes.push(`${match.model}: a call over ${fmt(long.aboveInputTokens)} input tokens is priced at the provider's rates for such a request, every token of it.`);
+    notes.push(said`${modelNamed(match.model)}: a call over ${grouped(long.aboveInputTokens)} input tokens is priced at the provider's rates for such a request, every token of it.`);
   } else if (over && scope === 'total') {
-    notes.push(`${match.model}: priced at the rates of a request of up to ${fmt(long.aboveInputTokens)} input tokens. The ${fmt(prompt)} counted are a total over calls, which cannot say whether a call was over that size; such a call costs more, so the estimate may be low.`);
+    notes.push(said`${modelNamed(match.model)}: priced at the rates of a request of up to ${grouped(long.aboveInputTokens)} input tokens. The ${grouped(prompt)} counted are a total over calls, which cannot say whether a call was over that size; such a call costs more, so the estimate may be low.`);
   }
   const rates = over && scope === 'one'
     ? { input: long.inputUsdPer1M, output: long.outputUsdPer1M, cacheRead: long.cacheReadUsdPer1M, cacheWrite: long.cacheWriteUsdPer1M, cacheWrite1h: long.cacheWrite1hUsdPer1M ?? null }
@@ -225,10 +234,10 @@ function priced(match: PriceMatch, t: Tokens, notes: string[], scope: 'one' | 'w
   const readPrice = rates.cacheRead ?? rates.input;
   const writePrice = rates.cacheWrite ?? rates.input;
   if (t.cacheRead > 0 && rates.cacheRead === null) {
-    notes.push(`${match.model}: ${fmt(t.cacheRead)} cache-read tokens are priced at the input price, because pricing.models in config.json names no cacheReadUsdPer1M for ${match.pricedAs}.`);
+    notes.push(said`${modelNamed(match.model)}: ${grouped(t.cacheRead)} cache-read tokens are priced at the input price, because pricing.models in config.json names no cacheReadUsdPer1M for ${modelNamed(match.pricedAs)}.`);
   }
   if (t.cacheWrite > 0 && rates.cacheWrite === null) {
-    notes.push(`${match.model}: ${fmt(t.cacheWrite)} cache-write tokens are priced at the input price, because pricing.models in config.json names no cacheWriteUsdPer1M for ${match.pricedAs}.`);
+    notes.push(said`${modelNamed(match.model)}: ${grouped(t.cacheWrite)} cache-write tokens are priced at the input price, because pricing.models in config.json names no cacheWriteUsdPer1M for ${modelNamed(match.pricedAs)}.`);
   }
   /*
    * The write lifetimes. Anthropic bills a 1-hour write at twice the input
@@ -241,10 +250,10 @@ function priced(match: PriceMatch, t: Tokens, notes: string[], scope: 'one' | 'w
   const write5m = t.cacheWrite - (write1h ?? 0);
   const write1hPrice = rates.cacheWrite1h ?? writePrice;
   if (write1h !== undefined && write1h > 0 && rates.cacheWrite1h === null) {
-    notes.push(`${match.model}: ${fmt(write1h)} 1-hour cache-write tokens are priced at the cache-write price, because no 1-hour write price is known for ${match.pricedAs}.`);
+    notes.push(said`${modelNamed(match.model)}: ${grouped(write1h)} 1-hour cache-write tokens are priced at the cache-write price, because no 1-hour write price is known for ${modelNamed(match.pricedAs)}.`);
   }
   if (t.cacheWrite > 0 && t.cacheWrite1h === undefined && rates.cacheWrite1h !== null) {
-    notes.push(`${match.model}: ${fmt(t.cacheWrite)} cache-write tokens are priced as 5-minute writes; the trace does not say how many had a 1-hour lifetime, which costs more.`);
+    notes.push(said`${modelNamed(match.model)}: ${grouped(t.cacheWrite)} cache-write tokens are priced as 5-minute writes; the trace does not say how many had a 1-hour lifetime, which costs more.`);
   }
   const perM = (n: number, price: number) => (n / 1_000_000) * price;
   return {
@@ -307,27 +316,79 @@ function estimated(basis: 'token_usage' | 'calls', calls: CostEstimateCall[], no
   };
 }
 
-const SEND_COST = 'Send cost_usd with the trace (or iris.cost_usd on a span)';
+const SEND_COST = say`Send cost_usd with the trace (or iris.cost_usd on a span)`;
 
-function unpriced(reason: 'no_tokens' | 'no_model' | 'unknown_model' | 'disabled', message: string, models?: string[]): CostEstimate {
-  return { status: 'unpriced', reason, message, ...(models && models.length > 0 ? { models } : {}) };
+/**
+ * Why a trace has no cost: one sentence for each way there is none, written
+ * here once. The estimate carries the one that applies, and unpricedSaid
+ * knows a stored message by them.
+ */
+const NO_COST = {
+  disabled: say`No cost: the trace reported none, and cost estimates are off (pricing.estimate is false in config.json).`,
+  oneCallNoModel: say`No cost: the spans record token counts but the call names no model (gen_ai.request.model or gen_ai.response.model on the span, or metadata.model on the trace). ${SEND_COST}, or record the model.`,
+  someCallsNoModel: say`No cost: the spans record token counts but not every call names a model (gen_ai.request.model or gen_ai.response.model on the span, or metadata.model on the trace). ${SEND_COST}, or record the model.`,
+  traceNoModel: say`No cost: the trace has token counts but names no model (metadata.model, or gen_ai.request.model on a span). ${SEND_COST}, or name the model.`,
+  oneCount: say`No cost: token_usage needs both prompt_tokens and completion_tokens to be priced, because input and output tokens have different prices. ${SEND_COST}, or send both counts.`,
+  noCounts: say`No cost: the trace carries no token counts (token_usage, or gen_ai.usage.* on its spans). ${SEND_COST}, or its token counts and model.`,
+} as const;
+
+/** The models no table prices, in a sentence. `asOf` is the day the built-in table was read. */
+function unknownModelSaid(ids: readonly string[], asOf: Sentence): Sentence {
+  // Several models are one quote: a list of names reads as the text it makes, so the list stands inside one fence (pieces).
+  const named = pieces('model', ids, ', ', 'said');
+  return ids.length === 1
+    ? say`No cost: the model ${named} is not in Iris's pricing table (as of ${asOf}). ${SEND_COST}, or price it under pricing.models in config.json.`
+    : say`No cost: the models ${named} are not in Iris's pricing table (as of ${asOf}). ${SEND_COST}, or price them under pricing.models in config.json.`;
+}
+
+type UnpricedReason = 'no_tokens' | 'no_model' | 'unknown_model' | 'disabled';
+
+function unpriced(reason: UnpricedReason, message: Sentence, models?: string[]): CostEstimate {
+  return { status: 'unpriced', reason, message: asSaid(message), ...(models && models.length > 0 ? { models } : {}) };
 }
 
 function unknownModel(ids: string[]): CostEstimate {
-  const named = ids.map((m) => `"${m}"`).join(', ');
-  return unpriced(
-    'unknown_model',
-    `No cost: ${ids.length === 1 ? `the model ${named} is` : `the models ${named} are`} not in Iris's pricing table (as of ${PRICING_SOURCED_ON}). ${SEND_COST}, or price ${ids.length === 1 ? 'it' : 'them'} under pricing.models in config.json.`,
-    ids,
-  );
+  return unpriced('unknown_model', unknownModelSaid(ids, say`${own(PRICING_SOURCED_ON)}`), ids);
+}
+
+/** The day a message says the pricing table was read. A message is read for the last one it gives: the models it names stand before it. */
+const AS_OF = /\(as of (\d{4}-\d{2}-\d{2})\)/g;
+
+/**
+ * The sentence the message of a stored estimate is, where it is one this
+ * file writes for the reason and the models the estimate itself gives;
+ * undefined for any other message, and for anything that is not an unpriced
+ * estimate.
+ *
+ * A stored estimate is a row's text, and a row is whatever the database
+ * holds. So its message is not taken as Iris's by where it is stored. It is
+ * read as Iris's when Iris would say exactly that of exactly this record:
+ * the sentence is built here again, from the record's reason and its models,
+ * and compared whole. What a reader then meets outside the fence is a
+ * sentence in this file, and the models stand in it as quotes.
+ */
+export function unpricedSaid(estimate: unknown): Sentence | undefined {
+  if (estimate === null || typeof estimate !== 'object') return undefined;
+  const { status, reason, message, models } = estimate as { status?: unknown; reason?: unknown; message?: unknown; models?: unknown };
+  if (status !== 'unpriced' || typeof message !== 'string') return undefined;
+  const written = (): Sentence[] => {
+    if (reason === 'disabled') return [NO_COST.disabled];
+    if (reason === 'no_model') return [NO_COST.oneCallNoModel, NO_COST.someCallsNoModel, NO_COST.traceNoModel];
+    if (reason === 'no_tokens') return [NO_COST.oneCount, NO_COST.noCounts];
+    if (reason !== 'unknown_model' || !Array.isArray(models) || models.length === 0 || !models.every((m): m is string => typeof m === 'string')) return [];
+    const asOf = [...message.matchAll(AS_OF)].pop()?.[1];
+    return asOf === undefined ? [] : [unknownModelSaid(models, say`${bare('date', asOf)}`)];
+  };
+  return written().find((sentence) => sentence.toString() === message);
 }
 
 /**
- * The cost of a trace that reported none, or why it has none. Pure: reads
- * the trace and the pricing settings, never the clock or the store.
+ * The cost of a trace that reported none, or why it has none. Reads the
+ * trace and the pricing settings, never the clock or the store. Its
+ * sentences are kept for the answer being made, where one is (asSaid).
  */
 export function estimateTraceCost(trace: Trace, using: PricingSettings = pricingSettings()): { cost_usd?: number; estimate: CostEstimate } {
-  if (!using.estimate) return { estimate: unpriced('disabled', 'No cost: the trace reported none, and cost estimates are off (pricing.estimate is false in config.json).') };
+  if (!using.estimate) return { estimate: unpriced('disabled', NO_COST.disabled) };
 
   const traceModel = traceModelOf(trace);
   const calls = modelCallsOf(trace.spans);
@@ -335,7 +396,7 @@ export function estimateTraceCost(trace: Trace, using: PricingSettings = pricing
   if (calls.length > 0) {
     const models = calls.map((c) => (c.models.length > 0 ? c.models : traceModel !== undefined ? [traceModel] : []));
     if (models.some((m) => m.length === 0)) {
-      return { estimate: unpriced('no_model', `No cost: the spans record token counts but ${calls.length === 1 ? 'the call names' : 'not every call names'} a model (gen_ai.request.model or gen_ai.response.model on the span, or metadata.model on the trace). ${SEND_COST}, or record the model.`) };
+      return { estimate: unpriced('no_model', calls.length === 1 ? NO_COST.oneCallNoModel : NO_COST.someCallsNoModel) };
     }
     // Each call is priced at the first id its span names that a table prices: the model that answered, else the one asked for.
     const matches = models.map((ids) => ids.map((id) => priceModel(id, using)).find((m) => m !== null) ?? null);
@@ -359,7 +420,7 @@ export function estimateTraceCost(trace: Trace, using: PricingSettings = pricing
     // Of one model, the trace's token_usage is its whole: what it records beyond the calls on its spans is priced too, as one more total.
     const rest = oneModel && total !== undefined ? remainderOf(total, calls) : undefined;
     if (rest !== undefined) {
-      notes.push(`${found[0].model}: token_usage records ${fmt(rest.prompt)} input and ${fmt(rest.completion)} output tokens beyond the calls on the spans; they are priced as one more total.`);
+      notes.push(said`${modelNamed(found[0].model)}: token_usage records ${grouped(rest.prompt)} input and ${grouped(rest.completion)} output tokens beyond the calls on the spans; they are priced as one more total.`);
       perCall.push(priced(found[0], rest, notes, 'total'));
     }
     return estimated('calls', perCall, notes);
@@ -372,16 +433,11 @@ export function estimateTraceCost(trace: Trace, using: PricingSettings = pricing
   if (!valid(prompt) || !valid(completion)) {
     const has = usage && (usage.prompt_tokens !== undefined || usage.completion_tokens !== undefined || usage.total_tokens !== undefined);
     return {
-      estimate: unpriced(
-        'no_tokens',
-        has
-          ? `No cost: token_usage needs both prompt_tokens and completion_tokens to be priced, because input and output tokens have different prices. ${SEND_COST}, or send both counts.`
-          : `No cost: the trace carries no token counts (token_usage, or gen_ai.usage.* on its spans). ${SEND_COST}, or its token counts and model.`,
-      ),
+      estimate: unpriced('no_tokens', has ? NO_COST.oneCount : NO_COST.noCounts),
     };
   }
   if (traceModel === undefined) {
-    return { estimate: unpriced('no_model', `No cost: the trace has token counts but names no model (metadata.model, or gen_ai.request.model on a span). ${SEND_COST}, or name the model.`) };
+    return { estimate: unpriced('no_model', NO_COST.traceNoModel) };
   }
   const match = priceModel(traceModel, using);
   if (!match) return { estimate: unknownModel([traceModel]) };

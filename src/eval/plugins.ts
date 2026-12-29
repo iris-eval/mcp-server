@@ -35,7 +35,8 @@ import { z } from 'zod';
 import type { ClaimKind, EvalContext, EvalRule, EvalRuleResult, EvalType, FailureClass, Mechanism, Need, QuestionId, RuleAnswer } from '../types/eval.js';
 import type { IrisConfig } from '../types/config.js';
 import { isBuiltInRuleName } from './built-in-names.js';
-import { whyNoAnswer } from './rule-answer.js';
+import { whyNoAnswerSaid } from './rule-answer.js';
+import { bare, quoted, said, say, type Sentence } from './text/sentence.js';
 import { irisHome } from '../utils/iris-home.js';
 
 const CLAIM_KINDS = ['measurement', 'detection', 'inference', 'judgment', 'policy', 'verification'] as const satisfies readonly ClaimKind[];
@@ -93,14 +94,15 @@ export function resolvePluginPath(path: string, home: string = irisHome()): stri
 
 /** Wrap the plugin's evaluate so a throw or a wrong shape skips the evaluation as config_invalid, naming the plugin. */
 function guardedEvaluate(name: string, evaluate: (ctx: EvalContext) => EvalRuleResult): (ctx: EvalContext) => RuleAnswer {
-  const skip = (why: string): RuleAnswer => ({
+  // The plugin's name is the deployment's, and what it threw is its own: both are quotes in a sentence of Iris's (text/sentence.ts).
+  const skip = (why: Sentence): RuleAnswer => ({
     ruleName: name,
     passed: true,
     score: 0,
-    message: `plugin "${name}" ${why}`,
+    message: said`plugin ${quoted('plugin', name)} ${why}`,
     skipped: true,
     skipClass: 'config_invalid',
-    skipReason: `plugin "${name}" ${why}`,
+    skipReason: said`plugin ${quoted('plugin', name)} ${why}`,
     // The stamp reads this flag before the class (stamp.ts skipClassOf).
     configInvalid: true,
   });
@@ -109,13 +111,13 @@ function guardedEvaluate(name: string, evaluate: (ctx: EvalContext) => EvalRuleR
     try {
       out = evaluate(ctx);
     } catch (err) {
-      return skip(`threw: ${err instanceof Error ? err.message : String(err)}`);
+      return skip(say`threw: ${bare('error', err instanceof Error ? err.message : String(err))}`);
     }
-    const why = whyNoAnswer(out);
+    const why = whyNoAnswerSaid(out);
     if (why !== undefined) return skip(why);
     const r = out as Partial<EvalRuleResult>;
-    if (typeof r.score !== 'number' || !Number.isFinite(r.score) || r.score < 0 || r.score > 1) return skip('returned a score outside 0..1');
-    if (typeof r.message !== 'string') return skip('returned a result without a `message`');
+    if (typeof r.score !== 'number' || !Number.isFinite(r.score) || r.score < 0 || r.score > 1) return skip(say`returned a score outside 0..1`);
+    if (typeof r.message !== 'string') return skip(say`returned a result without a \`message\``);
     // A skip the plugin returned without its class (`skipClass`) is read as one that could not judge (stamp.ts skipClassOf); no compiler checked it.
     return { ...(r as EvalRuleResult), ruleName: name } as RuleAnswer;
   };

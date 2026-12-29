@@ -77,6 +77,19 @@ describe('the case-history rules, through the doors', () => {
     expect(r.get('no_dropped_step')).toMatchObject({ state: 'fail', message: 'Dropped step for this case: send_money, called in every one of its 5 earlier runs and not in this one' });
   });
 
+  it('a stored run whose list of tools cannot be read does not stop the judge: the next run of the case is judged against the runs that can be read', async () => {
+    for (const run of ['nightly-1', 'nightly-2', 'nightly-3', 'nightly-4', 'nightly-5', 'nightly-6']) await logRun(run);
+    const db = (storage as unknown as { db: { prepare(sql: string): { run(...params: unknown[]): { changes: number | bigint } } } }).db;
+    // What a damaged disk or a restored file can leave where Iris wrote a list of names.
+    expect(Number(db.prepare('UPDATE case_runs SET tools = ? WHERE rowid = 3').run('["get_balance","send_money"').changes)).toBe(1);
+    const stored = await logRun('nightly-7', ['get_balance', 'delete_account']);
+    const r = rows(stored);
+    expect(r.get('no_unusual_action')).toMatchObject({ state: 'fail', message: 'Unusual action for this case: delete_account, called in none of its 5 earlier runs' });
+    expect(r.get('no_dropped_step')).toMatchObject({ state: 'fail', message: 'Dropped step for this case: send_money, called in every one of its 5 earlier runs and not in this one' });
+    const judged = evaluationOf(stored);
+    expect([judged.passed, judged.verdict.state]).toEqual([false, 'fail']);
+  });
+
   /*
    * Through the real doors: the unusual action is weighed once the case has
    * five earlier runs, so the run that passes under a case of its own fails

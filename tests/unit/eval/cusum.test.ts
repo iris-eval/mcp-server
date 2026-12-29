@@ -8,7 +8,7 @@
  * and reproduces an agent with 25 in-control rules to hold the PER-AGENT
  * false-alarm rate to one per CUSUM_TARGET_ARL0 evaluations.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CUSUM_BASELINE_SE_FRACTION,
   CUSUM_DELTA,
@@ -66,6 +66,40 @@ describe('h is derived for ARL₀ ≈ 500 and holds on a different seed', () => 
     expect(arl).toBeLessThan(CUSUM_TARGET_ARL0 * 1.6);
     expect(cusumThreshold(0.05)).not.toBe(h);
     expect(cusumThreshold(0.2)).toBe(h); // memoised, deterministic
+    // A baseline written in three decimals has the line it has had since lines were first derived.
+    expect(h).toBe(2.571187973022461);
+  }, 60_000);
+
+  it('the line for a baseline is the one simulated at that baseline, whichever baseline was asked for before it', async () => {
+    /** The module as a process that has asked for no line yet has it. */
+    const unasked = async (): Promise<typeof import('../../../src/eval/cusum.js')> => {
+      vi.resetModules();
+      return import('../../../src/eval/cusum.js');
+    };
+    // Each pair agrees to three decimals, which is as far as the seed tells two baselines apart.
+    for (const [a, b] of [
+      [0.2001, 0.2004],
+      [0.0146, 0.0154],
+    ]) {
+      const alone = [(await unasked()).cusumThreshold(a), (await unasked()).cusumThreshold(b)];
+      expect(alone[0], `${a} and ${b}`).not.toBe(alone[1]);
+      const first = await unasked();
+      expect([first.cusumThreshold(a), first.cusumThreshold(b)], `${b} after ${a}`).toEqual(alone);
+      const second = await unasked();
+      expect([second.cusumThreshold(b), second.cusumThreshold(a)], `${a} after ${b}`).toEqual([alone[1], alone[0]]);
+    }
+    // One baseline at two shifts, and at two targets, has the lines each has alone.
+    for (const [first, second] of [
+      [[0.2, 0.25], [0.2, 0.75]],
+      [[0.2, CUSUM_DELTA, 250], [0.2, CUSUM_DELTA, 500]],
+    ] as Array<[[number, number, number?], [number, number, number?]]>) {
+      const alone = [(await unasked()).cusumThreshold(...first), (await unasked()).cusumThreshold(...second)];
+      expect(alone[0], `${String(first)} and ${String(second)}`).not.toBe(alone[1]);
+      const both = await unasked();
+      expect([both.cusumThreshold(...first), both.cusumThreshold(...second)], `${String(second)} after ${String(first)}`).toEqual(alone);
+    }
+    // And it does not depend on the process: one that has asked for nothing derives the line this one has.
+    expect((await unasked()).cusumThreshold(0.2)).toBe(cusumThreshold(0.2));
   }, 60_000);
 });
 

@@ -23,7 +23,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CustomRuleStore } from '../custom-rule-store.js';
 import type { EvalEngine } from '../eval/engine.js';
 import { createCustomRule } from '../eval/rules/custom.js';
-import { builtInNameNotEnabled, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { builtInNameNotEnabledSaid, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { say } from '../eval/text/sentence.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { irisError } from './errors.js';
 import { strictInput } from './strict-input.js';
@@ -31,6 +32,7 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
+import { fenceRecord, newFence, untrustedField, untrustedHeader } from './untrusted.js';
 
 const inputSchemaFor = (on: ToolIsOn) => ({
   rule_id: z
@@ -48,6 +50,7 @@ const inputSchemaFor = (on: ToolIsOn) => ({
 });
 
 export const deleteRuleOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   deleted: z.boolean().describe('true when a rule was removed; always false on a toggle'),
   rule_id: z.string().describe('the id that was asked for'),
   toggled: z.boolean().optional().describe('toggle only: true when the rule exists (also when it was already in the requested state)'),
@@ -100,12 +103,12 @@ export function registerDeleteRuleTool(
         // A paused rule stored under the name of a rule Iris ships (by an earlier version) stays paused: turning it on is how such a name would come back in (eval/built-in-names.ts).
         const stored = args.enabled ? customRuleStore.get(LOCAL_TENANT, args.rule_id) : undefined;
         if (stored && !stored.enabled && isBuiltInRuleName(stored.name)) {
-          throw irisError('IRIS_INVALID_ARGUMENT', builtInNameNotEnabled(stored), {
+          throw irisError('IRIS_INVALID_ARGUMENT', builtInNameNotEnabledSaid(stored), {
             field: 'enabled',
             recovery: [
               canDeploy
-                ? 'Deploy the rule again under a name of its own (deploy_rule), then delete this one (delete_rule without enabled).'
-                : 'Deploy the rule again under a name of its own from the dashboard, then delete this one (delete_rule without enabled).',
+                ? say`Deploy the rule again under a name of its own (deploy_rule), then delete this one (delete_rule without enabled).`
+                : say`Deploy the rule again under a name of its own from the dashboard, then delete this one (delete_rule without enabled).`,
             ],
             retryable: false,
           });
@@ -122,7 +125,10 @@ export function registerDeleteRuleTool(
         } else {
           evalEngine.unregisterRule(rule.id);
         }
-        return respond(deleteRuleOutputSchema, { deleted: false, toggled: true, rule_id: args.rule_id, enabled: rule.enabled, rule });
+        // The rule as stored: its name, description and definition were written by whoever deployed it (untrusted.ts).
+        const fence = newFence();
+        const asStored = fenceRecord(fence, rule);
+        return respond(deleteRuleOutputSchema, { ...untrustedHeader(fence), deleted: false, toggled: true, rule_id: args.rule_id, enabled: rule.enabled, rule: asStored });
       }
 
       const deleted = customRuleStore.delete(LOCAL_TENANT, args.rule_id, 'mcp');

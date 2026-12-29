@@ -259,6 +259,10 @@ export function describeTerm(term: SearchTerm): string {
  * shorter one is not always a prefix of those. The ranking can change,
  * since each term kept is scored once; the traces matched do not.
  */
+/** Why a term was left out of a search, as `ignored` gives it. The term that implies another is named after IMPLIED_BY. */
+export const REPEATS_EARLIER = 'repeats an earlier term';
+export const IMPLIED_BY = 'implied by ';
+
 export function normaliseTerms(all: SearchTerm[]): ParsedSearch {
   const ignored = new Map<string, string>();
   const seen = new Set<string>();
@@ -266,7 +270,7 @@ export function normaliseTerms(all: SearchTerm[]): ParsedSearch {
   for (const term of all) {
     const key = describeTerm(term);
     if (seen.has(key)) {
-      ignored.set(key, 'repeats an earlier term');
+      ignored.set(key, REPEATS_EARLIER);
       continue;
     }
     seen.add(key);
@@ -277,11 +281,11 @@ export function normaliseTerms(all: SearchTerm[]): ParsedSearch {
     if (!term.prefix || !single(term)) return true;
     const by = unique.find((other) => other !== term && single(other) && other.tokens[0].startsWith(term.tokens[0]) && (other.tokens[0] !== term.tokens[0] || !other.prefix));
     if (by === undefined) return true;
-    ignored.set(describeTerm(term), `implied by ${describeTerm(by)}`);
+    ignored.set(describeTerm(term), `${IMPLIED_BY}${describeTerm(by)}`);
     return false;
   });
   // Judged on what was typed, so the rule reads the same whether or not another term implies the prefix (the dashboard checks it as typed).
-  const short = unique.filter(isShortPrefix).map(describeTerm);
+  const short = shortParts(unique);
   return {
     terms,
     ...(ignored.size > 0 ? { ignored: [...ignored].map(([term, reason]) => ({ term, reason })) } : {}),
@@ -296,6 +300,18 @@ function isShortPrefix(t: SearchTerm): boolean {
 }
 
 /**
+ * The part of a short prefix term that is too short: its last word and the
+ * star, each once. The words of a phrase before it are left out. The refusal
+ * is about these letters, and it is written where no fence can carry a
+ * caller's sentence (tools/untrusted.ts, repeatable): what it repeats of the
+ * search is a few letters at most (SHORT_PARTS_SHOWN parts, each shorter
+ * than SEARCH_MIN_PREFIX_CHARS).
+ */
+const shortPart = (t: SearchTerm): string => `${t.tokens[t.tokens.length - 1]}*`;
+const shortParts = (terms: readonly SearchTerm[]): string[] => [...new Set(terms.filter(isShortPrefix).map(shortPart))];
+const SHORT_PARTS_SHOWN = 5;
+
+/**
  * Why this query is refused, or undefined when it may run: a prefix too
  * short to narrow anything, or more terms or prefix terms than one query
  * may carry. Read by both request paths before they search (get_traces,
@@ -303,9 +319,10 @@ function isShortPrefix(t: SearchTerm): boolean {
  * index over the limits.
  */
 export function searchRefusal(parsed: ParsedSearch): string | undefined {
-  const short = parsed.shortPrefixes ?? parsed.terms.filter(isShortPrefix).map(describeTerm);
+  const short = parsed.shortPrefixes ?? shortParts(parsed.terms);
   if (short.length > 0) {
-    const shown = short.join(', ');
+    const more = short.length - SHORT_PARTS_SHOWN;
+    const shown = more > 0 ? `${short.slice(0, SHORT_PARTS_SHOWN).join(', ')} and ${more} more` : short.join(', ');
     return `${shown}: a prefix needs at least ${SEARCH_MIN_PREFIX_CHARS} letters or digits before the * (one is enough for Chinese, Japanese or Korean). A shorter prefix starts most words, so it narrows nothing and makes the search slow: write more of the word, or drop the *`;
   }
   const prefixes = parsed.terms.filter((t) => t.prefix).length;

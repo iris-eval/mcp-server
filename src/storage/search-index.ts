@@ -138,6 +138,7 @@
  * way on the first start with FTS5.
  */
 import type { Driver } from './driver.js';
+import { foldName } from './sqlite-file.js';
 import { cjkStream, hasCjk, mayHoldCjk as textMayHoldCjk, searchableText, streamText, SEARCH_FIELDS } from './search.js';
 
 export const SEARCH_TABLE = 'trace_search';
@@ -654,7 +655,11 @@ export function fts5Available(db: Driver): boolean {
   return ok;
 }
 
-/** Tests only: answer the probe for this connection without running it, as a build without FTS5 would. */
+/**
+ * Answer the probe for this connection without running it. Tests use it to stand in for a build without FTS5. A restore
+ * uses it on the copy it builds (storage/restore.ts), so migration 015 creates no index there: a store with its ledger
+ * row and no index is the state a build without FTS5 leaves, and the next start builds the index from the traces.
+ */
 export function assumeFts5(db: Driver, available: boolean): void {
   cache.set(db, available);
 }
@@ -1396,6 +1401,30 @@ export function indexGeneration(db: Driver): number {
   if (!objectExists(db, 'table', GENERATION_TABLE)) return 0;
   const row = db.prepare(`SELECT generation FROM ${GENERATION_TABLE} WHERE id = 1`).get() as { generation: number } | undefined;
   return row === undefined ? 0 : Number(row.generation);
+}
+
+/** The tables FTS5 keeps beside each of its own. */
+const FTS5_SHADOW_SUFFIXES = ['data', 'idx', 'content', 'docsize', 'config'] as const;
+const SEARCH_INDEX_NAMES: ReadonlySet<string> = new Set(
+  [
+    ...FORFEIT_FTS,
+    ...FORFEIT_FTS.flatMap((table) => FTS5_SHADOW_SUFFIXES.map((suffix) => `${table}_${suffix}`)),
+    ...FORFEIT_PLAIN.map(([table]) => table),
+    GENERATION_TABLE,
+    ...ALL_TRIGGERS,
+    ...QUEUE_TRIGGERS,
+    SEARCH_FILTER_INDEX,
+  ].map((name) => name.toLowerCase()),
+);
+
+/**
+ * Whether a name is one the search index uses in a file, kept or retired: its tables and the ones FTS5 keeps beside
+ * them, its triggers, its covering index. It is for words only: a restore lists what a backup held that Iris did not
+ * create, and the index is not that. A name is never a reason to use what a file holds under it.
+ */
+export function isSearchIndexName(name: string): boolean {
+  // As SQLite compares names: the letters A to Z without regard to case, and no other character folded.
+  return SEARCH_INDEX_NAMES.has(foldName(name));
 }
 
 /** The generation each connection's store keeps the index at, recorded in its start's transaction (reconcileSearchIndex). */

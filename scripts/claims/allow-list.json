@@ -208,7 +208,7 @@
     {
       "file": "docs/your-data.md",
       "pattern": "product-version-prose",
-      "line": 97,
+      "line": 100,
       "reason": "A sample of what `iris-eval restore --list` prints, as the release that added the command printed it: the version in it is the one that ran, as the copy's file name beside it shows. Line-pinned so any other version in this page still flags."
     }
   ]

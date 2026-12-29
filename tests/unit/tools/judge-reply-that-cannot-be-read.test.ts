@@ -28,6 +28,7 @@ import { LOCAL_TENANT } from '../../../src/types/tenant.js';
 import { __setDnsLookupForTests, __clearCitationCacheForTests } from '../../../src/eval/citation-verify/resolve.js';
 import { worstCaseJudgeCostUsd } from '../../../src/eval/llm-judge/evaluator.js';
 import { estimateCostUsd } from '../../../src/eval/llm-judge/pricing.js';
+import { quotesIn, unfenced } from '../../helpers/fence.js';
 
 type Result = { content?: unknown; isError?: boolean; structuredContent?: unknown };
 const text = (r: Result): string => (r.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')!.text!;
@@ -138,16 +139,18 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
 
   describe('evaluate_with_llm_judge', () => {
     it.each([
-      ['a score of null', '{"score":null,"rationale":"as asked","dimensions":{}}', 'Judge score is not a number from 0 to 1: null'],
-      ['a score in quotes', '{"score":"0.9","rationale":"as asked","dimensions":{}}', 'Judge score is not a number from 0 to 1: "0.9"'],
-      ['no object at all', 'I cannot evaluate this text.', 'Judge reply is not the JSON object it was asked for: I cannot evaluate this text.'],
-    ])('%s, twice: an error that shows what stood in its place, and advice that is true of it', async (_what, reply, message) => {
+      ['a score of null', '{"score":null,"rationale":"as asked","dimensions":{}}', 'Judge score is not a number from 0 to 1: null', []],
+      ['a score in quotes', '{"score":"0.9","rationale":"as asked","dimensions":{}}', 'Judge score is not a number from 0 to 1: "0.9"', ['"0.9"']],
+      ['no object at all', 'I cannot evaluate this text.', 'Judge reply is not the JSON object it was asked for: I cannot evaluate this text.', ['I cannot evaluate this text.']],
+    ])('%s, twice: an error that shows what stood in its place, and advice that is true of it', async (_what, reply, message, quoted) => {
       const calls = provider(reply);
       const e = envelope(await judge());
       expect(e.code).toBe('IRIS_PROVIDER_ERROR');
       expect(e.kind).toBe('malformed_response');
       expect(e.retryable).toBe(false);
-      expect(e.message).toContain(message);
+      expect(unfenced(e.message)).toContain(message);
+      // What the judge wrote is a quote in Iris's sentence: it stands inside the fence, and a value that cannot carry a sentence (null) reads through.
+      expect(quotesIn(e.message)).toEqual(quoted.map((text) => ({ label: 'judge_reply', text })));
       // It answered with JSON in two of the three: the advice does not say it did not.
       expect(e.recovery.join(' ')).not.toContain('valid JSON');
       expect(e.recovery.join(' ')).toContain("where the judge's text held no verdict, it shows what stood where the verdict belongs, or the start of it");
@@ -165,7 +168,7 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
       expect(e.code).toBe('IRIS_PROVIDER_ERROR');
       expect(e.kind).toBe('malformed_response');
       expect(e.retryable).toBe(false);
-      expect(e.message).toContain(message);
+      expect(unfenced(e.message)).toContain(message);
       expect(e.recovery).toContain(
         'Where the message says the reply could not be decoded, or the response was not JSON or not a JSON object, retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply).',
       );
@@ -185,7 +188,10 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
       const calls = provider(reply);
       const e = envelope(await judge());
       expect(e.kind).toBe('malformed_response');
-      expect(e.message).toContain('Judge reply is not the JSON object it was asked for: Here is the evaluation:');
+      expect(unfenced(e.message)).toContain('Judge reply is not the JSON object it was asked for: Here is the evaluation:');
+      // The reply is the judge's text, whole inside the fence; the words before it are Iris's.
+      expect(quotesIn(e.message)).toEqual([{ label: 'judge_reply', text: reply }]);
+      expect(e.message.startsWith('Judge reply is not the JSON object it was asked for: <untrusted_judge_reply ')).toBe(true);
       expect(calls.judgeCalls()).toBe(2);
       // The object alone is the answer, on one call.
       const alone = provider('{"score":0.9,"rationale":"It is.","dimensions":{}}');
@@ -210,7 +216,7 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
 
   describe('verify_citations', () => {
     it.each([
-      ['no verdict', '{"confidence":0.9,"rationale":"r"}', 'Citation judge gave no verdict: \\"supported\\" is no value'],
+      ['no verdict', '{"confidence":0.9,"rationale":"r"}', 'Citation judge gave no verdict: "supported" is no value'],
       ['a confidence of null', '{"supported":true,"confidence":null,"rationale":"r"}', 'Citation judge confidence is not a number from 0 to 1: null'],
       ['no object at all', 'I cannot answer in the requested format.', 'Citation judge reply is not the JSON object it was asked for: I cannot answer in the requested format.'],
     ])('one citation, and a reply with %s: an error, nothing stored, and advice about a reply that cannot be read', async (_what, reply, message) => {
@@ -221,7 +227,7 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
       expect(e.retryable).toBe(false);
       expect(e.message).toContain('the judge failed on every one (malformed_judge_response)');
       expect(e.message).toContain('First error: Citation judge ');
-      expect(text(result)).toContain(message);
+      expect(unfenced(e.message)).toContain(message);
       expect(e.recovery.join(' ')).toContain('When the kind is malformed_judge_response');
       expect(e.recovery.join(' ')).toContain('the error of that kind shows the start of what stood in its place');
       // The judge is asked once for a citation.
@@ -236,7 +242,7 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
       expect(e.code).toBe('IRIS_JUDGE_FAILED');
       expect(e.retryable).toBe(false);
       expect(e.message).toContain('the judge failed on every one (malformed_response)');
-      expect(text(result)).toContain('Anthropic reply could not be decoded: terminated (Z_DATA_ERROR)');
+      expect(unfenced(e.message)).toContain('Anthropic reply could not be decoded: terminated (Z_DATA_ERROR)');
       expect(e.recovery).toContain(
         "When the kind is malformed_response, the provider's reply could not be read, and the error of that kind says why. Retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply) where it says the reply could not be decoded or the response was not JSON or not a JSON object, and otherwise pick another model.",
       );
@@ -251,7 +257,9 @@ describe('what a caller is told when the judge\'s reply cannot be read', () => {
       expect(e.message).toContain('the judge failed on every one (server_error, malformed_judge_response)');
       expect(e.message).toContain('First error of each kind: server_error: ');
       // What stood where the verdict belongs is there to read, though another failure came first.
-      expect(e.message).toContain(' | malformed_judge_response: Citation judge gave no verdict: "supported" is no value');
+      expect(unfenced(e.message)).toContain(' | malformed_judge_response: Citation judge gave no verdict: "supported" is no value');
+      // The provider's reply to the first is a quote; "no value" is Iris's own word for a field the second reply did not have.
+      expect(quotesIn(e.message).map((q) => q.label)).toEqual(['provider_reply']);
       expect(e.retryable).toBe(true);
       expect(calls.judgeCalls()).toBe(2);
     });

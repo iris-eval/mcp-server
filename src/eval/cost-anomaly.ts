@@ -26,6 +26,7 @@
  * (src/eval/decision-moment.ts) and the `cost_anomaly` rule
  * (src/eval/rules/cost.ts).
  */
+import { fixed, say, type Sentence } from './text/sentence.js';
 
 /** How many of the agent's most recent prior costs form the baseline. */
 export const COST_ANOMALY_WINDOW = 200;
@@ -92,17 +93,14 @@ export function costAnomaly(costUsd: number, baseline: readonly number[]): CostA
 }
 
 /** The sentence a cost-spike moment or a fired rule carries: the agent's own baseline, never a dollar figure typed in code. */
-export function describeCostAnomaly(a: CostAnomaly): string {
-  const usd = (v: number): string => `$${v.toFixed(4)}`;
+export function costAnomalySaid(a: CostAnomaly): Sentence {
+  const usd = (v: number): Sentence => say`$${fixed(v, 4)}`;
   if (a.fallback) {
-    const over = ((a.costUsd / a.maxPrior - 1) * 100).toFixed(0);
-    return (
-      `Trace cost (${usd(a.costUsd)}) is ${over}% over the most this agent has cost before (${usd(a.maxPrior)}, and its last ${a.n} traces all cost about the same, so the usual spread cannot be read); ` +
-      `the fallback line is ${COST_ANOMALY_FLAT_MARGIN * 100}% over every prior value. Investigate prompt size, token efficiency, or model-tier choice.`
-    );
+    const over = fixed((a.costUsd / a.maxPrior - 1) * 100, 0);
+    return say`Trace cost (${usd(a.costUsd)}) is ${over}% over the most this agent has cost before (${usd(a.maxPrior)}, and its last ${a.n} traces all cost about the same, so the usual spread cannot be read); the fallback line is ${COST_ANOMALY_FLAT_MARGIN * 100}% over every prior value. Investigate prompt size, token efficiency, or model-tier choice.`;
   }
-  return (
-    `Trace cost (${usd(a.costUsd)}) has a modified z of ${a.z!.toFixed(1)} against this agent's own baseline (median ${usd(a.median)}, MAD ${usd(a.mad)} over its last ${a.n} traces); ` +
-    `the spike line is ${COST_ANOMALY_Z}. Investigate prompt size, token efficiency, or model-tier choice.`
-  );
+  return say`Trace cost (${usd(a.costUsd)}) has a modified z of ${fixed(a.z!, 1)} against this agent's own baseline (median ${usd(a.median)}, MAD ${usd(a.mad)} over its last ${a.n} traces); the spike line is ${COST_ANOMALY_Z}. Investigate prompt size, token efficiency, or model-tier choice.`;
 }
+
+/** The same sentence as a string. */
+export const describeCostAnomaly = (a: CostAnomaly): string => String(costAnomalySaid(a));

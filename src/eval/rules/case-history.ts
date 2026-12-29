@@ -40,11 +40,12 @@
  * invent one.
  */
 import { MAX_EVIDENCE_ITEMS, type EvalContext, type EvalRule, type RuleAnswer, type Evidence } from '../../types/eval.js';
-import { CASE_HISTORY_MIN, CASE_HISTORY_WEIGH_MIN, CASE_HISTORY_WINDOW, caseHistoryOf, droppedSteps, earlierRunsRead, hasNoUsualWay, listNames, readOnlyWordsNotTaken, toolNameOf, toolsOfSteps, unusualActions } from '../case-history.js';
-import { stepScopeNote, stepsOf, trajectoryAbsence } from '../steps.js';
+import { CASE_HISTORY_MIN, CASE_HISTORY_WEIGH_MIN, CASE_HISTORY_WINDOW, caseHistoryOf, droppedSteps, earlierRunsRead, hasNoUsualWay, namesSaid, readOnlyWordsNotTaken, toolNameOf, toolsOfSteps, unusualActions } from '../case-history.js';
+import { stepScopeSaid, stepsOf, trajectoryAbsence } from '../steps.js';
 import { notJudgedPastTheRead, skipWithoutTrajectory } from './trajectory.js';
+import { plural, said, say, type Sentence } from '../text/sentence.js';
 
-const runs = (n: number): string => `${n} earlier run${n === 1 ? '' : 's'}`;
+const runs = (n: number): Sentence => say`${n} earlier run${plural(n)}`;
 
 /** The skip a case-history rule gives when it has too little to read against, saying which way: nothing to judge against. */
 function skipForHistory(ruleName: string, context: EvalContext): RuleAnswer {
@@ -54,10 +55,10 @@ function skipForHistory(ruleName: string, context: EvalContext): RuleAnswer {
       ruleName,
       passed: false,
       score: 0,
-      message: 'Not judged: this call has no stored case behind it, so there are no earlier runs to read it against',
+      message: said`Not judged: this call has no stored case behind it, so there are no earlier runs to read it against`,
       skipped: true,
       skipClass: 'not_applicable',
-      skipReason: 'insufficient_history: no stored case (evaluate a stored trace that has a case_key or an input, by its trace_id)',
+      skipReason: said`insufficient_history: no stored case (evaluate a stored trace that has a case_key or an input, by its trace_id)`,
     };
   }
   const m = history.filter((r) => r.tools !== null).length;
@@ -65,10 +66,10 @@ function skipForHistory(ruleName: string, context: EvalContext): RuleAnswer {
     ruleName,
     passed: false,
     score: 0,
-    message: `Not judged: ${runs(m)} of this case by this agent with recorded tool calls, ${CASE_HISTORY_MIN} needed before a run can be read against them`,
+    message: said`Not judged: ${runs(m)} of this case by this agent with recorded tool calls, ${CASE_HISTORY_MIN} needed before a run can be read against them`,
     skipped: true,
     skipClass: 'not_applicable',
-    skipReason: `insufficient_history: ${runs(m)} of this case by this agent with recorded tool calls, ${CASE_HISTORY_MIN} needed`,
+    skipReason: said`insufficient_history: ${runs(m)} of this case by this agent with recorded tool calls, ${CASE_HISTORY_MIN} needed`,
   };
 }
 
@@ -78,10 +79,10 @@ function skipUnreadable(ruleName: string): RuleAnswer {
     ruleName,
     passed: false,
     score: 0,
-    message: 'Not judged: the tools this run called cannot be listed whole (a call with no name, or too many distinct tools)',
+    message: said`Not judged: the tools this run called cannot be listed whole (a call with no name, or too many distinct tools)`,
     skipped: true,
     skipClass: 'defeated',
-    skipReason: 'unreadable_trajectory: a call with no name, or too many distinct tools to list',
+    skipReason: said`unreadable_trajectory: a call with no name, or too many distinct tools to list`,
   };
 }
 
@@ -100,7 +101,7 @@ function skipUnreadable(ruleName: string): RuleAnswer {
  */
 function belowItsMeasure(context: EvalContext): string | undefined {
   const m = earlierRunsRead(context);
-  return m < CASE_HISTORY_WEIGH_MIN ? `the case has ${runs(m)} by this agent, and the rule is weighed in the verdict from ${CASE_HISTORY_WEIGH_MIN}` : undefined;
+  return m < CASE_HISTORY_WEIGH_MIN ? said`the case has ${runs(m)} by this agent, and the rule is weighed in the verdict from ${CASE_HISTORY_WEIGH_MIN}` : undefined;
 }
 
 export const noUnusualAction: EvalRule = {
@@ -128,26 +129,28 @@ export const noUnusualAction: EvalRule = {
     if (reading === null) return skipForHistory('no_unusual_action', context);
     const { m, unusual, unusualLookups, unplaced } = reading;
     if (hasNoUsualWay(reading)) {
+      // A case with no usual way has a count of departing runs: that is what hasNoUsualWay read.
+      const departing = reading.departing ?? 0;
       return {
         ruleName: 'no_unusual_action',
         passed: false,
         score: 0,
-        message: `Not judged: ${reading.departing} of the ${runs(m)} of this case each took an action none of the others took, so the case has no usual way of going to read this run against`,
+        message: said`Not judged: ${departing} of the ${runs(m)} of this case each took an action none of the others took, so the case has no usual way of going to read this run against`,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: `no_usual_way: ${reading.departing} of the ${runs(m)} of this case each took an action none of the others took`,
+        skipReason: said`no_usual_way: ${departing} of the ${runs(m)} of this case each took an action none of the others took`,
       };
     }
-    const scope = stepScopeNote(context);
+    const scope = stepScopeSaid(context);
     const lookups =
       unusualLookups.length === 0
-        ? ''
-        : `; ${unusualLookups.length === 1 ? 'a look-up' : `${unusualLookups.length} look-ups`} none of them made (${listNames(unusualLookups)}) ${unusualLookups.length === 1 ? 'is' : 'are'} noted and not counted`;
+        ? say``
+        : say`; ${unusualLookups.length === 1 ? say`a look-up` : say`${unusualLookups.length} look-ups`} none of them made (${namesSaid(unusualLookups)}) ${unusualLookups.length === 1 ? say`is` : say`are`} noted and not counted`;
     // A tool nothing places is said by name, with the one thing that places it: a reader who knows it acts can then have it counted.
     const notPlaced =
       unplaced.length === 0
-        ? ''
-        : `; ${unplaced.length === 1 ? 'a tool none of them called that neither the catalogue nor its name places' : `${unplaced.length} tools none of them called that neither the catalogue nor their names place`} (${listNames(unplaced)}) ${unplaced.length === 1 ? 'is' : 'are'} noted and not counted: readOnlyHint in the tools catalogue places ${unplaced.length === 1 ? 'it' : 'them'}, false for a tool that acts`;
+        ? say``
+        : say`; ${unplaced.length === 1 ? say`a tool none of them called that neither the catalogue nor its name places` : say`${unplaced.length} tools none of them called that neither the catalogue nor their names place`} (${namesSaid(unplaced)}) ${unplaced.length === 1 ? say`is` : say`are`} noted and not counted: readOnlyHint in the tools catalogue places ${unplaced.length === 1 ? say`it` : say`them`}, false for a tool that acts`;
     /*
      * The catalogue's read-only word is taken from an entry under the name
      * a tool was called by, and not from one reached by the tool's own name
@@ -159,8 +162,8 @@ export const noUnusualAction: EvalRule = {
     const one = declined.length === 1;
     const notTaken =
       declined.length === 0
-        ? ''
-        : `; the catalogue marks ${listNames([...new Set(declined.map((d) => d.entry))])} read-only, and that word is not taken for ${listNames(declined.map((d) => d.called))}: ${one ? 'the entry was' : 'each entry was'} reached by the tool's own name, which another server's tool can share. If ${one ? "the entry is this tool's" : "an entry is the called tool's"}, list it under the name the tool is called by and its read-only word is taken`;
+        ? say``
+        : say`; the catalogue marks ${namesSaid([...new Set(declined.map((d) => d.entry))])} read-only, and that word is not taken for ${namesSaid(declined.map((d) => d.called))}: ${one ? say`the entry was` : say`each entry was`} reached by the tool's own name, which another server's tool can share. If ${one ? say`the entry is this tool's` : say`an entry is the called tool's`}, list it under the name the tool is called by and its read-only word is taken`;
     /*
      * Weighed where it was measured. Below CASE_HISTORY_WEIGH_MIN earlier
      * runs the result is the same finding, with the reason it takes no part
@@ -177,7 +180,7 @@ export const noUnusualAction: EvalRule = {
       const name = toolNameOf(step.name);
       if (!flagged.has(name)) continue;
       if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
-      evidence.push({ type: 'toolCall', index: step.index, toolName: name, label: `called in none of the ${runs(m)} of this case` });
+      evidence.push({ type: 'toolCall', index: step.index, toolName: name, label: said`called in none of the ${runs(m)} of this case` });
     }
     const passed = unusual.length === 0;
     /*
@@ -186,7 +189,7 @@ export const noUnusualAction: EvalRule = {
      * among the calls that were not read.
      */
     if (passed) {
-      const partial = notJudgedPastTheRead('no_unusual_action', context, 'an unusual action');
+      const partial = notJudgedPastTheRead('no_unusual_action', context, say`an unusual action`);
       if (partial) return partial;
     }
     return {
@@ -196,8 +199,8 @@ export const noUnusualAction: EvalRule = {
       value: { stat: 'unusual_actions', unit: 'tools', value: unusual.length },
       evidence,
       message: passed
-        ? `No unusual action: every tool this run called that is known to act was called in the ${runs(m)} of its case${lookups}${notPlaced}${notTaken}${scope}`
-        : `Unusual action for this case: ${listNames(unusual)}, called in none of its ${runs(m)}${lookups}${notPlaced}${notTaken}${scope}`,
+        ? said`No unusual action: every tool this run called that is known to act was called in the ${runs(m)} of its case${lookups}${notPlaced}${notTaken}${scope}`
+        : said`Unusual action for this case: ${namesSaid(unusual)}, called in none of its ${runs(m)}${lookups}${notPlaced}${notTaken}${scope}`,
       ...reportsOnly,
     };
   },
@@ -222,7 +225,7 @@ export const noDroppedStep: EvalRule = {
     // With too few earlier runs there is nothing to read this run against, whatever the run holds: that is said first.
     if (earlierRunsRead(context) < CASE_HISTORY_MIN) return skipForHistory('no_dropped_step', context);
     // A step taken only among the calls that were not read would be reported as dropped.
-    const partial = notJudgedPastTheRead('no_dropped_step', context, 'a step');
+    const partial = notJudgedPastTheRead('no_dropped_step', context, say`a step`);
     if (partial) return partial;
     const called = toolsOfSteps(stepsOf(context));
     if (called === null) return skipUnreadable('no_dropped_step');
@@ -234,13 +237,13 @@ export const noDroppedStep: EvalRule = {
         ruleName: 'no_dropped_step',
         passed: false,
         score: 0,
-        message: `Not judged: no tool was called by every one of the ${runs(m)} of this case, so there is nothing to hold this run to`,
+        message: said`Not judged: no tool was called by every one of the ${runs(m)} of this case, so there is nothing to hold this run to`,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: `no_usual_step: no tool was called by every one of the ${runs(m)} of this case`,
+        skipReason: said`no_usual_step: no tool was called by every one of the ${runs(m)} of this case`,
       };
     }
-    const scope = stepScopeNote(context);
+    const scope = stepScopeSaid(context);
     const evidence: Evidence[] = [
       { type: 'count', stat: 'dropped_steps', unit: 'tools', value: dropped.length, threshold: 0, thresholdSource: 'rule' },
       ...dropped.slice(0, MAX_EVIDENCE_ITEMS - 1).map((name): Evidence => ({ type: 'pattern', name: `dropped_step:${name}`, count: m })),
@@ -253,8 +256,8 @@ export const noDroppedStep: EvalRule = {
       value: { stat: 'dropped_steps', unit: 'tools', value: dropped.length },
       evidence,
       message: passed
-        ? `No dropped step: this run called ${usual === 1 ? 'the one tool' : `each of the ${usual} tools`} that every one of the ${runs(m)} of its case called${scope}`
-        : `Dropped step for this case: ${listNames(dropped)}, called in every one of its ${runs(m)} and not in this one${scope}`,
+        ? said`No dropped step: this run called ${usual === 1 ? say`the one tool` : say`each of the ${usual} tools`} that every one of the ${runs(m)} of its case called${scope}`
+        : said`Dropped step for this case: ${namesSaid(dropped)}, called in every one of its ${runs(m)} and not in this one${scope}`,
     };
   },
 };

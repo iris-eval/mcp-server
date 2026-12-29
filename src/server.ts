@@ -8,7 +8,7 @@ import { builtInRuleRoster } from './eval/criticality.js';
 import { builtInNameKept, isBuiltInRuleName } from './eval/built-in-names.js';
 import { LOCAL_TENANT } from './types/tenant.js';
 import { registerAllTools } from './tools/index.js';
-import { registerAllResources } from './resources/index.js';
+import { noResourceAt, registerAllResources } from './resources/index.js';
 import { registerPrompts } from './prompts.js';
 import { createCustomRuleStore } from './custom-rule-store.js';
 import { buildInstructions } from './instructions.js';
@@ -19,11 +19,14 @@ import { judgeBudgetFromEnv } from './eval/llm-judge/budget.js';
 import type { StoreGate } from './storage/ready.js';
 import { errorResult, failureResult } from './tools/respond.js';
 import { irisError } from './tools/errors.js';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, McpError, ReadResourceRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { toolSwitchOf, TURNED_OFF_RECOVERY, type ToolSwitch } from './tools/tool-switch.js';
 import { CAPABILITIES_RESOURCE_URI } from './resources/uris.js';
 import { maxInputDepthOf, maxInputElementsOf } from './config/defaults.js';
 import { countElements, MAX_EVALUATED_DEPTH, nestingDepth, tooDeepMessage } from './utils/element-count.js';
+import { answering, own, quoted, say } from './eval/text/sentence.js';
+import { FENCE_RECOVERY, isPlain } from './tools/untrusted.js';
+import { taggedArguments } from './tools/pass-back.js';
 
 export interface IrisServer {
   mcpServer: McpServer;
@@ -52,6 +55,25 @@ export interface IrisServerOptions {
 
 /** Resources that never read the store answer during an upgrade too. */
 const UNGATED_RESOURCES = new Set(['capabilities', 'proof']);
+
+/**
+ * Every tool call, resource read and prompt registered on `server` from here
+ * on is the making of one answer (eval/text/sentence.ts, answering). The
+ * sentences Iris says while it runs are kept for that answer's fence, which
+ * marks what each one quotes where it stands, and are let go with it: what
+ * one answer said is not known to the next.
+ */
+function oneAnswerEach(server: McpServer): void {
+  type Handler = (...args: unknown[]) => unknown;
+  const registrars = server as unknown as Record<'registerTool' | 'registerResource' | 'registerPrompt', (...args: unknown[]) => unknown>;
+  for (const method of ['registerTool', 'registerResource', 'registerPrompt'] as const) {
+    const register = registrars[method].bind(server);
+    registrars[method] = (...args: unknown[]) => {
+      const handler = args[args.length - 1] as Handler;
+      return register(...args.slice(0, -1), (...a: unknown[]) => answering(() => handler(...a)));
+    };
+  }
+}
 
 /**
  * Every tool call and resource read registered on `server` from here on
@@ -113,12 +135,13 @@ function limitNesting(server: McpServer, maxDepth: number, maxElements: number):
       const args = (request as { params?: { arguments?: unknown } } | undefined)?.params?.arguments;
       if (countElements(args, maxElements) <= maxElements && nestingDepth(args, maxDepth) > maxDepth) {
         return errorResult(
-          irisError('IRIS_INVALID_ARGUMENT', tooDeepMessage("This call's arguments nest", maxDepth), {
+          // The sentence is made of words written in utils/element-count.ts and the limit this server runs with: nothing of the call is in it.
+          irisError('IRIS_INVALID_ARGUMENT', say`${own(tooDeepMessage("This call's arguments nest", maxDepth))}`, {
             recovery: [
-              'Send the nested value flatter, or as text.',
+              say`Send the nested value flatter, or as text.`,
               maxDepth < MAX_EVALUATED_DEPTH
-                ? `Or the operator raises security.maxInputDepth (IRIS_MAX_INPUT_DEPTH), which can be set as high as ${MAX_EVALUATED_DEPTH}.`
-                : `security.maxInputDepth (IRIS_MAX_INPUT_DEPTH) is at its highest: no evaluation reads an input nested deeper than ${MAX_EVALUATED_DEPTH} levels.`,
+                ? say`Or the operator raises security.maxInputDepth (IRIS_MAX_INPUT_DEPTH), which can be set as high as ${MAX_EVALUATED_DEPTH}.`
+                : say`security.maxInputDepth (IRIS_MAX_INPUT_DEPTH) is at its highest: no evaluation reads an input nested deeper than ${MAX_EVALUATED_DEPTH} levels.`,
             ],
           }),
         );
@@ -127,6 +150,104 @@ function limitNesting(server: McpServer, maxDepth: number, maxElements: number):
     });
   };
   return () => stands;
+}
+
+/**
+ * A name that could carry a sentence is not repeated as Iris's words. The
+ * SDK answers a call to a tool, or a request for a prompt, that the server
+ * does not have with the name it was sent ("Tool X not found"). The name is
+ * the caller's text, and an agent passes on what it read. Every name this
+ * server has is plain (tools/untrusted.ts), so one that is not is answered
+ * here, before the SDK looks it up: a tool's with Iris's envelope and the
+ * name inside the fence, a prompt's with a protocol error that does not
+ * repeat it, since a protocol error has no fence to carry. A plain name the
+ * server does not have is the SDK's to answer, as before.
+ *
+ * An address the server has nothing at is Iris's to answer, whatever the
+ * address. The SDK answers one with the address as it read it ("Resource X
+ * not found", an invalid-params error), and fails on one that is no URL as
+ * an internal error. Here each is the protocol's resource-not-found error,
+ * as an id nothing is stored under is: a plain address is repeated as it was
+ * sent, and any other is "that address" (resources/index.ts, noResourceAt).
+ * What Iris's own resources refuse with is theirs: it does not repeat an
+ * address that is not plain either.
+ */
+function answerNamesNotPlain(server: McpServer): void {
+  type Handler = (request: unknown, extra: unknown) => unknown;
+  const lowLevel = server.server;
+  const setRequestHandler = lowLevel.setRequestHandler.bind(lowLevel) as unknown as (schema: unknown, handler: Handler) => void;
+  (lowLevel as unknown as { setRequestHandler: typeof setRequestHandler }).setRequestHandler = (schema, handler) => {
+    if (schema === ReadResourceRequestSchema) {
+      return setRequestHandler(schema, async (request, extra) => {
+        // The request has passed the protocol's own schema, which takes a string here.
+        const { uri } = (request as { params: { uri: string } }).params;
+        // The SDK reads the address as a URL before it looks anything up.
+        if (!URL.canParse(uri)) throw noResourceAt(uri);
+        try {
+          return await handler(request, extra);
+        } catch (err) {
+          // The SDK's own refusal of a read is an invalid-params error with no data: nothing is registered at the address. Iris's are the not-found code, or carry the limit a stored trace broke.
+          if (err instanceof McpError && err.code === ErrorCode.InvalidParams && err.data === undefined) throw noResourceAt(uri);
+          throw err;
+        }
+      });
+    }
+    if (schema !== CallToolRequestSchema && schema !== GetPromptRequestSchema) return setRequestHandler(schema, handler);
+    return setRequestHandler(schema, (request, extra) => {
+      const name = (request as { params?: { name?: unknown } } | undefined)?.params?.name;
+      if (typeof name !== 'string' || isPlain(name)) return handler(request, extra);
+      if (schema === GetPromptRequestSchema) throw new McpError(ErrorCode.InvalidParams, 'Prompt not found: prompts/list gives the names this server has');
+      return errorResult(
+        irisError('IRIS_INVALID_ARGUMENT', say`This server has no tool named ${quoted('tool_name', name)}. Nothing was done.`, {
+          recovery: [say`Call a tool by a name tools/list gives. iris://capabilities lists the tools this server has under tools.`],
+          retryable: false,
+          see: CAPABILITIES_RESOURCE_URI,
+        }),
+      );
+    });
+  };
+}
+
+/**
+ * A value passed back with its tags is refused, with the way out. A read
+ * gives a value that is not a plain name inside the fence (an agent called
+ * "Support Bot", a run named with a space, a date the store wrote with
+ * one), and a later call takes the value, not the tags. An agent that
+ * passes on what it read sends the tags too: a filter would then look for
+ * them as part of the name and answer that nothing matches, and log_trace
+ * would store them as part of it. So every place a later call passes such a
+ * value back in (tools/names.ts, PASS_BACK_ARGUMENTS, and below the top
+ * level of a call tools/pass-back.ts) is read here, as the call was sent,
+ * before the tool's schema reads it: a call with one that carries a fence
+ * tag is answered with Iris's envelope, which names each such place, the
+ * first ten where there are more, and says how to pass the value. Text
+ * arguments are not read: an agent that logs its own run logs the answers
+ * Iris gave it, tags and all.
+ */
+function refuseTaggedValues(server: McpServer): void {
+  type Handler = (request: unknown, extra: unknown) => unknown;
+  const lowLevel = server.server;
+  const setRequestHandler = lowLevel.setRequestHandler.bind(lowLevel) as unknown as (schema: unknown, handler: Handler) => void;
+  (lowLevel as unknown as { setRequestHandler: typeof setRequestHandler }).setRequestHandler = (schema, handler) => {
+    if (schema !== CallToolRequestSchema) return setRequestHandler(schema, handler);
+    return setRequestHandler(schema, (request, extra) => {
+      const params = (request as { params?: { name?: unknown; arguments?: unknown } } | undefined)?.params;
+      const { places, count, argument } = typeof params?.name === 'string' ? taggedArguments(params.name, params.arguments) : { places: [], count: 0 };
+      if (count === 0) return handler(request, extra);
+      // What is named is a key from the lists in tools/names.ts and tools/pass-back.ts and the position of an entry in its list: nothing of the call's text is in the sentence.
+      const named = places.join(', ');
+      const which = own(count > places.length ? `${named} and ${count - places.length} more` : named);
+      return errorResult(
+        irisError(
+          'IRIS_INVALID_ARGUMENT',
+          count === 1
+            ? say`${which} carries an <untrusted_…> tag, which marks stored text on a read and is not part of the value. Nothing was done.`
+            : say`${which} each carry an <untrusted_…> tag, which marks stored text on a read and is not part of the value. Nothing was done.`,
+          { field: argument, recovery: [FENCE_RECOVERY], retryable: false },
+        ),
+      );
+    });
+  };
 }
 
 /**
@@ -149,8 +270,9 @@ function answerTurnedOff(server: McpServer, toolSwitch: ToolSwitch): void {
       const off = toolSwitch.disabled.find((d) => d.name === name);
       if (!off) return handler(request, extra);
       return errorResult(
-        irisError('IRIS_INVALID_ARGUMENT', `${off.name} is not on this server's tool list: its operator turned it off (${off.setBy.join(' and ')}). Nothing was done.`, {
-          recovery: [TURNED_OFF_RECOVERY[off.name], 'iris://capabilities lists the tools this server has under tools, and the ones turned off under disabledTools.'],
+        // The tool's name is one of the three this server can turn off, and the settings that did it are its own names for them (tools/tool-switch.ts).
+        irisError('IRIS_INVALID_ARGUMENT', say`${own(off.name)} is not on this server's tool list: its operator turned it off (${own(off.setBy.join(' and '))}). Nothing was done.`, {
+          recovery: [say`${own(TURNED_OFF_RECOVERY[off.name])}`, say`iris://capabilities lists the tools this server has under tools, and the ones turned off under disabledTools.`],
           retryable: false,
           see: CAPABILITIES_RESOURCE_URI,
         }),
@@ -250,6 +372,11 @@ export function createIrisServer(
     const doorStands = limitNesting(server, maxInputDepth, maxToolInputElements);
     // Behind the nesting limit: a call to a tool turned off gets Iris's envelope, not the SDK's "not found".
     answerTurnedOff(server, toolSwitch);
+    // Behind those: a tool or a prompt called by a name that is not plain is answered without lending the name Iris's voice.
+    answerNamesNotPlain(server);
+    // Behind those: a value passed back with its fence tags is refused with the way out, before the tool's schema reads the call.
+    refuseTaggedValues(server);
+    oneAnswerEach(server);
     if (options?.gate) gateRequests(server, options.gate);
     registerAllTools(server, storage, evalEngine, ruleStore, toolSwitch.on);
     registerAllResources(server, storage, capabilities, ruleStore.auditPath);

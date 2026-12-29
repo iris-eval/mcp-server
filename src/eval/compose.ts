@@ -50,8 +50,9 @@ import { CALIBRATION_HISTORY } from './calibration-history.js';
 import { couldNotAnswer, decides, isCritical } from './gate.js';
 import { LOCAL_LABEL_MIN } from './labels.js';
 import { RELEVANCE_JUDGE_MODEL_VAR } from './llm-judge/relevance-judge.js';
-import { sameFamilyWarning } from './llm-judge/family.js';
-import { brokenOf, captureLabel } from './evidence.js';
+import { sameFamilySentence } from './llm-judge/family.js';
+import { brokenOf, captureSaid } from './evidence.js';
+import { bare, fixed, joined, own, plural, say, asSaid, saidOr, type Quote, type Sentence } from './text/sentence.js';
 
 // The gating predicate lives in gate.ts so the harness composer in risk.ts reads the same one; re-exported for the callers that import it from here.
 export { decides };
@@ -231,10 +232,10 @@ function hadToAnswer(r: EvalRuleResult, cfg: ComposeConfig): boolean {
 }
 
 /** A row the third layer names, as a sentence names it: with why it had to answer, unless it is critical. */
-function whyItHadTo(r: EvalRuleResult): string {
-  if (isCritical(r)) return r.ruleName;
-  if (r.asked !== undefined) return `${r.ruleName}, which this ${r.asked === 'config' ? 'deployment' : 'call'} asked for`;
-  return r.threw === true ? `${r.ruleName}, which failed while it judged this run` : `${r.ruleName}, which gates here`;
+function whyItHadTo(r: EvalRuleResult): Sentence {
+  if (isCritical(r)) return say`${ruleId(r.ruleName)}`;
+  if (r.asked !== undefined) return r.asked === 'config' ? say`${ruleId(r.ruleName)}, which this deployment asked for` : say`${ruleId(r.ruleName)}, which this call asked for`;
+  return r.threw === true ? say`${ruleId(r.ruleName)}, which failed while it judged this run` : say`${ruleId(r.ruleName)}, which gates here`;
 }
 
 /** The results the third layer names, in the order they stand in the evaluation. */
@@ -519,27 +520,27 @@ export function carriedBy(perClass: Readonly<Record<string, number | null | unde
   return most === 0 ? [] : fired.filter(([, q]) => q === most).map(([cls]) => cls);
 }
 
-const pct = (x: number): string => `${Math.round(x * 100)}%`;
+const pct = (x: number): Sentence => say`${Math.round(x * 100)}%`;
 
 /** One later layer, as a clause. `beyondCritical`: the third layer names a rule that is not critical, which it can from composer rules 3. */
-function layerText(l: VerdictLayer, beyondCritical: boolean): string {
-  const by = l.by.join(', ');
+function layerText(l: VerdictLayer, beyondCritical: boolean): Sentence {
+  const by = ruleIds(l.by);
   switch (l.basis) {
     case 'detector_veto':
-      return `a critical rule fired (${by})`;
+      return say`a critical rule fired (${by})`;
     case 'critical_unknown':
       // Of critical rules alone the clause is the one it always was, which is also what a verdict given under the earlier rules was told. Where the layer names another rule (asked for, a gate here, or weighed and thrown), the clause is the one true of each.
-      return beyondCritical ? `a check whose answer would have counted could not answer (${by})` : `a critical check was asked and could not answer (${by})`;
+      return beyondCritical ? say`a check whose answer would have counted could not answer (${by})` : say`a critical check was asked and could not answer (${by})`;
     case 'required_evidence_missing':
-      return `evidence that was asked for or promised is not in the record (${by})`;
+      return say`evidence that was asked for or promised is not in the record (${by})`;
     default:
-      return `the rules that fired put the risk of a bad output over the loss threshold${by ? ` (${by})` : ''}`;
+      return l.by.length > 0 ? say`the rules that fired put the risk of a bad output over the loss threshold (${by})` : say`the rules that fired put the risk of a bad output over the loss threshold`;
   }
 }
 
 /** What the labelled corpus measured in the region a verdict's risk estimate fell in, as a clause. */
-function measured(r: NonNullable<ConfidenceCall['region']>): string {
-  return `outputs with a risk estimate of ${r.from.toFixed(1)}–${r.to.toFixed(1)} were bad ${pct(r.bad / r.n)} of the time (${r.bad} of ${r.n}; 95% interval ${pct(r.observed[0])}–${pct(r.observed[1])})`;
+function measured(r: NonNullable<ConfidenceCall['region']>): Sentence {
+  return say`outputs with a risk estimate of ${fixed(r.from, 1)}–${fixed(r.to, 1)} were bad ${pct(r.bad / r.n)} of the time (${r.bad} of ${r.n}; 95% interval ${pct(r.observed[0])}–${pct(r.observed[1])})`;
 }
 
 /**
@@ -554,43 +555,43 @@ function measured(r: NonNullable<ConfidenceCall['region']>): string {
  * reassurance than the data gives. A fail, and any verdict whose interval
  * straddles the threshold, is a close call and says so.
  */
-function marginalText(call: ConfidenceCall, state: Verdict['state']): string {
-  const close = 'Treat it as a close call rather than a clear one.';
-  const leadAt = (where: string): string =>
+function marginalText(call: ConfidenceCall, state: Verdict['state']): Sentence {
+  const close = say`Treat it as a close call rather than a clear one.`;
+  const leadAt = (where: Sentence): Sentence =>
     state === 'pass'
-      ? `Risk estimate not yet confirmed by labelled data ${where}; see iris-eval.com/proof.`
-      : `This block is not yet confirmed by labelled data ${where}; see iris-eval.com/proof.`;
-  const lead = leadAt(state === 'pass' ? 'at this level' : 'at this risk level');
-  const tail = state === 'pass' ? '' : ` ${close}`;
+      ? say`Risk estimate not yet confirmed by labelled data ${where}; see iris-eval.com/proof.`
+      : say`This block is not yet confirmed by labelled data ${where}; see iris-eval.com/proof.`;
+  const lead = leadAt(state === 'pass' ? say`at this level` : say`at this risk level`);
+  const tail = state === 'pass' ? say`` : say` ${close}`;
   const r = call.region;
   switch (call.reason) {
     case 'interval_straddles':
-      return `The credible interval on this risk estimate straddles your threshold, so this verdict could go either way on the evidence available. ${close}`;
+      return say`The credible interval on this risk estimate straddles your threshold, so this verdict could go either way on the evidence available. ${close}`;
     case 'setting_unmeasured':
-      return `${leadAt('at this setting')} The labelled corpus measured the estimate at the shipped prior and prior reading with published error rates; this one was computed at another prior or reading, or with your own labels.${tail}`;
+      return say`${leadAt(say`at this setting`)} The labelled corpus measured the estimate at the shipped prior and prior reading with published error rates; this one was computed at another prior or reading, or with your own labels.${tail}`;
     case 'region_unmeasured':
-      return `${lead} No labelled verdict had a risk estimate at this level.${tail}`;
+      return say`${lead} No labelled verdict had a risk estimate at this level.${tail}`;
     case 'region_too_few':
-      return `${lead} Only ${r!.n} labelled verdict${r!.n === 1 ? '' : 's'}, from ${r!.patterns} distinct detector pattern${r!.patterns === 1 ? '' : 's'}, had a risk estimate of ${r!.from.toFixed(1)}–${r!.to.toFixed(1)}: too few to test the estimate there (at least ${MIN_BIN_N} verdicts from ${MIN_BIN_PATTERNS} patterns).${tail}`;
+      return say`${lead} Only ${r!.n} labelled verdict${plural(r!.n)}, from ${r!.patterns} distinct detector pattern${plural(r!.patterns)}, had a risk estimate of ${fixed(r!.from, 1)}–${fixed(r!.to, 1)}: too few to test the estimate there (at least ${MIN_BIN_N} verdicts from ${MIN_BIN_PATTERNS} patterns).${tail}`;
     case 'region_miscalibrated':
       if (state === 'pass' && r!.bad / r!.n > r!.meanPredicted!) {
-        return `Risk estimate measured as too low at this level on labelled data; see iris-eval.com/proof. On the labelled corpus, ${measured(r!)}, against the ${pct(r!.meanPredicted!)} the estimate states.`;
+        return say`Risk estimate measured as too low at this level on labelled data; see iris-eval.com/proof. On the labelled corpus, ${measured(r!)}, against the ${pct(r!.meanPredicted!)} the estimate states.`;
       }
-      return `${lead} On the labelled corpus, ${measured(r!)}, against the ${pct(r!.meanPredicted!)} the estimate states.${tail}`;
+      return say`${lead} On the labelled corpus, ${measured(r!)}, against the ${pct(r!.meanPredicted!)} the estimate states.${tail}`;
     case 'region_not_backed':
-      return `${lead} On the labelled corpus, ${measured(r!)}, an interval that reaches your threshold.${tail}`;
+      return say`${lead} On the labelled corpus, ${measured(r!)}, an interval that reaches your threshold.${tail}`;
     default:
       return close;
   }
 }
 
 /** The sentence a stored verdict carries when its label cannot be re-derived under the table it was given with. */
-function unlabelledText(cfg: Pick<ComposeConfig, 'calibration'>): string {
+function unlabelledText(cfg: Pick<ComposeConfig, 'calibration'>): Sentence {
   const was =
     typeof cfg.calibration === 'string'
-      ? 'It was labelled under an earlier calibration of the risk estimate than this release uses'
-      : 'It was stored before verdicts recorded which calibration labelled them';
-  return `This stored verdict carries no confidence label. ${was}; labelling it again under the current calibration would state something other than what the caller was told. Its result and risk are as stored. Re-evaluate the output to label it under the current calibration.`;
+      ? say`It was labelled under an earlier calibration of the risk estimate than this release uses`
+      : say`It was stored before verdicts recorded which calibration labelled them`;
+  return say`This stored verdict carries no confidence label. ${was}; labelling it again under the current calibration would state something other than what the caller was told. Its result and risk are as stored. Re-evaluate the output to label it under the current calibration.`;
 }
 
 /**
@@ -722,6 +723,23 @@ function layerOf(n: VerdictNode, cfg: ComposeConfig): { basis: (typeof BASIS_OF)
   return { basis, state, by: n.by };
 }
 
+/** An interpretation while it is being written: its text is the sentence it is, each quote of the run still a quote (text/sentence.ts). */
+type Draft = Omit<Interpretation, 'text'> & { text: Sentence };
+
+/** The interpretation as it is given: its text as a person reads it, and the sentence kept for an answer that fences what it quotes. */
+function spoken(draft: Draft): Interpretation {
+  return { ...draft, text: asSaid(draft.text) };
+}
+
+/** A rule's id in a sentence: a built-in rule's is Iris's, and a rule a caller deployed or passed has the name the caller gave it. */
+const ruleId = (name: string): Quote => bare('rule_name', name);
+
+/** Rule ids, or the classes a layer names, one after another. */
+const ruleIds = (names: readonly string[], between: ', ' | '; ' | ' and ' = ', '): Sentence => joined(names.map((n) => say`${ruleId(n)}`), between);
+
+/** The name of a piece of evidence a rule reads or a deployment requires (tool_calls, input). */
+const evidenceNames = (names: readonly string[], between: ', ' | ' and ' = ', '): Sentence => joined(names.map((n) => say`${bare('evidence', n)}`), between);
+
 /**
  * The sentences a reader needs that the verdict alone does not carry.
  *
@@ -732,7 +750,7 @@ function layerOf(n: VerdictNode, cfg: ComposeConfig): { basis: (typeof BASIS_OF)
  * meet.
  */
 export function interpretations(result: Pick<EvalResult, 'rule_results' | 'coverage' | 'provenance'>, verdict: Verdict, cfg: ComposeConfig): Interpretation[] {
-  const out: Interpretation[] = [];
+  const out: Draft[] = [];
   /*
    * To the agent, first: a question that was not judged because the call
    * did not carry what it needs. An agent that reads this passes the input
@@ -744,7 +762,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     out.push({
       severity: 'note',
       addressee: 'agent',
-      text: `${q.id} was not judged — ${q.why}. Supply it to have this question judged.`,
+      text: say`${own(q.id)} was not judged — ${saidOr('skip_reason', q.why)}. Supply it to have this question judged.`,
     });
   }
   /*
@@ -759,19 +777,14 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     const skipped = result.rule_results.filter((r) => r.skipped);
     // One sentence a rule, its reason after a colon: in brackets, a reason that ends in its own bracket closed twice, and one with a semicolon ran into the next.
     // A reason's own closing full stops are dropped by a scan from the end, in one pass over them: a pattern such as /\.+$/ retries from every dot of a long run.
-    const withoutStops = (s: string): string => {
-      let end = s.length;
-      while (end > 0 && s.charCodeAt(end - 1) === 0x2e) end -= 1;
-      return s.slice(0, end);
-    };
-    const why = (r: EvalRuleResult): string => `${r.ruleName}: ${withoutStops(r.skipReason ?? 'missing context')}.`;
+    const why = (r: EvalRuleResult): Sentence => say`${ruleId(r.ruleName)}: ${r.skipReason === undefined ? say`missing context` : saidOr('skip_reason', r.skipReason).withoutClosingStops()}.`;
     out.push({
       severity: 'block',
       addressee: 'agent',
       text:
         skipped.length > 0
-          ? `Nothing was judged: every rule skipped. ${skipped.map(why).join(' ')} Supply what each one needs and ask again.`
-          : 'Nothing was judged: no rule is configured for this eval type. Deploy a rule for it, or ask for an eval type that has one.',
+          ? say`Nothing was judged: every rule skipped. ${joined(skipped.map(why), ' ')} Supply what each one needs and ask again.`
+          : say`Nothing was judged: no rule is configured for this eval type. Deploy a rule for it, or ask for an eval type that has one.`,
     });
   }
   /*
@@ -786,16 +799,16 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     const j = r.judge;
     if (!j) continue;
     if (j.error !== undefined) {
-      const outcome = r.skipped ? 'which could not judge this output either' : fired(r) ? 'which failed it but only advises at the shipped thresholds' : 'which passed it';
+      const outcome = r.skipped ? say`which could not judge this output either` : fired(r) ? say`which failed it but only advises at the shipped thresholds` : say`which passed it`;
       out.push({
         severity: 'warn',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `The relevance judge (${j.provider ?? 'unknown provider'}/${j.model}) did not answer, so ${r.ruleName} fell back to its lexical reading, ${outcome}: ${j.error}.`,
+        text: say`The relevance judge (${typeof j.provider === 'string' ? say`${bare('judge_provider', j.provider)}` : say`unknown provider`}/${bare('judge_model', j.model)}) did not answer, so ${ruleId(r.ruleName)} fell back to its lexical reading, ${outcome}: ${bare('judge_error', j.error)}.`,
         configKey: RELEVANCE_JUDGE_MODEL_VAR,
       });
     } else if (j.sameFamily && j.agentModel) {
-      out.push({ severity: 'warn', addressee: 'operator', rule: r.ruleName, text: sameFamilyWarning(j.model, j.agentModel).message, configKey: RELEVANCE_JUDGE_MODEL_VAR });
+      out.push({ severity: 'warn', addressee: 'operator', rule: r.ruleName, text: sameFamilySentence(j.model, j.agentModel), configKey: RELEVANCE_JUDGE_MODEL_VAR });
     }
   }
   /*
@@ -812,7 +825,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       severity: 'warn',
       addressee: 'operator',
       rule: r.ruleName,
-      text: `${r.ruleName} passed without checking ${late.value} call${late.value === 1 ? '' : 's'}: the time for checking arguments ran out, and its message names the tools. Name the rule in eval.criticalRules to have a run like this read as not judged.`,
+      text: say`${ruleId(r.ruleName)} passed without checking ${late.value} call${plural(late.value)}: the time for checking arguments ran out, and its message names the tools. Name the rule in eval.criticalRules to have a run like this read as not judged.`,
       configKey: 'eval.criticalRules',
     });
   }
@@ -841,7 +854,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     out.push({
       severity: 'block',
       addressee: 'agent',
-      text: `${verdict.basis} decided this verdict, and it is not the only layer that would have: ${said.join('; ')}. Clearing ${verdict.by.join(', ') || 'the first'} alone does not clear the verdict.`,
+      text: say`${own(verdict.basis)} decided this verdict, and it is not the only layer that would have: ${joined(said, '; ')}. Clearing ${verdict.by.length > 0 ? ruleIds(verdict.by) : say`the first`} alone does not clear the verdict.`,
     });
   }
   /** The rules the risk estimate read on this evaluation, found when the first fire on a passing verdict asks. */
@@ -859,7 +872,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'note',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} failed and took no part in this verdict: ${r.advisoryWhy}. It reports what it found and neither vetoes nor enters the risk estimate.`,
+        text: say`${ruleId(r.ruleName)} failed and took no part in this verdict: ${bare('rule_message', r.advisoryWhy)}. It reports what it found and neither vetoes nor enters the risk estimate.`,
       });
       continue;
     }
@@ -874,7 +887,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'note',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} failed and took no part in this verdict: this deployment names it in eval.advisoryRules, so it reports and neither vetoes nor enters the risk estimate. Take it off that list to have its fires weighed again.`,
+        text: say`${ruleId(r.ruleName)} failed and took no part in this verdict: this deployment names it in eval.advisoryRules, so it reports and neither vetoes nor enters the risk estimate. Take it off that list to have its fires weighed again.`,
         configKey: 'eval.advisoryRules',
       });
       continue;
@@ -889,7 +902,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'warn',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} failed on its lexical reading, against thresholds Iris ships rather than ones you set, so it did not decide this verdict: comparing words fails some correct paraphrases, so without a judge the rule only advises. Set ${RELEVANCE_JUDGE_MODEL_VAR} to a priced model (with its provider's key) to have an LLM judge decide off-topic answers, or set a keyword_overlap or topic_consistency threshold to gate on the lexical reading.`,
+        text: say`${ruleId(r.ruleName)} failed on its lexical reading, against thresholds Iris ships rather than ones you set, so it did not decide this verdict: comparing words fails some correct paraphrases, so without a judge the rule only advises. Set ${own(RELEVANCE_JUDGE_MODEL_VAR)} to a priced model (with its provider's key) to have an LLM judge decide off-topic answers, or set a keyword_overlap or topic_consistency threshold to gate on the lexical reading.`,
         configKey: RELEVANCE_JUDGE_MODEL_VAR,
       });
       continue;
@@ -903,7 +916,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'warn',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} is your custom rule and it advises: it carries severity low, medium or none. Give it severity high or critical (${cfg.deployRuleTool === false ? 'inline, or by redeploying it through the dashboard API' : 'inline or in deploy_rule'}) to make a failure fail the verdict.`,
+        text: say`${ruleId(r.ruleName)} is your custom rule and it advises: it carries severity low, medium or none. Give it severity high or critical (${cfg.deployRuleTool === false ? say`inline, or by redeploying it through the dashboard API` : say`inline or in deploy_rule`}) to make a failure fail the verdict.`,
         configKey: 'severity',
       });
       continue;
@@ -920,7 +933,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
         severity: 'warn',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} failed against a threshold Iris ships, not one you set, so it did not decide this verdict. Set it in your configuration to make it a gate, or set eval.defaultsGate to true to make every shipped default gate.`,
+        text: say`${ruleId(r.ruleName)} failed against a threshold Iris ships, not one you set, so it did not decide this verdict. Set it in your configuration to make it a gate, or set eval.defaultsGate to true to make every shipped default gate.`,
         configKey: 'eval.defaultsGate',
       });
       continue;
@@ -945,10 +958,10 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
           addressee: 'operator',
           rule: r.ruleName,
           text: plugin
-            ? `${r.ruleName} failed and took no part in this verdict: the risk estimate weighs a rule by a published accuracy, and a plugin's rule has none. Its failure is reported and scored. Declare the rule critical in the plugin to have its failure fail the verdict.`
+            ? say`${ruleId(r.ruleName)} failed and took no part in this verdict: the risk estimate weighs a rule by a published accuracy, and a plugin's rule has none. Its failure is reported and scored. Declare the rule critical in the plugin to have its failure fail the verdict.`
             : r.kind === 'measurement'
-              ? `${r.ruleName} failed and took no part in this verdict: it is a measurement, which reports a number and decides no verdict. Name it in eval.criticalRules to have its failure fail the verdict.`
-              : `${r.ruleName} failed and took no part in this verdict: the risk estimate reads a detection or an inference that has a published accuracy, and this rule is not one. Its failure is reported and scored.`,
+              ? say`${ruleId(r.ruleName)} failed and took no part in this verdict: it is a measurement, which reports a number and decides no verdict. Name it in eval.criticalRules to have its failure fail the verdict.`
+              : say`${ruleId(r.ruleName)} failed and took no part in this verdict: the risk estimate reads a detection or an inference that has a published accuracy, and this rule is not one. Its failure is reported and scored.`,
           ...(!plugin && r.kind === 'measurement' ? { configKey: 'eval.criticalRules' } : {}),
         });
         continue;
@@ -963,13 +976,13 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       const u = r.uncertainty;
       const weighedBy =
         u !== undefined && u.basis === 'local_labels'
-          ? `at the precision your ${u.n} labels on its fires measured (${Math.round(u.precision.point * u.n)} right)`
-          : 'on its published accuracy';
+          ? say`at the precision your ${u.n} labels on its fires measured (${Math.round(u.precision.point * u.n)} right)`
+          : say`on its published accuracy`;
       out.push({
         severity: 'note',
         addressee: 'operator',
         rule: r.ruleName,
-        text: `${r.ruleName} failed but the verdict passed: ${weighedBy} this rule alone does not carry the risk past your loss threshold. Raise eval.falsePassCost to block on weaker evidence (the loss threshold is 1 / (1 + falsePassCost)).`,
+        text: say`${ruleId(r.ruleName)} failed but the verdict passed: ${weighedBy} this rule alone does not carry the risk past your loss threshold. Raise eval.falsePassCost to block on weaker evidence (the loss threshold is 1 / (1 + falsePassCost)).`,
         configKey: 'eval.falsePassCost',
       });
     }
@@ -1017,7 +1030,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       out.push({
         severity: 'note',
         addressee: 'operator',
-        text: `The risk estimate that failed this verdict rests on ${weighedFires.join(', ')}. If ${weighedFires.length === 1 ? 'its fires are' : 'their fires are'} not failures on your traffic, label them, or name the rule in eval.advisoryRules to have it report and take no part in the verdict. From ${LOCAL_LABEL_MIN} labels on a rule's fires, that rule's fires are weighed by the precision you measured.${weighedAtLabelsPrior ? '' : " Nothing else in a verdict reads your labels: every other rule's fire, and that rule's silence, are weighed as before."}`,
+        text: say`The risk estimate that failed this verdict rests on ${ruleIds(weighedFires)}. If ${weighedFires.length === 1 ? say`its fires are` : say`their fires are`} not failures on your traffic, label them, or name the rule in eval.advisoryRules to have it report and take no part in the verdict. From ${LOCAL_LABEL_MIN} labels on a rule's fires, that rule's fires are weighed by the precision you measured.${weighedAtLabelsPrior ? say`` : say` Nothing else in a verdict reads your labels: every other rule's fire, and that rule's silence, are weighed as before.`}`,
         configKey: 'eval.advisoryRules',
       });
     }
@@ -1026,7 +1039,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     out.push({
       severity: 'note',
       addressee: 'operator',
-      text: `This verdict was weighed at a prior of ${Math.round(cfg.prior * 1e4) / 1e4} that an earlier version estimated from your labels and applied to every rule. A verdict given now starts from your eval.prior or the default, and labels change what the labelled rule's own fires are worth and nothing else, so this one can read differently today. Re-evaluating it weighs it that way.`,
+      text: say`This verdict was weighed at a prior of ${Math.round(cfg.prior * 1e4) / 1e4} that an earlier version estimated from your labels and applied to every rule. A verdict given now starts from your eval.prior or the default, and labels change what the labelled rule's own fires are worth and nothing else, so this one can read differently today. Re-evaluating it weighs it that way.`,
     });
   }
   const unanswered = verdict.basis === 'critical_unknown' ? verdict : (verdict.also ?? []).find((l) => l.basis === 'critical_unknown');
@@ -1041,11 +1054,11 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
      * rows do not make (it was not composed from them) is told by its names.
      */
     const fromRows = layerFromRows;
-    const tells = fromRows ? couldNot.map(whyItHadTo) : unanswered.by;
+    const tells = fromRows ? couldNot.map(whyItHadTo) : unanswered.by.map((n) => say`${ruleId(n)}`);
     // Of critical rules alone the sentence is the one it always was, which is also what a verdict given under the earlier rules was told.
     const allCritical = !fromRows || !beyondCritical;
-    const could = allCritical ? 'A critical check was asked and could not answer' : 'A check that had to answer could not';
-    const names = tells.join(allCritical ? ', ' : '; ');
+    const could = allCritical ? say`A critical check was asked and could not answer` : say`A check that had to answer could not`;
+    const names = allCritical ? joined(tells, ', ') : joined(tells, '; ');
     /*
      * Three endings. The verdict is unknown; or it failed on other grounds
      * and this is beside it; or, from composer rules 3, the deployment set
@@ -1059,10 +1072,10 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       severity: 'block',
       addressee: 'operator',
       text: failedForThis
-        ? `${could} (${names}), and this deployment treats that as a failure: eval.onCriticalSkipped is "fail". Set it to "unknown" to have such a verdict read as not checked, or to "pass" to accept that risk.`
+        ? say`${could} (${names}), and this deployment treats that as a failure: eval.onCriticalSkipped is "fail". Set it to "unknown" to have such a verdict read as not checked, or to "pass" to accept that risk.`
         : verdict.basis === 'critical_unknown'
-          ? `${could} (${names}), so this verdict is unknown rather than clean. Set eval.onCriticalSkipped to "pass" to accept that risk, or to "fail" to treat it as a failure.`
-          : `${could} (${names}). The verdict failed on other grounds; that check is still not answered. Set eval.onCriticalSkipped to "pass" to accept that risk.`,
+          ? say`${could} (${names}), so this verdict is unknown rather than clean. Set eval.onCriticalSkipped to "pass" to accept that risk, or to "fail" to treat it as a failure.`
+          : say`${could} (${names}). The verdict failed on other grounds; that check is still not answered. Set eval.onCriticalSkipped to "pass" to accept that risk.`,
       configKey: 'eval.onCriticalSkipped',
     });
   }
@@ -1076,7 +1089,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
   if (verdict.basis === 'required_evidence_missing' || (verdict.also ?? []).some((l) => l.basis === 'required_evidence_missing')) {
     const layer = verdict.basis === 'required_evidence_missing' ? verdict : (verdict.also ?? []).find((l) => l.basis === 'required_evidence_missing')!;
     const asked = askedAndNotSent(result.rule_results, cfg);
-    const byRule = asked.map((r) => `${r.ruleName} could not run without ${r.lacked!.join(', ')} (${r.asked === 'config' ? 'this deployment asks for it' : 'this call asks for it'})`);
+    const byRule = asked.map((r) => say`${ruleId(r.ruleName)} could not run without ${evidenceNames(r.lacked!)} (${r.asked === 'config' ? say`this deployment asks for it` : say`this call asks for it`})`);
     /*
      * A field the capture source promised and the record lacks is the
      * capture's to fix, not the agent's to send: it gets its own sentence,
@@ -1086,16 +1099,16 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     const broken = brokenOf(evidence).filter((n) => layer.by.includes(n));
     const send = layer.by.filter((n) => !(broken as string[]).includes(n));
     const required = cfg.requiredEvidence.filter((n) => send.includes(n));
-    const source = captureLabel(evidence?.capture);
+    const source = captureSaid(evidence?.capture);
     // On a verdict that failed, or that nothing could judge, the missing evidence is a second thing to fix, not the answer.
     const first = verdict.basis === 'required_evidence_missing';
-    const lead = first ? 'Not checked, which is not a pass' : 'Also not checked';
+    const lead = first ? say`Not checked, which is not a pass` : say`Also not checked`;
     if (send.length > 0) {
-      const parts = [...(required.length > 0 ? [`this deployment requires ${required.join(', ')} on every evaluation`] : []), ...byRule];
+      const parts = [...(required.length > 0 ? [say`this deployment requires ${evidenceNames(required)} on every evaluation`] : []), ...byRule];
       out.push({
         severity: 'block',
         addressee: 'agent',
-        text: `${lead}: ${parts.join('; ') || `${send.join(', ')} was asked for and not sent`}. ${first ? `Send ${send.join(', ')} and ask again.` : `Send ${send.join(', ')} so it can be.`}`,
+        text: say`${lead}: ${parts.length > 0 ? joined(parts, '; ') : say`${evidenceNames(send)} was asked for and not sent`}. ${first ? say`Send ${evidenceNames(send)} and ask again.` : say`Send ${evidenceNames(send)} so it can be.`}`,
         ...(required.length > 0 ? { configKey: 'eval.requiredEvidence' } : {}),
       });
     }
@@ -1103,7 +1116,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       out.push({
         severity: 'block',
         addressee: 'operator',
-        text: `${lead}: ${source} declares it records ${broken.join(' and ')} in full, and this trace does not carry ${broken.length === 1 ? 'it' : 'them'} in full. The record is incomplete: check how ${source} records ${broken.join(' and ')}.`,
+        text: say`${lead}: ${source} declares it records ${evidenceNames(broken, ' and ')} in full, and this trace does not carry ${broken.length === 1 ? say`it` : say`them`} in full. The record is incomplete: check how ${source} records ${evidenceNames(broken, ' and ')}.`,
       });
     }
   }
@@ -1128,8 +1141,8 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
       addressee: 'operator',
       text:
         verdict.state === 'pass'
-          ? `Critical check(s) did not judge this output (${skippedCritical.join(', ')}), so they could not veto it. This verdict is clean on everything else, not on those; a gate that must fail closed should treat a skipped critical check as a failure.`
-          : `Critical check(s) did not judge this output (${skippedCritical.join(', ')}), so they could not veto it. The verdict above says nothing about what they check.`,
+          ? say`Critical check(s) did not judge this output (${ruleIds(skippedCritical)}), so they could not veto it. This verdict is clean on everything else, not on those; a gate that must fail closed should treat a skipped critical check as a failure.`
+          : say`Critical check(s) did not judge this output (${ruleIds(skippedCritical)}), so they could not veto it. The verdict above says nothing about what they check.`,
       configKey: 'eval.onCriticalSkipped',
     });
   }
@@ -1146,7 +1159,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
     out.push({
       severity: 'warn',
       addressee: 'operator',
-      text: `A check that had to answer could not (${accepted.map(whyItHadTo).join('; ')}), and this deployment accepts that: eval.onCriticalSkipped is "pass". The verdict above says nothing about what ${accepted.length === 1 ? 'it checks' : 'they check'}.`,
+      text: say`A check that had to answer could not (${joined(accepted.map(whyItHadTo), '; ')}), and this deployment accepts that: eval.onCriticalSkipped is "pass". The verdict above says nothing about what ${accepted.length === 1 ? say`it checks` : say`they check`}.`,
       configKey: 'eval.onCriticalSkipped',
     });
   }
@@ -1168,7 +1181,7 @@ export function interpretations(result: Pick<EvalResult, 'rule_results' | 'cover
    * text it read, and a steered agent need not pass the warning on.
    */
   for (const n of result.provenance?.narrowed ?? []) {
-    out.push({ severity: 'warn', addressee: 'operator', text: `The calling agent asked for more than you allow. ${n.message}`, configKey: n.setting });
+    out.push({ severity: 'warn', addressee: 'operator', text: say`The calling agent asked for more than you allow. ${bare('evaluation', n.message)}`, configKey: n.setting });
   }
-  return out;
+  return out.map(spoken);
 }

@@ -6,6 +6,8 @@ import { strictInput } from './strict-input.js';
 import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
+import { bare, fixed, joined, plural, say, asSaid, type Sentence } from '../eval/text/sentence.js';
+import { fenced, untrustedField } from './untrusted.js';
 import { clusterInterval, wilson } from '../eval/stats.js';
 
 /*
@@ -36,6 +38,7 @@ const caseRowSchema = z.looseObject({
 });
 
 export const compareTracesOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   case_key: z.string().nullable().describe('set when one case was asked for'),
   group_by: z.enum(['case_key', 'session']).describe('what a row is: a question, or a conversation'),
   question: z.string().nullable().describe('the one question the rates were read for, or null for the composed verdict'),
@@ -134,26 +137,28 @@ export function registerCompareTracesTool(server: McpServer, storage: IStorageAd
       const pooledW = attempts > 0 ? wilson(totalPassed, attempts) : null;
       const flaky = cases.filter((c) => c.flaky);
 
-      const pct = (v: number): string => `${(v * 100).toFixed(1)}%`;
+      // The summary is a sentence Iris writes (text/sentence.ts): a case's key is a caller's text, and a quote in it.
+      const pct = (v: number): Sentence => say`${fixed(v * 100, 1)}%`;
       const summary =
         cases.length === 0
           ? groupBy === 'session'
-            ? 'No evaluations carry a session id for that filter. Pass session_id on log_trace, or send it as the SEP-414 baggage member, and the turns of a conversation become comparable.'
-            : 'No evaluations carry a case key for that filter. Pass case_key on log_trace, or send an input — a key is derived from it — and the repeats become comparable.'
-          : [
-              `${cases.length} case${cases.length === 1 ? '' : 's'} across ${attempts} attempt${attempts === 1 ? '' : 's'}.`,
-              boot ? `Pass rate ${pct(boot.rate)} over cases, 95% interval [${pct(boot.lo)}, ${pct(boot.hi)}]: each case counts once, at its own rate.` : '',
-              pooledW && boot && pooledW.hi - pooledW.lo < boot.hi - boot.lo
-                ? `Pooling every attempt as independent would report [${pct(pooledW.lo)}, ${pct(pooledW.hi)}] — narrower than the data supports, because repeats of one question are one question.`
-                : '',
-              flaky.length > 0
-                ? `${flaky.length} case${flaky.length === 1 ? '' : 's'} answered BOTH ways, least reliable first: ${flaky.slice(0, 3).map((c) => `${c.case_key} (${c.passed}/${c.attempts})`).join(', ')}. A single run cannot show this.`
-                : 'No case was answered both ways, so nothing here is visibly flaky.',
-            ]
-              .filter(Boolean)
-              .join(' ');
+            ? say`No evaluations carry a session id for that filter. Pass session_id on log_trace, or send it as the SEP-414 baggage member, and the turns of a conversation become comparable.`
+            : say`No evaluations carry a case key for that filter. Pass case_key on log_trace, or send an input — a key is derived from it — and the repeats become comparable.`
+          : joined(
+              [
+                say`${cases.length} case${plural(cases.length)} across ${attempts} attempt${plural(attempts)}.`,
+                boot ? say`Pass rate ${pct(boot.rate)} over cases, 95% interval [${pct(boot.lo)}, ${pct(boot.hi)}]: each case counts once, at its own rate.` : say``,
+                pooledW && boot && pooledW.hi - pooledW.lo < boot.hi - boot.lo
+                  ? say`Pooling every attempt as independent would report [${pct(pooledW.lo)}, ${pct(pooledW.hi)}] — narrower than the data supports, because repeats of one question are one question.`
+                  : say``,
+                flaky.length > 0
+                  ? say`${flaky.length} case${plural(flaky.length)} answered BOTH ways, least reliable first: ${joined(flaky.slice(0, 3).map((c) => say`${bare('case_key', c.case_key)} (${c.passed}/${c.attempts})`), ', ')}. A single run cannot show this.`
+                  : say`No case was answered both ways, so nothing here is visibly flaky.`,
+              ].filter((sentence) => !sentence.empty),
+              ' ',
+            );
 
-      return respond(compareTracesOutputSchema, {
+      const answer = {
         case_key: args.case_key ?? null,
         group_by: groupBy,
         question: args.question ?? null,
@@ -163,8 +168,10 @@ export function registerCompareTracesTool(server: McpServer, storage: IStorageAd
         pooled: pooledW ? { rate: totalPassed / attempts, lo: pooledW.lo, hi: pooledW.hi } : null,
         flaky_cases: flaky,
         by_case: cases,
-        summary,
-      });
+        summary: asSaid(summary),
+      };
+      // A case's key and a run's id are a caller's text: the answer carries each inside the fence where it is not a plain name (untrusted.ts).
+      return respond(compareTracesOutputSchema, fenced('comparison', answer));
     }),
   );
 }

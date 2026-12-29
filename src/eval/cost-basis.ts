@@ -10,6 +10,7 @@
  */
 import type { EvalContext } from '../types/eval.js';
 import type { CostEstimate, CostSource, Trace } from '../types/trace.js';
+import { bare, grouped, joined, say, type Sentence } from './text/sentence.js';
 
 /** The cost fields of an eval context, read from a stored or just-settled trace. */
 export function costContextOf(trace: Pick<Trace, 'cost_usd' | 'cost_source' | 'cost_estimate'>): { costUsd?: number; costSource?: CostSource; costEstimate?: CostEstimate } {
@@ -21,31 +22,35 @@ export function costContextOf(trace: Pick<Trace, 'cost_usd' | 'cost_source' | 'c
   };
 }
 
-function priceDates(estimate: Extract<CostEstimate, { status: 'estimated' }>): string {
+/** The date of a price is the price table's, or an operator's in config.json: text Iris did not write, and a quote. */
+function priceDates(estimate: Extract<CostEstimate, { status: 'estimated' }>): Sentence {
   const dates = [...new Set(estimate.calls.map((c) => (c.price_as_of !== null ? c.price_as_of : 'undated')))];
   const fromConfig = estimate.calls.some((c) => c.price_source === 'config');
   const when = dates.filter((d) => d !== 'undated');
-  const as = when.length > 0 ? ` as of ${when.join(' and ')}` : '';
-  return `${fromConfig ? 'the list price in config.json pricing.models' : 'list price'}${as}`;
+  const as = when.length > 0 ? say` as of ${joined(when.map((d) => say`${bare('price_date', d)}`), ' and ')}` : say``;
+  return say`${fromConfig ? say`the list price in config.json pricing.models` : say`list price`}${as}`;
 }
 
 /**
  * The sentence a cost rule appends to its message when the cost was
  * estimated, starting with a space; empty for a reported cost.
  */
-export function costBasisNote(context: Pick<EvalContext, 'costSource' | 'costEstimate'>): string {
-  if (context.costSource !== 'estimated') return '';
+export function costBasisSaid(context: Pick<EvalContext, 'costSource' | 'costEstimate'>): Sentence {
+  if (context.costSource !== 'estimated') return say``;
   const estimate = context.costEstimate;
-  if (estimate === undefined || estimate.status !== 'estimated') return ' (estimated by Iris from token counts × list price; the trace reported no cost)';
+  if (estimate === undefined || estimate.status !== 'estimated') return say` (estimated by Iris from token counts × list price; the trace reported no cost)`;
   const tokens = estimate.calls.reduce(
     (n, c) => ({ in: n.in + c.prompt_tokens, out: n.out + c.completion_tokens, cached: n.cached + (c.cache_read_tokens ?? 0) + (c.cache_creation_tokens ?? 0) }),
     { in: 0, out: 0, cached: 0 },
   );
-  const models = [...new Set(estimate.calls.map((c) => c.priced_as))].join(', ');
-  const n = (x: number) => x.toLocaleString('en-US');
-  const cached = tokens.cached > 0 ? ` (${n(tokens.cached)} of them cached)` : '';
-  return ` (estimated by Iris: ${n(tokens.in)} input${cached} and ${n(tokens.out)} output tokens at ${models} ${priceDates(estimate)}; the trace reported no cost)`;
+  // The model a call was priced as is the name the run gave, or the one a price was found under: a quote.
+  const models = joined([...new Set(estimate.calls.map((c) => c.priced_as))].map((m) => say`${bare('model', m)}`), ', ');
+  const cached = tokens.cached > 0 ? say` (${grouped(tokens.cached)} of them cached)` : say``;
+  return say` (estimated by Iris: ${grouped(tokens.in)} input${cached} and ${grouped(tokens.out)} output tokens at ${models} ${priceDates(estimate)}; the trace reported no cost)`;
 }
+
+/** The same note as a string. */
+export const costBasisNote = (context: Pick<EvalContext, 'costSource' | 'costEstimate'>): string => String(costBasisSaid(context));
 
 /** The evidence field that says so, on a cost stat: present when the cost was estimated (absent means the cost was reported). */
 export function costSourceEvidence(context: Pick<EvalContext, 'costSource'>): { costSource?: 'estimated' } {

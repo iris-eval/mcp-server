@@ -20,6 +20,8 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { irisError } from './errors.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
+import { fenceEvaluation, newFence, untrustedField, untrustedHeader } from './untrusted.js';
+import { asSaid, bare, joined, own, said, saidOr, say, type Sentence } from '../eval/text/sentence.js';
 import { asRecord, asWarning, citationCostCeiling, domainCeiling, fetchCeiling, judgeBudgetFor } from './operator-ceilings.js';
 
 const inputSchema = {
@@ -75,43 +77,54 @@ export function assertJudgeRan(result: {
   const firstOf = new Map<string, string>();
   for (const failure of judgeFailures) if (!firstOf.has(failure.kind)) firstOf.set(failure.kind, failure.message);
   const kinds = [...firstOf.keys()].join(', ');
-  const shown = firstOf.size === 1 ? `First error: ${judgeFailures[0].message}` : `First error of each kind: ${[...firstOf].map(([kind, message]) => `${kind}: ${message}`).join(' | ')}`;
+  // A kind is a word the verifier or the judge's client wrote; it reaches here as a string, so it stands as a quote. What a call failed with is the provider's text, or the sentence Iris said of it in this answer.
+  const kindSaid = (kind: string): Sentence => say`${bare('failure_kind', kind)}`;
+  const kindsSaid = joined([...firstOf.keys()].map(kindSaid), ', ');
+  const shown =
+    firstOf.size === 1
+      ? say`First error: ${saidOr('judge_error', judgeFailures[0].message)}`
+      : say`First error of each kind: ${joined(
+          [...firstOf].map(([kind, message]) => say`${kindSaid(kind)}: ${saidOr('judge_error', message)}`),
+          say` | `,
+        )}`;
   // A citation withheld for escape_levels was never sent: no judge was asked, so none failed on it.
   const withheld = judgeFailures.filter((failure) => failure.kind === 'escape_levels').length;
-  const failedKinds = [...firstOf.keys()].filter((kind) => kind !== 'escape_levels').join(', ');
+  const failedKinds = joined(
+    [...firstOf.keys()].filter((kind) => kind !== 'escape_levels').map(kindSaid),
+    ', ',
+  );
   const why =
     withheld === judgeFailures.length
-      ? `no judge call was made: ${withheld === 1 ? 'the claim or the page it cites writes' : 'for each, the claim or the page it cites writes'} JSON escapes nested deeper than the redaction reads, so none was sent (${kinds})`
+      ? say`no judge call was made: ${withheld === 1 ? say`the claim or the page it cites writes` : say`for each, the claim or the page it cites writes`} JSON escapes nested deeper than the redaction reads, so none was sent (${kindsSaid})`
       : withheld === 0
-        ? `the judge failed on every one (${kinds})`
-        : `${withheld} ${withheld === 1 ? 'was' : 'were'} not sent to the judge (escape_levels), and the judge failed on the rest (${failedKinds})`;
+        ? say`the judge failed on every one (${kindsSaid})`
+        : say`${withheld} ${withheld === 1 ? say`was` : say`were`} not sent to the judge (escape_levels), and the judge failed on the rest (${failedKinds})`;
   throw irisError(
     'IRIS_JUDGE_FAILED',
-    `verify_citations could not judge any of the ${result.totalResolved} resolved citation(s): ${why}. ` +
-      `Nothing was verified${withheld === judgeFailures.length ? ', nothing was spent' : ''} and nothing was stored, so there is no verdict. ${shown}`,
+    say`verify_citations could not judge any of the ${result.totalResolved} resolved citation(s): ${why}. Nothing was verified${withheld === judgeFailures.length ? say`, nothing was spent` : say``} and nothing was stored, so there is no verdict. ${shown}`,
     {
       retryable: /timeout|rate_limit|server_error|unreachable|daily_budget_reached/.test(kinds),
       recovery: [
-        'Check the key and the model: a refused key or an unknown model fails every citation the same way.',
-        'Retry when the kind is a timeout, a rate limit, a provider server error, or unreachable (the provider could not be reached, or its reply was cut off).',
-        'When the kind is malformed_judge_response, the judge answered without a verdict that could be read (a JSON object with a boolean under "supported" and a number from 0 to 1 under "confidence"): the error of that kind shows the start of what stood in its place. Retry, and if it recurs pick another model.',
-        "When the kind is malformed_response, the provider's reply could not be read, and the error of that kind says why. Retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply) where it says the reply could not be decoded or the response was not JSON or not a JSON object, and otherwise pick another model.",
-        'Raise max_cost_usd_total when the kind is cost_cap_reached.',
-        `When the kind is daily_budget_reached, every judge call on this key has used the operator's ${DAILY_BUDGET_VAR} for today: retry after it resets, or the operator raises it.`,
-        'When the kind is escape_levels, the claim or the page it cites writes JSON escapes nested deeper than the redaction reads, so neither was sent and nothing was spent on it: a claim written with its escapes decoded is read whole.',
+        say`Check the key and the model: a refused key or an unknown model fails every citation the same way.`,
+        say`Retry when the kind is a timeout, a rate limit, a provider server error, or unreachable (the provider could not be reached, or its reply was cut off).`,
+        say`When the kind is malformed_judge_response, the judge answered without a verdict that could be read (a JSON object with a boolean under "supported" and a number from 0 to 1 under "confidence"): the error of that kind shows the start of what stood in its place. Retry, and if it recurs pick another model.`,
+        say`When the kind is malformed_response, the provider's reply could not be read, and the error of that kind says why. Retry; if it recurs, check what stands between this server and the provider (a proxy can alter a reply) where it says the reply could not be decoded or the response was not JSON or not a JSON object, and otherwise pick another model.`,
+        say`Raise max_cost_usd_total when the kind is cost_cap_reached.`,
+        say`When the kind is daily_budget_reached, every judge call on this key has used the operator's ${own(DAILY_BUDGET_VAR)} for today: retry after it resets, or the operator raises it.`,
+        say`When the kind is escape_levels, the claim or the page it cites writes JSON escapes nested deeper than the redaction reads, so neither was sent and nothing was spent on it: a claim written with its escapes decoded is read whole.`,
       ],
     },
   );
 }
 
-/** `kind` for one failure, `kind: n` for several; sorted so the text is stable. */
-function kindTally(kinds: readonly string[]): string {
+/** `kind` for one failure, `kind: n` for several; sorted so the text is stable. A kind is a word the verifier or the judge's client wrote, and reaches here as a string: a quote. */
+function kindTally(kinds: readonly string[]): Sentence {
   const counts = new Map<string, number>();
   for (const k of kinds) counts.set(k, (counts.get(k) ?? 0) + 1);
-  return [...counts.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, n]) => (n > 1 ? `${k}: ${n}` : k))
-    .join(', ');
+  return joined(
+    [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => (n > 1 ? say`${bare('failure_kind', k)}: ${n}` : say`${bare('failure_kind', k)}`)),
+    ', ',
+  );
 }
 
 /**
@@ -123,6 +136,11 @@ function kindTally(kinds: readonly string[]): string {
  * judge outage from a dead link (#407).
  */
 export function unjudgedSummary(citations: CitationFailures): string {
+  return String(unjudgedSaid(citations));
+}
+
+/** The same, as the sentence it is: said where an answer carries it. */
+export function unjudgedSaid(citations: CitationFailures): Sentence {
   const judge: string[] = [];
   const source: string[] = [];
   let withheld = 0;
@@ -134,14 +152,18 @@ export function unjudgedSummary(citations: CitationFailures): string {
       source.push(typeof c.resolveError === 'string' ? 'unknown' : c.resolveError.kind);
     }
   }
-  const parts: string[] = [];
-  if (judge.length > 0) parts.push(`the judge failed on ${judge.length} resolved source${judge.length === 1 ? '' : 's'} (${kindTally(judge)})`);
-  if (withheld > 0) parts.push(`${withheld} resolved source${withheld === 1 ? ' was' : 's were'} not sent to the judge (escape_levels)`);
-  if (source.length > 0) parts.push(`${source.length} source${source.length === 1 ? ' was' : 's were'} not resolved (${kindTally(source)})`);
-  return parts.length === 0 ? '' : `Not judged: ${parts.join('; ')}.`;
+  const parts: Sentence[] = [];
+  if (judge.length > 0) parts.push(say`the judge failed on ${judge.length} resolved source${judge.length === 1 ? say`` : say`s`} (${kindTally(judge)})`);
+  if (withheld > 0) parts.push(say`${withheld} resolved source${withheld === 1 ? say` was` : say`s were`} not sent to the judge (escape_levels)`);
+  if (source.length > 0) parts.push(say`${source.length} source${source.length === 1 ? say` was` : say`s were`} not resolved (${kindTally(source)})`);
+  return parts.length === 0 ? say`` : say`Not judged: ${joined(parts, '; ')}.`;
 }
 
+/** What a check that judged no citation says beside its verdict. */
+const NOTHING_JUDGED = say`No citation was judged, so nothing about the sources was verified. This is not a pass.`;
+
 export const verifyCitationsOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   id: z.string().describe('the evaluation id; read it back at iris://evaluations/{id}'),
   reference_trace_id: z.string().optional().describe('the trace this result is kept beside, when one was named; it is not that trace\'s verdict'),
   overall_score: z.number().nullable().describe('supported / judged; null when nothing was judged'),
@@ -227,7 +249,7 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
 
       const evalId = generateEvalId();
       const score = result.overallScore ?? 0;
-      const unjudged = unjudgedSummary(result.citations);
+      const unjudged = unjudgedSaid(result.citations);
 
       // Persist so dashboard can surface. eval_type='custom' — same
       // rationale as evaluate_with_llm_judge (spans all 4 heuristic
@@ -250,18 +272,21 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
              */
             passed: result.passed === null ? false : result.passed,
             ...(result.passed === null
-              ? { skipped: true, skipReason: `no citation was judged (found ${result.totalCitationsFound}, resolved ${result.totalResolved})` }
+              ? { skipped: true, skipReason: said`no citation was judged (found ${result.totalCitationsFound}, resolved ${result.totalResolved})` }
               : {}),
             kind: 'judgment',
             score,
-            message: [
-              result.overallScore === null
-                ? `No citations judged (found ${result.totalCitationsFound}, resolved ${result.totalResolved}, judged 0).`
-                : `${result.totalSupported}/${result.totalJudged} judged sources supported the output.`,
-              unjudged,
-            ]
-              .filter(Boolean)
-              .join(' '),
+            message: asSaid(
+              joined(
+                [
+                  result.overallScore === null
+                    ? say`No citations judged (found ${result.totalCitationsFound}, resolved ${result.totalResolved}, judged 0).`
+                    : say`${result.totalSupported}/${result.totalJudged} judged sources supported the output.`,
+                  ...(unjudged.empty ? [] : [unjudged]),
+                ],
+                ' ',
+              ),
+            ),
           },
         ],
         rules_evaluated: 1,
@@ -282,7 +307,7 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
             severity: 'block',
             addressee: 'operator',
             rule: `semantic_citation_verify:${provider}/${args.model}`,
-            text: 'No citation was judged, so nothing about the sources was verified. This is not a pass.',
+            text: asSaid(NOTHING_JUDGED),
           },
         ];
       }
@@ -294,70 +319,69 @@ export function registerVerifyCitationsTool(server: McpServer, storage: IStorage
       }
       await insertLinkedEvalResult(storage, LOCAL_TENANT, row);
 
-      return respond(
-        verifyCitationsOutputSchema,
-        {
-          id: evalId,
-          ...(args.trace_id ? { reference_trace_id: args.trace_id } : {}),
-          overall_score: result.overallScore,
-          passed: result.passed,
-          ...(row.verdict ? { verdict: row.verdict } : {}),
-          // Derived rather than read: the verifier reports it, but the tool
-          // must not break if a caller hands it an older shape.
-          total_unsupported: result.totalUnsupported ?? Math.max(0, result.totalJudged - result.totalSupported),
-          total_citations_found: result.totalCitationsFound,
-          total_resolved: result.totalResolved,
-          total_judged: result.totalJudged,
-          total_supported: result.totalSupported,
-          total_cost_usd: result.totalCostUsd,
-          citations: result.citations.map((c) => ({
-            citation: {
-              raw: c.citation.raw,
-              kind: c.citation.kind,
-              identifier: c.citation.identifier,
-              offset_start: c.citation.offsetStart,
-              offset_end: c.citation.offsetEnd,
-            },
-            resolve_status: c.resolveStatus,
-            /*
-             * Two fields, one per stage (#407). resolve_error says the
-             * source was not resolved; judge_error says it was, and the
-             * judge gave no verdict (cost cap, provider error, unreadable
-             * reply). Until 0.20.0 both went under resolve_error, so a
-             * `timeout` there could be the fetch or the judge.
-             */
-            resolve_error: c.resolveError,
-            judge_error: c.judgeError,
-            ...(c.redacted ? { redacted: c.redacted } : {}),
-            // Mapped to the documented snake_case keys. The verifier's
-            // internal shape is camelCase (contentType, bytesFetched) and
-            // used to be passed through verbatim, so a client parsing
-            // `source.content_type` per the description read undefined.
-            source: c.source
-              ? {
-                  url: c.source.url,
-                  status: c.source.status,
-                  content_type: c.source.contentType,
-                  bytes_fetched: c.source.bytesFetched,
-                  truncated: c.source.truncated,
-                }
-              : undefined,
-            judge: c.judge
-              ? {
-                  supported: c.judge.supported,
-                  confidence: c.judge.confidence,
-                  rationale: c.judge.rationale,
-                  cost_usd: c.judge.costUsd,
-                  latency_ms: c.judge.latencyMs,
-                  input_tokens: c.judge.inputTokens,
-                  output_tokens: c.judge.outputTokens,
-                }
-              : undefined,
-          })),
-          ...(warnings.length > 0 ? { warnings: warnings.map(asWarning) } : {}),
-        },
-        evaluationLinks(evalId, args.trace_id),
-      );
+      // What a judge wrote after reading the caller's text, and what the text and its sources said, are inside the fence on the live answer as on a later read (untrusted.ts).
+      const fence = newFence();
+      const answer = fenceEvaluation(fence, {
+        id: evalId,
+        ...(args.trace_id ? { reference_trace_id: args.trace_id } : {}),
+        overall_score: result.overallScore,
+        passed: result.passed,
+        ...(row.verdict ? { verdict: row.verdict } : {}),
+        // Derived rather than read: the verifier reports it, but the tool
+        // must not break if a caller hands it an older shape.
+        total_unsupported: result.totalUnsupported ?? Math.max(0, result.totalJudged - result.totalSupported),
+        total_citations_found: result.totalCitationsFound,
+        total_resolved: result.totalResolved,
+        total_judged: result.totalJudged,
+        total_supported: result.totalSupported,
+        total_cost_usd: result.totalCostUsd,
+        citations: result.citations.map((c) => ({
+          citation: {
+            raw: c.citation.raw,
+            kind: c.citation.kind,
+            identifier: c.citation.identifier,
+            offset_start: c.citation.offsetStart,
+            offset_end: c.citation.offsetEnd,
+          },
+          resolve_status: c.resolveStatus,
+          /*
+           * Two fields, one per stage (#407). resolve_error says the
+           * source was not resolved; judge_error says it was, and the
+           * judge gave no verdict (cost cap, provider error, unreadable
+           * reply). Until 0.20.0 both went under resolve_error, so a
+           * `timeout` there could be the fetch or the judge.
+           */
+          resolve_error: c.resolveError,
+          judge_error: c.judgeError,
+          ...(c.redacted ? { redacted: c.redacted } : {}),
+          // Mapped to the documented snake_case keys. The verifier's
+          // internal shape is camelCase (contentType, bytesFetched) and
+          // used to be passed through verbatim, so a client parsing
+          // `source.content_type` per the description read undefined.
+          source: c.source
+            ? {
+                url: c.source.url,
+                status: c.source.status,
+                content_type: c.source.contentType,
+                bytes_fetched: c.source.bytesFetched,
+                truncated: c.source.truncated,
+              }
+            : undefined,
+          judge: c.judge
+            ? {
+                supported: c.judge.supported,
+                confidence: c.judge.confidence,
+                rationale: c.judge.rationale,
+                cost_usd: c.judge.costUsd,
+                latency_ms: c.judge.latencyMs,
+                input_tokens: c.judge.inputTokens,
+                output_tokens: c.judge.outputTokens,
+              }
+            : undefined,
+        })),
+        ...(warnings.length > 0 ? { warnings: warnings.map(asWarning) } : {}),
+      });
+      return respond(verifyCitationsOutputSchema, { ...untrustedHeader(fence), ...answer }, evaluationLinks(evalId, args.trace_id));
     }),
   );
 }

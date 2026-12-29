@@ -15,7 +15,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CustomRuleStore, ReplacedEntry } from '../custom-rule-store.js';
 import { DuplicateRuleNameError, RULE_NAME_MESSAGE, RULE_NAME_PATTERN, RULE_TYPE_VALUES } from '../custom-rule-store.js';
 import type { EvalEngine } from '../eval/engine.js';
-import { builtInNameRefusal, isBuiltInRuleName } from '../eval/built-in-names.js';
+import { builtInNameRefusalSaid, isBuiltInRuleName } from '../eval/built-in-names.js';
 import { createCustomRule } from '../eval/rules/custom.js';
 import { nextTurn } from '../eval/deadline.js';
 import { schemaTimeForEvaluation } from '../eval/schema-validator.js';
@@ -26,7 +26,8 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { guarded, respond } from './respond.js';
 import { duplicateRuleError, irisError } from './errors.js';
-import { carriesFence, FENCE_RECOVERY } from './untrusted.js';
+import { carriesFence, FENCE_RECOVERY, fenceQuote, fenceRecord, newFence, untrustedField, untrustedHeader } from './untrusted.js';
+import { bare, joined, quoted, say, type Quote, type Sentence } from '../eval/text/sentence.js';
 import { schemaTimeOfPost } from './post-time.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
 
@@ -50,16 +51,16 @@ export function unregisterReplaced(engine: EvalEngine, store: CustomRuleStore, t
 
 /** The `warning` both deploy surfaces attach when a replace retired rules. */
 export function replacedRulesWarning(name: string, replaced: ReplacedRule[]): string {
+  return replacedRulesSaid(name, replaced).toString();
+}
+
+/** That warning as the sentence it is: the rule's name is the caller's text, and a quote in it (eval/text/sentence.ts). */
+export function replacedRulesSaid(name: string, replaced: ReplacedRule[]): Sentence {
+  const id = (r: ReplacedRule): Quote => bare('rule_id', r.id);
   if (!replaced.some((r) => r.quarantined)) {
-    return (
-      `Replaced ${replaced.length} previously deployed rule(s) named "${name}" ` +
-      `(${replaced.map((r) => r.id).join(', ')}); they no longer fire. Their audit rows are preserved.`
-    );
+    return say`Replaced ${replaced.length} previously deployed rule(s) named ${quoted('rule_name', name)} (${joined(replaced.map((r) => say`${id(r)}`), ', ')}); they no longer fire. Their audit rows are preserved.`;
   }
-  return (
-    `Replaced ${replaced.length} rule(s) named "${name}" ` +
-    `(${replaced.map((r) => (r.quarantined ? `${r.id}, in quarantine` : r.id)).join('; ')}); none of them runs. Their audit rows are preserved.`
-  );
+  return say`Replaced ${replaced.length} rule(s) named ${quoted('rule_name', name)} (${joined(replaced.map((r) => (r.quarantined ? say`${id(r)}, in quarantine` : say`${id(r)}`)), '; ')}); none of them runs. Their audit rows are preserved.`;
 }
 
 /*
@@ -158,6 +159,7 @@ const inputSchemaWithAliases = (on: ToolIsOn) => strictInput(inputSchemaFor(on))
 });
 
 export const deployRuleOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   rule: z.looseObject({ id: z.string(), name: z.string() }).describe('the rule as persisted: id (rule-<hex>, keep it for delete_rule), name, description, evalType, severity, definition, enabled, createdAt, updatedAt, version, sourceMomentId'),
   replaced: z.array(z.looseObject({ id: z.string() })).optional().describe('with replace: true, the earlier rule(s) of the same name that were retired'),
   warning: z.string().optional().describe('with replace: true, one sentence naming what was retired'),
@@ -216,16 +218,16 @@ export function registerDeployRuleTool(
       const endTurn = await nextTurn();
       try {
         if (carriesFence(args)) {
-          throw irisError('IRIS_INVALID_ARGUMENT', 'The rule carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was deployed.', {
+          throw irisError('IRIS_INVALID_ARGUMENT', say`The rule carries an <untrusted_…> tag, which marks stored text on a read and is not part of it. Nothing was deployed.`, {
             recovery: [FENCE_RECOVERY],
             retryable: false,
           });
         }
         // A custom rule may not take the name of a rule Iris ships (eval/built-in-names.ts): the two would carry one name in every result.
         if (isBuiltInRuleName(args.name)) {
-          throw irisError('IRIS_INVALID_ARGUMENT', `${builtInNameRefusal([args.name])} Nothing was deployed.`, {
+          throw irisError('IRIS_INVALID_ARGUMENT', say`${builtInNameRefusalSaid([args.name])} Nothing was deployed.`, {
             field: 'name',
-            recovery: ['Deploy the rule under a name of its own: list_rules lists the rules Iris ships under built_in.'],
+            recovery: [say`Deploy the rule under a name of its own: list_rules lists the rules Iris ships under built_in.`],
             retryable: false,
           });
         }
@@ -236,12 +238,12 @@ export function registerDeployRuleTool(
         if (args.replace && !canReplace) {
           throw irisError(
             'IRIS_INVALID_ARGUMENT',
-            'replace: true deletes every rule of the same name, those stored in quarantine too, once this one has passed its checks, and the operator of this server turned off removing rules over MCP. Nothing was deployed.',
+            say`replace: true deletes every rule of the same name, those stored in quarantine too, once this one has passed its checks, and the operator of this server turned off removing rules over MCP. Nothing was deployed.`,
             {
               field: 'replace',
               recovery: [
-                'Ask the person who runs this server to replace it through the dashboard API.',
-                'Or deploy this rule under a name that is not taken, without replace.',
+                say`Ask the person who runs this server to replace it through the dashboard API.`,
+                say`Or deploy this rule under a name that is not taken, without replace.`,
               ],
               retryable: false,
             },
@@ -292,9 +294,15 @@ export function registerDeployRuleTool(
         unregisterReplaced(evalEngine, customRuleStore, LOCAL_TENANT, replaced);
         evalEngine.registerRule(rule.evalType, createCustomRule(rule.definition, rule.severity), rule.id);
 
+        // The rule comes back as list_rules gives it: its description and its definition are the caller's text, inside the fence (untrusted.ts).
+        const fence = newFence();
+        const stored = fenceRecord(fence, rule);
+        const retired = replaced.map((r) => fenceRecord(fence, r));
+        const warning = replacedRulesSaid(args.name, replaced).render((q) => fenceQuote(fence, q));
         return respond(deployRuleOutputSchema, {
-          rule,
-          ...(replaced.length > 0 ? { replaced, warning: replacedRulesWarning(args.name, replaced) } : {}),
+          ...untrustedHeader(fence),
+          rule: stored,
+          ...(replaced.length > 0 ? { replaced: retired, warning } : {}),
           // What the rule just deployed does to a trace (rule-effect.ts): a rule stored at `medium` reports, and this says so where it was deployed.
           effect: evalEngine.customRuleEffect(rule),
         });

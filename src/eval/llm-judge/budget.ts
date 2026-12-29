@@ -32,6 +32,7 @@
  * "resets at 00:00 UTC" is a promise a user can check.
  */
 import type { TenantId } from '../../types/tenant.js';
+import { bare, fixed, own, said } from '../text/sentence.js';
 
 export const DAILY_BUDGET_VAR = 'IRIS_LLM_JUDGE_DAILY_BUDGET_USD';
 /** The name before 0.21.0, when the budget covered the relevance judge only. Read when DAILY_BUDGET_VAR is unset. */
@@ -243,10 +244,7 @@ export class JudgeBudget {
     }
     const spent = this.ledger.read(tenantId, day).spentMicroUsd;
     const left = Math.max(0, this.limitMicroUsd - spent);
-    const reason =
-      `the daily judge budget has ${fromMicroUsd(left).toFixed(4)} of ${this.dailyUsd} USD left today (UTC), ` +
-      `and this call could cost up to ${worstCaseUsd.toFixed(4)} USD, so it was not made; the budget resets at ${nextUtcMidnight(now)} ` +
-      `(${DAILY_BUDGET_VAR} raises it)`;
+    const reason = said`the daily judge budget has ${fixed(fromMicroUsd(left), 4)} of ${this.dailyUsd} USD left today (UTC), and this call could cost up to ${fixed(worstCaseUsd, 4)} USD, so it was not made; the budget resets at ${bare('resets_at', nextUtcMidnight(now))} (${own(DAILY_BUDGET_VAR)} raises it)`;
     const key = `${tenantId}\u0000${day}`;
     if (!this.announced.has(key)) {
       this.announced.add(key);

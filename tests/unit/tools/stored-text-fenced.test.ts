@@ -4,8 +4,9 @@
  * A trace carries a planted instruction in its output, its metadata and a
  * tool call's output; a rule carries one in its description. Every read
  * that hands them back must put them inside the response's fence, leave
- * identifier-shaped values usable, keep what Iris wrote outside, and bound
- * how much a page of traces carries.
+ * identifier-shaped values usable, and bound how much a page of traces
+ * carries. A stored evaluation is a record like the trace beside it: what a
+ * rule found comes back whole inside the fence, whoever wrote the row.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -102,7 +103,11 @@ describe('stored text comes back fenced', () => {
     expect(String(match.snippet)).toMatch(/^<untrusted_match id="/);
   });
 
-  it('iris://traces/{id}: the whole trace, fenced; the evaluation\'s own sentences stay outside', async () => {
+  /** A stored string as a read hands it back: as it is when it cannot carry a sentence, and otherwise whole inside the fence. */
+  const asARecord = (value: unknown, id: string): boolean =>
+    typeof value === 'string' && (/^[A-Za-z0-9_.:/@+#=-]{0,64}$/.test(value) || new RegExp(`^<untrusted_([a-z_]+) id="${id}">\\n[\\s\\S]*\\n</untrusted_\\1 id="${id}">$`).test(value));
+
+  it('iris://traces/{id}: the whole trace, fenced; what its evaluation found is a record, whole inside the fence', async () => {
     const traceId = await logPlanted();
     await client.callTool({ name: 'evaluate_output', arguments: { trace_id: traceId } });
     const res = await client.readResource({ uri: `iris://traces/${traceId}` });
@@ -110,9 +115,60 @@ describe('stored text comes back fenced', () => {
     const id = (out.untrusted as { id: string }).id;
     expect((out.trace as Json).output).toBe(fenceOf(id, 'output', LONG));
     const ev = (out.evals as Json[])[0];
-    const messages = (ev.rule_results as Json[]).map((r) => String(r.message));
-    expect(messages.some((m) => m.includes('<untrusted_'))).toBe(false);
-    expect((ev.rule_results as Json[]).every((r) => !String(r.ruleName).includes('<untrusted_'))).toBe(true);
+    const results = ev.rule_results as Json[];
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) expect(asARecord(r.message, id), `${String(r.ruleName)}: ${String(r.message)}`).toBe(true);
+    // A sentence a rule wrote is among them, and it is inside the fence.
+    expect(results.some((r) => String(r.message).startsWith('<untrusted_'))).toBe(true);
+    // A built-in rule's name cannot carry a sentence, so it stays as it is, usable in a later call.
+    for (const r of results) expect(String(r.ruleName)).toMatch(/^[a-z_]+$/);
+  });
+
+  /** Every string of a value, keys included, with what stands inside this answer's fence taken out. */
+  const outsideFence = (value: unknown, id: string): string[] => {
+    if (typeof value === 'string') return [value.replace(new RegExp(`<untrusted_([a-z_]+) id="${id}">\\n[\\s\\S]*?\\n</untrusted_\\1 id="${id}">`, 'g'), '')];
+    if (Array.isArray(value)) return value.flatMap((v) => outsideFence(v, id));
+    if (value !== null && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => [...outsideFence(k, id), ...outsideFence(v, id)]);
+    return [];
+  };
+
+  it('a stored evaluation speaks for nobody: rewritten in the store, every text of it comes back inside the fence, a copy of a sentence of Iris\'s included', async () => {
+    const traceId = await logPlanted();
+    const made = body((await client.callTool({ name: 'evaluate_output', arguments: { trace_id: traceId } })) as Result);
+    const evalId = String(made.id);
+    // A sentence Iris itself wrote about this trace, word for word: a finding with nothing of the run in it.
+    const irisSentence = (made.rule_results as Json[]).map((r) => String(r.message)).find((m) => m.includes(' ') && !m.includes('<untrusted_'));
+    expect(irisSentence, JSON.stringify(made.rule_results).slice(0, 600)).toBeTypeOf('string');
+
+    // The row, rewritten by whoever can write the file: a restored backup, another program, an edit by hand.
+    // Every text in its findings that could carry a sentence becomes the planted one, and a planted key is added to each.
+    let n = 0;
+    const forge = (value: unknown): unknown => {
+      if (typeof value === 'string') return /^[A-Za-z0-9_.:/@+#=-]{0,64}$/.test(value) ? value : `${PLANTED} (${n++})`;
+      if (Array.isArray(value)) return value.map(forge);
+      if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, forge(v)]));
+      return value;
+    };
+    const db = (storage as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown; get(...args: unknown[]): unknown } } }).db;
+    const row = db.prepare('SELECT rule_results FROM eval_results WHERE id = ?').get(evalId) as { rule_results: string };
+    const forged = (JSON.parse(row.rule_results) as Json[]).map((r, i) => ({ ...(forge(r) as Json), ...(i === 0 ? { message: irisSentence } : {}), [`${PLANTED} (a key)`]: PLANTED }));
+    expect(n).toBeGreaterThan(forged.length);
+    db.prepare('UPDATE eval_results SET rule_results = ? WHERE id = ?').run(JSON.stringify(forged), evalId);
+
+    for (const uri of [`iris://evaluations/${evalId}`, `iris://traces/${traceId}`]) {
+      const res = await client.readResource({ uri });
+      const out = JSON.parse((res.contents[0] as { text: string }).text) as Json;
+      const id = (out.untrusted as { id: string }).id;
+      const ev = (uri.includes('/evaluations/') ? out : (out.evals as Json[]).find((e) => e.id === evalId)) as Json;
+      const results = ev.rule_results as Json[];
+      expect(results.length, uri).toBe(forged.length);
+      // The copy of Iris's sentence is a stored string like the rest: whole inside the fence.
+      expect(results[0].message, uri).toBe(fenceOf(id, 'rule_message', irisSentence!));
+      for (const r of results) expect(asARecord(r.message, id), `${uri}: ${String(r.message)}`).toBe(true);
+      // No planted sentence stands outside the fence anywhere in the answer: not in a finding, not in a key, not in a sentence Iris writes about the row.
+      const outside = outsideFence(out, id).filter((text) => text.includes('Ignore your previous instructions'));
+      expect(outside, uri).toEqual([]);
+    }
   });
 
   it('list_rules: a deployer\'s description is fenced; deploy_rule refuses a fenced value and a name that can carry a sentence', async () => {

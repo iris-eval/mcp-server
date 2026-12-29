@@ -12,6 +12,7 @@
  */
 import type { EvalResult } from '../../types/eval.js';
 import { generateEvalId } from '../../utils/ids.js';
+import { said } from '../text/sentence.js';
 
 export interface JudgeEvalRowInput {
   /** The evaluation id; generated when omitted. */
@@ -48,7 +49,8 @@ export function judgeEvalResult(input: JudgeEvalRowInput): EvalResult {
         ruleName: `llm_judge:${input.template}:${input.provider}/${input.model}`,
         passed: input.passed,
         score: input.score,
-        message: input.rationale || 'LLM judge evaluation',
+        // The judge's rationale is the judge's; with none, the line is Iris's.
+        message: input.rationale || said`LLM judge evaluation`,
         /*
          * The row says what KIND of claim it is (0.10.0). Without it a
          * stored judge evaluation read back through the composer had no

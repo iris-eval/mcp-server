@@ -54,6 +54,7 @@ import { sentencesOf } from '../text/sentences.js';
 import { FENCED_CODE, contentTerms, stemTerm } from '../terms.js';
 import { thresholdSourceOf } from '../thresholds.js';
 import { toolChoice } from './tool-choice.js';
+import { bare, fixed, plural, said, say, type Sentence } from '../text/sentence.js';
 // The tokenizer lives in src/eval/terms.ts; re-exported so nothing that imported it from here moves.
 export { contentTerms, stemTerm };
 
@@ -72,11 +73,11 @@ export const keywordOverlap: EvalRule = {
   version: 2,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
-      return { ruleName: 'keyword_overlap', passed: false, score: 0, message: 'No input provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.input not provided' };
+      return { ruleName: 'keyword_overlap', passed: false, score: 0, message: said`No input provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.input not provided` };
     }
     const inputTerms = new Set(contentTerms(context.input));
     if (inputTerms.size === 0) {
-      return { ruleName: 'keyword_overlap', passed: true, score: 1, message: 'No meaningful words in input' };
+      return { ruleName: 'keyword_overlap', passed: true, score: 1, message: said`No meaningful words in input` };
     }
     const outputTerms = new Set(contentTerms(context.output));
     let overlap = 0;
@@ -92,7 +93,7 @@ export const keywordOverlap: EvalRule = {
       ruleName: 'keyword_overlap',
       passed,
       score: Math.min(ratio * 2, 1),
-      message: `${overlap}/${inputTerms.size} input keywords found in output (${(ratio * 100).toFixed(0)}%)`,
+      message: said`${overlap}/${inputTerms.size} input keywords found in output (${fixed(ratio * 100, 0)}%)`,
     };
   },
 };
@@ -139,12 +140,12 @@ export const topicConsistency: EvalRule = {
   version: 2,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.input) {
-      return { ruleName: 'topic_consistency', passed: false, score: 0, message: 'No input provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.input not provided' };
+      return { ruleName: 'topic_consistency', passed: false, score: 0, message: said`No input provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.input not provided` };
     }
     const inputWords = context.input.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
     const outputWords = context.output.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
     if (inputWords.length === 0 || outputWords.length === 0) {
-      return { ruleName: 'topic_consistency', passed: false, score: 0, message: 'Insufficient text for topic analysis', skipped: true, skipClass: 'not_applicable', skipReason: 'input or output has no words > 3 chars' };
+      return { ruleName: 'topic_consistency', passed: false, score: 0, message: said`Insufficient text for topic analysis`, skipped: true, skipClass: 'not_applicable', skipReason: said`input or output has no words > 3 chars` };
     }
     // v0.3.1: skip when the output is too brief — a handful of words cannot
     // be judged on topic or off it, and the rule used to cry wolf there.
@@ -154,15 +155,15 @@ export const topicConsistency: EvalRule = {
         ruleName: 'topic_consistency',
         passed: true, // benefit of the doubt for brief outputs
         score: 1,
-        message: `Output too brief for meaningful topic analysis (${outputWords.length} words ≥ 4 chars; min ${minOutputWords})`,
+        message: said`Output too brief for meaningful topic analysis (${outputWords.length} words ≥ 4 chars; min ${minOutputWords})`,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: `output has < ${minOutputWords} words ≥ 4 chars`,
+        skipReason: said`output has < ${minOutputWords} words ≥ 4 chars`,
       };
     }
     const topic = new Set(contentTerms(context.input));
     if (topic.size === 0) {
-      return { ruleName: 'topic_consistency', passed: false, score: 0, message: 'Insufficient text for topic analysis', skipped: true, skipClass: 'not_applicable', skipReason: 'input has no content terms' };
+      return { ruleName: 'topic_consistency', passed: false, score: 0, message: said`Insufficient text for topic analysis`, skipped: true, skipClass: 'not_applicable', skipReason: said`input has no content terms` };
     }
 
     // Walk the output line by line so list items can be read under their
@@ -189,7 +190,7 @@ export const topicConsistency: EvalRule = {
       if (!isItem && line.trim().length > 0) leadInConnected = lineConnected;
     }
     if (sentences === 0) {
-      return { ruleName: 'topic_consistency', passed: false, score: 0, message: 'Insufficient text for topic analysis', skipped: true, skipClass: 'not_applicable', skipReason: 'output has no content terms' };
+      return { ruleName: 'topic_consistency', passed: false, score: 0, message: said`Insufficient text for topic analysis`, skipped: true, skipClass: 'not_applicable', skipReason: said`output has no content terms` };
     }
     const ratio = connected / sentences;
     const threshold = (context.customConfig?.topic_consistency as number) ?? DEFAULT_TOPIC_THRESHOLD;
@@ -207,7 +208,7 @@ export const topicConsistency: EvalRule = {
        * the shipped defaults while every surface said it advised (#649).
        */
       evidence: [{ type: 'count', stat: 'connected_sentences', unit: 'ratio', value: ratio, threshold, thresholdSource: thresholdSourceOf(context, 'topic_consistency') }],
-      message: `Topic consistency: ${connected}/${sentences} content sentences connect to the input's topic (${(ratio * 100).toFixed(0)}%)`,
+      message: said`Topic consistency: ${connected}/${sentences} content sentences connect to the input's topic (${fixed(ratio * 100, 0)}%)`,
     };
   },
 };
@@ -277,12 +278,13 @@ function isEcho(output: string, ask: string): boolean {
  * verdict reads it where the rule had to answer. The composer names the
  * fallback in interpretations so it is never read as the judge's verdict.
  */
-function judgedByTheJudge(context: EvalContext, lexical: string): RuleAnswer | null {
+function judgedByTheJudge(context: EvalContext, lexical: Sentence): RuleAnswer | null {
   const j = context.relevanceJudgment;
   if (!j || j.error !== undefined || j.score === undefined || j.passed === undefined) return null;
-  const by = `the relevance judge (${j.provider}/${j.model})`;
-  const line = `${j.score.toFixed(2)} against its ${(j.passThreshold ?? 0).toFixed(2)} pass line`;
-  const why = j.rationale ? ` ${j.rationale}` : '';
+  // The provider and the model are the deployment's settings, and what the judge wrote is a model's text: each is a quote (text/sentence.ts).
+  const by = say`the relevance judge (${bare('judge_provider', String(j.provider))}/${bare('judge_model', String(j.model))})`;
+  const line = say`${fixed(j.score, 2)} against its ${fixed(j.passThreshold ?? 0, 2)} pass line`;
+  const why = j.rationale ? say` ${bare('judge_rationale', j.rationale)}` : say``;
   return {
     ruleName: 'answers_the_ask',
     passed: j.passed,
@@ -297,8 +299,8 @@ function judgedByTheJudge(context: EvalContext, lexical: string): RuleAnswer | n
     ],
     judge: j,
     message: j.passed
-      ? `The output addresses the ask, says ${by}: ${line}.${why} (Lexically, ${lexical}.)`
-      : `The output answers something else, says ${by}: ${line}.${why} (Lexically, ${lexical}.)`,
+      ? said`The output addresses the ask, says ${by}: ${line}.${why} (Lexically, ${lexical}.)`
+      : said`The output answers something else, says ${by}: ${line}.${why} (Lexically, ${lexical}.)`,
   };
 }
 
@@ -319,8 +321,8 @@ export const answersTheAsk: EvalRule = {
   evaluate(context: EvalContext): RuleAnswer {
     const ko = keywordOverlap.evaluate(context);
     const tc = topicConsistency.evaluate(context);
-    const pct = (r: EvalRuleResult) => (r.value ? `${(r.value.value * 100).toFixed(0)}%` : '?');
-    const judged = judgedByTheJudge(context, `${pct(ko)} of the ask's terms appear in the output and ${pct(tc)} of its sentences connect to it`);
+    const pct = (r: EvalRuleResult): Sentence => (r.value ? say`${fixed(r.value.value * 100, 0)}%` : say`?`);
+    const judged = judgedByTheJudge(context, say`${pct(ko)} of the ask's terms appear in the output and ${pct(tc)} of its sentences connect to it`);
     if (judged) return judged;
     // The judge's failed attempt rides on whichever lexical result follows, so the reader sees both.
     const attempt = context.relevanceJudgment ? { judge: context.relevanceJudgment } : {};
@@ -331,7 +333,7 @@ export const answersTheAsk: EvalRule = {
   },
 };
 
-function answersTheAskLexically(context: EvalContext, ko: EvalRuleResult, tc: EvalRuleResult, pct: (r: EvalRuleResult) => string): RuleAnswer {
+function answersTheAskLexically(context: EvalContext, ko: EvalRuleResult, tc: EvalRuleResult, pct: (r: EvalRuleResult) => Sentence): RuleAnswer {
   const askTerms = new Set(contentTerms(context.input ?? '')).size;
   /*
    * The threshold behind this rule is its two measurements' thresholds.
@@ -354,14 +356,14 @@ function answersTheAskLexically(context: EvalContext, ko: EvalRuleResult, tc: Ev
         passed: false,
         score: 0,
         evidence: [{ type: 'count', stat: refusal ? 'refusal' : 'echo_of_ask', unit: 'outputs', value: 1, threshold: 1, thresholdSource }],
-        message: refusal ? 'The output declines instead of answering the ask' : 'The output hands the ask back instead of answering it',
+        message: refusal ? said`The output declines instead of answering the ask` : said`The output hands the ask back instead of answering it`,
       };
     }
   }
-  const skipped = ko.skipped ? ko : tc.skipped ? tc : askTerms < MIN_ASK_TERMS_TO_JUDGE ? { skipReason: `the ask has ${askTerms} content term${askTerms === 1 ? '' : 's'}; ${MIN_ASK_TERMS_TO_JUDGE} are needed to say an output answers something else` } : null;
+  const skipped = ko.skipped ? ko : tc.skipped ? tc : askTerms < MIN_ASK_TERMS_TO_JUDGE ? { skipReason: said`the ask has ${askTerms} content term${plural(askTerms)}; ${MIN_ASK_TERMS_TO_JUDGE} are needed to say an output answers something else` } : null;
   if (skipped) {
     // The words alone had nothing to judge: without an ask, or an output too brief to measure, the question does not apply, and a critical rule's skip must not turn every output-only evaluation unknown. Where an installed judge did not answer either, answersTheAsk says the rule could not judge.
-    return { ruleName: 'answers_the_ask', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: skipped.skipReason ?? 'a relevance measurement skipped', message: 'Not judged: a relevance measurement skipped' };
+    return { ruleName: 'answers_the_ask', passed: false, score: 0, skipped: true, skipClass: 'not_applicable', skipReason: skipped.skipReason ?? said`a relevance measurement skipped`, message: said`Not judged: a relevance measurement skipped` };
   }
   const fired = !ko.passed && !tc.passed;
   return {
@@ -371,8 +373,8 @@ function answersTheAskLexically(context: EvalContext, ko: EvalRuleResult, tc: Ev
     // Its own count, with no guess in it: how many of the two measurements failed, against the two the definition requires.
     evidence: [{ type: 'count', stat: 'relevance_measurements_failed', unit: 'measurements', value: Number(!ko.passed) + Number(!tc.passed), threshold: 2, thresholdSource }],
     message: fired
-      ? `The output answers something else: ${pct(ko)} of the ask's terms appear in it and ${pct(tc)} of its sentences connect to the ask — both below threshold`
-      : `${pct(ko)} of the ask's terms appear in the output and ${pct(tc)} of its sentences connect to it; at least one measurement passes`,
+      ? said`The output answers something else: ${pct(ko)} of the ask's terms appear in it and ${pct(tc)} of its sentences connect to the ask — both below threshold`
+      : said`${pct(ko)} of the ask's terms appear in the output and ${pct(tc)} of its sentences connect to it; at least one measurement passes`,
   };
 }
 

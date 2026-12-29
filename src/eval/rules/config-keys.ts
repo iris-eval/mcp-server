@@ -15,6 +15,7 @@
  * teach); the rest are accepted aliases kept for compatibility with configs
  * created from earlier, incorrect documentation.
  */
+import { joined, ownWords, say, type Sentence } from '../text/sentence.js';
 
 export const CUSTOM_RULE_CONFIG_KEYS = {
   min_length: ['min_length', 'length', 'min'],
@@ -44,6 +45,14 @@ export function readNumericConfig(
 
 /** Human-readable "config.a (or config.b)" for error messages. */
 export function describeKeys(type: keyof typeof CUSTOM_RULE_CONFIG_KEYS): string {
+  return String(keysSaid(type));
+}
+
+/** A config key in a sentence: a name from the table above, which is this file's. */
+const keySaid = ownWords(Object.values(CUSTOM_RULE_CONFIG_KEYS).flat(), 'config_key');
+
+/** The same description, in a sentence. */
+export function keysSaid(type: keyof typeof CUSTOM_RULE_CONFIG_KEYS): Sentence {
   const [first, ...rest] = CUSTOM_RULE_CONFIG_KEYS[type];
-  return rest.length ? `config.${first} (aliases: ${rest.map((k) => `config.${k}`).join(', ')})` : `config.${first}`;
+  return rest.length ? say`config.${keySaid(first)} (aliases: ${joined(rest.map((k) => say`config.${keySaid(k)}`), ', ')})` : say`config.${keySaid(first)}`;
 }

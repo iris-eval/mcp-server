@@ -30,6 +30,8 @@
  * the machine, and an address is personal data either way.
  */
 import { privateSpansIn } from '../text/private-spans.js';
+import { piiKindSaid } from '../rules/safety.js';
+import { asSaid } from '../text/sentence.js';
 
 export interface RedactedTexts<K extends string> {
   /** Each text by its name, redacted. */
@@ -106,6 +108,8 @@ export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, 
 
   const out = {} as Record<K, string>;
   for (const key of Object.keys(texts) as K[]) out[key] = redact(texts[key], key);
+  // The counts are keyed by the kind of value, a name from no_pii's own table: Iris's word, said in the answer that carries the counts (text/sentence.ts).
+  for (const kind of Object.keys(replaced)) asSaid(piiKindSaid(kind));
   return { texts: out, replaced, unread };
 }
 

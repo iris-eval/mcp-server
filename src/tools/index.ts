@@ -19,29 +19,10 @@ import { dormantRulesFrom } from '../eval/dormant.js';
 import { evaluateOutputResponseSchema } from '../eval/response-schema.js';
 import { LOCAL_TENANT } from '../types/tenant.js';
 import { ALL_TOOLS_ON, type ToolIsOn } from './tool-switch.js';
+import { TOOL_NAMES, type ToolName } from './names.js';
 
-/**
- * Every tool Iris ships, by name. The docs contract checks prose against
- * it, and a test asserts it equals what tools/list returns at the default
- * configuration, so a tool added below without a name here (or the
- * reverse) fails before it ships. A server lists the ones it registers
- * (registeredToolNames): an operator can turn three off.
- */
-export const TOOL_NAMES = [
-  'log_trace',
-  'evaluate_output',
-  'get_traces',
-  'list_rules',
-  'deploy_rule',
-  'delete_rule',
-  'delete_trace',
-  'evaluate_with_llm_judge',
-  'verify_citations',
-  'compare_runs',
-  'compare_traces',
-  'evaluate_runs',
-] as const;
-export type ToolName = (typeof TOOL_NAMES)[number];
+// Every tool Iris ships, by name: the list is in names.ts, which imports nothing, so the fence reads it too.
+export { TOOL_NAMES, type ToolName };
 
 /**
  * The full output schema of every tool — the one each response is parsed
