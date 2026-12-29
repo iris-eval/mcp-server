@@ -11,7 +11,8 @@
 # version package.json carries, from the identity job; scripts read it as
 # RELEASE_REF_NAME and RELEASE_REF, since a workflow cannot overwrite the
 # GITHUB_* variables. The steps that read a published release back read the
-# last release.
+# last release, and the one that reads the website asks for the version main
+# carries, which is the version it deploys from.
 name: Release rehearsal
 
 on:
@@ -1148,6 +1149,14 @@ jobs:
           else
             echo "✗ registry MCPB entry = '${bundle_url:-missing}' sha256 '${bundle_sha:-missing}'; attached bundle sha256 $attached_sha" && exit 1
           fi
+      - name: "Rehearsal: the version main carries, which is the one the website shows"
+        id: main
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          version="$(git show FETCH_HEAD:package.json | jq -r '.version')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "FATAL: main's package.json gives the version '$version'" && exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "main carries $version"
 
       # F5 — the website. THE ONE SURFACE NOTHING WAS CHECKING.
       #
@@ -1170,17 +1179,20 @@ jobs:
       - name: Website — the live pages carry this version (F5)
         if: steps.rt.outputs.prerelease == 'false'
         env:
-          WANT: ${{ steps.rt.outputs.version }}
+          WANT: ${{ steps.main.outputs.version }}
         run: |
           deadline=$(( $(date +%s) + 900 ))
           got=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            got=$(curl -fsSL --max-time 20 "https://iris-eval.com/.well-known/mcp.json?rel=${WANT}" 2>/dev/null | jq -r '.version // empty')
+            answer=$(curl -sSL --max-time 20 -w '\n%{http_code}' "https://iris-eval.com/.well-known/mcp.json?rel=${WANT}" 2>/dev/null) || true
+            got=$(jq -r '.version // empty' <<< "${answer%$'\n'*}" 2>/dev/null) || true
+            echo "HTTP ${answer##*$'\n'}, version ${got:-none}" >> "$RUNNER_TEMP/site-answers"
             [ "$got" = "$WANT" ] && break
             sleep 20
           done
           if [ "$got" != "$WANT" ]; then
-            echo "✗ iris-eval.com/.well-known/mcp.json = '${got:-unreachable}', expected $WANT after 15 minutes"
+            echo "✗ iris-eval.com/.well-known/mcp.json did not carry $WANT in 15 minutes. How often it gave each answer (HTTP 000 is none):"
+            sort "$RUNNER_TEMP/site-answers" | uniq -c
             echo ""
             echo "  The package, the image, the signatures and the registry are already verified above;"
             echo "  this is the website alone. The site deploys from main and that deploy did not land."
@@ -1203,11 +1215,7 @@ jobs:
               echo "✗ /$path does not name $WANT — the deploy landed but a page disagrees with it" && exit 1
             fi
           done
-      - name: All external surfaces agree
-        if: steps.rt.outputs.prerelease == 'false'
-        run: |
-          echo "npm, GHCR, the signed release, the registry AND the website all agree with $RELEASE_REF_NAME."
-          echo "Human follow-ups: docs/launch/release-checklist.md → Post-release."
+      # Left out, "All external surfaces agree": it says the website carries the release's version, and here the website is read against main's.
 
   # The check that sums the run: it fails when a job above failed or was
   # cancelled, and passes when each one passed or was skipped (on a change

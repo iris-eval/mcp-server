@@ -31,6 +31,9 @@
  *      in place of the one this run would have pushed. Over that checkout it
  *      takes this change's scripts/release/, the checks that read a release
  *      back, so the checks under review run against a published release.
+ *      The website is read against the version main carries: it deploys from
+ *      main, so between a release's merge and its publish it is ahead of the
+ *      last release, and stays there while a release has stopped halfway.
  *   6. The image is built with push: false.
  *   7. The rehearsal adds three jobs of its own: `changes` (rule 1),
  *      `identity` (the version, the last release, and its image's digest),
@@ -61,6 +64,8 @@ const RUN = { kind: 'run' };
 const VERSION = { kind: 'version' };
 /** Against the last release: the step reads what a release published. */
 const LAST = { kind: 'last' };
+/** Against the website as it stands: as LAST, with the version main carries for the last release's. */
+const SITE = { kind: 'site' };
 /** As written, with `push: false`. */
 const NO_PUSH = { kind: 'no-push' };
 /** Left out, and why. */
@@ -230,8 +235,8 @@ export const STEPS = {
     ["GHCR — the image's signature and build provenance name this tag", LAST],
     ["npm — the server's provenance and the SBOM's attestation name this tag", LAST],
     ['MCP Registry — latest is this version', LAST],
-    ['Website — the live pages carry this version (F5)', LAST],
-    ['All external surfaces agree', LAST],
+    ['Website — the live pages carry this version (F5)', SITE],
+    ['All external surfaces agree', out("it says the website carries the release's version, and here the website is read against main's")],
   ],
 };
 
@@ -258,6 +263,21 @@ export const OVERLAY = [
   '          git checkout FETCH_HEAD -- scripts/release',
   '          git ls-files -s -- scripts/release',
 ];
+/** Rule 5: the version main carries, read right before the step that asks the website for it. */
+export const MAIN_VERSION = [
+  '      - name: "Rehearsal: the version main carries, which is the one the website shows"',
+  '        id: main',
+  '        run: |',
+  '          git fetch --no-tags --depth=1 origin main',
+  "          version=\"$(git show FETCH_HEAD:package.json | jq -r '.version')\"",
+  '          [[ "$version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "FATAL: main\'s package.json gives the version \'$version\'" && exit 1; }',
+  '          echo "version=$version" >> "$GITHUB_OUTPUT"',
+  '          echo "main carries $version"',
+];
+/** The line that names the version a read-back step asks for, and the one that asks for main's. */
+const ASKS = { release: '          WANT: ${{ steps.rt.outputs.version }}', main: '          WANT: ${{ steps.main.outputs.version }}' };
+/** The treatments that read what is published. */
+const READS_BACK = new Set(['last', 'site']);
 /** A reference to the run's ref, in an expression or a script. */
 export const TAG = /\bgithub\.ref(?:_name)?\b(?![\w-])|\bGITHUB_REF(?:_NAME)?\b/;
 
@@ -401,7 +421,7 @@ function renderStep(job, jobMode, step, [label, t]) {
     if (h !== t.hash) throw new Error(`release.yml's step "${label}" (${job}) is not the text its replacement was written for: read the replacement in STEPS (scripts/ci/release-rehearsal.mjs) against it, then set its hash to '${h}'`);
     return [...blanks, `      # In place of "${label}": ${t.why}.`, ...t.lines];
   }
-  const mode = t.kind === 'last' ? 'last' : 'self';
+  const mode = READS_BACK.has(t.kind) ? 'last' : 'self';
   if (t.kind === 'run' && step.lines.some((l) => TAG.test(l))) throw new Error(`release.yml's step "${label}" (${job}) reads the tag: mark it VERSION or LAST in STEPS (scripts/ci/release-rehearsal.mjs)`);
   const text = [...step.lead, ...step.lines].map((l) => retag(l, mode));
   if (mode !== jobMode && text.some((l) => /\bRELEASE_REF(?:_NAME)?\b/.test(l))) throw new Error(`release.yml's step "${label}" (${job}) reads the tag in a script, and its job rehearses another tag`);
@@ -414,6 +434,12 @@ function renderStep(job, jobMode, step, [label, t]) {
     const at = text.flatMap((l, i) => (/^ {10}push:\s*true\s*$/.test(l) ? [i] : []));
     if (at.length !== 1) throw new Error(`release.yml's step "${label}" (${job}): expected one \`push: true\`, found ${at.length}`);
     text[at[0]] = '          push: false';
+  }
+  if (t.kind === 'site') {
+    const at = text.flatMap((l, i) => (l === ASKS.release ? [i] : []));
+    if (at.length !== 1) throw new Error(`release.yml's step "${label}" (${job}): expected one line \`${ASKS.release.trim()}\`, found ${at.length}`);
+    text[at[0]] = ASKS.main;
+    return [...MAIN_VERSION, ...text];
   }
   if (mode === 'last' && label === 'actions/checkout') {
     const w = text.findIndex((l) => /^ {8}with:\s*$/.test(l));
@@ -429,7 +455,7 @@ function renderStep(job, jobMode, step, [label, t]) {
 function renderJob(job) {
   const rows = STEPS[job.id];
   const kept = rows.filter(([, t]) => t.kind !== 'out');
-  const mode = kept.length > 0 && kept.every(([, t]) => t.kind === 'last') ? 'last' : 'self';
+  const mode = kept.length > 0 && kept.every(([, t]) => READS_BACK.has(t.kind)) ? 'last' : 'self';
   const steps = job.steps.flatMap((step, i) => renderStep(job.id, mode, step, rows[i]));
   const vars = new Set(steps.flatMap((l) => [...l.matchAll(/\bRELEASE_REF(?:_NAME)?\b/g)].map((m) => m[0])));
   const env = [
@@ -477,7 +503,8 @@ const HEADER = [
   "# version package.json carries, from the identity job; scripts read it as",
   '# RELEASE_REF_NAME and RELEASE_REF, since a workflow cannot overwrite the',
   '# GITHUB_* variables. The steps that read a published release back read the',
-  '# last release.',
+  '# last release, and the one that reads the website asks for the version main',
+  '# carries, which is the version it deploys from.',
   'name: Release rehearsal',
   '',
   'on:',
