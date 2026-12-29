@@ -5315,8 +5315,8 @@
     ],
     "version": 1
   },
-  "generatedAt": "2026-12-26T06:56:29.327Z",
-  "generatedFromCommit": "3fe21d76",
+  "generatedAt": "2026-12-26T19:22:04.624Z",
+  "generatedFromCommit": "9b635976",
   "generatorVersion": "1.0.0",
   "llmJudgeTemplates": {
     "count": 7,
@@ -10917,16 +10917,16 @@
       "passed": null,
       "total": 52
     },
-    "totalCombined": 10042,
+    "totalCombined": 10397,
     "vitestDashboard": {
       "failed": 0,
-      "passed": 534,
-      "total": 534
+      "passed": 543,
+      "total": 543
     },
     "vitestRoot": {
       "failed": 0,
-      "passed": 9456,
-      "total": 9456
+      "passed": 9802,
+      "total": 9802
     }
   },
   "version": {
