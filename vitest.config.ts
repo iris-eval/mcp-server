@@ -56,6 +56,17 @@ export default defineConfig({
      * fail a test that is genuinely slow.
      */
     testTimeout: process.env.CI ? undefined : 30_000,
+    /*
+     * 60 s a hook, on every machine, in the place of vitest's 10 s. The hooks
+     * here clean up: they close what a test opened and remove its folders, up
+     * to eight of each after one test. Windows holds on to a file for as long
+     * as a scanner reads it, so a removal is tried again (`maxRetries: 10,
+     * retryDelay: 200`), and by those two numbers Node 22 may wait 11 s for a
+     * single folder. On 2026-12-30 that hook of tool-switch.test.ts ran out
+     * of its 10 s on a Windows runner after its test had passed. A hook that
+     * never ends still fails.
+     */
+    hookTimeout: 60_000,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
