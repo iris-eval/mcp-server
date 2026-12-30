@@ -130,7 +130,7 @@ export const STEPS = [
     fast: true,
     fastOnly: true,
     ci: ['ci.yml#test'],
-    run: `npx vitest run ${TEST_FILES} --reporter=dot --passWithNoTests`,
+    run: `node node_modules/vitest/vitest.mjs run ${TEST_FILES} --reporter=dot --passWithNoTests`,
   },
 ];
 
@@ -426,6 +426,35 @@ export function testsToRun(reached, own, readers = [], namers = [], corpus = { r
   return { files, why: `this change reaches ${graph.length} test files, more than ${REACHED_CAP}: running the branch's own ${mine.length}${reading}; CI runs the rest` };
 }
 
+/** The longest list of files that one run is given: Windows starts no program with a line of more than 32,767 characters. */
+const LIST_CHARS = 30_000;
+
+/**
+ * The programs that a step's command starts, one after another. One that
+ * takes the test files is started by Node itself and in as many runs as the
+ * list needs: cmd.exe takes no line of more than 8,191 characters, which some
+ * 200 test files fill. Every other command goes to the shell as it stands.
+ *
+ * @param {string} run
+ * @param {string[]} testFiles
+ * @param {string} rootReport
+ */
+export function startsOf(run, testFiles, rootReport) {
+  if (!run.includes(TEST_FILES)) return [{ command: run.replaceAll(ROOT_REPORT, rootReport), args: [], shell: true }];
+  const lists = [[]];
+  let length = 0;
+  for (const file of testFiles) {
+    length += file.length + 1;
+    if (length > LIST_CHARS) {
+      lists.push([]);
+      length = file.length + 1;
+    }
+    lists[lists.length - 1].push(file);
+  }
+  const [, ...words] = run.split(' ');
+  return lists.map((files) => ({ command: process.execPath, args: words.flatMap((word) => (word === TEST_FILES ? files : [word])), shell: false }));
+}
+
 function main(scratch) {
   const rootReport = join(scratch, 'root-tests.json');
   const full = process.argv.includes('--full');
@@ -499,7 +528,7 @@ function main(scratch) {
       ok = r.ok;
       why = r.why ?? '';
     } else {
-      ok = spawnSync(step.run.replaceAll(ROOT_REPORT, rootReport).replaceAll(TEST_FILES, testFiles.join(' ')), { cwd: join(root, step.cwd ?? ''), shell: true, stdio: 'inherit' }).status === 0;
+      ok = startsOf(step.run, testFiles, rootReport).every(({ command, args, shell }) => spawnSync(command, args, { cwd: join(root, step.cwd ?? ''), shell, stdio: 'inherit' }).status === 0);
     }
     if (!ok) {
       process.stderr.write(`\npreflight — FAILED at "${step.name}"${why ? `: ${why}` : ''}. CI runs this in ${step.ci.join(', ')}; it would fail there too.\n`);
