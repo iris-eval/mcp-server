@@ -236,4 +236,33 @@ describe('GET /api/v1/evaluations/export', () => {
     const listed = (await (await fetch(`${base}/api/v1/evaluations?eval_type=safety`)).json()) as { results: unknown[] };
     expect(lines).toEqual(listed.results);
   });
+
+  it('refuses invalid or crossed since/until on evaluations list and export while returning valid ranges', async () => {
+    const { base, storage } = await boot();
+    const at = (m: number) => new Date(Date.UTC(2026, 8, 1, 0, m)).toISOString();
+    await storage.insertEvalResult(LOCAL_TENANT, { id: 'e1', eval_type: 'safety', output_text: 'a', score: 1, passed: true, rule_results: [], created_at: at(1) });
+    await storage.insertEvalResult(LOCAL_TENANT, { id: 'e2', eval_type: 'safety', output_text: 'b', score: 1, passed: true, rule_results: [], created_at: at(5) });
+
+    for (const url of [
+      `${base}/api/v1/evaluations?since=yesterday`,
+      exportUrl(base, 'evaluations', { format: 'jsonl', since: 'yesterday' }),
+    ]) {
+      const res = await fetch(url);
+      expect(res.status, url).toBe(400);
+    }
+
+    for (const url of [
+      `${base}/api/v1/evaluations?since=2026-09-02T00:00:00Z&until=2026-09-01T00:00:00Z`,
+      exportUrl(base, 'evaluations', { format: 'jsonl', since: '2026-09-02T00:00:00Z', until: '2026-09-01T00:00:00Z' }),
+    ]) {
+      const res = await fetch(url);
+      expect(res.status, url).toBe(400);
+      const text = await res.text();
+      expect(text).toContain('2026-09-02T00:00:00Z');
+      expect(text).toContain('2026-09-01T00:00:00Z');
+    }
+
+    const validList = (await (await fetch(`${base}/api/v1/evaluations?since=${encodeURIComponent(at(2))}&until=${encodeURIComponent(at(6))}`)).json()) as { results: Array<{ id: string }> };
+    expect(validList.results.map((r) => r.id)).toEqual(['e2']);
+  });
 });

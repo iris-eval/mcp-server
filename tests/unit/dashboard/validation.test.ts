@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   traceQuerySchema,
   evalQuerySchema,
+  evalExportQuerySchema,
   runsQuerySchema,
   caseQuerySchema,
   summaryQuerySchema,
@@ -201,6 +202,34 @@ describe('evalQuerySchema', () => {
   it('should coerce passed to boolean', () => {
     const result = evalQuerySchema.parse({ passed: 'true' });
     expect(result.passed).toBe(true);
+  });
+
+  it('rejects non-ISO since/until and since later than until, while accepting a valid range', () => {
+    for (const schema of [evalQuerySchema, evalExportQuerySchema]) {
+      const extra = schema === evalExportQuerySchema ? { format: 'jsonl' } : {};
+      const badSince = schema.safeParse({ ...extra, since: 'yesterday' });
+      expect(badSince.success).toBe(false);
+      if (!badSince.success) {
+        const msg = badSince.error.issues.map((i) => i.message).join('\n');
+        expect(msg).toContain('"yesterday"');
+        expect(msg).toContain('ISO 8601');
+      }
+
+      const crossed = schema.safeParse({
+        ...extra,
+        since: '2026-08-02T00:00:00Z',
+        until: '2026-08-01T00:00:00Z',
+      });
+      expect(crossed.success).toBe(false);
+      if (!crossed.success) {
+        const msg = crossed.error.issues.map((i) => i.message).join('\n');
+        expect(msg).toContain('since (2026-08-02T00:00:00Z) must not be later than until (2026-08-01T00:00:00Z)');
+      }
+
+      const ok = schema.parse({ ...extra, since: '2026-08-01', until: '2026-08-02T00:00:00Z' });
+      expect(ok.since).toBe('2026-08-01');
+      expect(ok.until).toBe('2026-08-02T00:00:00Z');
+    }
   });
 });
 

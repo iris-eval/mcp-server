@@ -127,6 +127,21 @@ describe('iris-eval export', () => {
     expect(existsSync(out)).toBe(false);
   }, 60_000);
 
+  it('refuses invalid or crossed since/until on evaluations export — exit 2, nothing written', async () => {
+    const out = join(home, 'never-evals.csv');
+    const cases: Array<[string[], RegExp]> = [
+      [['export', 'evaluations', '--format', 'csv', '--since', 'yesterday', '--out', out], /--since:/],
+      [['export', 'evaluations', '--format', 'csv', '--since', '2026-08-02T00:00:00Z', '--until', '2026-08-01T00:00:00Z', '--out', out], /2026-08-02T00:00:00Z/],
+    ];
+    for (const [args, message] of cases) {
+      const { code, stderr, stdout } = await run(args);
+      expect(code, args.join(' ')).toBe(2);
+      expect(stderr, args.join(' ')).toMatch(message);
+      expect(stdout).toBe('');
+    }
+    expect(existsSync(out)).toBe(false);
+  }, 60_000);
+
   it('export --help prints the usage on stdout', async () => {
     const { code, stdout } = await run(['export', '--help']);
     expect(code).toBe(0);
