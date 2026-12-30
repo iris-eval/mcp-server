@@ -26,7 +26,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -34,6 +33,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 // @ts-ignore — plain .mjs module
 import { readZip } from '../../scripts/mcpb/archive.mjs';
+import { freePort } from '../helpers/free-port.js';
 
 const bundlePath = process.env.IRIS_MCPB_BUNDLE ? resolve(process.env.IRIS_MCPB_BUNDLE) : '';
 const libDir = process.env.IRIS_MCPB_LIB ? resolve(process.env.IRIS_MCPB_LIB) : '';
@@ -105,17 +105,6 @@ async function launchConfig(userConfig: Record<string, unknown>): Promise<McpCon
   });
   expect(config, 'the host refuses a config only when a required setting is missing, and none is').toBeDefined();
   return config!;
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((ok, fail) => {
-    const server = createServer();
-    server.once('error', fail);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => ok(port));
-    });
-  });
 }
 
 /** Starts the server from a launch config, the way the host's system-Node path does, with a scratch IRIS_HOME. */

@@ -26,6 +26,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { freePort, freePorts } from '../helpers/free-port.js';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -84,34 +85,6 @@ function waitForLog(proc: ChildProcess, pattern: RegExp): Promise<string> {
       rejectPromise(new Error(`CLI exited early with code ${code}. stderr:\n${stderr}`));
     });
   });
-}
-
-/*
- * The CLI refuses port 0, so reserve a real one and hand it straight to
- * the spawned server. Small TOCTOU window, same trade as demo-mode.test.ts.
- */
-async function freePort(): Promise<number> {
-  return (await freePorts(1))[0];
-}
-/*
- * Two ports reserved one after the other can be the SAME port: the OS may
- * hand the ephemeral port back the moment the first listener closes, and
- * PR #553's integration job saw exactly that — "Port collision: HTTP
- * transport and dashboard are both configured for port 35891". Reserve
- * every port while every listener is still open, then release them all.
- */
-async function freePorts(count: number): Promise<number[]> {
-  const servers = Array.from({ length: count }, () => createServer());
-  for (const server of servers) {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-  }
-  const ports = servers.map((server) => {
-    const addr = server.address();
-    return typeof addr === 'object' && addr ? addr.port : 0;
-  });
-  for (const server of servers) await new Promise<void>((r) => server.close(() => r()));
-  return ports;
 }
 
 /** Bind a port for real, so a collision is genuine. */

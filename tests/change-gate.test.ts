@@ -638,11 +638,15 @@ function pathsNamedIn(file: string): string[] {
   return [...found];
 }
 
-/** Whether a pull request that changes only this path (a file, the `.ts` a `.js` names, or a folder: a file in it) runs the job. */
-function runsFor(id: string, path: string): boolean {
+/** The file that a path names: itself, the `.ts` that a `.js` stands for, or one in it where it is a folder. */
+function fileNamed(path: string): string {
   const ts = path.replace(/\.js$/, '.ts');
-  const file = tracked.includes(path) ? path : tracked.includes(ts) ? ts : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path);
-  const p = pr([file]);
+  return tracked.includes(path) ? path : tracked.includes(ts) ? ts : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path);
+}
+
+/** Whether a pull request that changes only the file that this path names runs the job. */
+function runsFor(id: string, path: string): boolean {
+  const p = pr([fileNamed(path)]);
   return p.everything !== null || p.jobs[id].runs;
 }
 
@@ -766,7 +770,7 @@ describe('the drift guard: what each gated job reads runs it', () => {
  * below with why it need not.
  */
 const FOLDERS = new Set(tracked.flatMap((f) => f.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
-const releaseRuns = (path: string): boolean => pr([tracked.includes(path) ? path : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path)]).release.runs;
+const releaseRuns = (path: string): boolean => pr([fileNamed(path)]).release.runs;
 
 /**
  * The repository paths a workflow's lines (not its comments) name: a tracked

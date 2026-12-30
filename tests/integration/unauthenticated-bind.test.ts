@@ -30,6 +30,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
+import { freePort } from '../helpers/free-port.js';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -108,14 +109,9 @@ const LISTENING = /listening on|Dashboard available at/;
 /** 127.0.0.1 as an IPv4-mapped IPv6 address: beyond loopback to the bind policy, on this machine to the network. */
 const MAPPED_LOOPBACK = '::ffff:127.0.0.1';
 
-/** A high port for the one case that actually binds; the refusal cases never reach a bind. */
-function freePort(): number {
-  return 20_000 + Math.floor(Math.random() * 20_000);
-}
-
 describe('binding beyond loopback without an API key', () => {
   it('http transport on 0.0.0.0 with no key exits non-zero naming IRIS_API_KEY and IRIS_ALLOW_UNAUTHENTICATED, before any bind', async () => {
-    const out = await runCli([], { IRIS_TRANSPORT: 'http', IRIS_HOST: '0.0.0.0', IRIS_PORT: String(freePort()), IRIS_DASHBOARD: 'false' }, LISTENING);
+    const out = await runCli([], { IRIS_TRANSPORT: 'http', IRIS_HOST: '0.0.0.0', IRIS_PORT: String(await freePort()), IRIS_DASHBOARD: 'false' }, LISTENING);
     expect(out.exited, `expected a refusal, got a running server:\n${out.output}`).toBe(true);
     expect(out.code).not.toBe(0);
     expect(out.output).toContain('IRIS_API_KEY');
@@ -127,7 +123,7 @@ describe('binding beyond loopback without an API key', () => {
   it('the dashboard alone on 0.0.0.0 under stdio with no key is refused the same way', async () => {
     const out = await runCli(
       ['--dashboard'],
-      { IRIS_TRANSPORT: 'stdio', IRIS_DASHBOARD_HOST: '0.0.0.0', IRIS_DASHBOARD_PORT: String(freePort()) },
+      { IRIS_TRANSPORT: 'stdio', IRIS_DASHBOARD_HOST: '0.0.0.0', IRIS_DASHBOARD_PORT: String(await freePort()) },
       LISTENING,
     );
     expect(out.exited, `expected a refusal, got a running server:\n${out.output}`).toBe(true);
@@ -137,7 +133,7 @@ describe('binding beyond loopback without an API key', () => {
   }, 45_000);
 
   it(`http transport on ${MAPPED_LOOPBACK} with no key is refused the same way: the policy counts it as beyond loopback`, async () => {
-    const out = await runCli([], { IRIS_TRANSPORT: 'http', IRIS_HOST: MAPPED_LOOPBACK, IRIS_PORT: String(freePort()), IRIS_DASHBOARD: 'false' }, LISTENING);
+    const out = await runCli([], { IRIS_TRANSPORT: 'http', IRIS_HOST: MAPPED_LOOPBACK, IRIS_PORT: String(await freePort()), IRIS_DASHBOARD: 'false' }, LISTENING);
     expect(out.exited, `expected a refusal, got a running server:\n${out.output}`).toBe(true);
     expect(out.code).not.toBe(0);
     expect(out.output).toContain(`Refusing to bind the HTTP transport to ${MAPPED_LOOPBACK} without an API key`);
@@ -146,7 +142,7 @@ describe('binding beyond loopback without an API key', () => {
   }, 45_000);
 
   it('IRIS_ALLOW_UNAUTHENTICATED=1 lifts the refusal on purpose: the transport goes on to bind', async ({ annotate }) => {
-    const port = freePort();
+    const port = await freePort();
     const out = await runCli(
       [],
       { IRIS_TRANSPORT: 'http', IRIS_HOST: MAPPED_LOOPBACK, IRIS_PORT: String(port), IRIS_DASHBOARD: 'false', IRIS_ALLOW_UNAUTHENTICATED: '1' },
