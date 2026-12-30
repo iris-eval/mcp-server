@@ -1,5 +1,5 @@
 /*
- * `iris-eval backup` and `iris-eval restore` (0.26.0) through the REAL CLI
+ * `iris-eval backup` and `iris-eval restore` (0.26.1) through the REAL CLI
  * entry point, each process in its own scratch IRIS_HOME: the verbs
  * dispatch before the server's flags, a backup in the default place comes
  * back with restore, restore refuses while a server has the database open,
@@ -170,7 +170,7 @@ describe('iris-eval backup and restore', () => {
     expect(stderr).toContain('1 copy(ies) of it taken before a restore deleted');
     expect(stderr).toContain('1 file(s) a stopped restore or copy left beside it deleted');
     expect(stderr).toContain(`1 backup(s) of it deleted: ${mine}`);
-    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend. So is any backup you wrote to a file you named.");
+    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and what judge calls have spent of each day's budget. So is any backup you wrote to a file you named.");
     for (const p of [upgrade, before, staged, `${staged}-journal`, mine]) expect(existsSync(p), p).toBe(false);
     // A file the person named is theirs, and the purge says it is kept.
     expect(existsSync(elsewhere)).toBe(true);

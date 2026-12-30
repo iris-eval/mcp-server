@@ -14,7 +14,8 @@
  * prepare, exec, pragma, transaction, fn, close. Two drivers implement it:
  *
  *   native   better-sqlite3, the default — fastest, and what every number
- *            in the proof was measured on.
+ *            in the proof was measured on, opened with `trusted_schema` off,
+ *            as the built-in is.
  *   node     `node:sqlite`, Node's built-in (Node 22.13+; 24 unflagged) —
  *            no addon, no download, no compiler. Opened with extension
  *            loading off and `trusted_schema` off (the two hardening
@@ -323,6 +324,9 @@ function nativeDriver(Database: NativeModule, path: string, options: OpenOptions
     ...(options.readOnly ? { readonly: true } : {}),
   });
   if (options.exclusive) takeExclusive(path, (sql) => db.exec(sql), () => db.close(), options.timeout);
+  // As the built-in driver below: the schema text a file carries is never trusted to call a function or a virtual table that is not marked safe for it.
+  // better-sqlite3 opens with it on (measured). Iris's own triggers write only to FTS5, which is marked safe, and its SQL functions are for statements only.
+  db.pragma('trusted_schema = OFF');
   if (!options.readOnly) db.pragma(ERASE_ON_FREE);
   const statements = statementCache((sql) => db.prepare(sql));
   return {

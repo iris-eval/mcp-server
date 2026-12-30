@@ -27,6 +27,7 @@ import type { NarrowedArgument } from '../types/eval.js';
 import type { EvalEngine } from '../eval/engine.js';
 import type { IStorageAdapter } from '../types/query.js';
 import { judgeBudgetFromEnv, type JudgeBudget } from '../eval/llm-judge/budget.js';
+import { bare, joined, own, say, asSaid, said, saidOr, type Sentence } from '../eval/text/sentence.js';
 
 export const CITATION_ALLOW_FETCH_VAR = 'IRIS_CITATION_ALLOW_FETCH';
 export const CITATION_DOMAINS_VAR = 'IRIS_CITATION_DOMAINS';
@@ -40,9 +41,13 @@ export interface ArgumentNarrowed extends NarrowedArgument {
   code: typeof ARGUMENT_NARROWED_CODE;
 }
 
-function narrowed(field: string, setting: string, message: string): ArgumentNarrowed {
-  return { code: ARGUMENT_NARROWED_CODE, field, setting, message };
+/** The message is a sentence (text/sentence.ts): what the argument asked for is the caller's text, and a quote in it. */
+function narrowed(field: string, setting: string, message: Sentence): ArgumentNarrowed {
+  return { code: ARGUMENT_NARROWED_CODE, field, setting, message: asSaid(message) };
 }
+
+/** Domains, one after another: each is text a caller or the operator wrote. */
+const domainsSaid = (domains: readonly string[]): Sentence => joined(domains.map((d) => say`${bare('domain', d)}`), ', ');
 
 /** What the agent's reply carries: the code, the argument and the sentence. */
 export function asWarning(w: ArgumentNarrowed): { code: string; field: string; message: string } {
@@ -68,7 +73,7 @@ export function fetchCeiling(asked: boolean | undefined): { allowFetch: boolean;
       warning: narrowed(
         'allow_fetch',
         CITATION_ALLOW_FETCH_VAR,
-        `allow_fetch: true asked to fetch sources, but the operator has not turned fetching on (${CITATION_ALLOW_FETCH_VAR}=1), and an argument cannot. No source was fetched.`,
+        say`allow_fetch: true asked to fetch sources, but the operator has not turned fetching on (${own(CITATION_ALLOW_FETCH_VAR)}=1), and an argument cannot. No source was fetched.`,
       ),
     };
   }
@@ -120,8 +125,8 @@ export function domainCeiling(asked: readonly string[] | undefined): { allowlist
       'domain_allowlist',
       CITATION_DOMAINS_VAR,
       none
-        ? `domain_allowlist named only domains outside the operator's ${CITATION_DOMAINS_VAR} (${operator.join(', ')}), so no source was fetched.`
-        : `domain_allowlist asked for ${wanted.join(', ')}; the operator's ${CITATION_DOMAINS_VAR} allows ${operator.join(', ')}, so fetches were limited to ${allowlist.join(', ')}.`,
+        ? say`domain_allowlist named only domains outside the operator's ${own(CITATION_DOMAINS_VAR)} (${domainsSaid(operator)}), so no source was fetched.`
+        : say`domain_allowlist asked for ${domainsSaid(wanted)}; the operator's ${own(CITATION_DOMAINS_VAR)} allows ${domainsSaid(operator)}, so fetches were limited to ${domainsSaid(allowlist)}.`,
     ),
   };
 }
@@ -137,12 +142,13 @@ export function citationTotalCostCapUsd(): number {
 }
 
 /** A cost argument, never above the operator's cap for it. */
-export function costCeiling(field: string, asked: number | undefined, cap: number, capVar: string): { value: number; warning?: ArgumentNarrowed } {
+export function costCeiling(field: 'max_cost_usd' | 'max_cost_usd_total', asked: number | undefined, cap: number, capVar: string): { value: number; warning?: ArgumentNarrowed } {
   if (asked === undefined) return { value: cap };
   if (asked <= cap) return { value: asked };
   return {
     value: cap,
-    warning: narrowed(field, capVar, `${field}: ${asked} asked for more than the operator's cap of ${cap} USD (${capVar}), so ${cap} USD applied.`),
+    // The argument's name and the variable's are names this file wrote (the two callers below).
+    warning: narrowed(field, capVar, say`${own(field)}: ${asked} asked for more than the operator's cap of ${cap} USD (${own(capVar)}), so ${cap} USD applied.`),
   };
 }
 
@@ -170,7 +176,8 @@ export function judgeBudgetFor(engine: EvalEngine, storage: IStorageAdapter): ()
 /** A judge call the daily budget refused, before any spend: IRIS_BUDGET_EXCEEDED, retryable once the budget resets. */
 export class DailyBudgetError extends Error {
   constructor(reason: string) {
-    super(`Not judged: ${reason}.`);
+    // The reason is the sentence the budget said when it refused (llm-judge/budget.ts).
+    super(said`Not judged: ${saidOr('reason', reason)}.`);
     this.name = 'DailyBudgetError';
   }
 }

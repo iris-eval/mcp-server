@@ -23,7 +23,7 @@ import { openDriver, isBusyError, type Driver, type DriverName } from './driver.
 import { FINISHES_AS_STORED, FinishedVerdicts, NOT_CHECKED } from './finished-verdicts.js';
 import { storedRowOriginSql } from './label-rows.js';
 import { resolveCaseKey } from '../eval/case-key.js';
-import { caseRunOf } from '../eval/case-history.js';
+import { caseRunOf, storedRunTools } from '../eval/case-history.js';
 
 /** How long a statement waits on another connection's lock before SQLITE_BUSY — on the connection and as the pragma, one number. */
 export const BUSY_TIMEOUT_MS = 5000;
@@ -104,7 +104,7 @@ import type { TenantId } from '../types/tenant.js';
 import { TenantContextRequiredError } from '../types/tenant.js';
 import { randomBytes } from 'node:crypto';
 import { runMigrations, migrationState, inspectMigrations, assertCompatible, DOWNGRADING_URL, type MigrationState, type MigrationPlan } from './migrations/index.js';
-import { backupDatabase, backupDatabaseWith, deleteLeftovers, LEFTOVER_AGE_MS, type BackupResult } from './backup.js';
+import { backupDatabase, backupDatabaseWith, deleteLeftovers, lastWriteOf, LEFTOVER_AGE_MS, type BackupResult } from './backup.js';
 import { PKG_VERSION } from '../config/defaults.js';
 import { Checkpointer, AUTOCHECKPOINT_PAGES, TAIL_CHECKPOINT_PAGES, STEP_TRUNCATE_PAGES } from './checkpointer.js';
 import { readPathsMissing, DROP_REPLACED, READ_PATH_INDEX_NAMES } from './read-paths.js';
@@ -514,7 +514,7 @@ export const CASE_HISTORY_SQL = `SELECT c.trace_id AS trace_id, c.tools AS tools
 /** One earlier run of a case, as getCaseHistory reads it from case_runs (migration 023). */
 export interface CaseHistoryRow {
   traceId: string;
-  /** The distinct tools the run called, in first-call order; an empty list when it made none; null when its calls were not recorded. */
+  /** The distinct tools the run called, in first-call order; an empty list when it made none; null when its calls were not recorded, or the stored list is not one Iris writes (storedRunTools). */
   tools: string[] | null;
 }
 
@@ -713,6 +713,8 @@ export class SqliteAdapter implements IStorageAdapter {
   /** Which verdicts are one, finished in steps: every read that counts evaluations asks it for the ones to count. */
   private readonly finished: FinishedVerdicts;
   private readonly dbPath: string;
+  /** When the file was last written, read before it is opened: the copy before an upgrade is named for it where the clock reads earlier (backup.ts, copyTime). */
+  private readonly lastWrite: Date | undefined;
 
   /** storage.redact — see SqliteAdapterOptions. */
   private readonly redact: RedactMode;
@@ -786,6 +788,7 @@ export class SqliteAdapter implements IStorageAdapter {
     this.backupFirst = options?.backup ?? true;
     this.upgradeAfterStart = options?.upgradeAfterStart ?? false;
     this.startLockWaitMs = options?.startLockWaitMs ?? START_LOCK_WAIT_MS;
+    this.lastWrite = lastWriteOf(dbPath);
     /*
      * The busy wait belongs to the CONNECTION, not to a pragma run after
      * the first statement. `PRAGMA journal_mode = WAL` on a cold file takes
@@ -923,7 +926,7 @@ export class SqliteAdapter implements IStorageAdapter {
       return;
     }
     try {
-      const backup: BackupResult = upgrading && this.backupFirst ? backupDatabase(this.db, this.dbPath, { from: plan.lastWriter, to: PKG_VERSION }) : { taken: false, reason: 'copies are turned off for this store' };
+      const backup: BackupResult = upgrading && this.backupFirst ? backupDatabase(this.db, this.dbPath, { from: plan.lastWriter, to: PKG_VERSION, lastWrite: this.lastWrite }) : { taken: false, reason: 'copies are turned off for this store' };
       const held = this.whileLockHeld();
       await held(() => runMigrations(this.db));
       if (upgrading) this.recordUpgrade(plan, backup);
@@ -952,7 +955,7 @@ export class SqliteAdapter implements IStorageAdapter {
       const worker = this.checkpointer;
       const onWorker = worker !== undefined && (await worker.whenStarted()) && worker.active;
       at('copying');
-      const options = { from: plan.lastWriter, to: PKG_VERSION };
+      const options = { from: plan.lastWriter, to: PKG_VERSION, lastWrite: this.lastWrite };
       const backup: BackupResult = !this.backupFirst
         ? { taken: false, reason: 'copies are turned off for this store' }
         : onWorker
@@ -3164,8 +3167,9 @@ export class SqliteAdapter implements IStorageAdapter {
       | { at: number; case_key: string; agent_name: string }
       | undefined;
     if (anchor === undefined) return null;
-    const rows = this.db.prepare(CASE_HISTORY_SQL).all(tenantId, anchor.case_key, anchor.agent_name, anchor.at, limit) as Array<{ trace_id: string; tools: string | null }>;
-    return rows.map((row) => ({ traceId: row.trace_id, tools: row.tools === null ? null : (JSON.parse(row.tools) as string[]) }));
+    const rows = this.db.prepare(CASE_HISTORY_SQL).all(tenantId, anchor.case_key, anchor.agent_name, anchor.at, limit) as Array<{ trace_id: string; tools: unknown }>;
+    // Held to what Iris writes there: a value it did not write is a run whose calls are not known, and the read goes on (storedRunTools).
+    return rows.map((row) => ({ traceId: row.trace_id, tools: storedRunTools(row.tools) }));
   }
 
   async getEvalById(tenantId: TenantId, id: string): Promise<EvalResult | null> {
@@ -4771,7 +4775,7 @@ export class SqliteAdapter implements IStorageAdapter {
       // The estimate stored with the row (migration 018): used only if this row's inputs give the key it was stored under.
       if (typeof row.risk_estimate === 'string') {
         try {
-          rememberRiskEstimate(JSON.parse(row.risk_estimate));
+          rememberRiskEstimate(result, JSON.parse(row.risk_estimate));
         } catch {
           // Unreadable: the estimate is computed instead.
         }

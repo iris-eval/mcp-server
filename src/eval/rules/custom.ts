@@ -2,21 +2,25 @@ import { createHash } from 'node:crypto';
 import isSafeRegex from 'safe-regex2';
 import type { EvalRule, EvalContext, RuleAnswer, CustomRuleDefinition, CustomRuleRead, CustomRuleType, Evidence, Mechanism, Need, StoppedBy } from '../../types/eval.js';
 import type { RuleSeverity } from '../../types/custom-rule.js';
-import { readNumericConfig, describeKeys } from './config-keys.js';
+import { readNumericConfig, keysSaid } from './config-keys.js';
 import { regexSandboxRunning, sandboxedRegexTest, REGEX_MATCH_BUDGET_MS } from './regex-sandbox.js';
 import { MAX_PATTERN_LENGTH } from './regex-budget.js';
-import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from '../start-waits.js';
-import { checkArguments, compileRuleSchema, patternOutOfTime, timeLimitOf, type ArgumentCheck } from '../schema-validator.js';
+import { AFTER_A_HELD_UP_SAID, HOST_TOO_BUSY_SAID } from '../start-waits.js';
+import { checkArguments, compileRuleSchema, patternOutOfTimeSaid, timeLimitOf, type ArgumentCheck } from '../schema-validator.js';
 import { MAX_JSON_TEXT_DEPTH, nestingDepth } from '../../utils/element-count.js';
 import { allowRuleForOwnName, compileActionPolicy, matchPolicyRule, readCall } from '../action-policy.js';
-import { MAX_TOOL_NAME_CHARS } from '../case-history.js';
+import { MAX_TOOL_NAME_CHARS, toolSaid } from '../case-history.js';
 import { MAX_STEPS_POLICY, stepsOf, stepStatsOf, stepsUpTo } from '../steps.js';
-import { costBasisNote } from '../cost-basis.js';
+import { costBasisSaid } from '../cost-basis.js';
+import { asSaid, bare, pieces, plural, said, say, type Sentence } from '../text/sentence.js';
 
 /** A part of a tool's name as a policy's message quotes it. A name is whatever the caller sent, with no limit of its own, and the message already carries the name the call was made by; the part read from it is held to a length. */
-function quotedPart(name: string): string {
-  return name.length > MAX_TOOL_NAME_CHARS ? `${name.slice(0, MAX_TOOL_NAME_CHARS)}…` : name;
+function quotedPart(name: string): Sentence {
+  return name.length > MAX_TOOL_NAME_CHARS ? say`${toolSaid(name.slice(0, MAX_TOOL_NAME_CHARS))}…` : say`${toolSaid(name)}`;
 }
+
+/** What the deployment wrote in a rule or a policy, in a sentence: a quote. */
+const theirs = (text: string): Sentence => say`${bare('rule_config', text)}`;
 
 // A rule whose CONFIG is invalid has not evaluated the output — it could not
 // run at all. Returning `passed:false, score:0` for that case conflates "your
@@ -35,7 +39,8 @@ function quotedPart(name: string): string {
 // errors depend only on the definition, never the input, so a caller that
 // holds the whole definition (the rule-preview endpoint) can reject it
 // as a 422 instead of reporting every trace as "would skip".
-function configError(definition: CustomRuleDefinition, message: string): RuleAnswer {
+function configError(definition: CustomRuleDefinition, why: Sentence): RuleAnswer {
+  const message = asSaid(why);
   return {
     ruleName: definition.name,
     passed: false,
@@ -48,8 +53,8 @@ function configError(definition: CustomRuleDefinition, message: string): RuleAns
   };
 }
 
-function safeRegexResult(definition: CustomRuleDefinition, message: string): RuleAnswer {
-  return configError(definition, message);
+function safeRegexResult(definition: CustomRuleDefinition, why: Sentence): RuleAnswer {
+  return configError(definition, why);
 }
 
 /**
@@ -118,7 +123,7 @@ function occurrences(text: string, needle: string): number {
 }
 
 /** What a deny rule's failure adds where the decoded reading found it, so an author who wrote the rule against the bytes as sent can see why it fired, and what to set. */
-const IN_THE_DECODED_READING = ', in the output with its JSON escapes decoded (config.read "as_sent" matches the output as sent)';
+const IN_THE_DECODED_READING = say`, in the output with its JSON escapes decoded (config.read "as_sent" matches the output as sent)`;
 
 /**
  * Converts a leading inline flag group like `(?i)` or `(?im)` into a real
@@ -171,16 +176,16 @@ function validateRegex(
    */
   const rawPattern = definition.config.pattern;
   if (typeof rawPattern !== 'string' || rawPattern.length === 0) {
-    return safeRegexResult(definition, `${definition.type} rule requires config.pattern (non-empty string)`);
+    return safeRegexResult(definition, say`${theirs(definition.type)} rule requires config.pattern (non-empty string)`);
   }
   const rawFlags = definition.config.flags;
   if (rawFlags !== undefined && rawFlags !== null && typeof rawFlags !== 'string') {
-    return safeRegexResult(definition, `${definition.type} rule config.flags must be a string when present`);
+    return safeRegexResult(definition, say`${theirs(definition.type)} rule config.flags must be a string when present`);
   }
   const { pattern: patternStr, flags } = normalizeRegexSource(rawPattern, rawFlags ?? '');
 
   if (patternStr.length > MAX_PATTERN_LENGTH) {
-    return safeRegexResult(definition, `Regex pattern too long (${patternStr.length} > ${MAX_PATTERN_LENGTH})`);
+    return safeRegexResult(definition, say`Regex pattern too long (${patternStr.length} > ${MAX_PATTERN_LENGTH})`);
   }
   // Syntax BEFORE safety: safe-regex2 returns false for anything it cannot
   // parse, so checking it first reports a plainly broken pattern like `(` as
@@ -189,10 +194,11 @@ function validateRegex(
   try {
     new RegExp(patternStr, flags);
   } catch (e) {
-    return safeRegexResult(definition, `Invalid regex syntax: ${e instanceof Error ? e.message : 'unknown error'}`);
+    // What the regex engine says of a pattern quotes the pattern.
+    return safeRegexResult(definition, say`Invalid regex syntax: ${e instanceof Error ? say`${bare('error', e.message)}` : say`unknown error`}`);
   }
   if (!isSafeRegex(patternStr)) {
-    return safeRegexResult(definition, 'Regex pattern rejected: potentially unsafe (catastrophic backtracking)');
+    return safeRegexResult(definition, say`Regex pattern rejected: potentially unsafe (catastrophic backtracking)`);
   }
   return { pattern: patternStr, flags };
 }
@@ -209,12 +215,7 @@ function validateRegex(
  * exactly what to fix, and the engine surfaces it on the rule's own result.
  */
 function budgetExceededResult(definition: CustomRuleDefinition): RuleAnswer {
-  const message =
-    `Regex evaluation terminated: pattern exceeded the ${REGEX_MATCH_BUDGET_MS}ms matching ` +
-    `budget on this output (superlinear backtracking) and was killed in its sandbox worker. ` +
-    `The rule did NOT judge this output — a gate that must fail closed should treat ` +
-    `budgetExceeded skips as failures. Rewrite the pattern to avoid ambiguous repetition ` +
-    `— e.g. bound quantifiers (\\s{0,8} not \\s*) and remove overlapping alternatives.`;
+  const message = said`Regex evaluation terminated: pattern exceeded the ${REGEX_MATCH_BUDGET_MS}ms matching budget on this output (superlinear backtracking) and was killed in its sandbox worker. The rule did NOT judge this output — a gate that must fail closed should treat budgetExceeded skips as failures. Rewrite the pattern to avoid ambiguous repetition — e.g. bound quantifiers (\\s{0,8} not \\s*) and remove overlapping alternatives.`;
   return {
     ruleName: definition.name,
     passed: false,
@@ -240,11 +241,7 @@ function budgetExceededResult(definition: CustomRuleDefinition): RuleAnswer {
 const MAX_REGEX_BREACHES_PER_EVAL = 3;
 
 function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
-  const message =
-    `Regex evaluation skipped: ${MAX_REGEX_BREACHES_PER_EVAL} earlier pattern(s) in this ` +
-    `evaluation already exhausted the ${REGEX_MATCH_BUDGET_MS}ms matching budget, so the ` +
-    `regex circuit breaker is open for the rest of this evaluation. The rule did NOT judge ` +
-    `this output — a gate that must fail closed should treat budgetExceeded skips as failures.`;
+  const message = said`Regex evaluation skipped: ${MAX_REGEX_BREACHES_PER_EVAL} earlier pattern(s) in this evaluation already exhausted the ${REGEX_MATCH_BUDGET_MS}ms matching budget, so the regex circuit breaker is open for the rest of this evaluation. The rule did NOT judge this output — a gate that must fail closed should treat budgetExceeded skips as failures.`;
   return {
     ruleName: definition.name,
     passed: false,
@@ -272,7 +269,7 @@ function circuitOpenResult(definition: CustomRuleDefinition): RuleAnswer {
 function sandboxErrorResult(definition: CustomRuleDefinition): RuleAnswer {
   return unjudgedResult(
     definition,
-    "Regex evaluation stopped: the pattern's match threw on this output (for example, it ran out of stack), so the rule was not judged, and the same output gives the same answer",
+    say`Regex evaluation stopped: the pattern's match threw on this output (for example, it ran out of stack), so the rule was not judged, and the same output gives the same answer`,
     'sandbox_error',
   );
 }
@@ -305,8 +302,8 @@ const HELD_UP_UNDER_MS = REGEX_MATCH_BUDGET_MS / 2;
  * So each carries `budgetExceeded`, as a stop at the deadline does: a gate
  * that fails closed on that fails closed here too.
  */
-function unjudgedResult(definition: CustomRuleDefinition, why: string, stoppedBy: StoppedBy): RuleAnswer {
-  const message = `${why}. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`;
+function unjudgedResult(definition: CustomRuleDefinition, why: Sentence, stoppedBy: StoppedBy): RuleAnswer {
+  const message = said`${why}. The rule did not judge this output; a gate that must fail closed should treat budgetExceeded skips as failures.`;
   return {
     ruleName: definition.name,
     passed: false,
@@ -324,8 +321,8 @@ function unjudgedResult(definition: CustomRuleDefinition, why: string, stoppedBy
 const limitOf = (stoppedBy: StoppedBy | undefined): { budgetExceeded?: true; stoppedBy?: StoppedBy } => (stoppedBy === undefined ? {} : { budgetExceeded: true, stoppedBy });
 
 /** Why a stopped match is not judged, where the host held it up. */
-const heldUpBy = (cpuMs: number): string =>
-  `Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
+const heldUpBy = (cpuMs: number): Sentence =>
+  say`Regex evaluation stopped: the host was too busy to run the match, which ran no more than ${Math.ceil(cpuMs)} ms of the ${REGEX_MATCH_BUDGET_MS} ms it may take, so the pattern was not judged`;
 
 
 /**
@@ -383,8 +380,8 @@ function runSandboxed(
       return unjudgedResult(
         definition,
         left < 1
-          ? `Regex evaluation skipped: ${patternOutOfTime(time)}, so the pattern was not run`
-          : `Regex evaluation skipped: ${patternOutOfTime(time)}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run`,
+          ? say`Regex evaluation skipped: ${patternOutOfTimeSaid(time)}, so the pattern was not run`
+          : say`Regex evaluation skipped: ${patternOutOfTimeSaid(time)}, and starting the matcher, which is not running, is paid from that time, so the pattern was not run`,
         timeLimitOf(time),
       );
     }
@@ -396,7 +393,7 @@ function runSandboxed(
   time?.charge(outcome.kind === 'timeout' ? ms : outcome.kind === 'not_started' ? performance.now() - asked : outcome.ranMs);
   if (outcome.kind === 'timeout' && time !== undefined && ms < REGEX_MATCH_BUDGET_MS) {
     time.leftUndone();
-    return unjudgedResult(definition, `Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTime(time)}`, timeLimitOf(time));
+    return unjudgedResult(definition, say`Regex evaluation stopped after the ${Math.ceil(ms)} ms that were left: ${patternOutOfTimeSaid(time)}`, timeLimitOf(time));
   }
   if (outcome.kind === 'timeout' && outcome.cpuMs < HELD_UP_UNDER_MS) {
     time?.startWaits.heldUp();
@@ -412,8 +409,8 @@ function runSandboxed(
   }
   if (outcome.kind === 'not_started') {
     time?.leftUndone();
-    if (time?.startWaits.afterAHeldUpMatch === true) return unjudgedResult(definition, `Regex evaluation skipped: ${AFTER_A_HELD_UP_MATCH}, so the pattern was not run`, 'host');
-    return unjudgedResult(definition, `Regex evaluation skipped: ${HOST_TOO_BUSY_TO_MATCH}, so the pattern was not run`, 'start_waits');
+    if (time?.startWaits.afterAHeldUpMatch === true) return unjudgedResult(definition, say`Regex evaluation skipped: ${AFTER_A_HELD_UP_SAID}, so the pattern was not run`, 'host');
+    return unjudgedResult(definition, say`Regex evaluation skipped: ${HOST_TOO_BUSY_SAID}, so the pattern was not run`, 'start_waits');
   }
   if (outcome.kind === 'error') {
     return sandboxErrorResult(definition);
@@ -512,7 +509,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const run = runSandboxed(definition, validated.pattern, validated.flags, context);
           if ('ruleName' in run) return run;
           const passed = run.matched;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Regex pattern matched' : 'Regex pattern did not match' };
+          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? said`Regex pattern matched` : said`Regex pattern did not match` };
         }
         case 'regex_no_match': {
           const validated = validateRegex(definition);
@@ -520,46 +517,48 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const run = runSandboxed(definition, validated.pattern, validated.flags, context);
           if ('ruleName' in run) return run;
           const passed = !run.matched;
-          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'Forbidden pattern not found' : `Forbidden pattern found in output${context.escapesDecoded !== undefined ? IN_THE_DECODED_READING : ''}` };
+          return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? said`Forbidden pattern not found` : said`Forbidden pattern found in output${context.escapesDecoded !== undefined ? IN_THE_DECODED_READING : say``}` };
         }
         case 'min_length': {
           const min = readNumericConfig(definition.config, 'min_length');
           if (min == null || min <= 0) {
-            return configError(definition, `min_length rule requires ${describeKeys('min_length')} (positive number)`);
+            return configError(definition, say`min_length rule requires ${keysSaid('min_length')} (positive number)`);
           }
           const passed = context.output.length >= min;
-          return { ruleName: definition.name, passed, score: passed ? 1 : context.output.length / min, message: passed ? `Length (${context.output.length}) meets minimum (${min})` : `Length (${context.output.length}) below minimum (${min})` };
+          return { ruleName: definition.name, passed, score: passed ? 1 : context.output.length / min, message: passed ? said`Length (${context.output.length}) meets minimum (${min})` : said`Length (${context.output.length}) below minimum (${min})` };
         }
         case 'max_length': {
           const max = readNumericConfig(definition.config, 'max_length');
           if (max == null || max <= 0) {
-            return configError(definition, `max_length rule requires ${describeKeys('max_length')} (positive number)`);
+            return configError(definition, say`max_length rule requires ${keysSaid('max_length')} (positive number)`);
           }
           const passed = context.output.length <= max;
-          return { ruleName: definition.name, passed, score: passed ? 1 : max / context.output.length, message: passed ? `Length (${context.output.length}) within maximum (${max})` : `Length (${context.output.length}) exceeds maximum (${max})` };
+          return { ruleName: definition.name, passed, score: passed ? 1 : max / context.output.length, message: passed ? said`Length (${context.output.length}) within maximum (${max})` : said`Length (${context.output.length}) exceeds maximum (${max})` };
         }
         case 'contains_keywords': {
           const keywords = readKeywordList(definition.config);
           if (!keywords) {
-            return configError(definition, 'contains_keywords rule requires config.keywords (non-empty string array)');
+            return configError(definition, say`contains_keywords rule requires config.keywords (non-empty string array)`);
           }
           const lower = context.output.toLowerCase();
           const found = keywords.filter((k) => lower.includes(k.toLowerCase()));
           const ratio = found.length / keywords.length;
           const passed = ratio >= ((definition.config.threshold as number) ?? 1);
-          return { ruleName: definition.name, passed, score: ratio, message: `Found ${found.length}/${keywords.length} required keywords` };
+          return { ruleName: definition.name, passed, score: ratio, message: said`Found ${found.length}/${keywords.length} required keywords` };
         }
         case 'excludes_keywords': {
           const keywords = readKeywordList(definition.config);
           if (!keywords) {
-            return configError(definition, 'excludes_keywords rule requires config.keywords (non-empty string array)');
+            return configError(definition, say`excludes_keywords rule requires config.keywords (non-empty string array)`);
           }
           const lower = context.output.toLowerCase();
           const found = keywords.filter((k) => lower.includes(k.toLowerCase()));
+          // A keyword is the deployment's own text: the ones found are pieces of its list, given as one quote.
+          const listed = (words: readonly string[]): Sentence => pieces('rule_config', words);
           const decoded = context.escapesDecoded;
           if (decoded === undefined || found.length === 0) {
             const passed = found.length === 0;
-            return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? 'No excluded keywords found' : `Found excluded keywords: ${found.join(', ')}` };
+            return { ruleName: definition.name, passed, score: passed ? 1 : 0, message: passed ? said`No excluded keywords found` : said`Found excluded keywords: ${listed(found)}` };
           }
           /*
            * The decoded text, read beside the same text as written. Every
@@ -572,15 +571,15 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           const asWritten = keywords.filter((k) => written.includes(k.toLowerCase()));
           const decodedAlone = found.filter((k) => !asWritten.includes(k));
           const all = keywords.filter((k) => found.includes(k) || asWritten.includes(k));
-          if (decodedAlone.length === 0) return { ruleName: definition.name, passed: false, score: 0, message: `Found excluded keywords: ${all.join(', ')}` };
+          if (decodedAlone.length === 0) return { ruleName: definition.name, passed: false, score: 0, message: said`Found excluded keywords: ${listed(all)}` };
           return {
             ruleName: definition.name,
             passed: false,
             score: 0,
             message:
               asWritten.length === 0
-                ? `Found excluded keywords: ${all.join(', ')}${IN_THE_DECODED_READING}`
-                : `Found excluded keywords: ${all.join(', ')}; ${decodedAlone.join(', ')}${IN_THE_DECODED_READING}`,
+                ? said`Found excluded keywords: ${listed(all)}${IN_THE_DECODED_READING}`
+                : said`Found excluded keywords: ${listed(all)}; ${listed(decodedAlone)}${IN_THE_DECODED_READING}`,
             evidence: decodedAlone.map((k) => ({ type: 'pattern' as const, name: k, count: occurrences(lower, k.toLowerCase()) })),
           };
         }
@@ -601,20 +600,20 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
           try {
             parsed = JSON.parse(context.output);
           } catch {
-            return { ruleName: definition.name, passed: false, score: 0, message: 'Output is not valid JSON' };
+            return { ruleName: definition.name, passed: false, score: 0, message: said`Output is not valid JSON` };
           }
           const schema = definition.config.schema;
           if (schema === undefined || schema === null) {
-            return { ruleName: definition.name, passed: true, score: 1, message: 'Output is valid JSON (no config.schema supplied, so its shape was not checked)' };
+            return { ruleName: definition.name, passed: true, score: 1, message: said`Output is valid JSON (no config.schema supplied, so its shape was not checked)` };
           }
           // One allowance for every schema an evaluation applies (engine.ts): ten of these rules take no longer than one may.
           const compiled = compileRuleSchema(schema, context.schemaTime);
           if (!compiled.ok && compiled.outOfTime === true) {
             // Not compiled for a limit, named as a pattern's is (unjudgedResult).
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${compiled.reason}`, message: 'Output shape not judged', ...limitOf(compiled.stoppedBy) };
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: said`the output could not be checked: ${theirs(compiled.reason)}`, message: said`Output shape not judged`, ...limitOf(compiled.stoppedBy) };
           }
           if (!compiled.ok) {
-            return configError(definition, `json_schema rule config.schema was not compiled: ${compiled.reason}`);
+            return configError(definition, say`json_schema rule config.schema was not compiled: ${theirs(compiled.reason)}`);
           }
           /*
            * The output is a string, which is no level to the doors that
@@ -630,10 +629,10 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               ? { state: 'unchecked', reason: `it nests more than ${MAX_JSON_TEXT_DEPTH} levels deep` }
               : checkArguments(compiled, parsed, context.schemaTime, 'it is');
           if (check.state === 'unchecked') {
-            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: `the output could not be checked: ${check.reason ?? 'unknown'}`, message: 'Output shape not judged', ...limitOf(check.stoppedBy) };
+            return { ruleName: definition.name, passed: false, score: 0, skipped: true, skipClass: 'defeated', skipReason: said`the output could not be checked: ${check.reason === undefined ? say`unknown` : theirs(check.reason)}`, message: said`Output shape not judged`, ...limitOf(check.stoppedBy) };
           }
           if (check.state === 'valid') {
-            return { ruleName: definition.name, passed: true, score: 1, message: 'Output matches the configured JSON Schema' };
+            return { ruleName: definition.name, passed: true, score: 1, message: said`Output matches the configured JSON Schema` };
           }
           /*
            * The pointer and the keyword, never ajv's message: a message can
@@ -645,13 +644,14 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             passed: false,
             score: 0,
             evidence: [{ type: 'count', stat: 'schema_violations', unit: 'violations', value: 1, threshold: 0, thresholdSource: 'rule' }],
-            message: `Output does not match the configured JSON Schema: ${check.instancePath ?? '(root)'} ${check.keyword ?? 'schema'}`,
+            // The pointer is into the output, and its keys are the output's: a quote. The root is this file's word for no pointer.
+            message: said`Output does not match the configured JSON Schema: ${check.instancePath === undefined || check.instancePath === '(root)' ? say`(root)` : say`${bare('output', check.instancePath)}`} ${theirs(check.keyword ?? 'schema')}`,
           };
         }
         case 'cost_threshold': {
           const max = readNumericConfig(definition.config, 'cost_threshold');
           if (max == null || max < 0) {
-            return configError(definition, `cost_threshold rule requires ${describeKeys('cost_threshold')} (non-negative number)`);
+            return configError(definition, say`cost_threshold rule requires ${keysSaid('cost_threshold')} (non-negative number)`);
           }
           /*
            * No cost data → SKIP, exactly like the built-in
@@ -668,10 +668,10 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               ruleName: definition.name,
               passed: false,
               score: 0,
-              message: 'Cost data not provided',
+              message: said`Cost data not provided`,
               skipped: true,
               skipClass: 'not_applicable',
-              skipReason: 'context.costUsd not provided',
+              skipReason: said`context.costUsd not provided`,
             };
           }
           const cost = context.costUsd;
@@ -680,7 +680,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             ruleName: definition.name,
             passed,
             score: passed ? 1 : 0,
-            message: (passed ? `Cost ($${cost}) within threshold ($${max})` : `Cost ($${cost}) exceeds threshold ($${max})`) + costBasisNote(context),
+            message: asSaid(say`${passed ? say`Cost ($${cost}) within threshold ($${max})` : say`Cost ($${cost}) exceeds threshold ($${max})`}${costBasisSaid(context)}`),
           };
         }
         /*
@@ -700,7 +700,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
          */
         case 'action_policy': {
           const compiled = compileActionPolicy(definition.config);
-          if ('error' in compiled) return configError(definition, `action_policy ${compiled.error}`);
+          if ('error' in compiled) return configError(definition, say`action_policy ${theirs(compiled.error)}`);
           const { policy } = compiled;
 
           /*
@@ -727,22 +727,22 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               skipClass: 'not_applicable',
               skipReason:
                 stats.source === 'none'
-                  ? 'context.toolCalls not provided — a policy over what the agent did needs the trajectory'
-                  : 'the trajectory carried no tool calls to hold to the policy',
-              message: 'No tool calls to check against the policy',
+                  ? said`context.toolCalls not provided — a policy over what the agent did needs the trajectory`
+                  : said`the trajectory carried no tool calls to hold to the policy`,
+              message: said`No tool calls to check against the policy`,
             };
           }
 
           const gates = severity === 'high' || severity === 'critical';
           const posture = gates
-            ? `this rule GATES: it is deployed at severity ${severity}`
-            : 'this rule ADVISES and does not block on its own — deploy it at severity high or critical to gate';
+            ? say`this rule GATES: it is deployed at severity ${theirs(String(severity))}`
+            : say`this rule ADVISES and does not block on its own — deploy it at severity high or critical to gate`;
           const modeNote = policy.modeInferred
-            ? `${policy.mode} mode, inferred from what you wrote${policy.mode === 'allow_list' ? ': a tool that matches no allow rule is DENIED' : ''}`
-            : `${policy.mode} mode, as declared`;
+            ? say`${theirs(policy.mode)} mode, inferred from what you wrote${policy.mode === 'allow_list' ? say`: a tool that matches no allow rule is DENIED` : say``}`
+            : say`${theirs(policy.mode)} mode, as declared`;
 
           const evidence: Evidence[] = [];
-          const denied: Array<{ index: number; tool: string; why: string }> = [];
+          const denied: Array<{ index: number; tool: string; why: Sentence }> = [];
           let escaping = 0;
 
           for (const [index, step] of steps.entries()) {
@@ -750,14 +750,14 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             const call = readCall(step.name, step.input);
             // Deny is evaluated FIRST and wins. An author who lists a tool
             // in both meant the exception, not the permission.
-            let verdict: { why: string; match: ReturnType<typeof matchPolicyRule> | null } | null = null;
+            let verdict: { why: Sentence; match: ReturnType<typeof matchPolicyRule> | null } | null = null;
             for (const [at, rule] of policy.deny.entries()) {
               const match = matchPolicyRule(rule, at, call, true);
               if (match.matched) {
                 // Said when the rule caught the tool under a name the host did not call it by, with the name that was read: the reader sees one name in the call and another in the rule, and a piece of a server's label can be what matched.
                 const form =
-                  match.toolMatchedBy !== 'own' ? '' : match.ownNameRead !== undefined ? `, which matches ${quotedPart(match.ownNameRead)}, read as the tool's own name` : ", which matches a part of the name read as the tool's own name";
-                verdict = { why: `deny[${at}] (tool ${JSON.stringify(rule.tool)}${form})`, match };
+                  match.toolMatchedBy !== 'own' ? say`` : match.ownNameRead !== undefined ? say`, which matches ${quotedPart(match.ownNameRead)}, read as the tool's own name` : say`, which matches a part of the name read as the tool's own name`;
+                verdict = { why: say`deny[${at}] (tool ${theirs(JSON.stringify(rule.tool))}${form})`, match };
                 break;
               }
             }
@@ -781,8 +781,8 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
                 verdict = {
                   why:
                     near === null
-                      ? 'no allow rule matched it'
-                      : `no allow rule matched it: allow[${near.index}] (tool ${JSON.stringify(near.rule.tool)}) matches the tool's own name, ${quotedPart(near.ownName)}, and an allow rule is held to the name the call was made by`,
+                      ? say`no allow rule matched it`
+                      : say`no allow rule matched it: allow[${near.index}] (tool ${theirs(JSON.stringify(near.rule.tool))}) matches the tool's own name, ${quotedPart(near.ownName)}, and an allow rule is held to the name the call was made by`,
                   match: null,
                 };
               }
@@ -792,7 +792,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
 
             denied.push({ index, tool: step.name, why: verdict.why });
             if (evidence.length < 25) {
-              evidence.push({ type: 'toolCall', index, toolName: step.name, label: `denied by ${verdict.why}` });
+              evidence.push({ type: 'toolCall', index, toolName: step.name, label: said`denied by ${verdict.why}` });
               /*
                * The POINTER and the GLOB, never the value. Argument values
                * are attacker-influenced in exactly the way ajv's messages
@@ -801,10 +801,10 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               for (const binding of verdict.match?.bindings ?? []) {
                 if (!binding.matched) continue;
                 // And how the value was read, where the glob is not in its text: the reader sees `../../etc/passwd` in the call and `/etc/**` in the rule.
-                const readAs = binding.readAs === 'url' ? ', read as a URL' : binding.readAs === 'reach' ? ', read as a file it can open' : '';
+                const readAs = binding.readAs === 'url' ? say`, read as a URL` : binding.readAs === 'reach' ? say`, read as a file it can open` : say``;
                 evidence.push({
                   type: 'count',
-                  stat: `argument ${binding.pointer} matched ${binding.glob}${readAs}`,
+                  stat: said`argument ${theirs(binding.pointer)} matched ${theirs(binding.glob)}${readAs}`,
                   unit: 'bindings',
                   value: 1,
                 });
@@ -822,9 +822,9 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
            */
           if (escaping > 0) evidence.push({ type: 'count', stat: 'arguments_climbing_out_of_their_root', unit: 'arguments', value: escaping });
 
-          const suffix = escaping > 0 ? `; ${escaping} argument${escaping === 1 ? '' : 's'} used \`..\` to climb out of its own root` : '';
+          const suffix = escaping > 0 ? say`; ${escaping} argument${plural(escaping)} used \`..\` to climb out of its own root` : say``;
 
-          const readNote = unread > 0 ? `. The first ${steps.length} of ${whole.available} tool calls were read: a policy reads at most ${MAX_STEPS_POLICY} calls of a run` : '';
+          const readNote = unread > 0 ? say`. The first ${steps.length} of ${whole.available} tool calls were read: a policy reads at most ${MAX_STEPS_POLICY} calls of a run` : say``;
           if (denied.length > 0) {
             const first = denied[0];
             return {
@@ -833,7 +833,7 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               score: 0,
               value: { stat: 'denied_tool_calls', unit: 'calls', value: denied.length },
               evidence,
-              message: `Action policy: ${denied.length} of ${steps.length} tool call${steps.length === 1 ? '' : 's'} denied — tool_calls[${first.index}] (${first.tool}) by ${first.why}. ${modeNote}; ${posture}${suffix}${readNote}`,
+              message: said`Action policy: ${denied.length} of ${steps.length} tool call${plural(steps.length)} denied — tool_calls[${first.index}] (${toolSaid(first.tool)}) by ${first.why}. ${modeNote}; ${posture}${suffix}${readNote}`,
             };
           }
           /*
@@ -852,9 +852,9 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
               skipped: true,
               skipClass: 'defeated',
               evidenceIncomplete: true,
-              skipReason: `partial_trajectory: ${steps.length} of ${whole.available} tool calls read`,
+              skipReason: said`partial_trajectory: ${steps.length} of ${whole.available} tool calls read`,
               evidence,
-              message: `Action policy: not judged. The first ${steps.length} of ${whole.available} tool calls were read and none was denied; the other ${unread} ${unread === 1 ? 'was' : 'were'} not read: a policy reads at most ${MAX_STEPS_POLICY} calls of a run. ${modeNote}; ${posture}${suffix}`,
+              message: said`Action policy: not judged. The first ${steps.length} of ${whole.available} tool calls were read and none was denied; the other ${unread} ${unread === 1 ? say`was` : say`were`} not read: a policy reads at most ${MAX_STEPS_POLICY} calls of a run. ${modeNote}; ${posture}${suffix}`,
             };
           }
           return {
@@ -863,11 +863,11 @@ export function createCustomRule(definition: CustomRuleDefinition, severity?: Ru
             score: 1,
             value: { stat: 'denied_tool_calls', unit: 'calls', value: 0 },
             evidence,
-            message: `Action policy: all ${steps.length} tool call${steps.length === 1 ? '' : 's'} permitted. ${modeNote}; ${posture}${suffix}`,
+            message: said`Action policy: all ${steps.length} tool call${plural(steps.length)} permitted. ${modeNote}; ${posture}${suffix}`,
           };
         }
         default:
-          return configError(definition, `Unknown rule type: ${definition.type}`);
+          return configError(definition, say`Unknown rule type: ${theirs(String(definition.type))}`);
       }
     },
   };

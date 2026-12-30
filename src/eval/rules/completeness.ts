@@ -8,12 +8,13 @@ import { MAX_ASK_CHARS, MAX_ASK_PARTS, MIN_MEASURABLE_TERMS, answerIndex, covers
 import { catalogueIndex, catalogueMatch, type CatalogueMatch } from '../catalogue.js';
 import { TimeAllowance } from '../deadline.js';
 import { CALLS_BUDGET_MS, CATALOGUE_COMPILE_BUDGET_MS, checkCalls, compileToolSchemas, type ArgumentCheck, type CompiledSchema } from '../schema-validator.js';
-import { listNames } from '../case-history.js';
-import { searchPastTheRead, stepReadsOf, stepScopeNote, stepStatsOf, stepsOf, type SearchEnd } from '../steps.js';
-import { notJudgedPastTheRead, readInPartNote, skipWithoutTrajectory } from './trajectory.js';
+import { namesSaid, toolSaid } from '../case-history.js';
+import { searchPastTheRead, stepReadsOf, stepScopeSaid, stepStatsOf, stepsOf, type SearchEnd } from '../steps.js';
+import { notJudgedPastTheRead, readInPartSaid, skipWithoutTrajectory } from './trajectory.js';
 import { toolSequence } from './expected-trajectory.js';
 import { caseHistoryRules } from './case-history.js';
 import { saysSomething } from './says-something.js';
+import { bare, fixed, joined, pieces, plural, said, say, type Sentence } from '../text/sentence.js';
 
 /** The length floor reads min_output_length, then its alias min_length: its provenance is the key that supplied the number. */
 function minLengthSource(context: EvalContext): 'default' | 'config' {
@@ -47,7 +48,7 @@ export const minOutputLength: EvalRule = {
       score: passed ? 1 : Math.min(len / minLen, 0.99),
       value: { stat: 'length', unit: 'chars', value: len },
       evidence: [{ type: 'count', stat: 'length', unit: 'chars', value: len, threshold: minLen, thresholdSource: minLengthSource(context) }],
-      message: passed ? `Output length (${len}) meets minimum (${minLen})` : `Output length (${len}) below minimum (${minLen})`,
+      message: passed ? said`Output length (${len}) meets minimum (${minLen})` : said`Output length (${len}) below minimum (${minLen})`,
     };
   },
 };
@@ -71,7 +72,7 @@ export const nonEmptyOutput: EvalRule = {
       passed,
       score: passed ? 1 : 0,
       value: { stat: 'length', unit: 'chars', value: context.output.trim().length },
-      message: passed ? 'Output is non-empty' : 'Output is empty or whitespace-only',
+      message: passed ? said`Output is non-empty` : said`Output is empty or whitespace-only`,
     };
   },
 };
@@ -101,7 +102,7 @@ export const sentenceCount: EvalRule = {
       score: passed ? 1 : Math.min(sentences / minSentences, 0.99),
       value: { stat: 'sentences', unit: 'sentences', value: sentences },
       evidence: [{ type: 'count', stat: 'sentences', unit: 'sentences', value: sentences, threshold: minSentences, thresholdSource: thresholdSourceOf(context, 'min_sentences') }],
-      message: passed ? `Sentence count (${sentences}) meets minimum (${minSentences})` : `Sentence count (${sentences}) below minimum (${minSentences})`,
+      message: passed ? said`Sentence count (${sentences}) meets minimum (${minSentences})` : said`Sentence count (${sentences}) below minimum (${minSentences})`,
     };
   },
 };
@@ -120,7 +121,7 @@ export const expectedCoverage: EvalRule = {
   version: 2,
   evaluate(context: EvalContext): RuleAnswer {
     if (!context.expected) {
-      return { ruleName: 'expected_coverage', passed: false, score: 0, message: 'No expected output provided', skipped: true, skipClass: 'not_applicable', skipReason: 'context.expected not provided' };
+      return { ruleName: 'expected_coverage', passed: false, score: 0, message: said`No expected output provided`, skipped: true, skipClass: 'not_applicable', skipReason: said`context.expected not provided` };
     }
     const expectedWords = new Set(
       context.expected.toLowerCase().split(/\W+/).filter((w) => w.length > 2),
@@ -129,7 +130,7 @@ export const expectedCoverage: EvalRule = {
       context.output.toLowerCase().split(/\W+/).filter((w) => w.length > 2),
     );
     if (expectedWords.size === 0) {
-      return { ruleName: 'expected_coverage', passed: true, score: 1, message: 'No meaningful words in expected output' };
+      return { ruleName: 'expected_coverage', passed: true, score: 1, message: said`No meaningful words in expected output` };
     }
     let covered = 0;
     for (const word of expectedWords) {
@@ -143,7 +144,7 @@ export const expectedCoverage: EvalRule = {
       score: ratio,
       value: { stat: 'expected_terms_covered', unit: 'ratio', value: ratio },
       evidence: [{ type: 'count', stat: 'expected_terms_covered', unit: 'ratio', value: ratio, threshold: 0.5, thresholdSource: 'rule' }],
-      message: `Covered ${covered}/${expectedWords.size} expected terms (${(ratio * 100).toFixed(0)}%)`,
+      message: said`Covered ${covered}/${expectedWords.size} expected terms (${fixed(ratio * 100, 0)}%)`,
     };
   },
 };
@@ -178,7 +179,13 @@ export const expectedCoverage: EvalRule = {
  * tool does not exist, so calling it is invented capability rather than a
  * typo, and a later well-formed call to the same name cannot undo it.
  */
-const NO_SCHEMA_DECLARED = 'no inputSchema in the catalogue';
+const NO_SCHEMA_DECLARED = say`no inputSchema in the catalogue`;
+
+/** Where in a call's arguments a schema rejected them. The path is the run's keys, and a quote; the root is this file's word for no path. */
+const pathSaid = (c: ArgumentCheck): Sentence => (c.instancePath === undefined || c.instancePath === '(root)' ? say`(root)` : say`${bare('tool_calls', c.instancePath)}`);
+
+/** The schema keyword that rejected them: the validator's word, which a catalogue's schema chose among. */
+const keywordSaid = (c: ArgumentCheck): Sentence => say`${bare('tool_schema', c.keyword ?? 'schema')}`;
 
 /** Calls past the read checked together: a retry early among them is found without writing out the arguments of every later call. */
 const RETRIES_CHECKED_TOGETHER = 64;
@@ -297,8 +304,8 @@ export const validToolArguments: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: 'eval.validateToolArguments is false — argument checking is turned off for this deployment',
-        message: 'Argument checking is turned off (eval.validateToolArguments)',
+        skipReason: said`eval.validateToolArguments is false — argument checking is turned off for this deployment`,
+        message: said`Argument checking is turned off (eval.validateToolArguments)`,
       };
     }
 
@@ -310,20 +317,19 @@ export const validToolArguments: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason:
-          'context.tools not provided — a call cannot be checked against a schema nobody supplied (pass `tools`, your MCP tools/list result, or a trace_id whose trace carries it)',
-        message: 'No tools catalogue provided',
+        skipReason: said`context.tools not provided — a call cannot be checked against a schema nobody supplied (pass \`tools\`, your MCP tools/list result, or a trace_id whose trace carries it)`,
+        message: said`No tools catalogue provided`,
       };
     }
 
     const steps = stepsOf(context);
-    const scope = stepScopeNote(context);
+    const scope = stepScopeSaid(context);
     const checks: ArgumentCheck[] = [];
     /** The calls whose tool declares a schema, by their place in the run: checked together, once each schema is compiled. */
     const toCheck: Array<{ at: number; tool: ToolDescriptor; input: unknown }> = [];
     const time = new TimeAllowance(CALLS_BUDGET_MS, context.schemaTime);
     /** Why a call was not checked, by its place in the run. */
-    const reasons: Array<string | undefined> = [];
+    const reasons: Array<Sentence | undefined> = [];
     /*
      * A catalogue that simply declares no schema for a tool is NOT a broken
      * definition — it is a catalogue with nothing to check against, which is
@@ -362,6 +368,11 @@ export const validToolArguments: EvalRule = {
     }
     /** The entry a call was checked against, when it was reached by the tool's own name. */
     const ownNameEntry = (i: number): string | null => (matches[i]?.by === 'own' ? matches[i]!.tool.name : null);
+    /** Said of a call checked against an entry reached by the tool's own name. */
+    const against = (i: number): Sentence => {
+      const entry = ownNameEntry(i);
+      return entry === null ? say`` : say`, by the schema of the catalogue's ${toolSaid(entry)}`;
+    };
     /** Entries more than one called name leads to: said in the message, with what to do. */
     const sharedEntries = new Set<string>();
 
@@ -374,8 +385,8 @@ export const validToolArguments: EvalRule = {
       const tool = match.tool;
       const leadingToIt = calledAs.get(tool.name)!.size;
       if (match.by === 'own' && leadingToIt > 1) {
-        const why = `the catalogue has one entry, ${tool.name}, and ${leadingToIt} called names lead to it; list each tool under the name it is called by`;
-        checks.push({ state: 'unchecked', reason: why });
+        const why = say`the catalogue has one entry, ${toolSaid(tool.name)}, and ${leadingToIt} called names lead to it; list each tool under the name it is called by`;
+        checks.push({ state: 'unchecked', reason: String(why) });
         reasons[i] = why;
         sharedEntries.add(tool.name);
         couldNotCheck = true;
@@ -397,7 +408,8 @@ export const validToolArguments: EvalRule = {
     for (const [n, check] of checkCalls(compiledCalls, time).entries()) {
       const { at, compiled } = compiledCalls[n];
       if (!compiled.ok && compiled.outOfTime !== true) refusedSchema = true;
-      if (check.state === 'unchecked') reasons[at] = check.reason;
+      // The validator's reason can carry the catalogue's own text (a pattern, a reference, what the compiler said of the schema): a quote.
+      if (check.state === 'unchecked') reasons[at] = check.reason === undefined ? undefined : say`${bare('tool_schema', check.reason)}`;
       // Arguments a compiled schema could not be applied to, or a schema there was no time to compile (schema-validator.ts, checkCalls).
       if (check.state === 'unchecked' && (compiled.ok || compiled.outOfTime === true)) couldNotCheck = true;
       if (check.state === 'unchecked') limit ??= check.stoppedBy;
@@ -410,12 +422,14 @@ export const validToolArguments: EvalRule = {
     const unchecked = checks.length - checked;
 
     /** The tools whose calls were not checked, three at most, each with its reason: of those that declare a schema, or of every one. */
-    const namedReasons = (declaredOnly = false): string =>
-      [...uncheckedReasons.entries()]
-        .filter(([, why]) => !declaredOnly || why !== NO_SCHEMA_DECLARED)
-        .slice(0, 3)
-        .map(([tool, why]) => `${tool} (${why})`)
-        .join('; ');
+    const namedReasons = (declaredOnly = false): Sentence =>
+      joined(
+        [...uncheckedReasons.entries()]
+          .filter(([, why]) => !declaredOnly || why !== NO_SCHEMA_DECLARED)
+          .slice(0, 3)
+          .map(([tool, why]) => say`${toolSaid(tool)} (${why})`),
+        '; ',
+      );
 
     /*
      * Every call unchecked because a schema would not compile: that is a
@@ -425,7 +439,7 @@ export const validToolArguments: EvalRule = {
      */
     if (checked === 0 && steps.length > 0) {
       const named = namedReasons();
-      const because = named.length > 0 ? named : 'the catalogue names none of the tools called';
+      const because = named.empty ? say`the catalogue names none of the tools called` : named;
       return {
         ruleName: 'valid_tool_arguments',
         passed: false,
@@ -434,8 +448,8 @@ export const validToolArguments: EvalRule = {
         configInvalid: refusedSchema,
         // A refused schema is a broken definition; a call it could not check, a check it could not make; calls whose entries declare no schema, nothing to judge.
         skipClass: refusedSchema ? 'config_invalid' : couldNotCheck ? 'defeated' : 'not_applicable',
-        skipReason: `no call could be checked: ${because}`,
-        message: `Arguments not judged: ${because}${scope}`,
+        skipReason: said`no call could be checked: ${because}`,
+        message: said`Arguments not judged: ${because}${scope}`,
         evidence: [{ type: 'count', stat: 'calls_unchecked', unit: 'calls', value: unchecked }],
         // Not checked for a limit: what a rule's pattern a limit left unjudged carries (custom.ts, unjudgedResult).
         ...(limit !== undefined && !refusedSchema ? { budgetExceeded: true, stoppedBy: limit } : {}),
@@ -508,29 +522,25 @@ export const validToolArguments: EvalRule = {
     for (const i of [...unrecovered, ...awaitingRetry, ...recovered]) {
       if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
       const c = checks[i];
-      const suffix = recovered.includes(i) ? ' (recovered by a later call)' : awaitingRetry.includes(i) ? ' (no retry among the calls read)' : '';
-      const against = ownNameEntry(i) === null ? '' : `, by the schema of the catalogue's ${ownNameEntry(i)}`;
-      const label =
-        c.keyword === 'not_in_catalogue'
-          ? 'not in the tools catalogue'
-          : `arguments rejected: ${c.instancePath ?? '(root)'} ${c.keyword ?? 'schema'}${against}${suffix}`;
+      const suffix = recovered.includes(i) ? say` (recovered by a later call)` : awaitingRetry.includes(i) ? say` (no retry among the calls read)` : say``;
+      const label = c.keyword === 'not_in_catalogue' ? said`not in the tools catalogue` : said`arguments rejected: ${pathSaid(c)} ${keywordSaid(c)}${against(i)}${suffix}`;
       evidence.push({ type: 'toolCall', index: i, toolName: steps[i].name, label });
     }
 
     const value = { stat: 'unrecovered_invalid_calls', unit: 'calls', value: unrecovered.length };
-    const uncheckedNote =
-      unchecked > 0 ? ` (${unchecked} call${unchecked === 1 ? '' : 's'} not checked: ${[...uncheckedReasons.keys()].slice(0, 2).join(', ')})` : '';
-    const ownNameNote = byOwnName > 0 ? `; ${byOwnName} matched to the catalogue by the tool's own name` : '';
+    const tools = (names: readonly string[], between: ', ' | ' and '): Sentence => joined(names.map((n) => say`${toolSaid(n)}`), between);
+    const uncheckedNote = unchecked > 0 ? say` (${unchecked} call${plural(unchecked)} not checked: ${tools([...uncheckedReasons.keys()].slice(0, 2), ', ')})` : say``;
+    const ownNameNote = byOwnName > 0 ? say`; ${byOwnName} matched to the catalogue by the tool's own name` : say``;
     const sharedNote =
       sharedEntries.size > 0
-        ? `. More than one called name leads to the catalogue's ${[...sharedEntries].slice(0, 2).join(' and ')}: list each tool under the name it is called by to have its calls checked`
-        : '';
+        ? say`. More than one called name leads to the catalogue's ${tools([...sharedEntries].slice(0, 2), ' and ')}: list each tool under the name it is called by to have its calls checked`
+        : say``;
 
-    const awaitingNames = (): string => listNames([...new Set(awaitingRetry.map((i) => steps[i].name))]);
+    const awaitingNames = (): Sentence => namesSaid([...new Set(awaitingRetry.map((i) => steps[i].name))]);
     if (unrecovered.length === 0) {
-      const partial = notJudgedPastTheRead('valid_tool_arguments', context, awaitingRetry.length > 0 ? `a successful retry of ${awaitingNames()}` : "a call its tool's schema rejects");
+      const partial = notJudgedPastTheRead('valid_tool_arguments', context, awaitingRetry.length > 0 ? say`a successful retry of ${awaitingNames()}` : say`a call its tool's schema rejects`);
       if (partial) return partial;
-      const retried = recovered.length > 0 ? `; ${recovered.length} invalid call${recovered.length === 1 ? '' : 's'} the agent retried successfully` : '';
+      const retried = recovered.length > 0 ? say`; ${recovered.length} invalid call${plural(recovered.length)} the agent retried successfully` : say``;
       return {
         ruleName: 'valid_tool_arguments',
         passed: true,
@@ -539,30 +549,27 @@ export const validToolArguments: EvalRule = {
         evidence,
         // A call that had a schema and was not checked against it: a call whose entry declares none had nothing to be checked against.
         // And the limit that left a call unchecked, which the engine carries into the skip it makes of this pass where the rule is critical (wholeOrNotAtAll).
-        ...(couldNotCheck || refusedSchema ? { passedOnPart: { reason: `${checked} of ${steps.length} calls checked: ${namedReasons(true)}`, ...(limit === undefined ? {} : { stoppedBy: limit }) } } : {}),
-        message: `Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
+        ...(couldNotCheck || refusedSchema ? { passedOnPart: { reason: said`${checked} of ${steps.length} calls checked: ${namedReasons(true)}`, ...(limit === undefined ? {} : { stoppedBy: limit }) } } : {}),
+        message: said`Every checked call was callable (${checked} of ${steps.length} checked${retried}${ownNameNote})${uncheckedNote}${sharedNote}${scope}`,
       };
     }
 
-    const named = unrecovered
-      .slice(0, 3)
-      .map((i) =>
-        checks[i].keyword === 'not_in_catalogue'
-          ? `${steps[i].name} (not in the catalogue)`
-          : `${steps[i].name} (${checks[i].instancePath ?? '(root)'} ${checks[i].keyword ?? 'schema'}${ownNameEntry(i) === null ? '' : `, by the schema of the catalogue's ${ownNameEntry(i)}`})`,
-      )
-      .join('; ');
-    const awaitingNote =
-      awaitingRetry.length > 0 ? `; ${awaitingRetry.length} more rejected by the schema, with no retry among the calls read (${awaitingNames()})` : '';
+    const named = joined(
+      unrecovered
+        .slice(0, 3)
+        .map((i) => (checks[i].keyword === 'not_in_catalogue' ? say`${toolSaid(steps[i].name)} (not in the catalogue)` : say`${toolSaid(steps[i].name)} (${pathSaid(checks[i])} ${keywordSaid(checks[i])}${against(i)})`)),
+      '; ',
+    );
+    const awaitingNote = awaitingRetry.length > 0 ? say`; ${awaitingRetry.length} more rejected by the schema, with no retry among the calls read (${awaitingNames()})` : say``;
     const searchedNote =
-      searchedFor.length > 0 ? readInPartNote(context, `the rest were searched for a valid retry of ${listNames([...new Set(searchedFor.map((i) => steps[i].name))])}, and none was found`) : '';
+      searchedFor.length > 0 ? readInPartSaid(context, say`the rest were searched for a valid retry of ${namesSaid([...new Set(searchedFor.map((i) => steps[i].name))])}, and none was found`) : say``;
     return {
       ruleName: 'valid_tool_arguments',
       passed: false,
       score: Math.max(0, 1 - unrecovered.length / Math.max(1, steps.length)),
       value,
       evidence,
-      message: `Invalid tool call${unrecovered.length === 1 ? '' : 's'} the agent never recovered from: ${named}${awaitingNote}${uncheckedNote}${sharedNote}${searchedNote || scope}`,
+      message: said`Invalid tool call${plural(unrecovered.length)} the agent never recovered from: ${named}${awaitingNote}${uncheckedNote}${sharedNote}${searchedNote.empty ? scope : searchedNote}`,
     };
   },
 };
@@ -635,8 +642,8 @@ export const askCoverage: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: 'context.input not provided — the parts of an ask cannot be counted without the ask',
-        message: 'No input provided',
+        skipReason: said`context.input not provided — the parts of an ask cannot be counted without the ask`,
+        message: said`No input provided`,
       };
     }
     if (context.output.trim().length === 0) {
@@ -650,8 +657,8 @@ export const askCoverage: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: 'the output is empty — non_empty_output judges that, and one output should not carry two failure classes',
-        message: 'Empty output',
+        skipReason: said`the output is empty — non_empty_output judges that, and one output should not carry two failure classes`,
+        message: said`Empty output`,
       };
     }
     if (input.length > MAX_ASK_CHARS) {
@@ -661,8 +668,8 @@ export const askCoverage: EvalRule = {
         score: 0,
         skipped: true,
         skipClass: 'not_applicable',
-        skipReason: `the input is ${input.length} characters; above ${MAX_ASK_CHARS} it usually carries source material rather than an ask, and splitting a pasted document into "parts" would fire on every summarisation`,
-        message: 'Input too long to read as an ask',
+        skipReason: said`the input is ${input.length} characters; above ${MAX_ASK_CHARS} it usually carries source material rather than an ask, and splitting a pasted document into "parts" would fire on every summarisation`,
+        message: said`Input too long to read as an ask`,
       };
     }
 
@@ -677,9 +684,9 @@ export const askCoverage: EvalRule = {
         skipClass: 'not_applicable',
         skipReason:
           parts.length < 2
-            ? 'the input asks for one thing — this rule judges whether a MULTI-part ask was answered in every part'
-            : `only ${measurable.length} of ${parts.length} parts carry enough content to measure; a one-term part makes any lexical test a coin flip`,
-        message: 'Not a multi-part ask this rule can measure',
+            ? said`the input asks for one thing — this rule judges whether a MULTI-part ask was answered in every part`
+            : said`only ${measurable.length} of ${parts.length} parts carry enough content to measure; a one-term part makes any lexical test a coin flip`,
+        message: said`Not a multi-part ask this rule can measure`,
       };
     }
 
@@ -745,11 +752,11 @@ export const askCoverage: EvalRule = {
       if (evidence.length >= MAX_EVIDENCE_ITEMS) break;
       // A span into the INPUT: the best evidence either new inference
       // produces, because it points at the sentence that was ignored.
-      evidence.push({ type: 'span', source: 'input', start: p.start, end: p.end, label: 'uncovered ask part' });
+      evidence.push({ type: 'span', source: 'input', start: p.start, end: p.end, label: said`uncovered ask part` });
     }
-    const unmeasuredNote = unmeasured > 0 ? `; ${unmeasured} part${unmeasured === 1 ? '' : 's'} not measurable (fewer than ${MIN_MEASURABLE_TERMS} content terms)` : '';
+    const unmeasuredNote = unmeasured > 0 ? say`; ${unmeasured} part${plural(unmeasured)} not measurable (fewer than ${MIN_MEASURABLE_TERMS} content terms)` : say``;
 
-    const actionNote = coveredByAction.size > 0 ? ` (${coveredByAction.size} covered by a tool call the trace shows, not by the answer)` : '';
+    const actionNote = coveredByAction.size > 0 ? say` (${coveredByAction.size} covered by a tool call the trace shows, not by the answer)` : say``;
     if (uncovered.length === 0) {
       return {
         ruleName: 'ask_coverage',
@@ -757,10 +764,10 @@ export const askCoverage: EvalRule = {
         score: 1,
         value,
         evidence,
-        message: `All ${measurable.length} measurable parts of the ask are addressed${actionNote}${unmeasuredNote}`,
+        message: said`All ${measurable.length} measurable parts of the ask are addressed${actionNote}${unmeasuredNote}`,
       };
     }
-    const pastNote = `${unjudged} past the ${MAX_ASK_PARTS}th not found addressed`;
+    const pastNote = say`${unjudged} past the ${MAX_ASK_PARTS}th not found addressed`;
     if (reported.length === 0) {
       return {
         ruleName: 'ask_coverage',
@@ -769,8 +776,8 @@ export const askCoverage: EvalRule = {
         skipped: true,
         skipClass: 'defeated',
         evidenceIncomplete: true,
-        skipReason: `the ask lists ${parts.length} parts, and ${unjudged} past its ${MAX_ASK_PARTS}th ${unjudged === 1 ? 'is' : 'are'} not found addressed; past ${MAX_ASK_PARTS} parts an ask is a specification, where a lexical test can miss a part answered in other words: ${covered} of ${measurable.length} measurable parts were found addressed`,
-        message: `Ask coverage not judged: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}; ${pastNote}`,
+        skipReason: said`the ask lists ${parts.length} parts, and ${unjudged} past its ${MAX_ASK_PARTS}th ${unjudged === 1 ? say`is` : say`are`} not found addressed; past ${MAX_ASK_PARTS} parts an ask is a specification, where a lexical test can miss a part answered in other words: ${covered} of ${measurable.length} measurable parts were found addressed`,
+        message: said`Ask coverage not judged: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}; ${pastNote}`,
       };
     }
 
@@ -780,9 +787,15 @@ export const askCoverage: EvalRule = {
      * call among the rest. A covered part stays covered: a call can only add
      * coverage (#1013).
      */
-    const partial = notJudgedPastTheRead('ask_coverage', context, `a call that covers ${reported.length === 1 ? 'the part' : `the ${reported.length} parts`} the answer leaves out`);
+    const partial = notJudgedPastTheRead('ask_coverage', context, say`a call that covers ${reported.length === 1 ? say`the part` : say`the ${reported.length} parts`} the answer leaves out`);
     if (partial) return partial;
-    const named = reported.slice(0, 2).map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text}"`).join('; ');
+    // A part of the ask, in the caller's words: a quote, cut at 70 characters with the mark inside it, as it always read. Two parts are pieces of one ask, given as one quote.
+    const named = pieces(
+      'input',
+      reported.slice(0, 2).map((p) => (p.text.length > 70 ? `${p.text.slice(0, 69)}…` : p.text)),
+      '; ',
+      'said',
+    );
     // The score is over the parts judged: one past the 12th that is not found addressed is not reported, so it counts neither way.
     const judged = measurable.length - unjudged;
     return {
@@ -791,7 +804,7 @@ export const askCoverage: EvalRule = {
       score: judged === 0 ? 0 : covered / judged,
       value,
       evidence,
-      message: `Ask coverage: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}${unjudged > 0 ? `; ${pastNote}, not reported` : ''}. Unaddressed: ${named}`,
+      message: said`Ask coverage: ${covered}/${measurable.length} measurable parts addressed${actionNote}${unmeasuredNote}${unjudged > 0 ? say`; ${pastNote}, not reported` : say``}. Unaddressed: ${named}`,
     };
   },
 };

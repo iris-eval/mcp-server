@@ -11,6 +11,7 @@
  * every evaluation — a gate reads the verdict, never list_rules.
  */
 import type { Coverage } from '../types/eval.js';
+import { said, say } from './text/sentence.js';
 
 export type DormantRule = NonNullable<Coverage['dormant']>[number];
 
@@ -31,7 +32,8 @@ export function dormantRulesFrom(quarantined: readonly unknown[]): DormantRule[]
     out.push({
       ruleId: field(entry, 'id') ?? 'unknown',
       name: field(entry, 'name') ?? 'unnamed',
-      reason: `quarantined: the stored definition failed validation in this version, so this ${severity} rule is not running`,
+      // The severity is one of the two that gate (GATING), written here; the entry's own text never stands in the sentence.
+      reason: said`quarantined: the stored definition failed validation in this version, so this ${severity === 'critical' ? say`critical` : say`high`} rule is not running`,
     });
   }
   return out;

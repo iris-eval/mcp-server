@@ -280,6 +280,7 @@ export const RELEASE = [
   'scripts/mcpb/',
   'scripts/release/',
   'tests/mcpb/',
+  'tests/helpers/free-port.ts',
   'mcpb/',
   'server.json',
   'Dockerfile',

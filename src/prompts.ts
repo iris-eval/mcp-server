@@ -9,7 +9,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { EVALUATE_MY_AGENT_PROMPT, evaluateMyAgentPrompt } from './instructions.js';
 
-export const PROMPT_NAMES = [EVALUATE_MY_AGENT_PROMPT] as const;
+export { PROMPT_NAMES } from './tools/names.js';
 
 export function registerPrompts(server: McpServer, version: string): void {
   server.registerPrompt(

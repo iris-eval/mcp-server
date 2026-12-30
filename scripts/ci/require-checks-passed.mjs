@@ -76,7 +76,9 @@ async function main() {
     if (failed.length > 0) {
       for (const f of failed) console.error(`[required-checks] did not pass on ${sha.slice(0, 8)}: ${f}`);
       console.error('[required-checks] A release ships only a commit main passed. Fix main, then tag the commit that passes.');
-      process.exit(1);
+      // Not process.exit: on Windows it ends Node while the answer's connection is still closing, and Node aborts with an assertion of its own.
+      process.exitCode = 1;
+      return;
     }
     if (waiting.length === 0) {
       console.log(`[required-checks] OK — every required check that runs on main passed on ${sha.slice(0, 8)}`);
@@ -84,7 +86,8 @@ async function main() {
     }
     if (Date.now() > deadline) {
       console.error(`[required-checks] still not finished on ${sha.slice(0, 8)} after the wait: ${waiting.join(', ')}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(`[required-checks] waiting for ${waiting.length}: ${waiting.slice(0, 5).join(', ')}${waiting.length > 5 ? ', …' : ''}`);
     await new Promise((r) => setTimeout(r, 30_000));

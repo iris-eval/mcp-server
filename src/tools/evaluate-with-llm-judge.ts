@@ -22,6 +22,8 @@ import { describeTool, ERROR_ENVELOPE_SENTENCE } from './describe.js';
 import { advertisedOutput } from './advertise.js';
 import { irisError, type IrisWarningCode } from './errors.js';
 import { evaluationLinks, guarded, respond } from './respond.js';
+import { fenceEvaluation, newFence, untrustedField, untrustedHeader } from './untrusted.js';
+import { bare, own, quoted, said, say } from '../eval/text/sentence.js';
 import { CAPABILITIES_RESOURCE_URI } from '../resources/uris.js';
 
 const inputSchema = {
@@ -69,10 +71,11 @@ export function supportedModels(): string[] {
 export function inferProvider(model: string): LLMProvider {
   const pricing = findPricing(model);
   if (!pricing) {
-    throw irisError('IRIS_JUDGE_UNKNOWN_MODEL', `Unknown model "${model}": its provider and price are not known, so the cost cap cannot be enforced.`, {
+    // The model's name is the caller's argument: a quote.
+    throw irisError('IRIS_JUDGE_UNKNOWN_MODEL', say`Unknown model ${quoted('judge_model', model)}: its provider and price are not known, so the cost cap cannot be enforced.`, {
       field: 'model',
       valid: supportedModels(),
-      recovery: ['Pass one of the supported models (see valid).', 'Pass provider explicitly only for a model in the list whose id is ambiguous.'],
+      recovery: [say`Pass one of the supported models (see valid).`, say`Pass provider explicitly only for a model in the list whose id is ambiguous.`],
     });
   }
   return pricing.provider;
@@ -84,11 +87,8 @@ export function inferProvider(model: string): LLMProvider {
  * response says so rather than spending a refused request.
  */
 export function temperatureNotSent(model: string): { code: IrisWarningCode; message: string; field: string } {
-  return {
-    code: 'IRIS_ARGUMENT_NOT_SENT',
-    field: 'temperature',
-    message: `${model} takes no temperature but its default, so the one set was not sent: the model judged at its own default.`,
-  };
+  // The model's name is the caller's argument: a quote in the sentence (text/sentence.ts).
+  return { code: 'IRIS_ARGUMENT_NOT_SENT', field: 'temperature', message: said`${bare('judge_model', model)} takes no temperature but its default, so the one set was not sent: the model judged at its own default.` };
 }
 
 /**
@@ -97,13 +97,14 @@ export function temperatureNotSent(model: string): { code: IrisWarningCode; mess
  * users get wrong is that a shell export does not reach the process an
  * MCP client spawns, and the steps say so.
  */
-export function resolveApiKey(provider: LLMProvider, toolName = 'evaluate_with_llm_judge'): string {
+export function resolveApiKey(provider: LLMProvider, toolName: 'evaluate_with_llm_judge' | 'verify_citations' = 'evaluate_with_llm_judge'): string {
   const variable = JUDGE_KEY_VARS[provider];
   const key = process.env[variable];
   if (!key) {
-    throw irisError('IRIS_JUDGE_NOT_ENABLED', `${toolName} needs ${variable} in the environment of the process that runs Iris; no key for ${provider} reached this process. Nothing was spent.`, {
+    // The tool's name is one of the two this function's type writes, the variable is read from the table of each provider's key variable, and the steps are written in judge-enablement.ts. The provider came through the call or the price table: a quote.
+    throw irisError('IRIS_JUDGE_NOT_ENABLED', say`${own(toolName)} needs ${own(variable)} in the environment of the process that runs Iris; no key for ${bare('provider', provider)} reached this process. Nothing was spent.`, {
       field: variable,
-      recovery: judgeRecovery(provider),
+      recovery: judgeRecovery(provider).map((step) => say`${own(step)}`),
       see: CAPABILITIES_RESOURCE_URI,
     });
   }
@@ -111,6 +112,7 @@ export function resolveApiKey(provider: LLMProvider, toolName = 'evaluate_with_l
 }
 
 export const judgeOutputSchema = z.looseObject({
+  untrusted: untrustedField,
   id: z.string().describe('the evaluation id; read it back at iris://evaluations/{id}'),
   reference_trace_id: z.string().optional().describe('the trace this judgment is kept beside, when one was named; it is not that trace\'s verdict'),
   score: z.number().describe('0..1 from the judge'),
@@ -173,9 +175,9 @@ export function registerEvaluateWithLLMJudgeTool(
     guarded(async (args) => {
       // Refused before the key, the trace or the provider is touched: a relevance judgment with no request has nothing to compare.
       if (args.template === 'relevance' && (args.input === undefined || args.input.trim() === '')) {
-        throw irisError('IRIS_INVALID_ARGUMENT', 'The relevance template judges an output against the request that produced it, and no input was given. Nothing was spent.', {
+        throw irisError('IRIS_INVALID_ARGUMENT', say`The relevance template judges an output against the request that produced it, and no input was given. Nothing was spent.`, {
           field: 'input',
-          recovery: ['Pass the request (the user question or prompt) as input.'],
+          recovery: [say`Pass the request (the user question or prompt) as input.`],
           retryable: false,
         });
       }
@@ -284,33 +286,32 @@ export function registerEvaluateWithLLMJudgeTool(
       await insertLinkedEvalResult(storage, LOCAL_TENANT, row);
       const interpretations = [...(args.trace_id ? [besideNote(args.trace_id, ['judge'])] : []), ...(row.interpretations ?? [])];
 
-      return respond(
-        judgeOutputSchema,
-        {
-          id: evalId,
-          ...(args.trace_id ? { reference_trace_id: args.trace_id } : {}),
-          score: result.score,
-          passed: row.passed,
-          ...(row.verdict ? { verdict: row.verdict } : {}),
-          ...(interpretations.length ? { interpretations } : {}),
-          pass_threshold: result.passThreshold,
-          ...(result.selfReportedPass !== undefined ? { self_reported_pass: result.selfReportedPass } : {}),
-          ...(result.disagreement ? { disagreement: true } : {}),
-          rationale: result.rationale,
-          dimensions: result.dimensions,
-          model: result.model,
-          provider: result.provider,
-          template: result.template,
-          input_tokens: result.inputTokens,
-          output_tokens: result.outputTokens,
-          cost_usd: result.costUsd,
-          latency_ms: result.latencyMs,
-          raw_response_id: result.rawResponseId,
-          ...(result.redacted ? { redacted: result.redacted } : {}),
-          ...(warnings.length > 0 ? { warnings } : {}),
-        },
-        evaluationLinks(evalId, args.trace_id),
-      );
+      // What a judge wrote after reading the caller's text, and what the text and its sources said, are inside the fence on the live answer as on a later read (untrusted.ts).
+      const fence = newFence();
+      const answer = fenceEvaluation(fence, {
+        id: evalId,
+        ...(args.trace_id ? { reference_trace_id: args.trace_id } : {}),
+        score: result.score,
+        passed: row.passed,
+        ...(row.verdict ? { verdict: row.verdict } : {}),
+        ...(interpretations.length ? { interpretations } : {}),
+        pass_threshold: result.passThreshold,
+        ...(result.selfReportedPass !== undefined ? { self_reported_pass: result.selfReportedPass } : {}),
+        ...(result.disagreement ? { disagreement: true } : {}),
+        rationale: result.rationale,
+        dimensions: result.dimensions,
+        model: result.model,
+        provider: result.provider,
+        template: result.template,
+        input_tokens: result.inputTokens,
+        output_tokens: result.outputTokens,
+        cost_usd: result.costUsd,
+        latency_ms: result.latencyMs,
+        raw_response_id: result.rawResponseId,
+        ...(result.redacted ? { redacted: result.redacted } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
+      });
+      return respond(judgeOutputSchema, { ...untrustedHeader(fence), ...answer }, evaluationLinks(evalId, args.trace_id));
     }),
   );
 }

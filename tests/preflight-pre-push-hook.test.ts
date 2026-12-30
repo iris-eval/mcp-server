@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -77,5 +79,86 @@ describe('the pre-push hook', () => {
   it('does not stand in the way of deleting a branch or pushing a tag', () => {
     expect(hook(`(delete) ${ZERO} refs/heads/old ${sha}`).status).toBe(0);
     expect(hook(`refs/tags/v1 ${sha} refs/tags/v1 ${ZERO}`).status).toBe(0);
+  });
+});
+
+/*
+ * A release tag cannot be moved or deleted once it is pushed, and the release
+ * ships only a commit whose required checks passed on main. v0.26.0 was tagged
+ * before main had answered: one check failed, and the number was used up.
+ */
+describe('the pre-push hook, on a release tag', () => {
+  type Run = { name: string; status: string; conclusion: string | null };
+  const contexts = (JSON.parse(readFileSync(resolve(__dirname, '..', '.github', 'required-checks.json'), 'utf-8')) as { contexts: string[] }).contexts;
+  const passed = (): Run[] => contexts.map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  const but = (name: string, change: Partial<Run>): Run[] => passed().map((r) => (r.name === name ? { ...r, ...change } : r));
+  let api: Server;
+  let runs: Run[] = [];
+  /** The commits the hook asked GitHub about. */
+  let asked: string[] = [];
+
+  beforeAll(async () => {
+    api = createServer((req, res) => {
+      asked.push(/\/commits\/([0-9a-f]+)\/check-runs/.exec(req.url ?? '')?.[1] ?? String(req.url));
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ check_runs: runs }));
+    });
+    await new Promise<void>((done) => api.listen(0, '127.0.0.1', done));
+  });
+  afterAll(() => {
+    api.close();
+  });
+
+  /** As `hook`, pushing to this remote, with GitHub's API answered from `runs`. Not spawnSync: this process is the API. */
+  function pushTo(remote: string, answers: Run[], ...lines: string[]): Promise<{ status: number | null; stderr: string }> {
+    runs = answers;
+    asked = [];
+    const input = join(dir, 'stdin');
+    writeFileSync(input, lines.map((l) => `${l}\n`).join(''));
+    const env = { ...process.env, GITHUB_API_URL: `http://127.0.0.1:${(api.address() as AddressInfo).port}`, GITHUB_REPOSITORY: '', GITHUB_TOKEN: '' };
+    const child = spawn('git', ['-c', `core.hooksPath=${hooks}`, 'hook', 'run', `--to-stdin=${input}`, 'pre-push', '--', 'origin', remote], { cwd: work(), env });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    return new Promise((done, fail) => {
+      child.on('error', fail);
+      child.on('close', (status) => done({ status, stderr }));
+    });
+  }
+  const IRIS = 'git@github.com:iris-eval/mcp-server.git';
+  const tag = (name: string, at = sha): string => `refs/tags/${name} ${at} refs/tags/${name} ${ZERO}`;
+
+  it('goes once every required check that runs on main has passed on its commit', async () => {
+    const r = await pushTo(IRIS, passed().filter((c) => c.name !== 'CodeQL'), tag('v1.2.3'));
+    expect(r.stderr).toMatch(/every required check that runs on main passed/);
+    expect(r.status).toBe(0);
+    expect(asked).toEqual([sha]);
+  });
+
+  it('is refused while one has failed, and while one is still running, with the check and the reason named', async () => {
+    const failed = await pushTo(IRIS, but('security-exposure', { conclusion: 'failure' }), tag('v1.2.3'));
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain('security-exposure (failure)');
+    expect(failed.stderr).toContain(`v1.2.3 is not pushed. A release tag cannot be moved, so it waits until main's required checks have passed on ${sha}.`);
+    const running = await pushTo(IRIS, but('e2e', { status: 'in_progress', conclusion: null }), tag('v1.2.3'));
+    expect(running.status).not.toBe(0);
+    expect(running.stderr).toMatch(/still not finished on .*: e2e/);
+  });
+
+  it('is asked about for the client\'s and the launcher\'s tags too, by the commit an annotated tag names, and beside other lines', async () => {
+    git('tag', '-a', 'py-v0.9.0', '-m', 'annotated', sha);
+    const annotated = git('rev-parse', 'refs/tags/py-v0.9.0').stdout.trim();
+    expect(annotated).not.toBe(sha);
+    const r = await pushTo(IRIS, but('build', { conclusion: 'failure' }), `(delete) ${ZERO} refs/heads/old ${sha}`, tag('py-v0.9.0', annotated), tag('init-v0.3.0'));
+    expect(r.status).not.toBe(0);
+    expect(asked).toEqual([sha, sha]);
+    expect(r.stderr).toContain('py-v0.9.0 is not pushed.');
+    expect(r.stderr).toContain('init-v0.3.0 is not pushed.');
+  });
+
+  it('is not asked about on another repository, nor is a tag that is not a release\'s, nor one being deleted', async () => {
+    const red = but('build', { conclusion: 'failure' });
+    expect((await pushTo('git@github.com:someone/fork.git', red, tag('v1.2.3'))).status).toBe(0);
+    expect((await pushTo(IRIS, red, tag('viewer-draft'), `(delete) ${ZERO} refs/tags/v1.2.3 ${sha}`)).status).toBe(0);
+    expect(asked).toEqual([]);
   });
 });

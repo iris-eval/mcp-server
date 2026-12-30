@@ -34,6 +34,7 @@ import type { EvalContext } from '../types/eval.js';
 import type { Span, Step, StepSource, ToolCallRecord } from '../types/trace.js';
 import { jsonTextDepth, MAX_JSON_TEXT_DEPTH } from '../utils/element-count.js';
 import { stringsOf, textsOf, type ToolTexts } from './text/tool-values.js';
+import { say, type Sentence } from './text/sentence.js';
 
 /**
  * The ceiling on a derived trajectory.
@@ -472,18 +473,21 @@ export function trajectoryAbsence(context: EvalContext): TrajectoryAbsence {
  * and telling that operator "no trajectory" would send them looking in the
  * wrong place.
  */
-export function stepScopeNote(context: EvalContext): string {
+export function stepScopeSaid(context: EvalContext): Sentence {
   const stats = stepStatsOf(context);
   const spans = context.spans;
   const noCalls = !Array.isArray(context.toolCalls) || context.toolCalls.length === 0;
   if (stats.source === 'none' && noCalls && Array.isArray(spans) && spans.length > 0) {
-    return ` (${spans.length} span(s) supplied, none of kind TOOL — a tool call reaches the trajectory rules as a TOOL span or as a tool_calls entry)`;
+    return say` (${spans.length} span(s) supplied, none of kind TOOL — a tool call reaches the trajectory rules as a TOOL span or as a tool_calls entry)`;
   }
   if (stats.kept < stats.available) {
-    return ` (first ${stats.kept} of ${stats.available} steps examined; the trajectory rules cap at ${MAX_STEPS_DERIVED})`;
+    return say` (first ${stats.kept} of ${stats.available} steps examined; the trajectory rules cap at ${MAX_STEPS_DERIVED})`;
   }
-  return '';
+  return say``;
 }
+
+/** The same note as a string, for a text that is not a sentence yet. */
+export const stepScopeNote = (context: EvalContext): string => String(stepScopeSaid(context));
 
 /** The most calls a search past the read makes into steps: as many as an action policy reads a run to. */
 export const LATER_SEARCH_STEPS = MAX_STEPS_POLICY;

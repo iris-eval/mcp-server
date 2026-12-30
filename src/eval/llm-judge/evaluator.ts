@@ -3,9 +3,10 @@ import { callLLMJudge, estimateInputTokens, LLMJudgeError, type LLMJudgeResponse
 import { DEFAULT_JUDGE_DEADLINE_MS } from './deadline.js';
 import { estimateCostUsd, findPricing, worstCaseRequestUsd } from './pricing.js';
 import { redactTextsForJudge } from './redact.js';
-import { answerObject, shownReply, shownValue, unitNumber } from './reply.js';
+import { answerObject, shownReplySaid, shownValueSaid, unitNumber } from './reply.js';
 import { getTemplate, type PromptTemplate, type TemplateName } from './templates/index.js';
 import { ESCAPE_LEVELS } from '../text/escapes.js';
+import { bare, fixed, joined, said, say } from '../text/sentence.js';
 
 /**
  * A text the call would send that no_pii could not read whole: its JSON
@@ -18,9 +19,11 @@ import { ESCAPE_LEVELS } from '../text/escapes.js';
 export class UnreadTextError extends Error {
   /** The arguments that hold the texts, as the tool takes them (`output`, `input`, `expected`, `source_material`), in that order. */
   constructor(public readonly texts: readonly string[]) {
-    const named = texts.length === 1 ? texts[0] : `${texts.slice(0, -1).join(', ')} and ${texts[texts.length - 1]}`;
+    // The names reached here as strings: quotes, which a name of an argument reads through as it is.
+    const names = texts.map((text) => say`${bare('argument', text)}`);
+    const named = names.length === 1 ? names[0] : say`${joined(names.slice(0, -1), ', ')} and ${names[names.length - 1] ?? say`${bare('argument', String(texts[texts.length - 1]))}`}`;
     super(
-      `The ${texts.length === 1 ? 'text' : 'texts'} passed as ${named} ${texts.length === 1 ? 'writes' : 'write'} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge. Nothing was spent.`,
+      said`The ${texts.length === 1 ? say`text` : say`texts`} passed as ${named} ${texts.length === 1 ? say`writes` : say`write`} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this evaluation was not sent to the judge. Nothing was spent.`,
     );
     this.name = 'UnreadTextError';
   }
@@ -37,7 +40,7 @@ export class CostCapError extends Error {
     public readonly capUsd: number,
   ) {
     super(
-      `Estimated max cost ${estimatedUsd.toFixed(4)} USD (including one retry on a malformed judge reply) exceeds cap ${capUsd.toFixed(4)} USD — refusing to call. Raise IRIS_LLM_JUDGE_MAX_COST_USD_PER_EVAL or max_cost_usd, or trim prompts/maxOutputTokens.`,
+      said`Estimated max cost ${fixed(estimatedUsd, 4)} USD (including one retry on a malformed judge reply) exceeds cap ${fixed(capUsd, 4)} USD — refusing to call. Raise IRIS_LLM_JUDGE_MAX_COST_USD_PER_EVAL or max_cost_usd, or trim prompts/maxOutputTokens.`,
     );
     this.name = 'CostCapError';
   }
@@ -124,7 +127,7 @@ function parseJudgeResponse(raw: string, structured: boolean | undefined): {
   const obj = answerObject(raw, structured);
   if (obj === null) {
     throw new LLMJudgeError(
-      structured === true ? `Judge reply is not the JSON object it was asked for: ${shownReply(raw)}` : `Judge reply holds no JSON object: ${shownReply(raw)}`,
+      structured === true ? said`Judge reply is not the JSON object it was asked for: ${shownReplySaid(raw)}` : said`Judge reply holds no JSON object: ${shownReplySaid(raw)}`,
       'malformed_response',
     );
   }
@@ -139,7 +142,7 @@ function parseJudgeResponse(raw: string, structured: boolean | undefined): {
    */
   const score = unitNumber(obj.score);
   if (score === null) {
-    throw new LLMJudgeError(`Judge score is not a number from 0 to 1: ${shownValue(obj.score)}`, 'malformed_response');
+    throw new LLMJudgeError(said`Judge score is not a number from 0 to 1: ${shownValueSaid(obj.score)}`, 'malformed_response');
   }
 
   const rationale = typeof obj.rationale === 'string' ? obj.rationale : '';

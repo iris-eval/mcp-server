@@ -468,6 +468,23 @@ describe('ci.yml: the gate, and the jobs that wait for it', () => {
     for (const id of ['test', 'lint-and-typecheck', 'security-exposure', 'real-clients-pack', 'changes']) expect(key(job(id), 'needs'), id).toBeNull();
   });
 
+  it('a pull request that sets a new version is asked for every open advisory, as main is: a release is told before its merge', () => {
+    const steps = own(job('security-exposure')).join('\n').split(/\n(?= {6}- )/).slice(1);
+    const step = (has: string): string => {
+      const found = steps.filter((s) => s.includes(has));
+      expect(found, has).toHaveLength(1);
+      return found[0];
+    };
+    const sets = step('name: Does this pull request set a new version?');
+    expect(sets).toContain("if: github.event_name == 'pull_request'");
+    expect(sets).toContain('id: release');
+    expect(sets).toContain('echo "version=$is" >> "$GITHUB_OUTPUT"');
+    const asked = "if: github.event_name != 'pull_request' || steps.release.outputs.version != ''";
+    for (const has of ['uses: actions/setup-node@', 'run: npm ci', 'name: Every open advisory has a triage row']) expect(step(has), has).toContain(asked);
+    expect(steps.indexOf(sets)).toBeLessThan(steps.indexOf(step('run: npm ci')));
+    expect(step('name: Every open advisory has a triage row')).toMatch(/run: node scripts\/security\/check-exposure-coverage\.mjs\s*$/);
+  });
+
   it('the root suite on Windows is two jobs with literal names, run unless the gate answered `false` for Windows, each one half of the same command', () => {
     const halves = ['test-windows-1', 'test-windows-2'];
     const stepsOf = (id: string): string => {
@@ -621,11 +638,15 @@ function pathsNamedIn(file: string): string[] {
   return [...found];
 }
 
-/** Whether a pull request that changes only this path (a file, the `.ts` a `.js` names, or a folder: a file in it) runs the job. */
-function runsFor(id: string, path: string): boolean {
+/** The file that a path names: itself, the `.ts` that a `.js` stands for, or one in it where it is a folder. */
+function fileNamed(path: string): string {
   const ts = path.replace(/\.js$/, '.ts');
-  const file = tracked.includes(path) ? path : tracked.includes(ts) ? ts : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path);
-  const p = pr([file]);
+  return tracked.includes(path) ? path : tracked.includes(ts) ? ts : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path);
+}
+
+/** Whether a pull request that changes only the file that this path names runs the job. */
+function runsFor(id: string, path: string): boolean {
+  const p = pr([fileNamed(path)]);
   return p.everything !== null || p.jobs[id].runs;
 }
 
@@ -749,7 +770,7 @@ describe('the drift guard: what each gated job reads runs it', () => {
  * below with why it need not.
  */
 const FOLDERS = new Set(tracked.flatMap((f) => f.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
-const releaseRuns = (path: string): boolean => pr([tracked.includes(path) ? path : (tracked.find((f) => f.startsWith(`${path}/`)) ?? path)]).release.runs;
+const releaseRuns = (path: string): boolean => pr([fileNamed(path)]).release.runs;
 
 /**
  * The repository paths a workflow's lines (not its comments) name: a tracked

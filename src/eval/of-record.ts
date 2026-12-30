@@ -23,6 +23,7 @@
  */
 import type { EvalResult, Interpretation } from '../types/eval.js';
 import type { Trace } from '../types/trace.js';
+import { bare, joined, named, say, asSaid, type Sentence } from './text/sentence.js';
 
 /** What a caller can pass that the trace also records. Passing one that differs makes the evaluation the caller's, not the trace's. */
 export const RECORD_FIELDS = ['output', 'input', 'tool_calls', 'tools', 'cost_usd', 'token_usage'] as const;
@@ -101,29 +102,26 @@ export function differsFromRecord(call: CallShape, trace: Pick<Trace, 'output' |
   return out;
 }
 
-const list = (items: readonly string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+const list = (items: readonly Sentence[]): Sentence => (items.length <= 1 ? (items[0] ?? say``) : say`${joined(items.slice(0, -1), ', ')} and ${items[items.length - 1]}`);
 
-/** The sentence an evaluation made beside a trace carries, on the live response and on every later read. */
+/**
+ * The sentence an evaluation made beside a trace carries, on the live
+ * response and on every later read. The trace's id, and the fields a stored
+ * record says differed, are quotes in it (text/sentence.ts).
+ */
 export function besideNote(traceId: string, reasons: readonly BesideReason[]): Interpretation {
-  const kept = `It is kept beside trace ${traceId}; the trace's verdict is unchanged.`;
-  if (reasons.includes('judge')) {
-    return { severity: 'note', addressee: 'agent', text: `This is the LLM judge's answer to its own question, not the verdict of the trace. ${kept}` };
-  }
-  if (reasons.includes('citations')) {
-    return { severity: 'note', addressee: 'agent', text: `This is the citation verifier's answer to its own question, not the verdict of the trace. ${kept}` };
-  }
+  const kept = say`It is kept beside trace ${bare('trace_id', traceId)}; the trace's verdict is unchanged.`;
+  const note = (severity: Interpretation['severity'], text: Sentence): Interpretation => ({ severity, addressee: 'agent', text: asSaid(text) });
+  if (reasons.includes('judge')) return note('note', say`This is the LLM judge's answer to its own question, not the verdict of the trace. ${kept}`);
+  if (reasons.includes('citations')) return note('note', say`This is the citation verifier's answer to its own question, not the verdict of the trace. ${kept}`);
   const fields = reasons.filter((r) => r !== 'eval_type' && r !== 'no_stored_output');
   const why = [
-    ...(reasons.includes('no_stored_output') ? ['the trace recorded no output, so there is no stored answer for it to be a verdict on'] : []),
-    ...(fields.length > 0 ? [`this call passed ${list(fields.map((f) => `\`${f}\``))} that ${fields.length === 1 ? 'differs' : 'differ'} from what the trace stored`] : []),
-    ...(reasons.includes('eval_type') ? ['it ran one bundle rather than every bundle'] : []),
+    ...(reasons.includes('no_stored_output') ? [say`the trace recorded no output, so there is no stored answer for it to be a verdict on`] : []),
+    ...(fields.length > 0 ? [say`this call passed ${list(fields.map((f) => say`${named('field', f)}`))} that ${fields.length === 1 ? say`differs` : say`differ`} from what the trace stored`] : []),
+    ...(reasons.includes('eval_type') ? [say`it ran one bundle rather than every bundle`] : []),
   ];
   const how = reasons.includes('no_stored_output')
-    ? 'Log the execution with its output (log_trace) to give it a verdict.'
-    : 'To score the trace as stored, call evaluate_output with its trace_id and none of output, input, tool_calls, tools, cost_usd, token_usage or eval_type.';
-  return {
-    severity: 'warn',
-    addressee: 'agent',
-    text: `This evaluation is not the verdict of the trace: ${why.join('; ') || 'it judged what this call passed'}. ${kept} ${how}`,
-  };
+    ? say`Log the execution with its output (log_trace) to give it a verdict.`
+    : say`To score the trace as stored, call evaluate_output with its trace_id and none of output, input, tool_calls, tools, cost_usd, token_usage or eval_type.`;
+  return note('warn', say`This evaluation is not the verdict of the trace: ${why.length > 0 ? joined(why, '; ') : say`it judged what this call passed`}. ${kept} ${how}`);
 }

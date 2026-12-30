@@ -22,6 +22,7 @@
  */
 import { MAX_EVALUATED_DEPTH, nestingDepth } from '../utils/element-count.js';
 import type { HeldBackTrace } from '../types/query.js';
+import { bare, said } from '../eval/text/sentence.js';
 
 /**
  * The deepest a stored value may nest: twice MAX_EVALUATED_DEPTH (512), the
@@ -52,10 +53,10 @@ export class StoredValueTooDeepError extends Error {
     readonly writing: boolean,
   ) {
     super(
+      // The id is a stored row's, or the call's: a quote.
       writing
-        ? `Trace ${traceId} nests more than ${STORED_DEPTH_LIMIT} levels deep, the deepest the store keeps, so nothing was stored for it. Send the nested value flatter, or as text.`
-        : `Trace ${traceId} holds a value nested more than ${STORED_DEPTH_LIMIT} levels deep, deeper than the store reads a trace back, so it was not read. ` +
-            'Every other trace reads as before. It can be deleted, and logged again with the nested value flatter, or as text.',
+        ? said`Trace ${bare('trace_id', traceId)} nests more than ${STORED_DEPTH_LIMIT} levels deep, the deepest the store keeps, so nothing was stored for it. Send the nested value flatter, or as text.`
+        : said`Trace ${bare('trace_id', traceId)} holds a value nested more than ${STORED_DEPTH_LIMIT} levels deep, deeper than the store reads a trace back, so it was not read. Every other trace reads as before. It can be deleted, and logged again with the nested value flatter, or as text.`,
     );
     this.name = 'StoredValueTooDeepError';
   }

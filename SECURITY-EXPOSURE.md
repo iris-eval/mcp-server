@@ -484,6 +484,35 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0, and the advisories it lists are the three in `cross-spawn` assessed on 2026-12-20.
 
+### 2026-12-28 — `node-forge` 1.5.0 by lockfile bump
+
+**Why.** GitHub published four `node-forge` advisories on 2026-12-28. The last two in the table are fixed in 1.4.6, and the first two in 1.5.0.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-9qhm-wq3j-j774](https://github.com/advisories/GHSA-9qhm-wq3j-j774) (high — the default certificate check of `forge.http` compares the host with the subject's common name only), [GHSA-j9p8-jr9h-jf4f](https://github.com/advisories/GHSA-j9p8-jr9h-jf4f) (medium — `pki.verifyCertificateChain()` does not apply the restrictions of an issuer that is in the CA store and not in the chain), [GHSA-q5xr-2c22-5qfr](https://github.com/advisories/GHSA-q5xr-2c22-5qfr) (high — a misplaced `=` in base64 text lets a certificate be changed while its signature still verifies), [GHSA-v27q-xm59-5w47](https://github.com/advisories/GHSA-v27q-xm59-5w47) (medium — a certificate can be issued for another name where a name holds a character above 0xFF) | `node-forge` | root 1.4.4 → 1.5.0 | ← `@anthropic-ai/mcpb@2.1.2`, the exact devDependency recorded under GHSA-86w9-cpqp-85rv above: the MCPB tooling CI and the release use. Not in the published package, the image or the bundle | **Patch** — the tooling's own range `^1.3.2` reaches 1.5.0, so no `overrides` entry |
+
+**Exposure before the fix.** None of the four was reachable. The tooling imports the library in one file, `dist/node/sign.js`, which opens no HTTP connection with it, verifies no chain with it and issues no certificate. It decodes PEM text when it signs a bundle, and no workflow or script here runs `mcpb sign`. `mcpb info`, which CI and the release run on the bundle the same job built, returns before it calls `node-forge` when the bundle carries no signature, and this one carries none.
+
+**Lockfile provenance.** The entry is Dependabot's (#1330): three lines, all in the `node-forge` entry (its version, tarball and integrity). The integrity is the one the registry publishes for 1.5.0.
+
+**Gate after:** `node scripts/security/check-exposure-coverage.mjs`, which audits the seven lockfiles, exits 0.
+
+### 2026-12-29 — `minimatch` 11.0.31 by lockfile bump, `tar` 8.2.3 by override in one example
+
+**Why.** GitHub published five advisories on 2026-12-29 and 2026-12-30, one against `minimatch` and four against `tar`. Both packages have releases in which these are fixed, and this change takes them.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr) (medium — some long patterns with nested groups take seconds to compile) | `minimatch` | root 11.0.13 → 11.0.31; `dashboard/` and the copy nested in `website/` 11.0.10 → 11.0.31; with `brace-expansion` 5.0.12 → 5.1.6 and `@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.14, which that release requires | root, `dashboard/` and `website/`: ← ESLint and its TypeScript parser (dev) | **Patch** — the ranges already reach it |
+| [GHSA-q6pp-gp3x-fc7h](https://github.com/advisories/GHSA-q6pp-gp3x-fc7h) (high — `ReadEntry.arrayBuffer()` can return more of the process's memory than the entry holds), [GHSA-qxp6-2fh7-hvwj](https://github.com/advisories/GHSA-qxp6-2fh7-hvwj) (high — extracting a gzip stream that breaks off partway can end the process), [GHSA-5vw7-xqq4-x9hg](https://github.com/advisories/GHSA-5vw7-xqq4-x9hg) (medium — writing a header again takes time that grows with the square of the path's length), [GHSA-4fq2-59rh-c7cw](https://github.com/advisories/GHSA-4fq2-59rh-c7cw) (medium — extraction can leave a symlink that points outside the folder, on Linux and macOS) | `tar` | `examples/otel-recipes/js` 8.1.0 → 8.2.3 | ← `@openai/agents-core` 0.24.0, which asks for 8.1.0 exactly ← `@openai/agents` 0.24.0 | **Override** — `"tar": "^8.2.3"`: 0.25.0, the newest `@openai/agents-core`, asks for 8.1.1 exactly, which all four cover |
+
+**Exposure before the fix.** Nothing that ships holds either package. Every copy of `minimatch` is a development dependency, and the patterns it compiles are those of this repository's lint. `tar` is in one example, which is in no npm package, image or bundle: that example is one file that runs one agent with one function tool. It starts no sandbox, and it reads and writes no archive.
+
+**Lockfile provenance.** Written by npm 11.19.0 on Linux (`node:24`): `npm update … --package-lock-only --ignore-scripts` in the first three folders, `npm install --package-lock-only --ignore-scripts` in the example. The entries that changed are the ones in the table. The integrity of each is the one the registry publishes, and the registry holds a provenance statement for each of the four releases. Run once more on the result, npm changes nothing in any of the four lockfiles.
+
+**Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0 and `npm audit` lists no advisory of medium severity or above.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a

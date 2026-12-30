@@ -107,7 +107,7 @@ describe('--purge', () => {
     expect(stderr).toContain(dbPath);
     // One tenant: the line says every tenant's rows went, and counts no tenants.
     expect(stderr).toContain("Every tenant's traces, spans and evaluations were deleted. ");
-    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.");
+    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and what judge calls have spent of each day's budget.");
 
     expect(readFileSync(dbPath).includes(SENTINEL)).toBe(false);
     const wal = `${dbPath}-wal`;
@@ -174,7 +174,7 @@ describe('--purge', () => {
     expect(code, stderr).toBe(0);
     expect(stderr).toContain('purged 2 trace(s) and 2 evaluation(s)');
     expect(stderr).toContain("Every tenant's traces, spans and evaluations were deleted (2 tenants).");
-    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend.");
+    expect(stderr).toContain("Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and what judge calls have spent of each day's budget.");
 
     for (const file of [dbPath, `${dbPath}-wal`]) expect(existsSync(file) && readFileSync(file).includes(TAIL), file).toBe(false);
     for (const [name, text] of Object.entries(kept)) expect(readFileSync(join(home, name), 'utf8'), name).toBe(text);

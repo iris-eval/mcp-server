@@ -511,20 +511,20 @@ export type Evidence =
   | { type: 'span'; source: 'output' | 'input' | `tool_outputs[${number}]`; start: number; end: number; label: string }
   | { type: 'pattern'; name: string; count: number }
   /*
-   * `refusal` (0.26.0): on a call that failed because the tool said no, the
+   * `refusal` (0.26.1): on a call that failed because the tool said no, the
    * word it said it in (REFUSAL_WORDS in eval/rules/trajectory.ts), read from
    * the tool's own status, the first line of its text output, or a text
    * block of its MCP result. A closed word and not the tool's text, so it
    * stays on an erased row as the index does. Absent on every other call.
    *
-   * `reasonInOutput` (0.26.0): on a call whose output declares failure by a
+   * `reasonInOutput` (0.26.1): on a call whose output declares failure by a
    * field, so the label holds none of the tool's words, where its reason is
    * (reasonInOutputOf in eval/rules/trajectory.ts): `given`, a field such as
    * `message` or `error` says why; `none`, the output holds no text but its
    * status; `other`, it holds other text. Where, not what: the tool's text is
    * not copied.
    *
-   * `exitCode` (0.26.0): on the same calls, the exit code a field of the
+   * `exitCode` (0.26.1): on the same calls, the exit code a field of the
    * output states (`exit_code`, `exitCode` or `returncode`) when it is not 0.
    */
   | { type: 'toolCall'; index: number; toolName: string; label: string; refusal?: RefusalWord; reasonInOutput?: 'given' | 'none' | 'other'; exitCode?: number }
@@ -544,7 +544,7 @@ export type Evidence =
 export type RefusalWord = 'declined' | 'denied' | 'rejected' | 'refused';
 
 /**
- * The sentence of the output a finding is set against (0.26.0): where it
+ * The sentence of the output a finding is set against (0.26.1): where it
  * stands, not its text. `start` and `end` are offsets into the output as
  * sent, as a span's are. `calls` are the tool calls it is set against
  * (Evidence.toolCall.index): the failures the sentence says went right.
@@ -656,7 +656,7 @@ export interface VerdictLayer {
 }
 
 /**
- * One thing to do about a failed verdict (0.26.0), for the person who runs
+ * One thing to do about a failed verdict (0.26.1), for the person who runs
  * the agent. `put_right`: what the run left wrong that someone has to
  * correct. `change_agent`: what to change in the agent so the next run does
  * not do it. `other_runs`: how to start the dashboard, this run's own
@@ -676,8 +676,9 @@ export interface NextStep {
 /** Placed on EvalResult by the engine; see Interpretation above. */
 export interface Verdict {
   /**
-   * One plain sentence that says what went wrong (0.26.0): the check that
-   * failed, the sentence of the output it contradicts, each failed step, and
+   * One plain sentence that says what went wrong (0.26.1): the check that
+   * failed, the sentence of the output it contradicts, the steps that failed
+   * (the first three named, the rest counted), and
    * the other rules that decided the verdict, each by its plain words and
    * its id, with what each found and one thing to check; a value no_pii's
    * detector would flag reads
@@ -947,7 +948,7 @@ export interface EvalRuleResult {
    * On a fire, the sentence of the output the finding contradicts: offsets
    * and the calls it is set against, not the text (Claim). Read for the
    * verdict's summary (eval/next-step.ts). Absent where the rule names no
-   * sentence, and on rows stored before 0.26.0.
+   * sentence, and on rows stored before 0.26.1.
    */
   claim?: Claim;
   /** A measurement's statistic and unit — the number before the score transform. */

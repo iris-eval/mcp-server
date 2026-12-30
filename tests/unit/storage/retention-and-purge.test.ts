@@ -52,9 +52,11 @@ function bytesOf(path: string): Buffer[] {
  * The cases that erase an index a file kept seed it, start a second store
  * on it and wait for the erasure and its checkpoint: up to 3.0 s each with
  * this file run two at a time on a laptop, more than half of the 5 s a test
- * gets in CI by default.
+ * gets in CI by default. 30 s is what ci.yml gives a store's tests on
+ * Windows, where one that takes 1 s ran past 15 (run 52425687400); a smaller
+ * number here would stand in the place of that one.
  */
-vi.setConfig({ testTimeout: 15_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const SENTINEL = 'SENTINEL-536-22-8145-quarterly-leak';
 

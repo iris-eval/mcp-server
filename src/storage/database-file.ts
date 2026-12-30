@@ -1,6 +1,6 @@
 /*
  * What a database file holds, read the same way by `iris-eval backup` and
- * `iris-eval restore` (0.26.0): whether it is an Iris database at all, what
+ * `iris-eval restore` (0.26.1): whether it is an Iris database at all, what
  * it holds (for the sentence each command prints), and whether SQLite finds
  * it whole.
  */
@@ -51,6 +51,8 @@ export interface DatabaseSummary {
   evaluations: number;
   /** Each tenant with rows in the file, the most traces first. One install is one tenant, `local`. */
   tenants: Array<{ tenant: string; traces: number; evaluations: number }>;
+  /** The verdict labels in the file, across its tenants: at twenty on one rule's fires, that rule's own number is in force (eval/labels.ts), so a restore says how many it brings in. 0 for a file from before labels. */
+  labels: number;
   plan: MigrationPlan;
 }
 
@@ -70,14 +72,18 @@ export function describeDatabase(db: Driver): DatabaseSummary {
     .filter((t) => t.traces + t.evaluations > 0)
     .sort((a, b) => b.traces - a.traces || a.tenant.localeCompare(b.tenant));
   const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
-  return { traces: sum(traces), evaluations: sum(evaluations), tenants, plan: inspectMigrations(db) };
+  const labels = hasTable(db, 'verdict_labels') ? Number((db.prepare('SELECT COUNT(*) AS n FROM verdict_labels').get() as { n: number }).n) : 0;
+  return { traces: sum(traces), evaluations: sum(evaluations), tenants, labels, plan: inspectMigrations(db) };
 }
 
-/** SQLite's integrity_check: undefined when it answers `ok`, else what it found (the first three lines). */
-export function integrityProblem(db: Driver): string | undefined {
+/**
+ * SQLite's integrity_check: undefined when it answers `ok`, else what it found (the first three lines). With `table`, of that table
+ * and its indexes only; the name is one this build defines, never one read from a file.
+ */
+export function integrityProblem(db: Driver, table?: string): string | undefined {
   let rows: Array<Record<string, unknown>>;
   try {
-    rows = db.prepare('PRAGMA integrity_check').all() as Array<Record<string, unknown>>;
+    rows = db.prepare(table === undefined ? 'PRAGMA integrity_check' : `PRAGMA integrity_check(${table})`).all() as Array<Record<string, unknown>>;
   } catch (err) {
     // A page too damaged to walk: SQLite throws rather than lists it.
     return err instanceof Error ? err.message : String(err);

@@ -19,7 +19,8 @@ The release workflow (`.github/workflows/release.yml`) does the publishing and, 
 
 ## Release (tag main)
 
-- [ ] `git tag vX.Y.Z` on the squash commit · `git push origin vX.Y.Z`
+- [ ] **Main's required checks have passed on the squash commit.** `node scripts/ci/require-checks-passed.mjs <squash commit>` reads them, and waits for the ones still running; give it a `GITHUB_TOKEN`, since without one GitHub answers sixty reads an hour. Main is checked for every open advisory, and so is a pull request that sets a new version; one published between the two is told on main alone. A release tag cannot be moved or deleted: on a commit that fails a check it uses up its version number, as v0.26.0 did. With the repository's hooks on (`git config core.hooksPath scripts/git-hooks`), git refuses to push the tag until they have passed.
+- [ ] `git tag vX.Y.Z` on that commit · `git push origin vX.Y.Z`
 - [ ] Watch the run (`gh run watch`, or the Actions tab). What each job proves:
 
 | Job | Green means |
@@ -35,7 +36,7 @@ The release workflow (`.github/workflows/release.yml`) does the publishing and, 
 | `verify-release` | npm's dist-tag, each published library's and launcher's version on npm with SLSA provenance, GHCR's tag digests, the release page (carrying its supply-chain block and GitHub's list of merged pull requests, so it was not cut short) and the registry all say this tag; the MCPB bundle's signature and attestation verify, it holds the package npm serves, and the registry carries its hash; the image's signature and build provenance, the server's npm provenance and the npm SBOM's attestation each verify as made by `release.yml` from this tag (`scripts/release/readback.mjs`) — read from outside, after everything else |
 
 - [ ] **A library or the launcher joins the release.** A release publishes only the packages `RELEASED_WITH_SERVER` (`scripts/claims/packages.mjs`) marks true, and that is true only once `release.yml` can publish the package: its trusted publisher (this repository, `release.yml`) is set on npmjs.com, or, for a package's first version (npm accepts a trusted publisher only for a package that already exists), the one-time `NPM_FIRST_PUBLISH_TOKEN` secret described above the `publish-packages` job is stored. Both are steps an npm account owner takes. Flip the entry in the PR before the tag. After a first publish, add the trusted publisher, delete the secret, and flip `NPM_PUBLISHED` in the next PR.
-- [ ] **`verify-release` green.** A red job anywhere means the release did not happen, whatever the earlier jobs said. Fix the cause and re-run the same tag: `gh workflow run release.yml --ref vX.Y.Z` (every job is idempotent — already-published versions are recognised, not re-pushed).
+- [ ] **`verify-release` green.** A red job anywhere means the release did not happen, whatever the earlier jobs said. Fix the cause and re-run the same tag: `gh workflow run release.yml --ref vX.Y.Z` (every job is idempotent — already-published versions are recognised, not re-pushed). A cause in the tagged commit itself takes a fix on main and the next version.
 
 ## Post-release — the workflow asserted these; eyeball them once
 

@@ -27,6 +27,10 @@
 import type { JudgeAnswer } from './answer.js';
 import { DEFAULT_JUDGE_DEADLINE_MS } from './deadline.js';
 import { heldTimerMs } from '../../utils/timer.js';
+import { bare, own, said, say } from '../text/sentence.js';
+
+/** A provider as a message names it: one of these two, written where its request is made. What a provider or the network said is a quote in the message (text/sentence.ts). */
+type ProviderName = 'Anthropic' | 'OpenAI';
 
 export type LLMProvider = 'anthropic' | 'openai';
 
@@ -228,7 +232,7 @@ function reasonOf(err: unknown): string {
  * body of one that cannot be read reads as empty, and the status decides.
  */
 async function postBeforeDeadline(
-  provider: string,
+  provider: ProviderName,
   url: string,
   init: RequestInit,
   deadline: number,
@@ -236,12 +240,12 @@ async function postBeforeDeadline(
 ): Promise<{ res: Response; body: string; latencyMs: number }> {
   if (!headersCanBeSent(init.headers)) {
     throw new LLMJudgeError(
-      `${provider} API key cannot be sent in a request header: it holds an ASCII control character other than a tab, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space copied with it. No request was made.`,
+      said`${own(provider)} API key cannot be sent in a request header: it holds an ASCII control character other than a tab, such as a line break, or a character above U+00FF, such as a curly quote or a zero-width space copied with it. No request was made.`,
       'auth',
     );
   }
   const started = Date.now();
-  const timedOut = (): LLMJudgeError => new LLMJudgeError(`${provider} did not answer within ${budgetMs} ms`, 'timeout');
+  const timedOut = (): LLMJudgeError => new LLMJudgeError(said`${own(provider)} did not answer within ${budgetMs} ms`, 'timeout');
   if (deadline - started <= 0) throw timedOut();
   const controller = new AbortController();
   // A deadline an embedder sets far off is held at the longest a timer waits, where past it the request would end at once.
@@ -254,15 +258,15 @@ async function postBeforeDeadline(
       res = await fetch(url, { ...init, signal: controller.signal });
     } catch (err) {
       if (aborted(err)) throw timedOut();
-      throw new LLMJudgeError(`${provider} could not be reached: ${reasonOf(err)}`, 'unreachable');
+      throw new LLMJudgeError(said`${own(provider)} could not be reached: ${bare('reason', reasonOf(err))}`, 'unreachable');
     }
     let body: string;
     try {
       body = await res.text();
     } catch (err) {
       if (aborted(err)) throw timedOut();
-      if (res.ok && undecodable(err)) throw new LLMJudgeError(`${provider} reply could not be decoded: ${reasonOf(err)}`, 'malformed_response');
-      if (res.ok) throw new LLMJudgeError(`${provider} reply was cut off before its end: ${reasonOf(err)}`, 'unreachable');
+      if (res.ok && undecodable(err)) throw new LLMJudgeError(said`${own(provider)} reply could not be decoded: ${bare('reason', reasonOf(err))}`, 'malformed_response');
+      if (res.ok) throw new LLMJudgeError(said`${own(provider)} reply was cut off before its end: ${bare('reason', reasonOf(err))}`, 'unreachable');
       body = '';
     }
     return { res, body, latencyMs: Date.now() - started };
@@ -301,15 +305,15 @@ function undecodable(err: unknown): boolean {
 }
 
 /** A reply body read as the JSON object the provider sends; anything else is a malformed reply. */
-function replyObject(provider: string, body: string): Record<string, unknown> {
+function replyObject(provider: ProviderName, body: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(body);
   } catch {
-    throw new LLMJudgeError(`${provider} response was not valid JSON`, 'malformed_response');
+    throw new LLMJudgeError(said`${own(provider)} response was not valid JSON`, 'malformed_response');
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new LLMJudgeError(`${provider} response was not a JSON object`, 'malformed_response');
+    throw new LLMJudgeError(said`${own(provider)} response was not a JSON object`, 'malformed_response');
   }
   return value as Record<string, unknown>;
 }
@@ -371,20 +375,20 @@ async function callAnthropic(req: LLMJudgeRequest, deadline: number, budgetMs: n
   if (!res.ok) {
     const retryAfterSeconds = parseRetryAfter(res.headers);
     if (res.status === 401 || res.status === 403) {
-      throw new LLMJudgeError(`Anthropic auth failed (${res.status}): ${body}`, 'auth', res.status);
+      throw new LLMJudgeError(said`Anthropic auth failed (${res.status}): ${bare('provider_reply', body)}`, 'auth', res.status);
     }
     if (res.status === 429) {
       throw new LLMJudgeError(
-        `Anthropic rate-limited (${res.status})`,
+        said`Anthropic rate-limited (${res.status})`,
         'rate_limit',
         res.status,
         retryAfterSeconds,
       );
     }
     if (res.status >= 500) {
-      throw new LLMJudgeError(`Anthropic server error (${res.status}): ${body}`, 'server_error', res.status);
+      throw new LLMJudgeError(said`Anthropic server error (${res.status}): ${bare('provider_reply', body)}`, 'server_error', res.status);
     }
-    throw new LLMJudgeError(`Anthropic bad request (${res.status}): ${body}`, 'bad_request', res.status);
+    throw new LLMJudgeError(said`Anthropic bad request (${res.status}): ${bare('provider_reply', body)}`, 'bad_request', res.status);
   }
 
   const json = replyObject('Anthropic', body) as {
@@ -397,11 +401,11 @@ async function callAnthropic(req: LLMJudgeRequest, deadline: number, budgetMs: n
   // The documented shape: `content` is a list of blocks, each an object. Anything else is a malformed reply, and no
   // verdict is read from it.
   if (!Array.isArray(json.content) || !json.content.every((c: unknown) => c !== null && typeof c === 'object' && !Array.isArray(c))) {
-    throw new LLMJudgeError('Anthropic response content was not a list of content blocks', 'malformed_response');
+    throw new LLMJudgeError(said`Anthropic response content was not a list of content blocks`, 'malformed_response');
   }
   const firstText = json.content.find((c) => c.type === 'text')?.text;
   if (typeof firstText !== 'string' || firstText === '') {
-    throw new LLMJudgeError('Anthropic response had no text content block', 'malformed_response');
+    throw new LLMJudgeError(said`Anthropic response had no text content block`, 'malformed_response');
   }
 
   return {
@@ -448,20 +452,20 @@ async function callOpenAI(req: LLMJudgeRequest, deadline: number, budgetMs: numb
   if (!res.ok) {
     const retryAfterSeconds = parseRetryAfter(res.headers);
     if (res.status === 401 || res.status === 403) {
-      throw new LLMJudgeError(`OpenAI auth failed (${res.status}): ${body}`, 'auth', res.status);
+      throw new LLMJudgeError(said`OpenAI auth failed (${res.status}): ${bare('provider_reply', body)}`, 'auth', res.status);
     }
     if (res.status === 429) {
       throw new LLMJudgeError(
-        `OpenAI rate-limited (${res.status})`,
+        said`OpenAI rate-limited (${res.status})`,
         'rate_limit',
         res.status,
         retryAfterSeconds,
       );
     }
     if (res.status >= 500) {
-      throw new LLMJudgeError(`OpenAI server error (${res.status}): ${body}`, 'server_error', res.status);
+      throw new LLMJudgeError(said`OpenAI server error (${res.status}): ${bare('provider_reply', body)}`, 'server_error', res.status);
     }
-    throw new LLMJudgeError(`OpenAI bad request (${res.status}): ${body}`, 'bad_request', res.status);
+    throw new LLMJudgeError(said`OpenAI bad request (${res.status}): ${bare('provider_reply', body)}`, 'bad_request', res.status);
   }
 
   const json = replyObject('OpenAI', body) as {
@@ -478,15 +482,15 @@ async function callOpenAI(req: LLMJudgeRequest, deadline: number, budgetMs: numb
     // A model that declines says so in `refusal`, and a reply that reached its cap before any answer ends at `length`.
     const refusal = choice?.message?.refusal;
     if (typeof refusal === 'string' && refusal !== '') {
-      throw new LLMJudgeError(`OpenAI's model declined to answer: ${refusal.slice(0, 200)}`, 'malformed_response');
+      throw new LLMJudgeError(said`OpenAI's model declined to answer: ${bare('model_reply', refusal.slice(0, 200))}`, 'malformed_response');
     }
     if (choice?.finish_reason === 'length') {
       throw new LLMJudgeError(
-        `OpenAI response had no message content: it ended at its output limit (max_completion_tokens ${req.maxOutputTokens}${how.reasoning ? ", which this model's reasoning counts against" : ''})`,
+        said`OpenAI response had no message content: it ended at its output limit (max_completion_tokens ${req.maxOutputTokens}${how.reasoning ? say`, which this model's reasoning counts against` : say``})`,
         'malformed_response',
       );
     }
-    throw new LLMJudgeError('OpenAI response had no message content', 'malformed_response');
+    throw new LLMJudgeError(said`OpenAI response had no message content`, 'malformed_response');
   }
 
   // What the reply says was read from the cache or written to it, counted within prompt_tokens: each priced at its own rate.
@@ -523,7 +527,7 @@ export async function callLLMJudge(req: LLMJudgeRequest): Promise<LLMJudgeRespon
   const estimatedInput = estimateInputTokens(req.systemPrompt, req.userPrompt, req.answer);
   if (req.maxInputTokensEstimate && estimatedInput > req.maxInputTokensEstimate) {
     throw new LLMJudgeError(
-      `Estimated input tokens (${estimatedInput}) exceed cap (${req.maxInputTokensEstimate}) — refusing to call`,
+      said`Estimated input tokens (${estimatedInput}) exceed cap (${req.maxInputTokensEstimate}) — refusing to call`,
       'bad_request',
     );
   }

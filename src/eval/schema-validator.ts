@@ -35,6 +35,7 @@ import { MAX_PATTERN_LENGTH, NO_TIME_TO_PROBE, PROBE_NOT_RUN, probePattern } fro
 import { AFTER_A_HELD_UP_MATCH, HOST_TOO_BUSY_TO_MATCH } from './start-waits.js';
 import { regexSandboxRunning } from './rules/regex-sandbox.js';
 import type { StoppedBy } from '../types/eval.js';
+import { say, type Sentence } from './text/sentence.js';
 
 /** Bytes of serialised schema. Bounds every walk and every compile after it. */
 export const MAX_TOOL_SCHEMA_BYTES = 32_768;
@@ -438,9 +439,12 @@ function inTurns<T extends { had: number }>(work: readonly T[], time: TimeAllowa
   }
 }
 
-const OUT_OF_TIME = 'the time one evaluation may spend on schemas was spent';
-const REQUEST_TIME_SPENT = 'the time one request may spend on schemas and patterns, shared by everything it checks, was spent';
-const PATTERN_OUT_OF_TIME = 'the time one evaluation may spend on schemas and patterns was spent';
+const OUT_OF_TIME_SAID = say`the time one evaluation may spend on schemas was spent`;
+const OUT_OF_TIME = String(OUT_OF_TIME_SAID);
+const REQUEST_TIME_SPENT_SAID = say`the time one request may spend on schemas and patterns, shared by everything it checks, was spent`;
+const REQUEST_TIME_SPENT = String(REQUEST_TIME_SPENT_SAID);
+const PATTERN_OUT_OF_TIME_SAID = say`the time one evaluation may spend on schemas and patterns was spent`;
+const PATTERN_OUT_OF_TIME = String(PATTERN_OUT_OF_TIME_SAID);
 const SHARE_SPENT = 'the check did not finish in its share of the time one evaluation may spend on schemas';
 /** Nothing about the schema: there was no time left to compile it in. */
 const NO_TIME_LEFT: SchemaRejection = { ok: false, reason: OUT_OF_TIME, outOfTime: true };
@@ -464,8 +468,12 @@ const NOT_PROBED_AFTER_HELD_UP = `a pattern in the inputSchema was not probed: $
 const NOT_PROBED_HELD_UP = 'a pattern in the inputSchema was not probed: the host was too busy to run its probe, which was stopped at its deadline';
 /** Why work `time` was to pay for was not done: the request's time is spent, or else the evaluation's. */
 export const outOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : OUT_OF_TIME);
+/** The same, in a sentence. */
+export const outOfTimeSaid = (time: TimeAllowance): Sentence => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT_SAID : OUT_OF_TIME_SAID);
 /** Why a rule's pattern was not matched for want of time: the request's time is spent, or else the evaluation's (custom.ts, runSandboxed). */
 export const patternOutOfTime = (time: TimeAllowance): string => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT : PATTERN_OUT_OF_TIME);
+/** The same, in a sentence. */
+export const patternOutOfTimeSaid = (time: TimeAllowance): Sentence => (time.spentBy === ONE_REQUEST ? REQUEST_TIME_SPENT_SAID : PATTERN_OUT_OF_TIME_SAID);
 /** The limit that ran out where work `time` was to pay for was not done, as `outOfTime` names it (types/eval.ts, StoppedBy). */
 export const timeLimitOf = (time: TimeAllowance): StoppedBy => (time.spentBy === ONE_REQUEST ? 'request_time' : 'evaluation_time');
 

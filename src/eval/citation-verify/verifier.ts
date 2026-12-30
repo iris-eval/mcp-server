@@ -6,9 +6,10 @@ import {
 } from '../llm-judge/client.js';
 import { CITATION_ANSWER } from '../llm-judge/answer.js';
 import { estimateCostUsd, findPricing, worstCaseRequestUsd } from '../llm-judge/pricing.js';
-import { answerObject, shownReply, shownValue, unitNumber } from '../llm-judge/reply.js';
+import { answerObject, shownReplySaid, shownValueSaid, unitNumber } from '../llm-judge/reply.js';
 import { redactTextsForJudge } from '../llm-judge/redact.js';
 import { ESCAPE_LEVELS } from '../text/escapes.js';
+import { bare, fixed, said, say } from '../text/sentence.js';
 import {
   makeNonce,
   wrapUntrusted,
@@ -195,8 +196,8 @@ export function buildCitationJudgePrompts(
 
 /** Why a citation was not sent: which of its texts the redaction could not read whole. */
 function unreadSentence(unread: ReadonlyArray<'claim' | 'source'>): string {
-  const texts = unread.length === 2 ? 'the claim and the page it cites write' : unread[0] === 'claim' ? 'the claim writes' : 'the page it cites writes';
-  return `${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this citation was not sent to the judge`;
+  const texts = unread.length === 2 ? say`the claim and the page it cites write` : unread[0] === 'claim' ? say`the claim writes` : say`the page it cites writes`;
+  return said`${texts} JSON escapes inside escapes more than ${ESCAPE_LEVELS} levels deep, deeper than the redaction reads, so this citation was not sent to the judge`;
 }
 
 function parseJudgeResult(raw: string, structured: boolean | undefined): {
@@ -209,8 +210,8 @@ function parseJudgeResult(raw: string, structured: boolean | undefined): {
   if (obj === null) {
     throw new LLMJudgeError(
       structured === true
-        ? `Citation judge reply is not the JSON object it was asked for: ${shownReply(raw)}`
-        : `Citation judge reply holds no JSON object: ${shownReply(raw)}`,
+        ? said`Citation judge reply is not the JSON object it was asked for: ${shownReplySaid(raw)}`
+        : said`Citation judge reply holds no JSON object: ${shownReplySaid(raw)}`,
       'malformed_response',
     );
   }
@@ -225,11 +226,11 @@ function parseJudgeResult(raw: string, structured: boolean | undefined): {
    * judged, which is what happened.
    */
   if (typeof obj.supported !== 'boolean') {
-    throw new LLMJudgeError(`Citation judge gave no verdict: "supported" is ${shownValue(obj.supported)}`, 'malformed_response');
+    throw new LLMJudgeError(said`Citation judge gave no verdict: "supported" is ${shownValueSaid(obj.supported)}`, 'malformed_response');
   }
   const confidence = unitNumber(obj.confidence);
   if (confidence === null) {
-    throw new LLMJudgeError(`Citation judge confidence is not a number from 0 to 1: ${shownValue(obj.confidence)}`, 'malformed_response');
+    throw new LLMJudgeError(said`Citation judge confidence is not a number from 0 to 1: ${shownValueSaid(obj.confidence)}`, 'malformed_response');
   }
   const rationale = typeof obj.rationale === 'string' ? obj.rationale : '';
   return { supported: obj.supported, confidence: Math.round(confidence * 100) / 100, rationale };
@@ -263,7 +264,7 @@ export async function verifyCitations(
     // are flagged as unresolvable — the output claims them but we have
     // nothing to compare against.
     if (citation.kind !== 'url' && citation.kind !== 'doi') {
-      out.push({ citation, resolveStatus: 'skipped', resolveError: { kind: 'unresolvable_kind', message: `No source to fetch for ${citation.kind} citation` } });
+      out.push({ citation, resolveStatus: 'skipped', resolveError: { kind: 'unresolvable_kind', message: said`No source to fetch for ${bare('citation_kind', citation.kind)} citation` } });
       continue;
     }
 
@@ -338,7 +339,7 @@ export async function verifyCitations(
         },
         judgeError: {
           kind: 'cost_cap_reached',
-          message: `Total cost cap $${maxCostTotal.toFixed(2)} would be exceeded by next judge call`,
+          message: said`Total cost cap $${fixed(maxCostTotal, 2)} would be exceeded by next judge call`,
         },
       });
       break; // No point continuing — subsequent calls will also exceed.

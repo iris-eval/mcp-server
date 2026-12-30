@@ -38,7 +38,8 @@ import { z } from 'zod';
 import isSafeRegex from 'safe-regex2';
 import { inOneWait, probePattern, regexBacktrackingBudgetExceeded } from './eval/rules/regex-budget.js';
 import { regexSandboxRunning } from './eval/rules/regex-sandbox.js';
-import { compileRuleSchema, outOfTime } from './eval/schema-validator.js';
+import { compileRuleSchema, outOfTimeSaid } from './eval/schema-validator.js';
+import { asSaid, bare, joined, own, quoted, said, saidOr, say, sentenceSaid, type Sentence } from './eval/text/sentence.js';
 import type { TimeAllowance } from './eval/deadline.js';
 import { compileActionPolicy } from './eval/action-policy.js';
 import { normalizeRegexSource, readConfigIssue, ruleContentHash } from './eval/rules/custom.js';
@@ -212,7 +213,7 @@ function schemaText(schema: unknown): string | undefined {
 }
 
 /** What a deploy refused for want of time, and not for anything in it, says to do. */
-const IN_A_REQUEST_OF_ITS_OWN = 'Deploy it again in a request of its own.';
+const IN_A_REQUEST_OF_ITS_OWN = say`Deploy it again in a request of its own.`;
 /**
  * Whether it was the host, too busy to start a match, that left a deploy's
  * check undone, and not its request's time. Over stdio and through the
@@ -223,7 +224,7 @@ const IN_A_REQUEST_OF_ITS_OWN = 'Deploy it again in a request of its own.';
  * (start-waits.ts).
  */
 const hostHeldItUp = (time: TimeAllowance | undefined): boolean => time === undefined || (time.leftMs >= 1 && time.startWaits.spent);
-const heldUpByTheHost = (undone: string): Issue => ({ message: `${undone}: the host was too busy to start checking a pattern. Deploy it again.`, outOfTime: true, hostTooBusy: true });
+const heldUpByTheHost = (undone: Sentence): Issue => ({ message: said`${undone}: the host was too busy to start checking a pattern. Deploy it again.`, outOfTime: true, hostTooBusy: true });
 /** Marks an issue that is a check there was no time for, or that the host was too busy to start, and nothing in the rule (timeRefusalOf). */
 const notTheRules = (issue: Issue): { params?: { outOfTime: true; hostTooBusy?: true } } =>
   issue.outOfTime ? { params: { outOfTime: true, ...(issue.hostTooBusy ? { hostTooBusy: true } : {}) } } : {};
@@ -254,7 +255,12 @@ function timeRefusalOf(err: unknown): RequestTimeSpentError | undefined {
   if (!(err instanceof z.ZodError) || err.issues.length === 0) return undefined;
   const says = (issue: z.core.$ZodIssue, what: 'outOfTime' | 'hostTooBusy'): boolean => issue.code === 'custom' && issue.params?.[what] === true;
   if (!err.issues.every((issue) => says(issue, 'outOfTime'))) return undefined;
-  return new RequestTimeSpentError(`The rule was not deployed: ${err.issues.map((issue) => issue.message).join(' ')}`, err.issues.every((issue) => says(issue, 'hostTooBusy')));
+  // Each issue is one this file said when it made it (backtrackingIssue, the schema's compile): read as that sentence, and as a quote where it reached here as a string alone.
+  const undone = joined(
+    err.issues.map((issue) => saidOr('rule_issue', issue.message)),
+    ' ',
+  );
+  return new RequestTimeSpentError(said`The rule was not deployed: ${undone}`, err.issues.every((issue) => says(issue, 'hostTooBusy')));
 }
 
 /**
@@ -270,19 +276,19 @@ function backtrackingIssue(source: string, flags: string): Issue | null | undefi
   const time = checkTime;
   if (time === undefined) {
     const found = regexBacktrackingBudgetExceeded(source, flags);
-    if (typeof found === 'symbol') return verdicts?.atRead === true ? undefined : heldUpByTheHost('Regex pattern not checked for backtracking');
+    if (typeof found === 'symbol') return verdicts?.atRead === true ? undefined : heldUpByTheHost(say`Regex pattern not checked for backtracking`);
     return found === null ? null : { message: found, outOfTime: false };
   }
   // As at evaluation (custom.ts, runSandboxed): the matcher, not yet started or stopped by a pattern, is started only on the request's own time, never on a deploy's first milliseconds, or each deploy past the request's time would pay a start that time does not count.
   if (!regexSandboxRunning() && time.countedLeftMs < 1) {
-    return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}, and starting the matcher, which is not running, is paid from that time. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
+    return { message: said`Regex pattern not checked for backtracking: ${outOfTimeSaid(time)}, and starting the matcher, which is not running, is paid from that time. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
   }
   const verdict = probePattern(source, flags, () => time.leftMs, time.startWaits, (ms) => time.charge(ms));
   if (verdict === null) return null;
   if (typeof verdict === 'string') return { message: verdict, outOfTime: false };
-  if (hostHeldItUp(time)) return heldUpByTheHost('Regex pattern not checked for backtracking');
+  if (hostHeldItUp(time)) return heldUpByTheHost(say`Regex pattern not checked for backtracking`);
   // No time, or a match the sandbox gave up on, whose wait the deploy's time was charged.
-  return { message: `Regex pattern not checked for backtracking: ${outOfTime(time)}. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
+  return { message: said`Regex pattern not checked for backtracking: ${outOfTimeSaid(time)}. ${IN_A_REQUEST_OF_ITS_OWN}`, outOfTime: true };
 }
 
 const DefinitionSchema = z
@@ -390,8 +396,12 @@ const DefinitionSchema = z
            * still answer it as a deploy to send again.
            */
           if (compiled.outOfTime === true && verdicts?.atRead === true) return undefined;
-          if (compiled.outOfTime === true && hostHeldItUp(checkTime)) return heldUpByTheHost('config.schema was not compiled');
-          return { message: `config.schema was not compiled: ${compiled.reason}${compiled.outOfTime ? `. ${IN_A_REQUEST_OF_ITS_OWN}` : ''}`, outOfTime: compiled.outOfTime === true };
+          if (compiled.outOfTime === true && hostHeldItUp(checkTime)) return heldUpByTheHost(say`config.schema was not compiled`);
+          // The reason is the schema checker's, which can name a part of the schema: the sentence it said, or a quote.
+          return {
+            message: said`config.schema was not compiled: ${saidOr('schema_reason', compiled.reason)}${compiled.outOfTime ? say`. ${IN_A_REQUEST_OF_ITS_OWN}` : say``}`,
+            outOfTime: compiled.outOfTime === true,
+          };
         };
         const text = schemaText(schema);
         const schemaIssue = text === undefined ? (compile() ?? null) : judgedOnce(checkKey('schema', text), compile);
@@ -619,11 +629,10 @@ export class AuditWriteError extends Error {
   constructor(auditPath: string, cause: unknown) {
     const lockNotMade = (cause as { path?: unknown } | null)?.path === `${auditPath}.lock`;
     super(
+      // The path is the deployment's and the reason the runtime's: quotes.
       lockNotMade
-        ? `The audit log's lock file could not be made beside the log (${causeCode(cause)}), so the change was refused. ` +
-            'Every write to the audit log takes that lock, and a change to the rules or the stored evidence is made only when it can be recorded. Let Iris create files in the Iris home and try again.'
-        : `The audit log (${auditPath}) could not be written, so the change was refused: ${cause instanceof Error ? cause.message : String(cause)}. ` +
-            'A change to the rules or the stored evidence is made only when it can be recorded. Fix the file or its directory (permissions, free space) and try again.',
+        ? said`The audit log's lock file could not be made beside the log (${causeCodeSaid(cause)}), so the change was refused. Every write to the audit log takes that lock, and a change to the rules or the stored evidence is made only when it can be recorded. Let Iris create files in the Iris home and try again.`
+        : said`The audit log (${bare('path', auditPath)}) could not be written, so the change was refused: ${bare('reason', cause instanceof Error ? cause.message : String(cause))}. A change to the rules or the stored evidence is made only when it can be recorded. Fix the file or its directory (permissions, free space) and try again.`,
     );
     this.lockNotMade = lockNotMade;
     this.name = 'AuditWriteError';
@@ -642,8 +651,7 @@ export class RulesFileLockedError extends Error {
   readonly takenOverAfterMs: number;
   constructor(rulesPath: string, lock: string, waitedMs: number, takenOverAfterMs: number) {
     super(
-      `The rules file ${rulesPath} is being changed by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${lock}). ` +
-        'Nothing was changed. Try again; if no other Iris process is running, delete the lock file.',
+      said`The rules file ${bare('path', rulesPath)} is being changed by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${bare('path', lock)}). Nothing was changed. Try again; if no other Iris process is running, delete the lock file.`,
     );
     this.name = 'RulesFileLockedError';
     this.waitedMs = waitedMs;
@@ -664,8 +672,7 @@ export class AuditLogLockedError extends Error {
   readonly takenOverAfterMs: number;
   constructor(auditPath: string, lock: string, waitedMs: number, takenOverAfterMs: number) {
     super(
-      `The audit log ${auditPath} is being written by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${lock}). ` +
-        'Nothing was changed. Try again; if no other Iris process is running, delete the lock file.',
+      said`The audit log ${bare('path', auditPath)} is being written by another Iris process and stayed locked for ${waitedMs / 1000} seconds (${bare('path', lock)}). Nothing was changed. Try again; if no other Iris process is running, delete the lock file.`,
     );
     this.name = 'AuditLogLockedError';
     this.waitedMs = waitedMs;
@@ -694,14 +701,17 @@ export class ChangeNotMadeError extends Error {
    * @param record what holds what is there now (`the rules file`)
    * @param outcomeError why the log could not take the entry saying so; none where it did
    */
-  constructor(reason: string, record: string, cause: unknown, outcomeError?: unknown) {
+  constructor(reason: string, record: 'the rules file' | 'the trace store', cause: unknown, outcomeError?: unknown) {
     const recorded = outcomeError === undefined;
-    const why = outcomeError instanceof AuditLogLockedError ? `another Iris process held it for ${outcomeError.waitedMs / 1000} seconds` : causeCode(outcomeError);
+    const why = outcomeError instanceof AuditLogLockedError ? say`another Iris process held it for ${outcomeError.waitedMs / 1000} seconds` : causeCodeSaid(outcomeError);
+    // The reason is the sentence its caller said for the audit entry; one that reached here as a string alone is a quote.
+    const because = sentenceSaid(reason)?.capitalised() ?? say`${bare('reason', `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`)}`;
     super(
-      `${reason.charAt(0).toUpperCase()}${reason.slice(1)}, so the change was not made. ` +
-        (recorded
-          ? 'The audit log records that it was not made.'
-          : `The audit log could not record that it was not made (${why}): it holds the change's entry with no entry saying so, and ${record} is the record of what changed.`),
+      asSaid(
+        recorded
+          ? say`${because}, so the change was not made. The audit log records that it was not made.`
+          : say`${because}, so the change was not made. The audit log could not record that it was not made (${why}): it holds the change's entry with no entry saying so, and ${own(record)} is the record of what changed.`,
+      ),
       { cause },
     );
     this.name = 'ChangeNotMadeError';
@@ -755,8 +765,13 @@ export function appendNotMade(entries: readonly AuditLogEntry[], reason: string,
 
 /** A cause by its code, for an entry's reason: `ENOSPC`, `SQLITE_BUSY`; never its message, which can carry a path. */
 export function causeCode(err: unknown): string {
+  return String(causeCodeSaid(err));
+}
+
+/** The same, in a sentence: the code is the runtime's, a quote that reads through as it is; the words for a cause with none are these. */
+export function causeCodeSaid(err: unknown): Sentence {
   const code = (err as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : 'an error with no code';
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? say`${bare('error_code', code)}` : say`an error with no code`;
 }
 
 /*
@@ -882,28 +897,28 @@ export class DuplicateRuleNameError extends Error {
   readonly taken: string;
 
   constructor(name: string, existing: DeployedCustomRule[], quarantined: QuarantinedRule[] = []) {
-    const listed = existing
-      .map((r) => `${r.id} (eval_type ${r.evalType}, severity ${r.severity}, ${r.enabled ? 'enabled' : 'disabled'})`)
-      .join('; ');
+    // The name is the caller's, and what is stored under it is the rules file's: quotes. The words around them are these.
+    const held = [
+      ...existing.map((r) => say`${bare('rule_id', r.id)} (eval_type ${bare('eval_type', r.evalType)}, severity ${bare('severity', r.severity)}, ${r.enabled ? say`enabled` : say`disabled`})`),
+      ...quarantined.map((q) => say`${bare('rule_id', q.id)} (in quarantine)`),
+    ];
     const taken =
       quarantined.length === 0
-        ? `A rule named "${name}" is already deployed: ${listed}. Deploying a second rule with the same name ` +
-          'would make both fire with indistinguishable rule_results.'
-        : `A rule named "${name}" is already stored: ${[listed, ...quarantined.map((q) => `${q.id} (in quarantine)`)].filter(Boolean).join('; ')}. ` +
-          'A rule in quarantine does not run, because this version refused its stored definition when it read the file; ' +
-          'a later read that passes it, such as at a restart, runs it beside a second rule of the same name, with indistinguishable rule_results.';
+        ? say`A rule named ${quoted('rule_name', name)} is already deployed: ${joined(held, '; ')}. Deploying a second rule with the same name would make both fire with indistinguishable rule_results.`
+        : say`A rule named ${quoted('rule_name', name)} is already stored: ${joined(held, '; ')}. A rule in quarantine does not run, because this version refused its stored definition when it read the file; a later read that passes it, such as at a restart, runs it beside a second rule of the same name, with indistinguishable rule_results.`;
     super(
-      quarantined.length === 0
-        ? `${taken} Pass replace: true to delete the existing rule ` +
-            'and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.'
-        : `${taken} ` +
-            'Pass replace: true to delete every rule of this name, those in quarantine too, and deploy this one in its place; ' +
-            `call delete_rule with ${quarantined.length === 1 && existing.length === 0 ? `rule_id ${quarantined[0]!.id}` : 'each id'} first; or choose a different name. Nothing was deployed.`,
+      asSaid(
+        quarantined.length === 0
+          ? say`${taken} Pass replace: true to delete the existing rule and deploy this one in its place, call delete_rule first, or choose a different name. Nothing was deployed.`
+          : say`${taken} Pass replace: true to delete every rule of this name, those in quarantine too, and deploy this one in its place; call delete_rule with ${
+              quarantined.length === 1 && existing.length === 0 ? say`rule_id ${bare('rule_id', quarantined[0]!.id)}` : say`each id`
+            } first; or choose a different name. Nothing was deployed.`,
+      ),
     );
     this.name = 'DuplicateRuleNameError';
     this.existing = existing;
     this.quarantined = quarantined;
-    this.taken = taken;
+    this.taken = asSaid(taken);
   }
 }
 
@@ -1283,7 +1298,7 @@ export function createCustomRuleStore(opts?: {
       persist(tenantId);
     } catch (err) {
       if (!(err instanceof RulesFileNotWritten)) throw err;
-      const reason = `the rules file could not be written (${causeCode(err.cause)})`;
+      const reason = said`the rules file could not be written (${causeCodeSaid(err.cause)})`;
       throw new ChangeNotMadeError(reason, 'the rules file', err.cause, appendNotMade(rows, reason, auditPath));
     }
   }

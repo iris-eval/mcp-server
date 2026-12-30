@@ -47,6 +47,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
+import { once } from 'node:events';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -318,16 +319,20 @@ async function demoRow(version) {
   }
 }
 
-/** A port the OS just handed out and nothing holds. */
-function freePort() {
-  return new Promise((done, fail) => {
-    const s = createServer();
-    s.on('error', fail);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => done(port));
-    });
-  });
+/**
+ * A free port from below the range that the system takes the ports of outgoing
+ * connections from, so that none of those has it by the time that the server
+ * binds it. (tests/helpers/free-port.ts says more.)
+ */
+async function freePort() {
+  for (;;) {
+    const port = 20_000 + Math.floor(Math.random() * 12_000);
+    const s = createServer().listen(port, '127.0.0.1');
+    const isFree = await once(s, 'listening').then(() => true, () => false);
+    if (!isFree) continue;
+    await new Promise((done) => s.close(done));
+    return port;
+  }
 }
 
 /** `read()` until it gives a value, the time runs out, or `gaveUp()` says stop. Errors while it starts count as not yet. */

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ import {
   readersOf,
   ruleVersionsIn,
   STEPS,
+  startsOf,
   stepsFor,
   testsToRun,
 } from '../scripts/preflight.mjs';
@@ -194,6 +196,45 @@ describe('the fast run picks the tests a change reaches, within a cap', () => {
     const r = testsToRun(many, ['tests/mine.test.ts'], ['tests/t3.test.ts']);
     expect(r.files).toEqual(['tests/mine.test.ts', 'tests/t3.test.ts']);
     expect(r.why).toMatch(/and 1 more that read a changed file; CI runs the rest/);
+  });
+});
+
+describe('the picked tests are started, however many there are', () => {
+  /** That many names of 40 characters. */
+  const names = (n: number): string[] => Array.from({ length: n }, (_, i) => `tests/${String(i).padStart(26, '0')}.test.ts`);
+  const lineOf = ({ command, args }: { command: string; args: string[] }): number => [command, ...args].join(' ').length;
+
+  it('in one run of the test runner, without a shell', () => {
+    const step = STEPS.find((s: { name: string }) => s.name === 'the tests this change reaches');
+    const starts = startsOf(step?.run ?? '', ['tests/a.test.ts', 'tests/b.test.ts'], 'unused.json');
+    expect(starts).toEqual([
+      { command: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run', 'tests/a.test.ts', 'tests/b.test.ts', '--reporter=dot', '--passWithNoTests'], shell: false },
+    ]);
+    expect(existsSync(join(root, starts[0].args[0]))).toBe(true);
+  });
+
+  it('in more runs than one where the list is longer than a line can be, with each file in one of them', () => {
+    const files = names(2_000);
+    const starts = startsOf('node run {test-files} --once', files, 'unused.json');
+    expect(starts.length).toBe(3);
+    for (const start of starts) {
+      expect(lineOf(start)).toBeLessThan(32_767);
+      expect([start.args[0], start.args[start.args.length - 1]]).toEqual(['run', '--once']);
+    }
+    expect(starts.flatMap((s: { args: string[] }) => s.args.slice(1, -1))).toEqual(files);
+  });
+
+  it('by a system whose shell takes no such line', () => {
+    // 30,000 characters in the first run: cmd.exe takes 8,191.
+    const starts = startsOf('node -p process.argv.length {test-files}', names(800), 'unused.json');
+    expect(starts.map((s: { command: string; args: string[]; shell: boolean }) => spawnSync(s.command, s.args, { shell: s.shell, encoding: 'utf-8' }).stdout.trim())).toEqual(['732', '70']);
+  });
+
+  it('and every other step is a line for the shell', () => {
+    for (const run of STEPS.map((s) => s.run ?? '').filter((line) => line !== '' && !line.includes('{test-files}'))) {
+      expect(startsOf(run, names(3), 'the-report.json')).toEqual([{ command: run.replaceAll('{root-report}', 'the-report.json'), args: [], shell: true }]);
+    }
+    expect(startsOf('vitest --outputFile.json="{root-report}"', [], 'C:/a b/root-tests.json')[0].command).toBe('vitest --outputFile.json="C:/a b/root-tests.json"');
   });
 });
 

@@ -192,6 +192,24 @@
       "pattern": "product-version-prose",
       "line": "*",
       "reason": "The guide for upgrading from 0.24.0 to 0.25.0 names both versions by design: its comparison workflow runs each server at its own pinned version, and the page stays about those two releases after later ones ship."
+    },
+    {
+      "file": "docs/your-data.md",
+      "pattern": "product-version-prose",
+      "line": 36,
+      "reason": "A sample of what `iris-eval backup` prints, as the release that added the command printed it: the version in it is the one that ran, as the copy's file name beside it shows. Line-pinned so any other version in this page still flags."
+    },
+    {
+      "file": "docs/your-data.md",
+      "pattern": "product-version-prose",
+      "line": 80,
+      "reason": "A sample of what `iris-eval restore` prints, as the release that added the command printed it: the version in it is the one that ran, as the copy's file name beside it shows. Line-pinned so any other version in this page still flags."
+    },
+    {
+      "file": "docs/your-data.md",
+      "pattern": "product-version-prose",
+      "line": 100,
+      "reason": "A sample of what `iris-eval restore --list` prints, as the release that added the command printed it: the version in it is the one that ran, as the copy's file name beside it shows. Line-pinned so any other version in this page still flags."
     }
   ]
 }

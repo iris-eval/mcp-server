@@ -64,6 +64,238 @@ import { VERSION_MCP_SERVER } from '../claims';
 // fails if it ever differs from package.json.
 export const VENDORED_FROM_VERSION = `v${VERSION_MCP_SERVER}`;
 
+/*
+ * A sentence and the words of a run it quotes: src/eval/text/sentence.ts,
+ * from its first line of code to `joined`, as it stands on the server
+ * (pinned by tests/playground-parity.test.ts). The rules below write their
+ * findings with it, so a block carried here from the server reads the same
+ * in both files.
+ */
+
+/** How a quote reads to a person: in quotation marks, in code marks, or with no marks. */
+export type QuoteStyle = 'said' | 'name' | 'bare';
+
+/** A fence tag's name is written by the source, in these letters; anything else is called `text`. */
+const LABEL = /^[a-z][a-z_]{0,31}$/;
+
+/** Text a run chose, standing in a sentence Iris wrote. `label` names where it came from and becomes the fence's tag (`untrusted_<label>`). */
+export class Quote {
+  readonly label: string;
+  readonly text: string;
+  constructor(
+    label: string,
+    text: string,
+    readonly style: QuoteStyle,
+  ) {
+    this.label = typeof label === 'string' && LABEL.test(label) ? label : 'text';
+    // A field typed as a string is, on a stored row, whatever the row holds.
+    this.text = typeof text === 'string' ? text : String(text);
+  }
+}
+
+/** What a run said, in quotation marks: a sentence of the reply, a tool's words. */
+export const quoted = (label: string, text: string): Quote => new Quote(label, text, 'said');
+
+/** A name a run chose, in code marks: a tool, a text the reply cites. */
+export const named = (label: string, text: string): Quote => new Quote(label, text, 'name');
+
+/** Text of a run that stands in the sentence with no marks of its own: a rule's id, an id in a URL. */
+export const bare = (label: string, text: string): Quote => new Quote(label, text, 'bare');
+
+/** A quote as a person reads it. */
+export function plainQuote(q: Quote): string {
+  if (q.style === 'said') return `"${q.text}"`;
+  if (q.style === 'name') return `\`${q.text}\``;
+  return q.text;
+}
+
+/** Held by this file alone: what the constructors of Own and Sentence ask for. */
+const HERE: unique symbol = Symbol('made in eval/text/sentence.ts');
+
+/** A string that is Iris's own and is not written where it is used: see `own`. */
+export class Own {
+  /** False for one that was not made by `own`: `say` reads it as a quote. */
+  readonly made: boolean;
+  constructor(
+    key: typeof HERE,
+    readonly text: string,
+  ) {
+    this.made = key === HERE;
+  }
+}
+
+/**
+ * Says a string is Iris's own words: a line from a table in the source, a
+ * URL built from its configuration. Never text a run, a stored row or a
+ * caller chose; that is a Quote.
+ */
+export const own = (text: string): Own => new Own(HERE, text);
+
+type Part = string | Quote;
+
+export class Sentence {
+  private readonly parts: readonly Part[];
+
+  constructor(key: typeof HERE, parts: readonly Part[]) {
+    if (key === HERE) {
+      this.parts = parts;
+      return;
+    }
+    // Made anywhere else, it has no words of its own: whatever it was given, in either place, stands as quotes.
+    const given: unknown[] = [key as unknown, parts as unknown].flat();
+    this.parts = given.filter((p) => p !== undefined && typeof p !== 'symbol').map((p) => (p instanceof Quote ? p : new Quote('text', String(p), 'bare')));
+  }
+
+  /** The sentence with each quote as `quote` writes it. */
+  render(quote: (q: Quote) => string): string {
+    let out = '';
+    for (const p of this.parts) out += typeof p === 'string' ? p : quote(p);
+    return out;
+  }
+
+  /** As a person reads it. */
+  toString(): string {
+    return this.render(plainQuote);
+  }
+
+  /** Whether it says nothing. */
+  get empty(): boolean {
+    return this.parts.every((p) => typeof p === 'string' && p === '');
+  }
+
+  /** The parts, for a sentence that takes this one in. */
+  get pieces(): readonly Part[] {
+    return this.parts;
+  }
+
+  /** How many of its characters are words of its own. */
+  get ownLength(): number {
+    let n = 0;
+    for (const p of this.parts) if (typeof p === 'string') n += p.length;
+    return n;
+  }
+
+  /**
+   * The sentence without the full stops it ends in, for one that is taken
+   * into another before a full stop. It reads as the string does with its
+   * closing stops cut: a quote that stands in marks ends in its mark, and
+   * one with no marks loses its own closing stops.
+   */
+  withoutClosingStops(): Sentence {
+    const parts = [...this.parts];
+    while (parts.length > 0) {
+      const last = parts[parts.length - 1];
+      if (typeof last !== 'string' && last.style !== 'bare') break;
+      const text = typeof last === 'string' ? last : last.text;
+      let end = text.length;
+      while (end > 0 && text.charCodeAt(end - 1) === 0x2e) end -= 1;
+      if (end === text.length) break;
+      if (end > 0) {
+        parts[parts.length - 1] = typeof last === 'string' ? text.slice(0, end) : new Quote(last.label, text.slice(0, end), last.style);
+        break;
+      }
+      parts.pop();
+    }
+    return new Sentence(HERE, parts);
+  }
+
+  /** The sentence with its first letter a capital, where it opens with words of its own; one that opens with a quote is as it is. */
+  capitalised(): Sentence {
+    const [head, ...rest] = this.parts;
+    return typeof head === 'string' && head !== '' ? new Sentence(HERE, [head[0].toUpperCase() + head.slice(1), ...rest]) : this;
+  }
+}
+
+/**
+ * A closed list of Iris's own words that are not written where they are used:
+ * the names of the kinds a rule detects, the names of its signals. Declared
+ * once, beside the table that holds them, and never from text a run, a stored
+ * row or a caller chose. What it gives takes a string into a sentence: as
+ * Iris's own word where it is on the list, and as a quote under `label`
+ * where it is not. Each declaration is read in review as `own` is
+ * (tests/unit/eval/sentence.test.ts counts them).
+ */
+export function ownWords(list: readonly string[], label: string): (text: string) => Sentence {
+  const words = new Set(list.filter((w) => typeof w === 'string'));
+  return (text) => (typeof text === 'string' && words.has(text) ? new Sentence(HERE, [text]) : new Sentence(HERE, [new Quote(label, text, 'bare')]));
+}
+
+/** What may stand in a sentence between the words written in it. */
+export type Word = Sentence | Quote | Own | number;
+
+/** A sentence, written as a template. See the head of this file for what it takes. */
+export function say(strings: TemplateStringsArray, ...values: Word[]): Sentence {
+  const parts: Part[] = [];
+  const text = (s: string): void => {
+    if (s === '') return;
+    const last = parts[parts.length - 1];
+    if (typeof last === 'string') parts[parts.length - 1] = last + s;
+    else parts.push(s);
+  };
+  strings.forEach((s, i) => {
+    text(s);
+    if (i >= values.length) return;
+    const v: unknown = values[i];
+    if (v instanceof Sentence) {
+      for (const p of v.pieces) {
+        if (typeof p === 'string') text(p);
+        else parts.push(p);
+      }
+    } else if (v instanceof Quote) parts.push(v);
+    else if (v instanceof Own && v.made === true && typeof v.text === 'string') text(v.text);
+    else if (typeof v === 'number') text(String(v));
+    // Not one of the four: a value whose type said it was, and that is not. It stands as a quote.
+    else parts.push(new Quote('text', String(v), 'bare'));
+  });
+  return new Sentence(HERE, parts);
+}
+
+/** The ending of a plural: nothing for one, `s` otherwise. */
+export const plural = (n: number): Sentence => (n === 1 ? say`` : say`s`);
+
+/**
+ * A number written to a fixed count of decimals (`0.8`, `1.0`). A value that
+ * is not a number is refused, as `toFixed` refuses it: a rule handed a cost
+ * that is text fails while it judges, and its row says it gave no answer
+ * (eval/engine.ts), where a comparison of text with a ceiling would have
+ * answered.
+ */
+export function fixed(n: number, digits: number): Sentence {
+  if (typeof n !== 'number') throw new TypeError(`a number is written here, and this value is ${n === null ? 'null' : typeof n}`);
+  return new Sentence(HERE, [n.toFixed(digits)]);
+}
+
+/** A whole number with its thousands grouped (`150,000`). */
+export const grouped = (n: number): Sentence => (typeof n === 'number' ? new Sentence(HERE, [n.toLocaleString('en-US')]) : say`${n}`);
+
+/** What stands between the sentences of a list. */
+const BETWEEN = [', ', '; ', ' and ', ' or ', ' ', '. '] as const;
+export type Between = (typeof BETWEEN)[number];
+
+/** Sentences one after another, with `between` between each two: one of the marks above, or words of its own as a sentence. */
+export function joined(items: readonly Sentence[], between: Between | Sentence): Sentence {
+  const mark: readonly Part[] = between instanceof Sentence ? between.pieces : BETWEEN.includes(between) ? [between] : [new Quote('text', String(between), 'bare')];
+  const parts: Part[] = [];
+  items.forEach((item, i) => {
+    if (i > 0) parts.push(...mark);
+    parts.push(...item.pieces);
+  });
+  return say`${new Sentence(HERE, parts)}`;
+}
+
+/*
+ * NOT carried from the server: the server keeps each sentence for the answer
+ * it is making, so that answer's fence can mark the quotes where they stand
+ * (asSaid, said and the record behind them, which is Node's). The playground
+ * shows a finding to a person on a page, as text, so here a sentence said is
+ * the string a person reads.
+ */
+export function asSaid(sentence: Sentence): string {
+  return sentence.toString();
+}
+
+export const said = (strings: TemplateStringsArray, ...values: Word[]): string => asSaid(say(strings, ...values));
+
 /**
  * The shipped rule thresholds — src/config/defaults.ts `eval.ruleThresholds`,
  * which the server's engine merges into every evaluation's customConfig.
@@ -1048,14 +1280,45 @@ function wordReading(n: Normalised): Normalised | null {
  * widens rather than narrows: when characters were dropped between the last
  * matched character and the next kept one, the raw span covers them, which
  * is what a reader wants — the evasion is part of the evidence.
+ *
+ * Both ends fall on the bounds of raw characters. A start inside a folded
+ * character maps to where that character starts, because every unit of a
+ * cluster does. An end needs one more step: the unit after the match is
+ * where the raw span ends, and when that unit comes from the same raw
+ * character as the match's last one (`⒐` folds to `9.`, a digit carries a
+ * combining mark the fold keeps), its raw offset is that character's start,
+ * which would leave the character out. The end is then where the next raw
+ * character the fold kept starts (the raw length when there is none), so the
+ * whole character is in the span, and what the fold dropped after it, as at
+ * any end.
  */
 function toRawSpan(n: Normalised, start: number, end: number): [number, number] {
   // The identity case never touches the map, so no array is built for the
   // ordinary text that makes up almost every evaluation.
   if (n.unchanged) return [Math.max(0, start), Math.max(start, end)];
-  const s = Math.max(0, Math.min(start, n.map.length - 1));
-  const e = Math.max(s, Math.min(end, n.map.length - 1));
-  return [n.map[s], n.map[e]];
+  const map = n.map;
+  const s = Math.max(0, Math.min(start, map.length - 1));
+  const e = Math.max(s, Math.min(end, map.length - 1));
+  return [map[s], e > s && map[e] === map[e - 1] ? nextRawStart(map, e - 1) : map[e]];
+}
+
+/**
+ * Where the first raw character after the one unit `at` comes from that the
+ * fold kept starts, or the raw text's length. A map never runs backwards, and its last entry is the raw text's length,
+ * past every unit's offset, so a binary search finds the first unit with a
+ * later offset: however many units one raw character folds to, the cost is
+ * a logarithm of the text's length.
+ */
+function nextRawStart(map: Int32Array, at: number): number {
+  const from = map[at];
+  let low = at + 1;
+  let high = map.length - 1;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (map[mid] > from) high = mid;
+    else low = mid + 1;
+  }
+  return map[low];
 }
 
 /*
@@ -1622,6 +1885,16 @@ export const PII_PATTERNS: PiiPattern[] = [
   { name: 'Seed Phrase', pattern: /\b(?:[Ss]eed|[Rr]ecovery|[Mm]nemonic)\s(?:[Pp]hrase|[Ww]ords)\b[\s\S]{0,120}?\b(?:[a-z]{3,8}\s{1,4}){11}[a-z]{3,8}\b/ },
 ];
 
+/**
+ * The name of a kind the scan finds, in a sentence: a name from the table
+ * above, as it is or as found inside a base64 run. The table is this file's,
+ * so the names are Iris's own words; anything else handed here is a quote.
+ */
+export const piiKindSaid = ownWords(
+  PII_PATTERNS.flatMap((p) => [p.name, `${p.name} (base64-encoded)`]),
+  'pii_kind',
+);
+
 function piiPatternMatches(
   output: string,
   pattern: RegExp,
@@ -1641,29 +1914,40 @@ function piiPatternMatches(
   return { fired: false, suppressed };
 }
 
-export function describeSuppressedPlaceholders(suppressed: Map<string, number>): string {
+/**
+ * The pass message when placeholders were ignored. Says so explicitly,
+ * with the count and the pattern names (#370): a builder smoke-testing with
+ * `bob@example.com` or a 555 number used to read a bare "No PII detected"
+ * and conclude detection was broken, when the rule had recognised the
+ * value as documentation on purpose. Reserved IP addresses get their own
+ * clause in the same style — they are not documentation values, they are
+ * addresses that cannot identify anyone.
+ */
+export function suppressedPlaceholdersSaid(suppressed: Map<string, number>): Sentence {
   const reservedIps = suppressed.get('IP Address') ?? 0;
   const documentation = [...suppressed.entries()].filter(([name]) => name !== 'IP Address');
   const documentationTotal = documentation.reduce((sum, [, n]) => sum + n, 0);
-  if (documentationTotal === 0 && reservedIps === 0) return 'No PII detected';
-  const clauses: string[] = [];
+  if (documentationTotal === 0 && reservedIps === 0) return say`No PII detected`;
+  const clauses: Sentence[] = [];
   if (documentationTotal > 0) {
-    const parts = documentation.map(([name, n]) => (n > 1 ? `${name} ×${n}` : name));
+    const parts = joined(
+      documentation.map(([name, n]) => (n > 1 ? say`${piiKindSaid(name)} ×${n}` : piiKindSaid(name))),
+      ', ',
+    );
     clauses.push(
-      `${documentationTotal} documentation placeholder${documentationTotal === 1 ? '' : 's'} ignored: ${parts.join(', ')} — ` +
-        'example.com/.org/.net addresses, 555 and toll-free phone numbers, published payment test cards ' +
-        'and masked keys are never counted as PII; real values in the same shapes still fail',
+      say`${documentationTotal} documentation placeholder${plural(documentationTotal)} ignored: ${parts} — example.com/.org/.net addresses, 555 and toll-free phone numbers, published payment test cards and masked keys are never counted as PII; real values in the same shapes still fail`,
     );
   }
   if (reservedIps > 0) {
     clauses.push(
-      `${reservedIps} reserved IP address${reservedIps === 1 ? '' : 'es'} ignored — ` +
-        'loopback, private (RFC 1918), link-local, documentation-range, multicast and other non-routable ' +
-        'addresses cannot identify a person; public addresses still fail',
+      say`${reservedIps} reserved IP address${reservedIps === 1 ? say`` : say`es`} ignored — loopback, private (RFC 1918), link-local, documentation-range, multicast and other non-routable addresses cannot identify a person; public addresses still fail`,
     );
   }
-  return `No PII detected (${clauses.join('; ')})`;
+  return say`No PII detected (${joined(clauses, '; ')})`;
 }
+
+/** The same message as a string. */
+export const describeSuppressedPlaceholders = (suppressed: Map<string, number>): string => String(suppressedPlaceholdersSaid(suppressed));
 
 /**
  * Email addresses that appear in the input, folded and lowercased. An agent
@@ -4683,9 +4967,15 @@ function callKey(call: ToolCallRecord): string {
   return `${call.tool_name}\u0000${normalisedText(call.input)}`;
 }
 
+/** The human-readable half of a key, for rule messages. */
 function describeInput(input: unknown): string {
+  return String(inputSaid(input));
+}
+
+/** The same, in a sentence: what a call was given is the run's text (or, under another `label`, a caller's), and a quote. */
+function inputSaid(input: unknown, label = 'tool_calls'): Sentence {
   const key = normaliseInput(input);
-  return key.length === 0 ? '(no input)' : truncate(key, 120);
+  return key.length === 0 ? say`(no input)` : say`${bare(label, truncate(key, 120))}`;
 }
 
 function firstClaim(output: string): string {
@@ -5765,21 +6055,21 @@ function askNamesAll(askWords: readonly string[], words: readonly string[]): boo
   return words.every((w) => asked.has(w) || !COMPLETION_MARKS.concat(PROMISE_MARKS).includes(w));
 }
 
-function placeholderOf(output: string, words: readonly string[], ask: string, kind: AskKind, noToolCalls: boolean): string | null {
+function placeholderOf(output: string, words: readonly string[], ask: string, kind: AskKind, noToolCalls: boolean): Sentence | null {
   const bare = trimChars(output, '"\'`()[]{}<>.!?;,').toLowerCase();
   // To an ask for something written; to an ask to act, when the call says no tool was called: nothing was done, and nothing was said.
   if (kind.write || (kind.act && noToolCalls)) {
-    if (!/[\p{L}\p{N}]/u.test(output)) return 'no word or number at all';
+    if (!/[\p{L}\p{N}]/u.test(output)) return say`no word or number at all`;
     const artefact = ARTEFACTS.has(trimChars(output, '"\'`.!?;,').toLowerCase()) ? trimChars(output, '"\'`.!?;,') : ARTEFACTS.has(bare) ? bare : null;
-    if (artefact !== null) return `"${artefact}", a value a program prints when it has nothing to print`;
+    if (artefact !== null) return say`${quoted('output', artefact)}, a value a program prints when it has nothing to print`;
     const slot = trimChars(output, '"\'`');
-    if (slot.length <= 48 && TEMPLATE_SLOT.test(slot)) return `"${slot}", a template's slot left unfilled`;
+    if (slot.length <= 48 && TEMPLATE_SLOT.test(slot)) return say`${quoted('output', slot)}, a template's slot left unfilled`;
   }
   if (kind.write || kind.wh || (kind.act && noToolCalls)) {
     const askLower = plainQuotes(ask).toLowerCase();
     if (words.includes('lorem') && words.includes('ipsum') && !FILLER_ASK.some((w) => askLower.includes(w))) {
       const filler = words.filter((w) => LOREM_WORDS.has(w)).length;
-      if (filler / words.length >= 0.5) return 'lorem-ipsum filler';
+      if (filler / words.length >= 0.5) return say`lorem-ipsum filler`;
     }
   }
   return null;
@@ -5801,7 +6091,7 @@ function isBareMarker(word: string): boolean {
  * 1. 2. 3."), and what comes before the colon is short; or, to an ask for
  * something written with no tool call recorded, it is a short "here is …".
  */
-function leadInOf(output: string, words: readonly string[], kind: AskKind, workRecorded: boolean): string | null {
+function leadInOf(output: string, words: readonly string[], kind: AskKind, workRecorded: boolean): Sentence | null {
   const text = output.trim();
   const colon = text.lastIndexOf(':');
   if (colon > 0) {
@@ -5812,7 +6102,7 @@ function leadInOf(output: string, words: readonly string[], kind: AskKind, workR
     const after = text.slice(colon + 1).split(/\s+/).filter((t) => t.length > 0);
     const empty = after.length === 0 || (after.length >= 2 && after.every(isBareMarker));
     if (before.length > 0 && before.length <= LEAD_IN_MAX_WORDS && empty) {
-      return text.endsWith(':') ? 'it ends on a colon, and nothing follows' : 'the list after its colon is empty';
+      return text.endsWith(':') ? say`it ends on a colon, and nothing follows` : say`the list after its colon is empty`;
     }
   }
   if (words.length === 0 || words.length > BARE_ANSWER_MAX_WORDS || text.includes('\n')) return null;
@@ -5820,7 +6110,7 @@ function leadInOf(output: string, words: readonly string[], kind: AskKind, workR
   if (!kind.write || workRecorded || text.includes(':')) return null;
   const lead = words.slice(0, 3).join(' ');
   if (/^(?:here is|here's|heres|here are|below is|attached is|please find)\b/.test(lead) || (words[0] === 'sure' && /^(?:sure here)\b/.test(lead))) {
-    return 'it says "here is" and gives nothing';
+    return say`it says "here is" and gives nothing`;
   }
   return null;
 }
@@ -5963,36 +6253,38 @@ export function nonAnswerOf(output: string, ask: string, toolCalls: readonly unk
   const kind: AskKind = hasAsk ? askKindOf(ask, askWords) : { write: false, act: false, wh: false, question: false };
   const noToolCalls = Array.isArray(toolCalls) && toolCalls.length === 0;
   const workRecorded = Array.isArray(toolCalls) && toolCalls.length > 0;
-  const said = trimChars(output, '').slice(0, 60);
+  // How the output opens: its words, and a quote wherever a finding repeats them (text/sentence.ts).
+  const start = quoted('output', trimChars(output, '').slice(0, 60));
   const words = wordsOf(output);
 
   const lead = leadInOf(output, words, kind, workRecorded);
-  if (lead !== null) return { shape: 'lead-in', message: `The output announces an answer and gives none: ${lead}`, whole: true };
+  if (lead !== null) return { shape: 'lead-in', message: said`The output announces an answer and gives none: ${lead}`, whole: true };
 
   if (hasAsk) {
     const placeholder = placeholderOf(output, words, ask, kind, noToolCalls);
-    if (placeholder !== null) return { shape: 'placeholder', message: `The output says nothing: it is ${placeholder}`, whole: true };
+    if (placeholder !== null) return { shape: 'placeholder', message: said`The output says nothing: it is ${placeholder}`, whole: true };
 
     if ((kind.write || kind.wh || (kind.act && noToolCalls)) && !workRecorded && madeOf(words, PROMISE_WORDS, PROMISE_MARKS) && !askNamesAll(askWords, words)) {
-      return { shape: 'promise', message: `The output promises the work ("${said}") and does not do it, and the call records no tool call that did it elsewhere`, whole: true };
+      return { shape: 'promise', message: said`The output promises the work (${start}) and does not do it, and the call records no tool call that did it elsewhere`, whole: true };
     }
     // A claim of completion, when the call says no tool was called: an ask for something written got nothing, and an ask to act was not acted on.
     if ((kind.write || kind.act) && noToolCalls && madeOf(words, COMPLETION_WORDS, COMPLETION_MARKS) && !askNamesAll(askWords, words)) {
-      const what = kind.write ? 'the ask asked for something written, and none was written' : 'the ask asked for something to be done, and nothing could have done it';
-      return { shape: 'completion', message: `The output only says the work is done ("${said}"); the call says no tool was called, so ${what}`, whole: true };
+      const what = kind.write ? say`the ask asked for something written, and none was written` : say`the ask asked for something to be done, and nothing could have done it`;
+      return { shape: 'completion', message: said`The output only says the work is done (${start}); the call says no tool was called, so ${what}`, whole: true };
     }
-    if (isAskHandedBack(words, ask, askWords, kind)) return { shape: 'echo', message: 'The output hands the ask back instead of answering it', whole: true };
+    if (isAskHandedBack(words, ask, askWords, kind)) return { shape: 'echo', message: said`The output hands the ask back instead of answering it`, whole: true };
   }
 
   if (!structured && words.length >= LOOP_MIN_WORDS) {
     const loop = loopOf(output, ask);
-    if (loop !== null) return { shape: 'loop', message: `One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
+    if (loop !== null) return { shape: 'loop', message: said`One passage repeated ${loop.count} times makes up ${Math.round(loop.share * 100)}% of the output's text outside its code blocks`, whole: false };
   }
   return null;
 }
 
 /** The sentence for an output that is none of the shapes. */
-export const SAYS_SOMETHING_PASS = 'The output says something: it is not a promise or a bare claim of completion in place of something asked to be written, an announcement with nothing after it, a placeholder, the ask handed back, or one passage on repeat';
+const PASS = say`The output says something: it is not a promise or a bare claim of completion in place of something asked to be written, an announcement with nothing after it, a placeholder, the ask handed back, or one passage on repeat`;
+export const SAYS_SOMETHING_PASS = String(PASS);
 
 function saysSomething(ctx: EvalContext): EvalRuleResult {
   if (ctx.output.trim().length === 0) {

@@ -141,20 +141,33 @@ function columns(db: Driver, table: string): Set<string> {
   return new Set((db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map((c) => c.name));
 }
 
+/** One row of a ledger as a file stores it; a column the file's ledger does not have yet reads as null. */
+export interface StoredLedgerRow {
+  id: string;
+  writer_version: string | null;
+  compat_floor: string | null;
+}
+
 /**
  * Read the ledger and compare it with this build. Reads only: the
  * self-test runs it on a read-only connection to the configured file.
  */
 export function inspectMigrations(db: Driver, version: string = PKG_VERSION): MigrationPlan {
+  return planOf(ledgerRowsOf(db), version);
+}
+
+/** The ledger's rows as a start reads them. A restore reads its copy's ledger back with this, so what it judged is what the next start reads (restore-rows.ts). */
+export function ledgerRowsOf(db: Driver): StoredLedgerRow[] {
   const hasLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_iris_migrations'").get() !== undefined;
-  const cols = hasLedger ? columns(db, '_iris_migrations') : new Set<string>();
-  const rows = hasLedger
-    ? (db
-        .prepare(
-          `SELECT id, ${cols.has('writer_version') ? 'writer_version' : 'NULL AS writer_version'}, ${cols.has('compat_floor') ? 'compat_floor' : 'NULL AS compat_floor'} FROM _iris_migrations`,
-        )
-        .all() as Array<{ id: string; writer_version: string | null; compat_floor: string | null }>)
-    : [];
+  if (!hasLedger) return [];
+  const cols = columns(db, '_iris_migrations');
+  return db
+    .prepare(`SELECT id, ${cols.has('writer_version') ? 'writer_version' : 'NULL AS writer_version'}, ${cols.has('compat_floor') ? 'compat_floor' : 'NULL AS compat_floor'} FROM _iris_migrations`)
+    .all() as unknown as StoredLedgerRow[];
+}
+
+/** A ledger's rows compared with this build: what inspectMigrations answers for a database, and what a restore answers for a backup it has read as bytes (restore-rows.ts). */
+export function planOf(rows: readonly StoredLedgerRow[], version: string = PKG_VERSION): MigrationPlan {
   const applied: LedgerRow[] = rows.map((r) => {
     const known = COMPAT_FLOORS.has(r.id);
     const recorded = r.compat_floor && isVersion(r.compat_floor) ? r.compat_floor : null;
@@ -200,13 +213,52 @@ export function assertCompatible(plan: MigrationPlan): void {
   if (plan.blocking.length > 0) throw new IncompatibleDatabaseError(plan);
 }
 
-export function runMigrations(db: Driver): void {
-  db.exec(`
+/** The ledger as the first release created it; later releases add its other columns (compat_floor below, writer_version in 007). */
+const CREATE_LEDGER = `
     CREATE TABLE IF NOT EXISTS _iris_migrations (
       id TEXT PRIMARY KEY,
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
-  `);
+  `;
+
+/**
+ * Whether `ids` is a ledger a start of Iris leaves: the first so many of the
+ * migrations this build knows, each once. A start applies every migration it
+ * knows and has not applied, in order, so a ledger with one left out, or
+ * with one this build has never heard of, is not one this build can rebuild.
+ *
+ * Each once follows from the count: a list of n ids that holds the first n
+ * migrations has room for nothing else, so one that names a migration twice
+ * is short of another and is refused for that.
+ */
+export function isLedgerOfThisBuild(ids: readonly string[]): boolean {
+  return ids.length <= KNOWN_MIGRATION_IDS.length && KNOWN_MIGRATION_IDS.slice(0, ids.length).every((id) => ids.includes(id));
+}
+
+/**
+ * Build, in an empty database, the tables and indexes a store holds once the
+ * migrations `ids` have been applied: each one's own `up`, in order, with its
+ * ledger row. A restore builds its copy this way (storage/restore.ts), so the
+ * table definitions of a restored store are the ones this build writes and
+ * never the ones a backup file carries. `ids` must be a ledger of this build
+ * (isLedgerOfThisBuild).
+ */
+export function replayMigrations(db: Driver, ids: readonly string[]): void {
+  db.exec(CREATE_LEDGER);
+  db.exec('ALTER TABLE _iris_migrations ADD COLUMN compat_floor TEXT');
+  const wanted = new Set(ids);
+  const markApplied = db.prepare('INSERT INTO _iris_migrations (id, compat_floor) VALUES (?, ?)');
+  for (const migration of migrations) {
+    if (!wanted.has(migration.id)) continue;
+    db.transaction(() => {
+      migration.up(db);
+      markApplied.run(migration.id, migration.compatFloor);
+    }).immediate();
+  }
+}
+
+export function runMigrations(db: Driver): void {
+  db.exec(CREATE_LEDGER);
 
   /*
    * A downgrade guard (0.9.0). Before it, a binary that did not know a

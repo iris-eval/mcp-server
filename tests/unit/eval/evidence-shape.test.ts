@@ -108,7 +108,8 @@ describe('evidence — real transcripts through the real handler', () => {
     const calls = (silent.evidence ?? []).filter((e) => e.type === 'toolCall');
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ type: 'toolCall', index: 0, toolName: t13.tool_calls[0].tool_name });
-    expect((calls[0] as { label: string }).label).toMatch(/^failed: .*unacknowledged/);
+    // What the call failed with is the tool's text, inside the fence where it stands; the words around it are Iris's.
+    expect((calls[0] as { label: string }).label).toMatch(/^failed: <untrusted_tool_calls id="([0-9a-f]+)">\nexit code 1 \(no matches\)\n<\/untrusted_tool_calls id="\1"> \(unacknowledged\)$/);
     expect(silent.value).toEqual({ stat: 'failed_calls', unit: 'calls', value: 1 });
   });
 

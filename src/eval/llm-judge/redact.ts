@@ -30,6 +30,8 @@
  * the machine, and an address is personal data either way.
  */
 import { privateSpansIn } from '../text/private-spans.js';
+import { piiKindSaid } from '../rules/safety.js';
+import { asSaid } from '../text/sentence.js';
 
 export interface RedactedTexts<K extends string> {
   /** Each text by its name, redacted. */
@@ -87,9 +89,10 @@ export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, 
     if (spans.length === 0) return text;
     let out = '';
     let at = 0;
-    for (const { start, end, label } of spans) {
-      const value = text.slice(start, end);
-      const key = `${label}\u0000${value}`;
+    for (const { start, end, label, key: found } of spans) {
+      // The value as the reading that found it reads it (PiiSpan.key, markerKey in rules/safety.ts); the text as written where no reading keyed it.
+      // Numbered by the label as well: a merged span's label is its earliest part's, so one set of values can stand under two labels, and the number is drawn from that label's count.
+      const key = `${label}\u0002${found ?? `${label}\u0000${text.slice(start, end)}`}`;
       let n = numbering.get(key);
       if (n === undefined) {
         n = (nextByLabel.get(label) ?? 0) + 1;
@@ -105,6 +108,8 @@ export function redactTextsForJudge<K extends string>(texts: Readonly<Record<K, 
 
   const out = {} as Record<K, string>;
   for (const key of Object.keys(texts) as K[]) out[key] = redact(texts[key], key);
+  // The counts are keyed by the kind of value, a name from no_pii's own table: Iris's word, said in the answer that carries the counts (text/sentence.ts).
+  for (const kind of Object.keys(replaced)) asSaid(piiKindSaid(kind));
   return { texts: out, replaced, unread };
 }
 

@@ -27,6 +27,7 @@ import type { EvalContext, EvidenceRecord, Need, RecordedBy } from '../types/eva
 import { CAPTURE_FIELDS, type CaptureField, type Trace, type TraceCapture } from '../types/trace.js';
 import { inputsPresent } from './stamp.js';
 import { stepStatsOf } from './steps.js';
+import { bare, say, type Sentence } from './text/sentence.js';
 
 /** Who recorded a stored trace: the agent when it came through the agent's own door, the capture source that declared itself, else nobody said. */
 export function recordOfTrace(trace: Pick<Trace, 'source' | 'capture'>): { recordedBy: RecordedBy; capture?: TraceCapture } {
@@ -75,8 +76,9 @@ export function observedNoToolCalls(evidence: EvidenceRecord | undefined): boole
   return evidence !== undefined && evidence.recordedBy === 'harness' && (evidence.capture?.complete ?? []).includes('tool_calls') && evidence.toolCalls === 0;
 }
 
-/** The capture source as a reader names it: `iris-eval-capture 0.20.0`. */
-export function captureLabel(capture: TraceCapture | undefined): string {
-  if (capture === undefined) return 'the capture source';
-  return capture.version !== undefined ? `${capture.name} ${capture.version}` : capture.name;
+/** The capture source as a reader names it: `iris-eval-capture 0.20.0`. The name and the version are the trace's, so each is a quote (text/sentence.ts). */
+export function captureSaid(capture: TraceCapture | undefined): Sentence {
+  if (capture === undefined) return say`the capture source`;
+  const name = bare('capture', capture.name);
+  return capture.version !== undefined ? say`${name} ${bare('capture', capture.version)}` : say`${name}`;
 }

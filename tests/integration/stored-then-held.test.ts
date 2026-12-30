@@ -34,6 +34,7 @@ import { defaultConfig } from '../../src/config/defaults.js';
 import { createDashboardServer } from '../../src/dashboard/server.js';
 import { EVALUATION_HELD } from '../../src/eval/ingest.js';
 import { createIrisServer } from '../../src/server.js';
+import { UNTRUSTED_NOTICE } from '../../src/tools/untrusted.js';
 import { BUSY_TIMEOUT_MS, SqliteAdapter } from '../../src/storage/sqlite-adapter.js';
 import { openDriver, type Driver } from '../../src/storage/driver.js';
 import type { IrisConfig } from '../../src/types/config.js';
@@ -212,6 +213,21 @@ describe('a trace stored, whose evaluation then finds the database held, is answ
     expect(scored.isError, scored.text).toBe(false);
     expect(traces('held-mcp')).toBe(1);
     expect(evaluations()).toBe(1);
+  });
+
+  it('log_trace with evaluate: true and a model that is more than a plain name: the answer for a trace stored and not scored says what its tags are', async () => {
+    const held = holdEvaluationWrite();
+    const answer = await callAsACallerWould('log_trace', { agent_name: 'held-mcp-cost', output: 'refund issued', evaluate: true, token_usage: { prompt_tokens: 10, completion_tokens: 5 }, metadata: { model: 'my own model' } });
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(answer.isError, answer.text).toBe(false);
+    const body = answer.structured!;
+    expectStoredNotScored(body);
+    const { id, notice } = body.untrusted as { id: string; notice: string };
+    expect(id).toMatch(/^[0-9a-f]{12}$/);
+    expect(notice).toBe(UNTRUSTED_NOTICE);
+    expect((body.cost_estimate as { message: string }).message).toContain(`No cost: the model <untrusted_model id="${id}">\nmy own model\n</untrusted_model id="${id}"> is not in Iris's pricing table`);
+    // The text block carries the header first.
+    expect(Object.keys(JSON.parse(answer.text) as Record<string, unknown>)[0]).toBe('untrusted');
   });
 
   it('iris-eval ingest --evaluate: the line of the trace not scored says so, and the run goes on', async () => {

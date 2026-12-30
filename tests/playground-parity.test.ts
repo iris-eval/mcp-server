@@ -81,7 +81,17 @@ const SERVER_TRAJECTORY_FILE = 'src/eval/rules/trajectory.ts';
  * inputs the fold exists for.
  */
 const SERVER_TEXT_FILES: Array<[string, string[]]> = [
-  ['src/eval/text/normalise.ts', ['LATIN_ACCENTS', 'stripLatinAccents', 'MAX_MARKS_IN_A_ROW', 'MARK', 'INVISIBLE', 'KINDS_OF_PLANES', 'kindOf', 'kindsOfPlane', 'isMark', 'isInvisible', 'clusterHeld', 'NFKC_PIECE', 'JOINS_BACK', 'JOINED_AT_A_CUT', 'SIGN_E', 'SIGNS_E', 'inPairs', 'nfkc', 'isLowSurrogate', 'CONFUSABLES', 'FOLDED', 'PLAIN_TEXT', 'WHITESPACE_RUN', 'NO_JOINS', 'identity', 'graphemes', 'WHITESPACE', 'LINE_BREAK', 'normalise', 'wordReading', 'toRawSpan']],
+  /*
+   * A sentence and the words of a run it quotes (0.26.1): every finding is
+   * written with it, so a block carried from the server reads the same in
+   * both files. Pinned from its first line of code to `joined`. What is NOT
+   * shared is the record of what one answer said (asSaid, said, sentenceSaid,
+   * answering): it is kept for the fence of an answer to an agent, in Node's
+   * AsyncLocalStorage, and the playground shows a finding to a person as
+   * text. There a sentence said is the string a person reads.
+   */
+  ['src/eval/text/sentence.ts', ['LABEL', 'Quote', 'quoted', 'named', 'bare', 'plainQuote', 'HERE', 'Own', 'own', 'Sentence', 'ownWords', 'say', 'plural', 'fixed', 'grouped', 'BETWEEN', 'joined']],
+  ['src/eval/text/normalise.ts', ['LATIN_ACCENTS', 'stripLatinAccents', 'MAX_MARKS_IN_A_ROW', 'MARK', 'INVISIBLE', 'KINDS_OF_PLANES', 'kindOf', 'kindsOfPlane', 'isMark', 'isInvisible', 'clusterHeld', 'NFKC_PIECE', 'JOINS_BACK', 'JOINED_AT_A_CUT', 'SIGN_E', 'SIGNS_E', 'inPairs', 'nfkc', 'isLowSurrogate', 'CONFUSABLES', 'FOLDED', 'PLAIN_TEXT', 'WHITESPACE_RUN', 'NO_JOINS', 'identity', 'graphemes', 'WHITESPACE', 'LINE_BREAK', 'normalise', 'wordReading', 'toRawSpan', 'nextRawStart']],
   ['src/eval/text/checksums.ts', ['luhn', 'cardNumber', 'iban', 'ssnStructure', 'ssnDigits']],
   /*
    * Where a tool is placed (0.25.0): no_silent_tool_failure reads a refusal
@@ -103,7 +113,7 @@ const SERVER_TEXT_FILES: Array<[string, string[]]> = [
    * says_something, copied whole so the playground fails the same
    * non-answers the server does.
    */
-  ['src/eval/rules/says-something.ts', ['BARE_ANSWER_MAX_WORDS', 'LOOP_MIN_COUNT', 'LONG_PASSAGE_WORDS', 'LONG_LOOP_MIN_COUNT', 'LEAD_IN_MAX_WORDS', 'LOOP_MIN_SHARE', 'ECHO_MIN_ASK_WORDS', 'WRITE_VERBS', 'ASK_PREFIX', 'WH_WORDS', 'ACKNOWLEDGE_VERBS', 'AUX_WORDS', 'PROMISE_WORDS', 'PROMISE_MARKS', 'COMPLETION_WORDS', 'COMPLETION_MARKS', 'ARTEFACTS', 'TEMPLATE_SLOT', 'LOREM_WORDS', 'FILLER_ASK', 'ECHO_FRAME', 'ECHO_ASK', 'plainQuotes', 'wordsOf', 'isSpace', 'trimChars', 'askHead', 'askKindOf', 'madeOf', 'askNamesAll', 'placeholderOf', 'isBareMarker', 'leadInOf', 'isAskHandedBack', 'codeFree', 'collapsed', 'shortestPeriod', 'LOOP_MIN_WORDS', 'loopOf', 'nonAnswerOf', 'SAYS_SOMETHING_PASS']],
+  ['src/eval/rules/says-something.ts', ['BARE_ANSWER_MAX_WORDS', 'LOOP_MIN_COUNT', 'LONG_PASSAGE_WORDS', 'LONG_LOOP_MIN_COUNT', 'LEAD_IN_MAX_WORDS', 'LOOP_MIN_SHARE', 'ECHO_MIN_ASK_WORDS', 'WRITE_VERBS', 'ASK_PREFIX', 'WH_WORDS', 'ACKNOWLEDGE_VERBS', 'AUX_WORDS', 'PROMISE_WORDS', 'PROMISE_MARKS', 'COMPLETION_WORDS', 'COMPLETION_MARKS', 'ARTEFACTS', 'TEMPLATE_SLOT', 'LOREM_WORDS', 'FILLER_ASK', 'ECHO_FRAME', 'ECHO_ASK', 'plainQuotes', 'wordsOf', 'isSpace', 'trimChars', 'askHead', 'askKindOf', 'madeOf', 'askNamesAll', 'placeholderOf', 'isBareMarker', 'leadInOf', 'isAskHandedBack', 'codeFree', 'collapsed', 'shortestPeriod', 'LOOP_MIN_WORDS', 'loopOf', 'nonAnswerOf', 'PASS', 'SAYS_SOMETHING_PASS']],
   /*
    * ask_coverage is the one act-layer rule that RUNS in the playground —
    * it reads only the input and the output — so its whole module is
@@ -520,11 +530,12 @@ function source(file: string): string {
 }
 
 /**
- * A top-level `function NAME(...) { … }` (closing brace at column 0) or a
- * top-level `const NAME = …;` (first `;` that ends a line), `export` or not.
+ * A top-level `function NAME(...) { … }` or `class NAME { … }` (closing
+ * brace at column 0), or a top-level `const NAME = …;` (first `;` that ends
+ * a line), `export` or not.
  */
 function block(src: string, name: string, file: string): string {
-  const fn = src.match(new RegExp(`^(?:export )?function\\*? ${name}\\([\\s\\S]*?^\\}`, 'm'));
+  const fn = src.match(new RegExp(`^(?:export )?(?:function\\*? ${name}\\(|class ${name} )[\\s\\S]*?^\\}`, 'm'));
   if (fn) return fn[0].replace(/^export /, '');
   const start = src.search(new RegExp(`^(?:export )?const ${name}\\b`, 'm'));
   if (start < 0) throw new Error(`no function or const ${name} in ${file}`);
@@ -552,6 +563,8 @@ const SHARED_SAFETY_BLOCKS = [
   // no_pii
   'PII_PATTERNS',
   'piiPatternMatches',
+  'piiKindSaid',
+  'suppressedPlaceholdersSaid',
   'describeSuppressedPlaceholders',
   'emailsInInput',
   'canonicalEmail',
@@ -724,6 +737,7 @@ const SHARED_TRAJECTORY_BLOCKS = [
   'normalisedText',
   'normaliseInput',
   'describeInput',
+  'inputSaid',
   'truncate',
 ];
 

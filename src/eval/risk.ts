@@ -35,10 +35,11 @@
  * stale.
  */
 import type { EvalResult, EvalRuleResult, FailureClass } from '../types/eval.js';
-import { publishedAccuracyFor } from './accuracy.js';
+import { publishedAccuracyFor, publishedRuleNames } from './accuracy.js';
 import { PUBLISHED_ACCURACY_CORPUS_VERSION } from './published-accuracy.js';
 import { FAILURE_CLASS_IDS } from './failure-classes.js';
 import { drawGamma, fnv1a, gammaShape, mulberry32, sensitivity, specificity } from './stats.js';
+import { asSaid, bare, joined, say, type Sentence } from './text/sentence.js';
 
 /** Jeffreys prior: half a count on each cell, so a family that made no mistakes does not claim certainty. */
 /*
@@ -123,27 +124,87 @@ export function weighedByTheEstimate(r: EvalRuleResult): boolean {
   return publishedAccuracyFor(r.ruleName) !== null;
 }
 
-/** The evaluated detections and inferences with a published family, one entry per rule. */
+/**
+ * The most results of one evaluation the estimate reads. A run this build
+ * judges carries one result a rule, so no more weighed results than there
+ * are rules with published accuracy. The draws cost 2,000 samples a result,
+ * and what an evaluation lists past that count is not weighed.
+ */
+export const DETECTORS_MOST = publishedRuleNames().length;
+
+/** This build's class names among what a result lists as its classes, in the result's order. */
+function classesOf(listed: unknown): FailureClass[] {
+  if (!Array.isArray(listed)) return [];
+  return listed.filter((c): c is FailureClass => (FAILURE_CLASS_IDS as readonly unknown[]).includes(c));
+}
+
+/**
+ * The deployment's label counts on a fire, where the result's uncertainty is
+ * a label stamp with a whole number of labels above 0 and a precision from
+ * 0 to 1.
+ */
+function localCountsOf(u: unknown): { right: number; wrong: number } | undefined {
+  if (typeof u !== 'object' || u === null) return undefined;
+  const { basis, n, precision } = u as { basis?: unknown; n?: unknown; precision?: unknown };
+  const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+  if (basis !== 'local_labels' || !isCount(n)) return undefined;
+  const point = typeof precision === 'object' && precision !== null ? (precision as { point?: unknown }).point : undefined;
+  if (typeof point !== 'number' || !(point >= 0 && point <= 1)) return undefined;
+  const right = Math.round(point * n);
+  return { right, wrong: n - right };
+}
+
+/**
+ * The evaluated detections and inferences with a published family, one entry
+ * a result, in the evaluation's order: what the estimate is computed from.
+ *
+ * Every field is a value this build defines: a published rule's name and
+ * its counts, this build's class names, whether the rule fired, two counts
+ * of labels. A stored evaluation's results are JSON this build may not have
+ * written, and the estimate of a list is kept under the text estimateKey
+ * prints of it, so the list holds nothing that text cannot tell apart: what
+ * a result lists as a class and is not one of this build's is no class, and
+ * label counts that are not counts are no labels.
+ */
 export function detectorsOf(result: Pick<EvalResult, 'rule_results'>): Detector[] {
   const out: Detector[] = [];
   for (const r of result.rule_results) {
+    if (out.length === DETECTORS_MOST) break;
     if (!weighedByTheEstimate(r)) continue;
     const acc = publishedAccuracyFor(r.ruleName);
     if (!acc) continue;
-    const u = r.uncertainty;
-    const local =
-      u !== undefined && u.basis === 'local_labels' && r.passed === false && u.n > 0
-        ? { right: Math.round(u.precision.point * u.n), wrong: u.n - Math.round(u.precision.point * u.n) }
-        : undefined;
+    const fired = r.passed === false;
+    const local = fired ? localCountsOf(r.uncertainty) : undefined;
     out.push({
       name: r.ruleName,
-      classes: (r.classes ?? []) as FailureClass[],
-      fired: r.passed === false,
+      classes: classesOf(r.classes),
+      fired,
       counts: { tp: acc.tp, fp: acc.fp, fn: acc.fn, tn: acc.tn },
       ...(local !== undefined ? { local } : {}),
     });
   }
   return out;
+}
+
+/** What an estimate is computed from. Made in one place, inputsOf, for every door of this file. */
+interface Inputs {
+  detectors: Detector[];
+  prior: number;
+  mode: PriorMode;
+}
+
+/**
+ * The inputs of an estimate, each a value this build defines: the detectors
+ * (detectorsOf), a prior from 0 to 1 and one of the two spreads. A prior or
+ * a spread that is neither is read as if none was given: the default.
+ */
+function inputsOf(result: Pick<EvalResult, 'rule_results'>, prior: unknown, mode: unknown): Inputs {
+  return {
+    detectors: detectorsOf(result),
+    // `+ 0`: a zero is the one zero, which the key has one text for.
+    prior: typeof prior === 'number' && prior >= 0 && prior <= 1 ? prior + 0 : DEFAULT_PRIOR,
+    mode: mode === 'per-class' || mode === 'per-output' ? mode : DEFAULT_PRIOR_MODE,
+  };
 }
 
 /** The per-class prior under a mode, given how many classes the detectors examine. */
@@ -316,7 +377,7 @@ function simulate(detectors: Detector[], prior: number, mode: PriorMode, rng: ()
 }
 
 /** The seeded draws for these detectors, in draw order. The seed names every input except the classes, as it always has. */
-function drawsFor(detectors: Detector[], prior: number, mode: PriorMode): Float64Array {
+function drawsFor({ detectors, prior, mode }: Inputs): Float64Array {
   const rng = mulberry32(
     fnv1a(
       `risk:${PUBLISHED_ACCURACY_CORPUS_VERSION}:${mode}:${prior.toFixed(3)}:${detectors.map((d) => `${d.name}${d.fired ? '!' : ''}${d.local ? `@${d.local.right}/${d.local.wrong}` : ''}`).join(',')}`,
@@ -328,17 +389,19 @@ function drawsFor(detectors: Detector[], prior: number, mode: PriorMode): Float6
 
 /** The unsorted, unrounded draws behind an estimate; exported so a test can compare every draw, not only the rounded quantiles. */
 export function riskDraws(result: EvalResult, prior: number = DEFAULT_PRIOR, mode: PriorMode = DEFAULT_PRIOR_MODE): Float64Array {
-  return drawsFor(detectorsOf(result), prior, mode);
+  return drawsFor(inputsOf(result, prior, mode));
 }
 
 /*
- * An estimate is a pure function of its detectors, the prior and the mode,
- * and real traffic repeats a handful of shapes (the same rules, mostly the
- * same fires), so the finished estimate is kept. The key carries every input
- * the arithmetic reads, the prior at full precision, not the three decimals
- * the seed rounds it to. Bounded, least recently used first out: local label
- * counts change as a deployment labels, and a stale shape should age out
- * rather than accumulate.
+ * An estimate is a pure function of its inputs (inputsOf), and real traffic
+ * repeats a handful of shapes (the same rules, mostly the same fires), so
+ * the finished estimate is kept under the text of its inputs. That text
+ * tells apart every two inputs the arithmetic can: each field of an input
+ * is a value this build defines, none of them holds a mark the text is
+ * joined with, and the prior stands at full precision, not the three
+ * decimals the seed rounds it to. Bounded, least recently used first out:
+ * local label counts change as a deployment labels, and a stale shape
+ * should age out rather than accumulate.
  */
 const ESTIMATE_CACHE_MAX = 1024;
 const estimateCache = new Map<string, RiskEstimate>();
@@ -350,11 +413,12 @@ const copyEstimate = (e: RiskEstimate): RiskEstimate => ({ ...e, perClass: { ...
  * arithmetic takes from this build rather than from the row (the corpus the
  * counts come from, the number of draws), so an estimate stored by one
  * build is never taken as another's: a key that does not match is only a
- * miss, and the estimate is computed again.
+ * miss, and the estimate is computed again. `risk-1` names the arithmetic
+ * and the text of the key: a change to either is a new name.
  */
 export const RISK_KEY_VERSION = `risk-1:${PUBLISHED_ACCURACY_CORPUS_VERSION}:${RISK_DRAWS}`;
 
-function estimateKey(detectors: Detector[], prior: number, mode: PriorMode): string {
+function estimateKey({ detectors, prior, mode }: Inputs): string {
   return `${RISK_KEY_VERSION}|${String(prior)}|${mode}|${detectors
     .map((d) => `${d.name}:${d.classes.join('+')}:${d.fired ? 1 : 0}:${d.counts.tp},${d.counts.fp},${d.counts.fn},${d.counts.tn}:${d.local ? `${d.local.right}/${d.local.wrong}` : ''}`)
     .join(';')}`;
@@ -366,23 +430,50 @@ function cacheEstimate(key: string, estimate: RiskEstimate): void {
   if (estimateCache.size > ESTIMATE_CACHE_MAX) estimateCache.delete(estimateCache.keys().next().value!);
 }
 
-function estimateFor(detectors: Detector[], prior: number, mode: PriorMode): { key: string; estimate: RiskEstimate } {
-  const key = estimateKey(detectors, prior, mode);
+function estimateFor(inputs: Inputs): { key: string; estimate: RiskEstimate } {
+  const key = estimateKey(inputs);
   const cached = estimateCache.get(key);
   if (cached !== undefined) {
     cacheEstimate(key, cached);
     return { key, estimate: cached };
   }
-  const estimate = computeRiskEstimate(detectors, prior, mode);
+  const estimate = computeRiskEstimate(inputs);
   cacheEstimate(key, estimate);
   return { key, estimate };
 }
 
 /** p_bad with a 95% credible interval from the Beta posteriors of every detector's sensitivity and specificity. */
 export function riskEstimate(result: EvalResult, prior: number = DEFAULT_PRIOR, mode: PriorMode = DEFAULT_PRIOR_MODE): RiskEstimate | null {
-  const detectors = detectorsOf(result);
-  if (detectors.length === 0) return null;
-  return copyEstimate(estimateFor(detectors, prior, mode).estimate);
+  const inputs = inputsOf(result, prior, mode);
+  if (inputs.detectors.length === 0) return null;
+  // The estimate stored beside this evaluation, when its key is the key of these inputs (rememberRiskEstimate).
+  const stored = storedBeside.get(result);
+  const numbers = stored !== undefined && stored.key === estimateKey(inputs) ? stored.estimate : estimateFor(inputs).estimate;
+  /*
+   * The numbers are the cache's or the row's. The words are written here, on
+   * every call, from the inputs: a row holds what somebody may have written,
+   * and what an estimate assumes is Iris's to say (text/sentence.ts).
+   */
+  return { ...copyEstimate(numbers), assumptions: assumptionsOf(inputs).map(asSaid) };
+}
+
+/** What an estimate assumes, in sentences. A rule's name is the deployment's where the rule is, and a quote. */
+function assumptionsOf({ detectors, prior, mode }: Inputs): Sentence[] {
+  const localised = detectors.filter((d) => d.local !== undefined);
+  return [
+    say`detectors independent across classes`,
+    say`published accuracy is in-sample, same-model labelled`,
+    say`sensitivity and specificity carry a half-count prior, so a family with no observed errors does not read as certain`,
+    say`prior ${prior}, spread ${bare('prior_mode', mode)}`,
+    ...(localised.length > 0
+      ? [
+          say`local precision from this deployment's labels replaces the published positive predictive value for: ${joined(
+            localised.map((d) => say`${bare('rule_name', d.name)} (${d.local!.right + d.local!.wrong} labels)`),
+            ', ',
+          )}`,
+        ]
+      : []),
+  ];
 }
 
 /**
@@ -397,38 +488,57 @@ export interface StoredRiskEstimate {
 }
 
 export function storedRiskEstimate(result: EvalResult, prior: number = DEFAULT_PRIOR, mode: PriorMode = DEFAULT_PRIOR_MODE): StoredRiskEstimate | null {
-  const detectors = detectorsOf(result);
-  if (detectors.length === 0) return null;
-  const { key, estimate } = estimateFor(detectors, prior, mode);
+  const inputs = inputsOf(result, prior, mode);
+  if (inputs.detectors.length === 0) return null;
+  const { key, estimate } = estimateFor(inputs);
   return { key, estimate: copyEstimate(estimate) };
 }
 
-/**
- * Hands the cache an estimate stored earlier. It is used only for a later
- * riskEstimate() whose own inputs produce the same key, so a stale or
- * foreign one is never returned: at worst it is a miss. Anything that is
- * not an estimate's shape is ignored.
+/*
+ * The estimate a row stored, held for the evaluation read from that row and
+ * for no other. The cache above holds only what this build's arithmetic
+ * computed, so a row cannot say what the estimate of another evaluation is.
+ * The key is held as the row gave it: riskEstimate uses the estimate only
+ * when that is the text of the evaluation's own inputs.
  */
-export function rememberRiskEstimate(stored: unknown): void {
+const storedBeside = new WeakMap<object, { key: unknown; estimate: RiskEstimate }>();
+
+/**
+ * Keeps the estimate stored beside `result` for that evaluation's own
+ * riskEstimate(), which uses it only when the evaluation's inputs produce
+ * the same key: a stale one is a miss, and the estimate is computed.
+ * What is kept is the numbers of an estimate this build stores (numbersOf);
+ * anything else is ignored.
+ */
+export function rememberRiskEstimate(result: object, stored: unknown): void {
   if (typeof stored !== 'object' || stored === null) return;
-  const { key, estimate } = stored as Partial<StoredRiskEstimate>;
-  if (typeof key !== 'string' || !key.startsWith(`${RISK_KEY_VERSION}|`) || !isEstimate(estimate)) return;
-  if (!estimateCache.has(key)) cacheEstimate(key, copyEstimate(estimate));
+  const { key, estimate } = stored as { key?: unknown; estimate?: unknown };
+  const numbers = numbersOf(estimate);
+  if (numbers !== null) storedBeside.set(result, { key, estimate: numbers });
 }
 
-function isEstimate(e: unknown): e is RiskEstimate {
-  if (typeof e !== 'object' || e === null) return false;
-  const x = e as Record<string, unknown>;
-  return (
-    typeof x.pBad === 'number' &&
-    typeof x.lo === 'number' &&
-    typeof x.hi === 'number' &&
-    typeof x.perClass === 'object' &&
-    x.perClass !== null &&
-    Object.values(x.perClass).every((v) => v === null || typeof v === 'number') &&
-    Array.isArray(x.assumptions) &&
-    x.assumptions.every((a) => typeof a === 'string')
-  );
+/**
+ * The numbers of a stored estimate, or null when they are not numbers this
+ * build stores: a risk and the two ends of its interval, each from 0 to 1,
+ * with the risk between the ends; and for a failure class of this build, a
+ * number from 0 to 1 or none. The sentences are not read: riskEstimate
+ * writes them from the inputs.
+ */
+function numbersOf(e: unknown): RiskEstimate | null {
+  if (typeof e !== 'object' || e === null) return null;
+  const { pBad, lo, hi, perClass: given } = e as Record<string, unknown>;
+  const unit = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 1;
+  if (!unit(pBad) || !unit(lo) || !unit(hi) || lo > pBad || pBad > hi) return null;
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) return null;
+  const classes = given as Record<string, unknown>;
+  if (Object.keys(classes).some((cls) => !(FAILURE_CLASS_IDS as readonly string[]).includes(cls))) return null;
+  const perClass: Record<string, number | null> = {};
+  for (const cls of FAILURE_CLASS_IDS) {
+    const q = classes[cls] ?? null;
+    if (q !== null && !unit(q)) return null;
+    perClass[cls] = q;
+  }
+  return { pBad, lo, hi, perClass, assumptions: [] };
 }
 
 /** Empties the estimate cache; for tests that time or compare the uncached path. */
@@ -436,7 +546,8 @@ export function clearRiskEstimateCache(): void {
   estimateCache.clear();
 }
 
-function computeRiskEstimate(detectors: Detector[], prior: number, mode: PriorMode): RiskEstimate {
+function computeRiskEstimate(inputs: Inputs): RiskEstimate {
+  const { detectors, prior, mode } = inputs;
   /*
    * Jeffreys half-counts in the POINT estimate, not only in the draws.
    *
@@ -452,8 +563,7 @@ function computeRiskEstimate(detectors: Detector[], prior: number, mode: PriorMo
    * reading it.
    */
   const point = pBadFrom(detectors, prior, mode, sensOf, specOf);
-  const localised = detectors.filter((d) => d.local !== undefined);
-  const draws = drawsFor(detectors, prior, mode).sort();
+  const draws = drawsFor(inputs).sort();
   const at = (q: number): number => draws[Math.min(draws.length - 1, Math.max(0, Math.ceil(q * draws.length) - 1))];
   // The point uses the observed rates; a rate at exactly 1 (no false positives
   // in the family) puts the point above every posterior draw, so the interval
@@ -464,14 +574,7 @@ function computeRiskEstimate(detectors: Detector[], prior: number, mode: PriorMo
     lo: round4(Math.min(at(0.025), point.pBad)),
     hi: round4(Math.max(at(0.975), point.pBad)),
     perClass: Object.fromEntries(Object.entries(point.perClass).map(([k, v]) => [k, v === null ? null : round4(v)])),
-    assumptions: [
-      'detectors independent across classes',
-      'published accuracy is in-sample, same-model labelled',
-      'sensitivity and specificity carry a half-count prior, so a family with no observed errors does not read as certain',
-      `prior ${prior}, spread ${mode}`,
-      ...(localised.length > 0
-        ? [`local precision from this deployment's labels replaces the published positive predictive value for: ${localised.map((d) => `${d.name} (${d.local!.right + d.local!.wrong} labels)`).join(', ')}`]
-        : []),
-    ],
+    // As strings, for the copy the storage keeps; an estimate handed out has them written again (riskEstimate).
+    assumptions: assumptionsOf(inputs).map(String),
   };
 }

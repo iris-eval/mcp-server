@@ -23,6 +23,7 @@ import { errorEnvelopeSchema } from '../../src/tools/respond.js';
 import { LOCAL_TENANT } from '../../src/types/tenant.js';
 import { filesNow, holdFromAnotherProcess, holdHere } from '../helpers/held-rules-file.js';
 import { textOf, type ToolResult } from '../helpers/mcp-results.js';
+import { unfenced } from '../helpers/fence.js';
 
 const NO_COMPETITOR = { name: 'no-competitor', type: 'regex_no_match' as const, config: { pattern: 'Acme' } };
 
@@ -68,7 +69,8 @@ function expectBusy(r: ToolResult): void {
   const error = refusal(r);
   expect(error.code).toBe('IRIS_STORAGE_ERROR');
   expect(error.retryable).toBe(true);
-  expect(error.message).toMatch(/is being changed by another Iris process and stayed locked for 5 seconds .*Nothing was changed/);
+  // The paths are the machine's, so they are quotes: read here with the fence's tags taken out.
+  expect(unfenced(error.message)).toMatch(/is being changed by another Iris process and stayed locked for 5 seconds .*Nothing was changed/);
   expect(error.recovery.join(' ')).toMatch(/send the same call again in a few seconds/);
   expect(error.recovery.join(' ')).toMatch(/taken over once it is 30 seconds old/);
 }

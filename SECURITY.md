@@ -33,12 +33,12 @@ Iris has one maintainer. Every change reaches `main` through a pull request that
 
 ## Supported Versions
 
-The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.25.x` line.
+The current minor receives every fix, security fixes included: releases are made from `main`, and upgrading is how you get one. What an upgrade can change for you is at the head of each release's notes, under "Check before upgrading". Each advisory names the versions it affects and, where a setting or a configuration protects them, says which. To get a fix, upgrade to the current `0.26.x` line.
 
 | Version          | Supported                                   |
 |------------------|---------------------------------------------|
-| 0.25.x           | Yes                                         |
-| 0.24.x and lower | No                                          |
+| 0.26.x           | Yes                                         |
+| 0.25.x and lower | No                                          |
 
 <!--
   This table is release-gated (scripts/check-security-minor.mjs, run by
@@ -49,7 +49,7 @@ The current minor receives every fix, security fixes included: releases are made
   it in the release PR, alongside CHANGELOG.md and the version sync.
 -->
 
-Verify what you are running: `npx @iris-eval/mcp-server --version`, or read the first startup log line.
+Verify what you are running: `npx -y @iris-eval/mcp-server@latest install --list` prints the version each MCP client on this machine is set to run, and a server names its own in its first log line. `npx @iris-eval/mcp-server --version` prints the version `npx` picks, which can be newer than the one a client is pinned to.
 
 ## What We Consider a Vulnerability
 

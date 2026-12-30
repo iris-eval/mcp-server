@@ -15,11 +15,19 @@
  * structuredContent (see there). `failureResult` builds it from whatever
  * was thrown, and `guarded` wraps a handler with it, so nothing thrown
  * inside a handler reaches the SDK's flattener.
+ *
+ * A refusal is an answer, and it passes the same fence (untrusted.ts). Its
+ * sentence and its steps were written as sentences (errors.ts), and they are
+ * said here: an argument the refusal repeats, a stored name, what a provider
+ * or the store said, stands inside the fence where it is, and the words
+ * around it read as Iris's.
  */
 import { z } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { ERROR_CODE_CATALOGUE, IrisError, toIrisError } from './errors.js';
 import { CAPABILITIES_RESOURCE_URI, evaluationUri, traceUri } from '../resources/uris.js';
+import { answering, asSaid } from '../eval/text/sentence.js';
+import { fenced, untrustedField } from './untrusted.js';
 
 export const CAPABILITIES_URI = CAPABILITIES_RESOURCE_URI;
 
@@ -70,6 +78,7 @@ export function respond<S extends z.ZodType>(schema: S, payload: object, links: 
  * written without one cannot send its envelope (errorResult, below).
  */
 export const errorEnvelopeSchema = z.looseObject({
+  untrusted: untrustedField,
   error: z.looseObject({
     code: z.enum(ERROR_CODE_CATALOGUE),
     message: z.string().min(1),
@@ -108,8 +117,13 @@ export type ErrorEnvelope = z.infer<typeof errorEnvelopeSchema>;
  * throws; `failureResult` answers the internal error in its place.
  */
 export function errorResult(err: IrisError): CallToolResult {
-  const body = normalise({ error: err.envelope });
-  if (!errorEnvelopeSchema.safeParse(body).success) throw new Error('error envelope does not match its schema');
+  const plain = normalise({ error: err.envelope });
+  if (!errorEnvelopeSchema.safeParse(plain).success) throw new Error('error envelope does not match its schema');
+  // Said here, in the making of this answer or of one of its own, so the fence finds each sentence by the string the envelope carries.
+  const body = answering(() => {
+    for (const sentence of err.written) asSaid(sentence);
+    return fenced('error', plain);
+  });
   return {
     content: [{ type: 'text', text: JSON.stringify(body) }, linkItem(CAPABILITIES_LINK)],
     isError: true,

@@ -21,11 +21,12 @@
  */
 import { createHash } from 'node:crypto';
 import type { Coverage, EvalRule, EvalRuleResult, EvidenceRecord, JudgedUnder, Need, Provenance, StoppedBy } from '../types/eval.js';
-import { brokenOf, captureLabel, observedNoToolCalls } from './evidence.js';
+import { brokenOf, captureSaid, observedNoToolCalls } from './evidence.js';
 import type { EffectiveCriticality } from './criticality.js';
 import { RULE_QUESTION_IDS } from './questions.js';
 import { NEEDS } from './failure-classes.js';
 import { publishedProvenance } from './accuracy.js';
+import { bare, joined, own, say, asSaid, saidOr, type Sentence } from './text/sentence.js';
 
 /**
  * Why the defeated rules among `rows` could not judge, in the words a
@@ -74,6 +75,18 @@ const LIMIT_WORDS: Record<StoppedBy, string> = {
  * no tool use to judge, and the record says so.
  */
 export function deriveCoverage(ruleResults: readonly EvalRuleResult[], present?: ReadonlySet<Need>, evidence?: EvidenceRecord): Coverage {
+  /*
+   * A line's reason is a sentence Iris writes (text/sentence.ts): the rules'
+   * ids, what a rule stored as its reason for skipping, and the capture
+   * source's name are quotes in it, so an answer to an agent fences each
+   * where it stands. The line carries the sentence as a person reads it.
+   */
+  type Line = Coverage['questions'][number];
+  const because = (line: Line, why: Sentence): Line => ({ ...line, why: asSaid(why) });
+  const rules = (names: readonly string[]): Sentence => joined(names.map((n) => say`${bare('rule_name', n)}`), ', ');
+  // A reason a rule gave while this answer was made is the sentence the rule said; one read from a stored row is a quote.
+  const reasons = (texts: readonly string[]): Sentence => joined(texts.map((t) => saidOr('skip_reason', t)), '; ');
+  const fields = (names: readonly string[]): Sentence => joined(names.map((n) => say`${bare('evidence', n)}`), ' and ');
   const inputs = {} as Record<Need, boolean>;
   const seen = new Set<Need>(present ?? []);
   if (!present) for (const r of ruleResults) for (const n of r.saw ?? []) seen.add(n);
@@ -83,7 +96,7 @@ export function deriveCoverage(ruleResults: readonly EvalRuleResult[], present?:
   for (const id of RULE_QUESTION_IDS) {
     const rows = ruleResults.filter((r) => r.question === id);
     if (rows.length === 0) {
-      questions.push({ id, status: 'not_applicable', why: 'no rule that answers this question ran in the selected bundles' });
+      questions.push(because({ id, status: 'not_applicable' }, say`no rule that answers this question ran in the selected bundles`));
       continue;
     }
     const evaluated = rows.filter((r) => !r.skipped).length;
@@ -91,38 +104,34 @@ export function deriveCoverage(ruleResults: readonly EvalRuleResult[], present?:
       // "judged" used to mean "at least one rule ran". With the counts a
       // reader can see 1 of 3, and the sentence names what the others lacked.
       const lacking = [...new Set(rows.filter((r) => r.skipped).map((r) => r.skipReason ?? r.skipClass ?? 'skipped'))];
-      questions.push({
-        id,
-        status: 'judged',
-        evaluated,
-        of: rows.length,
-        // The reasons follow a colon, as they do after `not supplied`: wrapped in brackets, a reason that ends in its own bracket closed twice.
-        ...(evaluated < rows.length ? { why: `partial: ${rows.length - evaluated} of ${rows.length} rules skipped: ${lacking.join('; ')}` } : {}),
-      });
+      const judged: Line = { id, status: 'judged', evaluated, of: rows.length };
+      // The reasons follow a colon, as they do after `not supplied`: wrapped in brackets, a reason that ends in its own bracket closed twice.
+      questions.push(evaluated < rows.length ? because(judged, say`partial: ${rows.length - evaluated} of ${rows.length} rules skipped: ${reasons(lacking)}`) : judged);
       continue;
     }
     const defeated = rows.filter((r) => r.skipClass === 'defeated').map((r) => r.ruleName);
     const broken = rows.filter((r) => r.skipClass === 'config_invalid').map((r) => r.ruleName);
     if (defeated.length > 0) {
-      questions.push({ id, status: 'unjudged', why: `defeated: ${defeated.join(', ')} could not judge this output (${defeatedBy(rows)})` });
+      questions.push(because({ id, status: 'unjudged' }, say`defeated: ${rules(defeated)} could not judge this output (${own(defeatedBy(rows))})`));
       continue;
     }
     if (broken.length > 0) {
-      questions.push({ id, status: 'unjudged', why: `config_invalid: ${broken.join(', ')} has a broken definition` });
+      questions.push(because({ id, status: 'unjudged' }, say`config_invalid: ${rules(broken)} has a broken definition`));
       continue;
     }
     if (observedNoToolCalls(evidence) && rows.every((r) => r.skipClass === 'not_applicable' && (r.saw ?? []).includes('tool_calls'))) {
-      questions.push({ id, status: 'not_applicable', why: `no tool was called: ${captureLabel(evidence?.capture)} records every tool call and recorded none` });
+      questions.push(because({ id, status: 'not_applicable' }, say`no tool was called: ${captureSaid(evidence?.capture)} records every tool call and recorded none`));
       continue;
     }
     // What the rules lacked is a field the capture source promised: the record is incomplete, which is not the agent's to send.
     const hole = brokenOf(evidence).filter((f) => rows.some((r) => (r.lacked ?? []).includes(f)));
     if (hole.length > 0) {
-      questions.push({
-        id,
-        status: 'unjudged',
-        why: `the record is incomplete: ${captureLabel(evidence?.capture)} declares it records ${hole.join(' and ')} in full, and this trace does not carry ${hole.length === 1 ? 'it' : 'them'}`,
-      });
+      questions.push(
+        because(
+          { id, status: 'unjudged' },
+          say`the record is incomplete: ${captureSaid(evidence?.capture)} declares it records ${fields(hole)} in full, and this trace does not carry ${hole.length === 1 ? say`it` : say`them`}`,
+        ),
+      );
       continue;
     }
     const missing = new Set<string>();
@@ -135,7 +144,7 @@ export function deriveCoverage(ruleResults: readonly EvalRuleResult[], present?:
       if (r.skipReason) missing.add(r.skipReason);
       else for (const n of NEEDS) if (!saw.has(n) && !seen.has(n)) missing.add(n);
     }
-    questions.push({ id, status: 'unjudged', why: `not supplied: ${[...missing].join('; ')}` });
+    questions.push(because({ id, status: 'unjudged' }, say`not supplied: ${reasons([...missing])}`));
   }
   return { inputs, questions };
 }

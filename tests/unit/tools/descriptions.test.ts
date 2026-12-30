@@ -18,7 +18,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
 import { createIrisServer } from '../../../src/server.js';
 import { defaultConfig } from '../../../src/config/defaults.js';
-import { DESCRIPTION_BYTE_CAP, DESCRIPTION_HEADINGS, describeTool, descriptionBytes } from '../../../src/tools/describe.js';
+import { DESCRIPTION_BYTE_CAP, DESCRIPTION_HEADINGS, FENCE_HEADER, describeTool, descriptionBytes } from '../../../src/tools/describe.js';
 import { DISABLEABLE_TOOLS, type DisableableTool } from '../../../src/tools/tool-switch.js';
 import { z } from 'zod';
 
@@ -102,23 +102,34 @@ describe.each(SUBSETS.map((off) => [off.length === 0 ? 'every tool on' : `${off.
     }
   });
 
-  it('the Returns heading is generated from the output schema and names every top-level field', async () => {
+  it('the Returns heading is generated from the output schema and names every top-level field of the tool\'s own', async () => {
     const { tools: withSchemas } = await client.listTools();
     for (const t of withSchemas) {
       const props = Object.keys((t.outputSchema as { properties?: Record<string, unknown> })?.properties ?? {});
       expect(props.length, t.name).toBeGreaterThan(0);
       const returns = (t.description ?? '').slice((t.description ?? '').indexOf('Returns.'), (t.description ?? '').indexOf('Errors.'));
       const named = new Set(returns.replace(/^Returns\. JSON: /, '').replace(/\.\s*$/, '').split(', '));
-      for (const p of props) expect(named.has(p), `${t.name}: ${p}`).toBe(true);
+      // The fence header is the answer's, whichever tool gave it: in the schema, explained by its own notice in the answer, and in no tool's list.
+      for (const p of props) expect(named.has(p), `${t.name}: ${p}`).toBe(p !== FENCE_HEADER);
     }
+  });
+
+  it('every tool whose answer can carry fenced text has the fence header in its output schema', async () => {
+    const { tools: withSchemas } = await client.listTools();
+    const carrying = withSchemas.filter((t) => FENCE_HEADER in ((t.outputSchema as { properties?: Record<string, unknown> })?.properties ?? {})).map((t) => t.name);
+    // Every tool that reads a run or a rule back, or writes a sentence about one. delete_trace answers with the id it was given, which its schema holds to 32 hex characters, and a yes or no.
+    expect(carrying.sort()).toEqual(withSchemas.map((t) => t.name).filter((n) => n !== 'delete_trace').sort());
   });
 
   it('tools/list stays inside its context budget', async () => {
     // The whole list is sent to every session of the agent being evaluated.
     // It was 104,567 bytes before the long form moved to iris://capabilities;
     // a new tool or a regrown description has to fit here or say why not.
+    // 48,000 until 0.26.1: nine more tools' answers can carry fenced text, and
+    // each says so in its advertised schema with the fence header (72 bytes
+    // a tool, 648 in all), which took the list from 47,747 bytes to 48,373.
     const bytes = Buffer.byteLength(JSON.stringify(await client.listTools()), 'utf8');
-    expect(bytes).toBeLessThanOrEqual(48_000);
+    expect(bytes).toBeLessThanOrEqual(48_500);
   });
 
   it('iris://capabilities carries the long form of every tool: behaviour, errors, parameters, output fields', async () => {

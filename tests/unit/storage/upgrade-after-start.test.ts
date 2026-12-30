@@ -19,7 +19,7 @@
  *   - a store closed mid-upgrade leaves a file the next start migrates.
  * Run on this cell's driver, so the CI matrix covers both.
  */
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,6 +29,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
+import { listBackups } from '../../../src/storage/backup.js';
 import { Checkpointer } from '../../../src/storage/checkpointer.js';
 import { storeGate, StoreNotReadyError } from '../../../src/storage/ready.js';
 import { KNOWN_MIGRATION_IDS } from '../../../src/storage/migrations/index.js';
@@ -86,6 +87,17 @@ const applied = (path: string) => {
 };
 
 describe('the upgrade after the start', () => {
+  it('the copy is named for the last write of the file where the clock reads earlier than that, as the copy of an upgrade that runs before the start returns is', async () => {
+    const path = fileFrom019();
+    // The file's own record of its last write: an hour later than the clock reads.
+    const written = new Date(Math.floor(Date.now() / 1000) * 1000 + 3_600_000);
+    utimesSync(path, written, written);
+    const { s } = await upgrading(path);
+    await s.whenReady();
+    expect(s.upgradeReport()!.backup.taken).toBe(true);
+    expect(listBackups(path).map((b) => b.takenAt)).toEqual([written]);
+  });
+
   it('initialize() returns before the copy and the migrations; whenReady() resolves once they ran, the copy first', async () => {
     const migrate = vi.spyOn(Checkpointer.prototype, 'migrate');
     const { s, path } = await upgrading();

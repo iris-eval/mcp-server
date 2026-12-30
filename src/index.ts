@@ -102,7 +102,7 @@ if (process.argv[2] === 'export') {
 }
 
 /*
- * `backup` and `restore` likewise (0.26.0): their own flags, and neither may
+ * `backup` and `restore` likewise (0.26.1): their own flags, and neither may
  * start a server or migrate the file first. A backup is of the file as it
  * is; a restore refuses while any server has the file open.
  */
@@ -228,9 +228,9 @@ Options:
                            home, are deleted too; a backup you wrote to a file you named is kept,
                            and keeps its copy of the text. Kept: deployed rules, the audit log,
                            preferences, labels with their notes, datasets, runs and the pinned
-                           baseline, and the relevance judge's daily spend. Not reversible. Stop
-                           any running Iris server before you run it: the file is compacted in
-                           place.
+                           baseline, and what judge calls have spent of each day's budget. Not
+                           reversible. Stop any running Iris server before you run it: the file
+                           is compacted in place.
   --version                Print the version and exit
   -h, --help               Show this help message
 
@@ -508,7 +508,7 @@ async function runPurge(): Promise<void> {
       `iris-eval: purged ${traces} trace(s) and ${evalResults} evaluation(s) from "${dbPath}" ` +
         `(database compacted, write-ahead log truncated${deleted.map((d) => `; ${d}`).join('')}). ` +
         `Every tenant's traces, spans and evaluations were deleted${tenants > 1 ? ` (${tenants} tenants)` : ''}. ` +
-        "Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and the relevance judge's daily spend. " +
+        "Kept: deployed rules, the audit log, preferences, labels with their notes, datasets, runs and the pinned baseline, and what judge calls have spent of each day's budget. " +
         'So is any backup you wrote to a file you named.' +
         (others.length > 0 ? ` ${others.length} backup(s) in ${backupsDir()} of another database, or of this one when it was at another path, were kept: ${COMMAND} restore --list names them.` : '') +
         '\n',

@@ -73,8 +73,9 @@ export function publishedProvenance(ruleName?: string): PublishedProvenance {
 
 /** The published numbers for a built-in rule, or null for a rule with no family (a custom rule, a rule added before its proof). */
 export function publishedAccuracyFor(ruleName: string): PublishedRuleAccuracy | null {
-  const entry = (PUBLISHED_ACCURACY as unknown as Record<string, PublishedRuleAccuracy | undefined>)[ruleName];
-  return entry ?? null;
+  // A name the table itself holds: the table is an object, and a name every object answers to (`constructor`) is not a rule's.
+  if (typeof ruleName !== 'string' || !Object.hasOwn(PUBLISHED_ACCURACY, ruleName)) return null;
+  return (PUBLISHED_ACCURACY as unknown as Record<string, PublishedRuleAccuracy>)[ruleName];
 }
 
 /**

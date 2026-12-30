@@ -40,13 +40,22 @@ export interface ToolDescriptionSpec {
   on?: ToolIsOn;
 }
 
-/** The top-level field names, from the schema; each field's meaning is its own description there. */
+/** The header an answer carries when it fenced text (tools/untrusted.ts). It is the answer's, whichever tool gave it, and no tool's own field. */
+export const FENCE_HEADER = 'untrusted';
+
+/**
+ * The tool's own top-level field names, from the schema; each field's
+ * meaning is its own description there. The fence header is not listed: any
+ * answer that fenced text carries it, and its notice says what the tags are
+ * where the reader meets them. Listed under each tool, it would be sent
+ * eleven times to every session.
+ */
 export function returnsFrom(schema: z.ZodObject<z.ZodRawShape>): string {
   const names: string[] = [];
   for (const [key, field] of Object.entries(schema.shape)) {
     const description = (field as { description?: string }).description;
     if (!description) throw new Error(`output field "${key}" has no description; add .describe() on the schema`);
-    names.push(key);
+    if (key !== FENCE_HEADER) names.push(key);
   }
   return `JSON: ${names.join(', ')}.`;
 }

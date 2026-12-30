@@ -28,12 +28,11 @@ export const READ_PATH_INDEXES = [
 
 export const READ_PATH_INDEX_NAMES: ReadonlySet<string> = new Set(READ_PATH_INDEXES.map((i) => i.name));
 
-/** The indexes they replace, dropped once all four exist. */
-export const DROP_REPLACED = `
-  DROP INDEX IF EXISTS idx_traces_tenant_agent;
-  DROP INDEX IF EXISTS idx_traces_tenant_timestamp;
-  DROP INDEX IF EXISTS idx_traces_framework;
-`;
+/** The indexes they replace, which Iris created in its first releases (migrations 001 and 004). */
+export const REPLACED_INDEX_NAMES = ['idx_traces_tenant_agent', 'idx_traces_tenant_timestamp', 'idx_traces_framework'] as const;
+
+/** Those three dropped, once all four exist. */
+export const DROP_REPLACED = REPLACED_INDEX_NAMES.map((name) => `DROP INDEX IF EXISTS ${name};`).join('\n');
 
 /** The read-path indexes this file does not have yet. */
 export function readPathsMissing(db: Driver): Array<(typeof READ_PATH_INDEXES)[number]> {

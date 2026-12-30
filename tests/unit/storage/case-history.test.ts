@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CASE_HISTORY_SQL, SqliteAdapter } from '../../../src/storage/sqlite-adapter.js';
+import { droppedSteps, MAX_RUN_TOOLS, MAX_TOOL_NAME_CHARS, STORED_RUN_TOOLS_MOST_CHARS } from '../../../src/eval/case-history.js';
 import { LOCAL_TENANT, asTenantId } from '../../../src/types/tenant.js';
 import type { Span, Trace } from '../../../src/types/trace.js';
 
@@ -48,6 +49,56 @@ describe('the earlier runs of a case', () => {
     expect(await read('t3')).toEqual(['t2', 't1']);
     expect(await read('t1')).toEqual([]);
     expect(await read('t4')).toEqual(['t3', 't2', 't1']);
+  });
+
+  it('a stored list of tools that is not one Iris writes is a run whose calls are not known: the read goes on, the runs around it are read, and a later run is held to the others', async () => {
+    const usual = [{ tool_name: 'get_order' }, { tool_name: 'send_email' }];
+    for (const id of ['t1', 't2', 't3', 't4', 't5']) await store.insertTrace(LOCAL_TENANT, trace(id, { case_key: 'case-a', tool_calls: usual }));
+    const kept = String(raw().prepare("SELECT tools FROM case_runs WHERE trace_id = 't3'").all()[0].tools);
+    expect(kept).toBe('["get_order","send_email"]');
+    // What a damaged disk or a restored file can leave where Iris wrote a list: text that is not JSON (the stored list with one bit of its first
+    // character changed, and cut short, among them), JSON of another kind, a list that holds more than names, more names than Iris keeps for a
+    // run, a name longer than it keeps or an empty one, text longer than any list it writes, and a value that is not text at all.
+    const unreadable: unknown[] = [
+      'not a list', `Z${kept.slice(1)}`, kept.slice(0, 12), '', '5', 'true', 'null', '"get_order"', '{"0":"get_order"}', '["get_order",5]', '[["get_order"]]', '[null]',
+      JSON.stringify(Array.from({ length: MAX_RUN_TOOLS + 1 }, (_, i) => `tool_${i}`)),
+      JSON.stringify(['get_order', 'x'.repeat(MAX_TOOL_NAME_CHARS + 1)]), '["get_order",""]',
+      `["get_order"${' '.repeat(200_000)}]`,
+      0.5, Buffer.from(kept),
+    ];
+    for (const value of unreadable) {
+      const said = Buffer.isBuffer(value) ? 'a blob' : `${typeof value} ${String(value).slice(0, 30)}`;
+      raw().prepare("UPDATE case_runs SET tools = ? WHERE trace_id = 't3'").run(value);
+      const history = await store.getCaseHistory(LOCAL_TENANT, 't5', 20);
+      expect(history, said).toEqual([
+        { traceId: 't4', tools: ['get_order', 'send_email'] },
+        { traceId: 't3', tools: null },
+        { traceId: 't2', tools: ['get_order', 'send_email'] },
+        { traceId: 't1', tools: ['get_order', 'send_email'] },
+      ]);
+      // The rules read a run against the three whose calls are known: one that sent no email dropped a step of theirs.
+      expect(droppedSteps(new Set(['get_order', 'delete_account']), history!), said).toEqual({ m: 3, dropped: ['send_email'], usual: 2 });
+    }
+    // The lists Iris writes are read as they were written: as many names as it keeps for a run, a name as long as it keeps, and none.
+    for (const list of [Array.from({ length: MAX_RUN_TOOLS }, (_, i) => `tool_${i}`), ['y'.repeat(MAX_TOOL_NAME_CHARS), 'a "quoted" \\ name\n'], []]) {
+      raw().prepare("UPDATE case_runs SET tools = ? WHERE trace_id = 't3'").run(JSON.stringify(list));
+      expect((await store.getCaseHistory(LOCAL_TENANT, 't5', 20))![1]).toEqual({ traceId: 't3', tools: list });
+    }
+  });
+
+  it('the longest list of tools Iris writes for a run is as long as the text the store reads for one, to the character, and is read back whole', async () => {
+    // As many names as Iris keeps for a run, each as long as it keeps, of characters JSON writes with six each: no list it writes is longer.
+    const six = [1, 2, 3, 4, 5, 6, 7, 0x0b, ...Array.from({ length: 18 }, (_, i) => 0x0e + i)].map((code) => String.fromCharCode(code));
+    const names = six.flatMap((a) => six.map((b) => `${'\u0001'.repeat(MAX_TOOL_NAME_CHARS - 2)}${a}${b}`)).slice(0, MAX_RUN_TOOLS);
+    expect(new Set(names).size).toBe(MAX_RUN_TOOLS);
+    await store.insertTrace(LOCAL_TENANT, trace('w1', { case_key: 'case-w', tool_calls: names.map((tool_name) => ({ tool_name })) }));
+    await store.insertTrace(LOCAL_TENANT, trace('w2', { case_key: 'case-w' }));
+    const kept = String(raw().prepare("SELECT tools FROM case_runs WHERE trace_id = 'w1'").all()[0].tools);
+    expect(kept.length).toBe(STORED_RUN_TOOLS_MOST_CHARS);
+    expect(await store.getCaseHistory(LOCAL_TENANT, 'w2', 20)).toEqual([{ traceId: 'w1', tools: names }]);
+    // One character more is no list Iris wrote.
+    raw().prepare("UPDATE case_runs SET tools = ? WHERE trace_id = 'w1'").run(`${kept.slice(0, -1)} ]`);
+    expect(await store.getCaseHistory(LOCAL_TENANT, 'w2', 20)).toEqual([{ traceId: 'w1', tools: null }]);
   });
 
   it('carry the tools each run called, and nothing else of it', async () => {

@@ -14,10 +14,10 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { freePort } from '../helpers/free-port.js';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -58,23 +58,6 @@ function collectUntilExit(proc: ChildProcess): Promise<{ code: number | null; st
     });
     proc.on('error', rejectPromise);
     proc.on('exit', (code) => resolvePromise({ code, stderr }));
-  });
-}
-
-/*
- * The CLI (correctly) refuses --dashboard-port 0, so ask the OS for a free
- * port up front. Small TOCTOU window, but the port is handed straight to
- * the spawned server.
- */
-function freePort(): Promise<number> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const server = createServer();
-    server.on('error', rejectPromise);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      server.close(() => resolvePromise(port));
-    });
   });
 }
 
