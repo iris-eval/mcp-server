@@ -43,12 +43,13 @@ export function resolveE2EPort(env: NodeJS.ProcessEnv = process.env, findFree: (
 /**
  * A free loopback port, found synchronously: the config is loaded
  * synchronously, and the port has to be known before the webServer
- * command is built. A child Node process binds port 0 and prints what the
- * OS gave it.
+ * command is built. A child Node process tries one port after another,
+ * from the range that tests/helpers/free-port.ts takes them from and for its
+ * reason, until it can bind one, and prints that.
  */
 function freePortSync(): number {
   const script =
-    "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{process.stdout.write(String(s.address().port));s.close();});";
+    "const net=require('node:net');(function next(){const port=20000+Math.floor(Math.random()*12000);const s=net.createServer();s.on('error',next);s.listen(port,'127.0.0.1',()=>{process.stdout.write(String(port));s.close();});})();";
   const port = Number(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }).trim());
   if (!Number.isInteger(port) || port <= 0) throw new Error(`could not find a free port for the E2E dashboard (got "${port}")`);
   return port;

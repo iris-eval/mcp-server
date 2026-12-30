@@ -8,7 +8,7 @@
  */
 import { it, expect } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { connect, createServer } from 'node:net';
+import { connect } from 'node:net';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
+import { freePorts } from './free-port.js';
 
 export const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -70,17 +71,6 @@ export function readmeStart(): { block: Block; env: Record<string, string>; args
 
 /** The README's settings that name a file or folder: each is resolved from the reader's directory. */
 export const PATH_SETTINGS = ['IRIS_HOME', 'IRIS_DB_PATH', 'IRIS_API_KEY_FILE'];
-
-async function freePorts(count: number): Promise<number[]> {
-  const servers = Array.from({ length: count }, () => createServer());
-  for (const s of servers) {
-    s.listen(0, '127.0.0.1');
-    await once(s, 'listening');
-  }
-  const ports = servers.map((s) => (s.address() as { port: number }).port);
-  for (const s of servers) await new Promise<void>((r) => s.close(() => r()));
-  return ports;
-}
 
 /** Whether something accepts connections on 127.0.0.1 at this port. */
 function answers(port: number): Promise<boolean> {

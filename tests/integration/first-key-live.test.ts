@@ -21,7 +21,6 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,6 +33,7 @@ import { createDashboardServer } from '../../src/dashboard/server.js';
 import { defaultConfig } from '../../src/config/defaults.js';
 import type { IStorageAdapter } from '../../src/types/query.js';
 import type { IrisConfig } from '../../src/types/config.js';
+import { freePorts } from '../helpers/free-port.js';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const entryPoint = join(repoRoot, 'src', 'index.ts');
@@ -59,17 +59,6 @@ afterEach(async () => {
   // Windows keeps the SQLite file busy for a moment after the process dies.
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
-
-async function freePorts(count: number): Promise<number[]> {
-  const servers = Array.from({ length: count }, () => createServer());
-  for (const s of servers) {
-    s.listen(0, '127.0.0.1');
-    await once(s, 'listening');
-  }
-  const ports = servers.map((s) => (s.address() as { port: number }).port);
-  for (const s of servers) await new Promise<void>((r) => s.close(() => r()));
-  return ports;
-}
 
 function start(args: string[], env: Record<string, string> = {}): ChildProcess {
   const proc = spawn(process.execPath, ['--import', 'tsx', entryPoint, ...args], {
