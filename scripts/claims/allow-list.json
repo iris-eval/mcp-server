@@ -210,6 +210,18 @@
       "pattern": "product-version-prose",
       "line": 100,
       "reason": "A sample of what `iris-eval restore --list` prints, as the release that added the command printed it: the version in it is the one that ran, as the copy's file name beside it shows. Line-pinned so any other version in this page still flags."
+    },
+    {
+      "file": "CHANGELOG.md",
+      "pattern": "retired-claims",
+      "line": "*",
+      "reason": "Historical 0.20.0 release notes preserve past-tense wording as published."
+    },
+    {
+      "file": "website/src/lib/changelog.generated.json",
+      "pattern": "retired-claims",
+      "line": "*",
+      "reason": "Generated release-history JSON mirrors CHANGELOG.md 0.20.0 verbatim."
     }
   ]
 }
