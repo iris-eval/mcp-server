@@ -498,6 +498,21 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** `node scripts/security/check-exposure-coverage.mjs`, which audits the seven lockfiles, exits 0.
 
+### 2026-12-29 — `minimatch` 11.0.31 by lockfile bump, `tar` 8.2.3 by override in one example
+
+**Why.** GitHub published five advisories on 2026-12-29 and 2026-12-30, one against `minimatch` and four against `tar`. Both packages have releases in which these are fixed, and this change takes them.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr) (medium — some long patterns with nested groups take seconds to compile) | `minimatch` | root 11.0.13 → 11.0.31; `dashboard/` and the copy nested in `website/` 11.0.10 → 11.0.31; with `brace-expansion` 5.0.12 → 5.1.6 and `@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.14, which that release requires | root, `dashboard/` and `website/`: ← ESLint and its TypeScript parser (dev) | **Patch** — the ranges already reach it |
+| [GHSA-q6pp-gp3x-fc7h](https://github.com/advisories/GHSA-q6pp-gp3x-fc7h) (high — `ReadEntry.arrayBuffer()` can return more of the process's memory than the entry holds), [GHSA-qxp6-2fh7-hvwj](https://github.com/advisories/GHSA-qxp6-2fh7-hvwj) (high — extracting a gzip stream that breaks off partway can end the process), [GHSA-5vw7-xqq4-x9hg](https://github.com/advisories/GHSA-5vw7-xqq4-x9hg) (medium — writing a header again takes time that grows with the square of the path's length), [GHSA-4fq2-59rh-c7cw](https://github.com/advisories/GHSA-4fq2-59rh-c7cw) (medium — extraction can leave a symlink that points outside the folder, on Linux and macOS) | `tar` | `examples/otel-recipes/js` 8.1.0 → 8.2.3 | ← `@openai/agents-core` 0.24.0, which asks for 8.1.0 exactly ← `@openai/agents` 0.24.0 | **Override** — `"tar": "^8.2.3"`: 0.25.0, the newest `@openai/agents-core`, asks for 8.1.1 exactly, which all four cover |
+
+**Exposure before the fix.** Nothing that ships holds either package. Every copy of `minimatch` is a development dependency, and the patterns it compiles are those of this repository's lint. `tar` is in one example, which is in no npm package, image or bundle: that example is one file that runs one agent with one function tool. It starts no sandbox, and it reads and writes no archive.
+
+**Lockfile provenance.** Written by npm 11.19.0 on Linux (`node:24`): `npm update … --package-lock-only --ignore-scripts` in the first three folders, `npm install --package-lock-only --ignore-scripts` in the example. The entries that changed are the ones in the table. The integrity of each is the one the registry publishes, and the registry holds a provenance statement for each of the four releases. Run once more on the result, npm changes nothing in any of the four lockfiles.
+
+**Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0 and `npm audit` lists no advisory of medium severity or above.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a
