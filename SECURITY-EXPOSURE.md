@@ -513,6 +513,20 @@ All four are transitive-only (`brace-expansion` via dev-tooling globs, `fast-uri
 
 **Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0 and `npm audit` lists no advisory of medium severity or above.
 
+### 2027-01-01 — `js-yaml` 4.3.3 by lockfile bump in `website/`
+
+**Why.** GitHub published an advisory against `js-yaml` on 2026-12-30. The release that fixes it is out, and this change takes it.
+
+| Advisory(ies) | Package | Was → Now | Load path | Decision |
+|---|---|---|---|---|
+| [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) (high — a YAML document whose mapping keys repeat one alias many times can take more memory than the process has) | `js-yaml` | `website/` 4.3.2 → 4.3.3 | ← `@eslint/eslintrc` 3.3.5 ← ESLint 9 (dev) | **Patch** — the range already reaches it |
+
+**Exposure before the fix.** Nothing that ships holds the package: the lockfile of `website/` is the only one of the seven that has it, as a development dependency. `@eslint/eslintrc` loads it when it reads an ESLint configuration written in YAML, and this repository has none: the website's is `eslint.config.mjs`.
+
+**Lockfile provenance.** Written by npm 11.19.0 on Linux (`node:24`): `npm update js-yaml --package-lock-only --ignore-scripts`. One entry changed. Its integrity is the one the registry publishes. Run once more on the result, npm changes nothing.
+
+**Gate after:** across the seven lockfiles, `node scripts/security/check-exposure-coverage.mjs` exits 0 and `npm audit` lists no advisory of medium severity or above.
+
 ### Untrusted JSON Schema — the tool-argument path (v0.11.0+)
 
 Not an advisory. A standing assessment, recorded here because it is the one place in iris where a
